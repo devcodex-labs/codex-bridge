@@ -1,0 +1,63 @@
+# Codex Bridge
+
+Lightweight MCP ↔ Codex App Server communication adapter. Private development; not released or end-to-end verified.
+
+## Development baseline
+
+[Codex Bridge V1.0 R2](docs/Codex-Bridge-V1.0-R2-Final.md) is the authoritative design. This branch contains only G01, a disposable feasibility probe for ChatGPT custom MCP write access. It does not launch Codex, read project files, execute commands, implement a task manager, or implement the four production tools. Do not start G02–G09 until G01 has passed on the actual account and local machine.
+
+## G01: local preparation (Windows PowerShell)
+
+Use a trusted private connector that only the owner can access. The loopback token below authenticates the Tunnel Runtime to the local HTTP service, not the remote ChatGPT identity. Do not use a public/shared connector or bypass an account restriction. Start the probe only with the local owner's permission to create temporary test files.
+
+From the checked-out `develop` branch, with Node.js 22.13+ and npm:
+
+```powershell
+node --version
+npm --version
+npm install --ignore-scripts --no-audit --no-fund
+npm test
+npm run test:mcp
+```
+
+Commit the generated `package-lock.json` after review before marking the POC ready for merge; use `npm ci` for subsequent clean reproduction. Direct dependency versions are pinned. Do not proceed to the remote test if dependency installation or the local MCP integration test fails.
+
+Start the probe in its own local process:
+
+```powershell
+$env:G01_POC_TOKEN = node -e "process.stdout.write(require('node:crypto').randomBytes(32).toString('base64url'))"
+$env:G01_POC_PORT = '8765'
+Start-Process -FilePath (Get-Command node.exe).Source -ArgumentList 'poc/g01/server.mjs' -WorkingDirectory (Get-Location).Path -PassThru
+```
+
+Record the evidence directory printed by the new process locally. Keep it running. The server binds only `127.0.0.1`, has no shell/file-path tool, and creates at most ten random marker files in a fresh temporary directory. The token must not appear in Git, logs, screenshots or the Chat prompt.
+
+Stop the previous embedded demo Tunnel client first. Use the verified official Runtime-only binary (not the Full Client admin UI). In the same parent PowerShell session, set the existing `CONTROL_PLANE_TUNNEL_ID` and `CONTROL_PLANE_API_KEY` privately if needed. Set `$runtime` to the actual installed `tunnel-client-runtime.exe` path, then run:
+
+```powershell
+& $runtime run `
+  --control-plane.tunnel-id $env:CONTROL_PLANE_TUNNEL_ID `
+  --mcp.server-url 'channel=main,url=http://127.0.0.1:8765/mcp' `
+  --mcp.extra-headers 'X-G01-Token: env:G01_POC_TOKEN' `
+  --mcp.discovery-extra-headers 'X-G01-Token: env:G01_POC_TOKEN' `
+  --health.listen-addr 127.0.0.1:0
+```
+
+Check the binary's help and readiness at its reported local health address. Runtime-only compatibility and the installed version remain to be verified. Reuse the existing tunnel; do not run two clients on it. Refresh the private ChatGPT connector's tool definitions through the supported UI. Verify the actual metadata: `g01_write_marker` is a write tool (`readOnlyHint: false`); `g01_read_marker` is read-only. No authorization workarounds.
+
+## Real ChatGPT acceptance
+
+1. Ask the user to explicitly authorize one temporary marker write. Generate a fresh 32-character lowercase hexadecimal challenge.
+2. From the actual Chat session call `g01_write_marker` with that challenge. Record the returned `id`, `challenge` and `createdAt`.
+3. Call `g01_read_marker` with the returned ID. Compare the returned fields. Independently open the matching JSON file in the local evidence directory; verify its content matches both results. A successful local test alone is not G01.
+4. Record the versions, tool annotations, actual tool calls, local file evidence and any authorization errors. Never record credentials. If the host hides, rejects or prohibits the write tool, G01 is BLOCKED; do not relabel it read-only or route a write through another tool.
+5. Stop the probe and the temporary tunnel binding. After evidence has been recorded, the local owner may delete only the printed POC evidence directory and clear the POC token, then restore the original demo binding if needed.
+
+## Initial verification evidence
+
+- Chat environment: Linux, Node.js v22.16.0, npm 10.9.2.
+- `node --check poc/g01/server.mjs` and `node --check poc/g01/mcp.test.mjs`: passed (syntax only).
+- `npm test`: 3 tests passed (actual local marker write/read, invalid input and isolation, concurrent write cap).
+- `npm view @modelcontextprotocol/sdk version`: blocked by `EAI_AGAIN` resolving registry.npmjs.org. The SDK and Zod could not be installed, so no lockfile or SDK integration result is claimed.
+- MCP SDK 1.32.2 package and transport example reviewed against its [official release source](https://github.com/modelcontextprotocol/typescript-sdk/tree/1.32.2). Tunnel configuration checked against [v0.0.21](https://github.com/openai/tunnel-client/blob/v0.0.21/docs/configuration.md).
+- Windows deployment, actual Chat custom MCP write permission, and all G02–G09 scenarios: NOT VERIFIED. Keep the initial PR in draft until the local test and G01 evidence are complete.
