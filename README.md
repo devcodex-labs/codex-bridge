@@ -10,6 +10,21 @@ Lightweight MCP ↔ Codex App Server communication adapter. Private development;
 
 Use a trusted private connector that only the owner can access. The loopback token below authenticates the Tunnel Runtime to the local HTTP service, not the remote ChatGPT identity. Do not use a public/shared connector or bypass an account restriction. Start the probe only with the local owner's permission to create temporary test files.
 
+
+### Optional single-terminal startup helper
+
+The implementation owner is Chat. Codex is reserved for the final independent review and merge decision, not intermediate development. For G01 only, the local owner can use the checked-in helper instead of handing the task to Codex. Stop the previous embedded demo client first (Ctrl+C in its own terminal); then run from the repository root:
+
+```powershell
+.\scripts\g01-local.ps1 -TunnelClientPath '<verified official Windows executable>' -PreviousTunnelStopped
+```
+
+The helper installs the exact declared dependencies, runs the two test commands, starts the marker-only MCP service, checks a read-only initialization response, then runs the Tunnel Client in the foreground. It prompts for the existing Tunnel ID/key when absent and avoids passing the control-plane key to the marker process or npm. It does not download a Tunnel binary, stop an existing client, write a marker, change connector permissions, or start Codex. Prefer the official Runtime-only binary; the already verified Full Client can be used **only for this feasibility diagnostic**, without exposing its admin UI, if its installed version supports the documented HTTP flags. Runtime-only compatibility remains a separate formal deployment gate. Keep the terminal open and refresh the private connector. Return to Chat for the genuine authorized write and readback. If PowerShell blocks the script under local policy, use the manual commands below rather than bypassing the policy. Retain the generated lockfile and actual test output for Chat to review; do not merge.
+
+The helper has been reviewed as source but not executed on Windows in this Chat environment; it is an optional convenience, not evidence of G01.
+
+### Manual startup
+
 From the checked-out `develop` branch, with Node.js 22.13+ and npm:
 
 ```powershell
