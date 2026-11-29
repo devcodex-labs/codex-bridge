@@ -4,7 +4,7 @@ Lightweight MCP ↔ Codex App Server communication adapter. Private development;
 
 ## Development baseline
 
-[Codex Bridge V1.0 R2](docs/Codex-Bridge-V1.0-R2-Final.md) is the authoritative design. This branch contains only G01, a disposable feasibility probe for ChatGPT custom MCP write access. It does not launch Codex, read project files, execute commands, implement a task manager, or implement the four production tools. Do not start G02–G09 until G01 has passed on the actual account and local machine.
+[Codex Bridge V1.0 R2](docs/Codex-Bridge-V1.0-R2-Final.md) is the authoritative design. G01 has passed for the current private ChatGPT connection, including an independent Windows disk readback. This development branch contains the disposable G01 probe plus internal G02–G07 communication primitives. The four production MCP tools are not exposed yet. Do not use the internal modules as a remote execution service until integrated and verified. No task manager or database is introduced.
 
 ## G01: local preparation (Windows PowerShell)
 
@@ -75,4 +75,5 @@ Check the binary's help and readiness at its reported local health address. Runt
 - `npm test`: 3 tests passed (actual local marker write/read, invalid input and isolation, concurrent write cap).
 - `npm view @modelcontextprotocol/sdk version`: blocked by `EAI_AGAIN` resolving registry.npmjs.org. The SDK and Zod could not be installed, so no lockfile or SDK integration result is claimed.
 - MCP SDK 1.32.2 package and transport example reviewed against its [official release source](https://github.com/modelcontextprotocol/typescript-sdk/tree/1.32.2). Tunnel configuration checked against [v0.0.21](https://github.com/openai/tunnel-client/blob/v0.0.21/docs/configuration.md).
-- Windows deployment, actual Chat custom MCP write permission, and all G02–G09 scenarios: NOT VERIFIED. Keep the initial PR in draft until the local test and G01 evidence are complete.
+- The original environment limitations above are historical. G01 functional verification subsequently passed, including a separate Windows disk readback. See [G01/G02 evidence](docs/evidence/G01-G02.md).
+- The core remains under development. Run `npm run test:core` for dependency-free Node tests of native transport and communication boundaries. See [current implementation evidence](docs/evidence/core-boundary-messages.md). Actual Windows App Server, installed-version schema, full MCP integration and G02–G09 acceptance remain unverified. Keep PR #1 draft/unmerged until final independent verification.

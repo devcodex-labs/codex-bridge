@@ -3,11 +3,14 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=22.13.0" },
+  "engines": {
+    "node": ">=22.13.0"
+  },
   "scripts": {
     "poc:g01": "node poc/g01/server.mjs",
     "test": "node --test poc/g01/markers.test.mjs",
-    "test:mcp": "node --test poc/g01/mcp.test.mjs"
+    "test:mcp": "node --test poc/g01/mcp.test.mjs",
+    "test:core": "node --test tests/app-server.test.mjs tests/boundary-messages.test.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",
