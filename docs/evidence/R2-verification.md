@@ -72,6 +72,31 @@ After the owner restarted the Windows Bridge on `88551bf`, the new Bridge return
 
 After a further owner-performed restart, the Windows Bridge on Codex CLI 0.169.1 returned a fresh epoch and rejected the previous epoch. `thread/read` returned the original test Thread `01a22711-040d-7471-8668-11c5ce6e4cae` as `notLoaded`. Its saved Turn `01a22712-0cee-7e02-ab5e-d05bd5a6532b` was completed and contained exactly one command execution, with matching BEGIN and END markers and exit code 0. Native `thread/resume` succeeded on that same Thread and returned it as `idle`. A distinct read-only Turn `01a22740-02ce-7793-9d19-efb08369fd1e` completed with the reply `CB_R2_RESUME_9c5e6b91`. Its native history contained only the user message and the assistant reply. A final read of the original Thread returned `idle` and exactly the two completed Turns.
 
+### G04 Windows project concurrency
+
+A Windows test controller reused the deployed Bridge modules in a separate authenticated loopback instance with one native Codex CLI 0.169.1 App Server (PID `31604`). Its three exact authorized roots were `D:\Worker\agent-runtime`, `D:\Worker\runtime-memory` and `D:\Worker\capability-graph`. Native `thread/start` cwd and the command's PowerShell `Get-Location` agreed for each test. The controller used `Promise.all` to send three MCP `turn/start` calls. Each Turn recorded one native `item/completed` command with a project marker and UTC Unix millisecond timestamps around `Start-Sleep -Seconds 30`. All three commands exited 0.
+
+| Project | Native Thread ID | Native Turn ID | BEGIN (Unix ms) | END (Unix ms) |
+|---|---|---|---:|---:|
+| agent-runtime | `01a227ee-1ef5-7582-9275-7bf120045887` | `01a227ee-5bd9-7ca0-a3b8-a5a282a4da06` | 1795966276759 | 1795966306785 |
+| runtime-memory | `01a227ee-336f-7053-8edc-44556aa0d9ff` | `01a227ee-5bda-7382-b214-21c4594a0923` | 1795966273437 | 1795966303461 |
+| capability-graph | `01a227ee-47b0-7c53-9a6c-3a3e4c2e89a8` | `01a227ee-5bda-7382-b214-21d212ee23ce` | 1795966278222 | 1795966308252 |
+
+The common interval was 1795966278222 to 1795966303461, for 25,239 ms. The commands wrote separate `proof.json` files under their Thread directories in `D:\CodexBridge\temp-artifacts\thread-9db8e3e71eca904c0f9dcfc1`. The controller checked each file against native command output. A separate `Get-Content -Raw -LiteralPath` command on the owner's private connector independently returned all three JSON records with exit 0 (Turn `01a227f3-c5f8-7812-912d-9adc257594ba`). The project Git statuses matched before and after. The test controller closed the isolated listener and App Server. The test instance used `danger-full-access` and `approvalPolicy: never` and generated zero native approvals.
+
+On the running private connector, with only `D:\Worker` configured as the exact root, `thread/list` accepted `D:\Worker` and returned `Request rejected by local scope or installed protocol` for each of the three project paths. The main Bridge configuration and running processes were left in place.
+
+### G05 Windows Thread event and cursor isolation
+
+One Chat session exercised two native Threads via the live private connector. Initial commands completed with exit 0 and with only their own `BRIDGE-ISOLATION-mx1zrckm-A` or `BRIDGE-ISOLATION-mx1zrckm-B` marker in the results. The two Thread cursors worked in their own scope and both cross-Thread cursor reads returned `Cursor scope mismatch`. A `thread/read` query with the preceding epoch returned `Stale epoch`. Querying B's native item history with A's Turn ID returned zero rows. The matching item histories each returned four rows.
+
+| Test | Native Thread ID | Initial Turn ID | Delayed Turn ID | Delayed command timestamps (Unix ms) |
+|---|---|---|---|---|
+| A | `01a227ea-3826-7841-a0f7-d2333340ef67` | `01a227eb-025c-7cc0-a728-4c41a3b3980e` | `01a227ec-e9e7-75c0-9093-2a6b7f5b2888` | 1795966171892 to 1795966194127 |
+| B | `01a227ea-140b-78e0-93af-daa2cae8544f` | `01a227eb-0a8b-7d03-bb8a-2e41e0e53dd1` | `01a227ec-e3a8-7983-ae42-4fed5201f711` | 1795966170986 to 1795966203216 |
+
+Interleaved `thread/read` calls saw both delayed Turns active. Event reads saw each command start. Reading again from the saved cursors returned the intended `BRIDGE-LATE-mx1zrckm-A-END` and `BRIDGE-LATE-mx1zrckm-B-END` markers for the respective 22- and 32-second commands. Both exited 0 and each stream contained its own completed Turn and no foreign marker. There was no event gap. This exercised late Turn output on one user's connector. Real interleaving from two independent Chat sessions and native pending approval isolation remain unverified. The connector provides Thread scope within one OS user's environment.
+
 ### G09 Windows development and GitHub CI
 
 The live Windows Bridge ran the user-approved `agent-runtime` work in an isolated worktree from `03b54a5bb716791d2e0b4d239a83d6a00039f3ed`. With Node.js 24.22.2 the baseline exited 0 for type checking and 1 for `npm test`: `node --test test` returned `MODULE_NOT_FOUND` before running the four test cases. Direct `node --test` discovered all four and exited 0. The change used automatic discovery in `package.json` and documented local checks in `README.md`. On Windows, `npm run typecheck` and `npm test` both exited 0 after the change, with four tests passing. The live Bridge logged the baseline and rerun and pushed `30d57b281cdb4673cea0550c5fd6ed29bdbb22aa`; the remote branch matched that SHA. The scoped run was Thread `01a227db-b999-7883-b996-f20d138f50b0`, with baseline Turn `01a227dc-2606-7743-a54a-2b26d14fd384` and fix Turn `01a227e1-d407-7211-bc05-89ec4cc75597`.
@@ -83,8 +108,8 @@ The remote static review confirmed one commit and only the two intended files. [
 | G01 | Functional pass on the current private connection. Actual remote write, independent Windows disk read in the [cumulative G01 record](G01-G02.md), and a subsequent live read matched marker `7cc0e356-008e-4e8f-b704-95e6b61e50d8` at `2026-11-29 00:44:34.545 +08:00`. | Exact deployed POC revision and host-side tool annotation snapshot. The original G01 probe was a feasibility test. |
 | G02 | Partial. Windows startup, the private connector, scoped listing and history reads verified against the owner's Codex 0.169.1. SDK/Ajv and the native RPC fixture cover schema and transport cases. | Observe real App Server requests and record their ID handling. |
 | G03 | Passed on the owner's private Windows connector. After restart, the original Thread and its completed Turn were read from native history, the same Thread resumed, and a distinct read-only Turn completed. The original command appears once in native history. | — |
-| G04 | Fixture only. Two concurrent scoped Thread submissions. | Three actual Windows project Turns with overlapping native time intervals and matching changes. |
-| G05 | Fixture only. Thread cursor isolation, stale epoch rejection, late RPC results, and pending approval scope. | Two actual Chat sessions with interleaved queries, results, events, and pending approvals over the private connector. |
+| G04 | Passed on Windows through an isolated loopback Bridge. Three authorized project Turns used one native App Server and overlapped for 25,239 ms. All three proof files matched their commands. | — |
+| G05 | Partial. The live Windows connector isolated two native Threads, rejected exchanged cursors and a stale epoch, and returned late Turn outputs to the correct Thread. | Two independent Chat sessions and native pending approval isolation. Delayed RPC responses remain fixture evidence. |
 | G06 | Partial. Windows command ran for over 210 seconds and completed once across a pause in Chat reads and Tunnel restart. Repeat reading returned identical event sequences. A Bridge interruption produced real MCP errors. | Real slow RPC late-result handling and complete event gap reconciliation coverage. |
 | G07 | Partial. Real interrupt verified by both event and history. A real steer on the full-access write Turn returned its expected Turn ID. Approval cases exercised with fixtures. | Separate approved, declined and cancelled native requests, including fail-closed human confirmation. |
 | G08 | Partial. An active Windows Turn completed through a Tunnel Runtime restart with the same Bridge PID, App Server PID and epoch. A manual Bridge restart returned a new epoch, invalidated the old epoch, and the original Thread resumed and completed a new Turn. | A complete Bridge stop/start PID record and separately triggered App Server exit and cleanup. |
