@@ -67,6 +67,7 @@ test('resume and turn start pin local cwd/policy and reject foreign IDs and file
   const { boundary, a, metadata } = await fixture(t, { sandbox: 'workspace-write' });
   assert.deepEqual(await boundary.prepare('call', 'thread/resume', { threadId: 'a' }, metadata), { threadId: 'a', cwd: a, sandbox: 'workspace-write', approvalPolicy: 'on-request' });
   const p = await boundary.prepare('call', 'turn/start', { threadId: 'a', input: prompt }, metadata);
+  assert.deepEqual(p.input, prompt);
   assert.equal(p.cwd, a); assert.equal(p.sandboxPolicy.type, 'workspaceWrite'); assert.deepEqual(p.sandboxPolicy.writableRoots, []);
   assert.equal(p.sandboxPolicy.networkAccess, false); assert.equal(p.sandboxPolicy.excludeTmpdirEnvVar, true);
   await assert.rejects(boundary.prepare('call', 'turn/start', { threadId: 'outside', input: prompt }, metadata));
@@ -74,6 +75,30 @@ test('resume and turn start pin local cwd/policy and reject foreign IDs and file
   await assert.rejects(boundary.prepare('call', 'turn/start', { threadId: 'a', input: prompt }, () => metadata('b')));
   await assert.rejects(boundary.prepare('call', 'turn/steer', { threadId: 'a', input: prompt }, metadata));
   assert.equal((await boundary.prepare('call', 'turn/interrupt', { threadId: 'a', turnId: 't' }, metadata)).turnId, 't');
+});
+
+test('temporary artifact guidance uses a stable per-Thread path without granting extra writes', async t => {
+  const { boundary, a, b, outside, metadata } = await fixture(t, {
+    sandbox: 'workspace-write', tempArtifactsDir: join(tmpdir(), 'temporary outputs')
+  });
+  const first = await boundary.prepare('call', 'turn/start', { threadId: 'a', input: prompt }, metadata);
+  const next = await boundary.prepare('call', 'turn/start', { threadId: 'a', input: prompt }, metadata);
+  const second = await boundary.prepare('call', 'turn/start', { threadId: 'b', input: prompt }, metadata);
+  const [guidance, ...forwarded] = first.input;
+  assert.deepEqual(forwarded, prompt);
+  assert.deepEqual(next.input, first.input);
+  assert.notEqual(second.input[0].text, guidance.text);
+  assert.equal(guidance.type, 'text');
+  const expectedPrefix = JSON.stringify(join(boundary.tempArtifactsDir, 'thread-')).slice(0, -1);
+  assert.ok(guidance.text.includes(expectedPrefix));
+  assert.match(guidance.text, /thread-[0-9a-f]{24}"/);
+  assert.match(guidance.text, /unless the task specifies another path/);
+  assert.deepEqual(first.sandboxPolicy.writableRoots, []);
+  assert.equal(first.cwd, a);
+  assert.equal(second.cwd, b);
+  await assert.rejects(boundary.prepare('call', 'turn/start', {
+    threadId: 'a', input: prompt, tempArtifactsDir: outside
+  }, metadata), /Unsupported parameter/);
 });
 
 test('installed method/field capability gate and postfilter native scoped lists', async t => {

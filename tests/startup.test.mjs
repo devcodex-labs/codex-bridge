@@ -77,6 +77,9 @@ test('CLI rejects invalid host, missing token and non-native executable before l
     [{ approvalsReviewer: 'auto_review', approvalPolicy: 'never' }, /auto_review requires approvalPolicy on-request/],
     [{ defaultModel: 'contains whitespace' }, /Invalid local defaultModel/],
     [{ defaultReasoningEffort: 'very high' }, /Invalid local defaultReasoningEffort/],
+    [{ tempArtifactsDir: 'relative/path' }, /Invalid local tempArtifactsDir/],
+    [{ tempArtifactsDir: null }, /Invalid local tempArtifactsDir/],
+    [{ tempArtifactsDir: join(root, 'line\nbreak') }, /Invalid local tempArtifactsDir/],
     [{ sandbox: 'danger-full-access', workspaceWrite: { networkAccess: true } }, /workspaceWrite; requires/],
     [{ sandbox: 'workspace-write', workspaceWrite: { networkAccess: 'true' } }, /workspaceWrite\.networkAccess/],
     [{ sandbox: 'workspace-write', workspaceWrite: { writableRoots: [] } }, /Invalid local workspaceWrite fields/]
@@ -95,6 +98,7 @@ test('CLI owns one child across multiple MCP exchanges and shuts down only that 
   const config = join(root, 'config.json');
   const executable = join(root, 'codex');
   const port = await freePort();
+  const tempArtifactsDir = join(root, 'temporary artifacts');
   await writeFile(executable, `#!${process.execPath}
 const fs = require('node:fs');
 const path = require('node:path');
@@ -121,7 +125,7 @@ reader.on('line', line => {
   if (message.method === 'initialize') console.log(JSON.stringify({ id: message.id, result: { userAgent: 'fixture' } }));
 });
 `, { mode: 0o700 });
-  await writeFile(config, JSON.stringify({ port }));
+  await writeFile(config, JSON.stringify({ port, tempArtifactsDir }));
   const { child, closed, output } = launch(config, { HOME: root, PATH: root + delimiter + process.env.PATH });
   t.after(async () => {
     child.kill('SIGTERM');
@@ -152,6 +156,7 @@ reader.on('line', line => {
     assert.equal(r.structuredContent.result.version, 'codex-cli 1.2.3');
     assert.equal(r.structuredContent.result.approvalPolicy, 'on-request');
     assert.equal(r.structuredContent.result.approvalsReviewer, 'user');
+    assert.equal(r.structuredContent.result.tempArtifactsDir, tempArtifactsDir);
     epochs.push(r.structuredContent.epoch);
     await client.close();
   }
@@ -210,9 +215,10 @@ for (const { sandbox, networkAccess, approvalPolicy, approvalsReviewer, defaultM
     const cwd = join(data, 'CodexBridge', 'workspace');
     if (sandbox !== 'read-only') await mkdir(cwd, { recursive: true });
     const workspaceWrite = networkAccess === undefined ? undefined : { networkAccess };
+    const tempArtifactsDir = sandbox === 'danger-full-access' ? join(root, 'temporary artifacts') : undefined;
     await writeFile(config, JSON.stringify({
       port, ...(sandbox === 'read-only' ? {} : { sandbox, allowedRoots: [cwd] }),
-      approvalPolicy, approvalsReviewer, workspaceWrite, defaultModel, defaultReasoningEffort
+      approvalPolicy, approvalsReviewer, workspaceWrite, defaultModel, defaultReasoningEffort, tempArtifactsDir
     }));
     bridge = launch(config, process.platform === 'win32' ? { LOCALAPPDATA: root } : { HOME: root });
     await waitUntilReady(bridge);
@@ -227,6 +233,7 @@ for (const { sandbox, networkAccess, approvalPolicy, approvalsReviewer, defaultM
     assert.equal(status.result.approvalsReviewer, approvalsReviewer ?? 'user');
     assert.equal(status.result.defaultModel, defaultModel ?? null);
     assert.equal(status.result.defaultReasoningEffort, defaultReasoningEffort ?? null);
+    assert.equal(status.result.tempArtifactsDir, tempArtifactsDir ?? null);
     assert.deepEqual(status.result.workspaceWrite, workspaceWrite);
     t.diagnostic(status.result.version);
     const expectedEpoch = status.epoch;

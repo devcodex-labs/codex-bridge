@@ -33,7 +33,15 @@
 
 ## 指定任务产物的位置
 
-临时报告、预览和日志可以统一放在独立目录下。在任务里指定绝对路径，例如「把验收日志写到 `D:/CodexBridge/temp-artifacts/review-01/test.log`，核对文件后返回绝对路径」。为各任务选用不同的子目录，同一任务跨轮次可以继续使用原目录。当前由任务指定这些路径，写入仍取决于本机的沙箱和审批策略。[Windows 真机写入和独立回读证据](evidence/R2-verification.md#windows-temporary-artifact-handoff)
+在现有 `config.local.json` 内加入可选的 `tempArtifactsDir`，使用本机绝对目录：
+
+```json
+{
+  "tempArtifactsDir": "D:/CodexBridge/temp-artifacts"
+}
+```
+
+Bridge 把每个 Codex 会话对应的子目录作为临时报告、预览、截图和日志的默认目的地。一个任务跨多轮时复用同一会话，不同任务可开独立会话。Codex 在任务需要产物时创建目录，检查文件已生成后回传绝对路径。单次任务明确指定路径时优先用该路径。写入仍取决于当前沙箱和审批策略，例如 `workspace-write` 下应选择该策略允许写入的路径。[Windows 真机写入和独立回读证据](evidence/R2-verification.md#windows-temporary-artifact-handoff)
 
 项目代码和需要随仓库交付的文件使用会话的 `cwd`。相对路径以该工作目录为起点，项目可以在 `AGENTS.md` 约定自己的交付路径。`CODEX_HOME` 用于 Codex 自己的配置和会话历史。[Codex 本机配置与历史](https://learn.chatgpt.com/docs/config-file/config-advanced)
 
@@ -99,7 +107,7 @@ Windows 上使用 `workspace-write` 时，先在 Codex 原生配置中启用[受
 
 1. 保存配置。在启动器窗口和 Bridge 窗口分别按 `Ctrl+C`，然后在仓库根目录重新执行 `npm run start`。只重启 Tunnel 会尝试复用仍在运行的 Bridge。
 2. 检查 Bridge 窗口中的 `Authorized directories`，确认目录和括号内显示的沙箱模式。
-3. 在 ChatGPT 中用 `codex_query` 调用 `bridge/status`，确认 `ready: true` 与预期的 `sandbox`、`approvalPolicy`、`approvalsReviewer`、`defaultModel` 和 `defaultReasoningEffort`。`workspace-write` 还会显示 `workspaceWrite.networkAccess`。后续请求使用新的 `epoch`。
+3. 在 ChatGPT 中用 `codex_query` 调用 `bridge/status`，确认 `ready: true` 和已配置的字段。`tempArtifactsDir` 显示临时产物根目录，省略时为 `null`。`workspace-write` 还会显示 `workspaceWrite.networkAccess`。后续请求使用新的 `epoch`。
 4. 用 `codex_query` 调用 `thread/list`，在 `params.cwd` 中传入该目录，核对返回的历史会话。空的 `result.data` 表示该目录下没有可见的匹配记录。
 
 ```json

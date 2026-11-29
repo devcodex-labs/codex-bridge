@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { realpath, stat } from 'node:fs/promises';
 
@@ -68,7 +69,7 @@ async function canonicalDirectory(value) {
 // nativeFields is derived from the installed version's generated schema by the caller.
 // The boundary never grants capabilities merely because an upstream method exists.
 export async function createBoundary({ allowedRoots, nativeFields, sandbox = 'read-only', approvalPolicy = 'on-request',
-  approvalsReviewer = 'user', networkAccess = false, defaultModel, defaultReasoningEffort }) {
+  approvalsReviewer = 'user', networkAccess = false, defaultModel, defaultReasoningEffort, tempArtifactsDir }) {
   const sandboxType = nativeSandboxTypes.get(sandbox);
   if (!sandboxType) fail('Invalid local sandbox policy');
   if (!Array.isArray(allowedRoots) || !allowedRoots.length || allowedRoots.length > 32) fail('Configure 1–32 explicit project directories');
@@ -156,8 +157,18 @@ export async function createBoundary({ allowedRoots, nativeFields, sandbox = 're
     if (typeof resolveThread !== 'function') fail('Scoped thread metadata required');
     const cwd = await scope(await resolveThread(p.threadId), p.threadId);
     if (method === 'thread/resume') return native(method, { threadId: p.threadId, cwd, ...policy(method) });
-    if (method === 'turn/start') return native(method, { threadId: p.threadId, input: input(p.input), cwd,
-      sandboxPolicy: turnPolicy(), approvalPolicy, ...reviewer(method) });
+    if (method === 'turn/start') {
+      const items = input(p.input);
+      if (tempArtifactsDir !== undefined) {
+        const hash = createHash('sha256').update(p.threadId).digest('hex').slice(0, 24);
+        const destination = path.join(tempArtifactsDir, `thread-${hash}`);
+        items.unshift({ type: 'text', text:
+          `Bridge default for temporary deliverables: ${JSON.stringify(destination)}. ` +
+          'If this task requests a temporary report, preview, screenshot or log, use this directory unless the task specifies another path. ' +
+          'Create it only when needed and permitted by the sandbox. Verify each file exists before reporting its absolute path. Report any write failure.' });
+      }
+      return native(method, { threadId: p.threadId, input: items, cwd, sandboxPolicy: turnPolicy(), approvalPolicy, ...reviewer(method) });
+    }
     if (method === 'turn/steer') return native(method, { threadId: p.threadId, expectedTurnId: text(p.expectedTurnId), input: input(p.input) });
     if (method === 'turn/interrupt') text(p.turnId);
     return native(method, p);
@@ -188,5 +199,5 @@ export async function createBoundary({ allowedRoots, nativeFields, sandbox = 're
     return result;
   }
   return { directory, scope, prepare, filterResult, roots: Object.freeze([...roots]), sandbox, sandboxType,
-    approvalPolicy, approvalsReviewer, networkAccess, defaultModel, defaultReasoningEffort, methods };
+    approvalPolicy, approvalsReviewer, networkAccess, defaultModel, defaultReasoningEffort, tempArtifactsDir, methods };
 }

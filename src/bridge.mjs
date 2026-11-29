@@ -184,10 +184,11 @@ export class Bridge {
     if (args.method === 'bridge/status') {
       if (args.expectedEpoch !== undefined && args.expectedEpoch !== this.epoch) throw new Error('Stale epoch');
       if (args.params && Object.keys(args.params).length) throw new Error('Status takes no params');
-      const { sandbox, approvalPolicy, approvalsReviewer, networkAccess, defaultModel, defaultReasoningEffort, methods } = this.boundary;
+      const { sandbox, approvalPolicy, approvalsReviewer, networkAccess, defaultModel, defaultReasoningEffort, tempArtifactsDir, methods } = this.boundary;
       return { epoch: this.epoch, state: 'ok', result: {
         ready: this.connection.state === 'ready', version: this.version, methods, approvals: this.protocol.approvals,
         sandbox, approvalPolicy, approvalsReviewer, defaultModel: defaultModel ?? null, defaultReasoningEffort: defaultReasoningEffort ?? null,
+        tempArtifactsDir: this.sanitize(tempArtifactsDir ?? null),
         ...(sandbox === 'workspace-write' ? { workspaceWrite: { networkAccess } } : {})
       } };
     }

@@ -276,11 +276,12 @@ codex-bridge/
 | `workspaceWrite.networkAccess` | 布尔值，仅用于 `workspace-write` | 默认 `false`。设置于会话新建、恢复和任务执行。该设置控制沙箱内命令联网。 |
 | `defaultModel` | 1–256 个字符，无空白和控制字符，使用 `model/list` 返回的 `model` 值 | 省略时由 Codex 选择。只用于新建会话。恢复会话和后续 Turn 沿用原生选择。 |
 | `defaultReasoningEffort` | 1–64 个字符，以小写英文字母开头，使用所选模型在 `model/list` 中的推理等级 | 省略时由 Codex 选择。新会话通过原生 `model_reasoning_effort` 应用。恢复会话和后续 Turn 沿用原生选择。 |
+| `tempArtifactsDir` | 本机绝对目录路径，可省略 | 为任务请求的临时文件提供默认保存位置。Bridge 在每个 `turn/start` 中提供当前会话的稳定子目录，任务可指定其他保存位置。写入和按需建目录由 Codex 在现有权限下执行。 |
 | `port` | 1–65535 的整数 | 默认为 `8765`，用于解决本机端口冲突。 |
 | `codexExecutable` | 本机 Codex 原生可执行文件的绝对路径 | 省略时自动发现。 |
 | `host` | `127.0.0.1` | 保留兼容。默认监听该地址。 |
 
-改动后重启 Bridge。无效字段和值会导致启动失败，提示指出对应字段。已安装原生协议缺少显式模型、推理等级、联网设置或原生自动审查所需的能力时，启动失败并说明缺少的能力。`bridge/status` 返回当前配置的 `sandbox`、`approvalPolicy`、`approvalsReviewer`、`defaultModel`、`defaultReasoningEffort`，以及 `workspace-write` 模式下的 `workspaceWrite.networkAccess`。未设定的模型和推理等级返回 `null`。Bridge 核验原生会话响应中的模型、推理等级和权限，匹配后允许执行任务。
+改动后重启 Bridge。无效字段和值会导致启动失败，提示指出对应字段。已安装原生协议缺少显式模型、推理等级、联网设置或原生自动审查所需的能力时，启动失败并说明缺少的能力。`bridge/status` 返回当前配置的 `sandbox`、`approvalPolicy`、`approvalsReviewer`、`defaultModel`、`defaultReasoningEffort`、`tempArtifactsDir`，以及 `workspace-write` 模式下的 `workspaceWrite.networkAccess`。未设定的模型、推理等级和临时产物根目录返回 `null`。Bridge 核验原生会话响应中的模型、推理等级和权限，匹配后允许执行任务。
 
 配置专项验收覆盖默认配置、两种审批策略、工作区联网开启与关闭、新会话模型和推理等级、恢复时无默认覆盖、非法本机配置与远端策略覆盖。原生协议验证记录新建和恢复的实际响应。命令联网验收使用真实 Windows 主机和可控的无敏感数据地址，分别核对两种联网设置。供应商、MCP、Skills 和登录由 Codex 原生配置决定。Windows 启动验收覆盖 npm 入口、首次保存、后续免输入和凭据轮换。
 
