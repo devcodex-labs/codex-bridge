@@ -79,6 +79,7 @@ test('resume and turn start pin local cwd/policy and reject foreign IDs and file
 test('installed method/field capability gate and postfilter native scoped lists', async t => {
   const fields = capabilities(); fields.get('thread/list').delete('currentAccountOnly');
   const { boundary, a, metadata } = await fixture(t, { nativeFields: fields });
+  assert.equal(boundary.methods.includes('thread/list'), false);
   await assert.rejects(boundary.prepare('query', 'thread/list', { cwd: a }), /unsupported/);
   await assert.rejects(boundary.prepare('query', 'thread/turns/list', { threadId: 'a' }, metadata), /not allowed/);
   const result = await boundary.filterResult('thread/list', { cwd: a }, { data: [metadata('a'), metadata('b'), metadata('outside')], nextCursor: 'native-cursor', readStates: { outside: {} } });

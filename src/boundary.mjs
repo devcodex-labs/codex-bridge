@@ -81,6 +81,23 @@ export async function createBoundary({ allowedRoots, nativeFields, sandbox = 're
     if (!(fields instanceof Set) || Object.keys(params).some(key => !fields.has(key))) fail('Method or field unsupported by installed protocol');
     return params;
   };
+  const methodFields = {
+    'thread/list': ['cwd', 'currentAccountOnly'],
+    'thread/read': ['threadId', 'includeTurns'],
+    'thread/loaded/list': [],
+    'model/list': [],
+    'thread/turns/list': ['threadId'],
+    'thread/items/list': ['threadId', 'turnId'],
+    'thread/start': ['cwd', 'ephemeral', 'sandbox', 'approvalPolicy'],
+    'thread/resume': ['threadId', 'cwd', 'sandbox', 'approvalPolicy'],
+    'turn/start': ['threadId', 'input', 'cwd', 'sandboxPolicy', 'approvalPolicy'],
+    'turn/steer': ['threadId', 'expectedTurnId', 'input'],
+    'turn/interrupt': ['threadId', 'turnId']
+  };
+  const methods = Object.freeze(Object.entries(methodFields).filter(([method, required]) => {
+    const fields = nativeFields.get(method);
+    return fields instanceof Set && required.every(key => fields.has(key));
+  }).map(([method]) => method));
   const policy = method => ({ sandbox, approvalPolicy: 'on-request',
     ...(nativeFields.get(method)?.has('approvalsReviewer') ? { approvalsReviewer: 'user' } : {}) });
   const turnPolicy = () => sandbox === 'read-only' ? { type: 'readOnly', networkAccess: false }
@@ -140,5 +157,5 @@ export async function createBoundary({ allowedRoots, nativeFields, sandbox = 're
     }
     return result;
   }
-  return { directory, scope, prepare, filterResult, roots: Object.freeze([...roots]), sandbox };
+  return { directory, scope, prepare, filterResult, roots: Object.freeze([...roots]), sandbox, methods };
 }

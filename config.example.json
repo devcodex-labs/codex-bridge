@@ -1,0 +1,7 @@
+{
+  "host": "127.0.0.1",
+  "port": 8765,
+  "codexExecutable": "C:/path/to/codex.exe",
+  "allowedRoots": ["D:/workspace/project-a", "D:/workspace/project-b", "D:/workspace/project-c"],
+  "sandbox": "read-only"
+}

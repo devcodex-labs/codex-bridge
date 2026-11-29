@@ -1,10 +1,81 @@
 # Codex Bridge
 
-Lightweight MCP ↔ Codex App Server communication adapter. Private development; not released or end-to-end verified.
+Lightweight MCP ↔ Codex App Server communication adapter. [R2](docs/Codex-Bridge-V1.0-R2-Final.md) defines the architecture and acceptance gates. See the [G01–G09 evidence](docs/evidence/R2-verification.md) for the measured coverage.
 
-## Development baseline
+## Start the Bridge on Windows 11
 
-[Codex Bridge V1.0 R2](docs/Codex-Bridge-V1.0-R2-Final.md) is the authoritative design. G01 has passed for the current private ChatGPT connection, including an independent Windows disk readback. This development branch contains the disposable G01 probe plus internal G02–G07 communication primitives. The four production MCP tool handlers and their official SDK registrations are now implemented as source. There is no production startup entry yet. Do not expose this branch as a remote execution service until native startup, dependencies, local approval confirmation, and integration tests are verified. No task manager or database is introduced.
+Use PowerShell 7 and a supported Node.js LTS version (minimum 22.13). Locate the installed, trusted native `codex.exe` and confirm its existing local login. If `Get-Command codex` finds a `.cmd` shim, locate the actual executable from that installation.
+
+```powershell
+node --version
+npm --version
+Copy-Item config.example.json config.local.json
+npm ci --ignore-scripts --no-audit --no-fund
+npm test
+npm run test:core
+npm run test:integration
+```
+
+Edit `config.local.json` with the native executable and exact authorized project directories. The listener uses `127.0.0.1` and defaults to port `8765`. The default sandbox is `read-only`. Choose `workspace-write` for authorized modifications. Keep credentials out of the local config. The Bridge uses native `on-request` approval and rejects remote policy overrides.
+
+Create one loopback token and open two private PowerShell windows so they inherit it without printing it.
+
+```powershell
+$env:CODEX_BRIDGE_TOKEN = node -e "process.stdout.write(require('node:crypto').randomBytes(32).toString('base64url'))"
+$bridgeShell = (Get-Process -Id $PID).Path
+Start-Process -FilePath $bridgeShell -ArgumentList '-NoProfile' -WorkingDirectory (Get-Location).Path
+Start-Process -FilePath $bridgeShell -ArgumentList '-NoProfile' -WorkingDirectory (Get-Location).Path
+Remove-Item Env:CODEX_BRIDGE_TOKEN
+```
+
+Run the following commands in the first window to start the Bridge in the foreground.
+
+```powershell
+$native = (Get-Content .\config.local.json -Raw | ConvertFrom-Json).codexExecutable
+& $native --version
+node src/index.mjs .\config.local.json
+```
+
+The Bridge generates stable schemas from that executable in a private temporary directory, validates native initialization, then listens. Keep this terminal open for approvals. A positive response requires typing the displayed confirmation text after inspecting the native request. The prompt lasts at most 20 seconds. Headless, expired, or mismatched confirmation fails closed.
+
+### Bind the private Tunnel
+
+Install the official Windows Runtime-only archive for your architecture from [v0.0.21](https://github.com/openai/tunnel-client/releases/tag/v0.0.21). Compare the ZIP's `Get-FileHash -Algorithm SHA256` output with the matching entry in `SHA256SUMS.txt` before extracting it. Stop the previous G01 client in its own terminal before reusing the Tunnel. Use the existing owner-only connector. Run these commands in the second PowerShell window.
+
+```powershell
+$runtime = 'C:\path\to\tunnel-client-runtime.exe'
+& $runtime --version
+$env:CONTROL_PLANE_TUNNEL_ID = Read-Host 'Existing private Tunnel ID'
+$env:CONTROL_PLANE_API_KEY = Read-Host -MaskInput 'Existing restricted Tunnel Runtime key'
+$bridgePort = (Get-Content .\config.local.json -Raw | ConvertFrom-Json).port
+if (-not $bridgePort) { $bridgePort = 8765 }
+$runtimeHealth = Join-Path $env:TEMP ('codex-bridge-health-' + [Guid]::NewGuid() + '.url')
+try {
+  & $runtime run `
+    --mcp.server-url "channel=main,url=http://127.0.0.1:$bridgePort/mcp" `
+    --mcp.extra-headers 'X-Codex-Bridge-Token: env:CODEX_BRIDGE_TOKEN' `
+    --mcp.discovery-extra-headers 'X-Codex-Bridge-Token: env:CODEX_BRIDGE_TOKEN' `
+    --mcp.oauth-discovery=disabled `
+    --health.listen-addr '127.0.0.1:0' `
+    --health.url-file $runtimeHealth
+} finally {
+  Remove-Item Env:CONTROL_PLANE_API_KEY -ErrorAction SilentlyContinue
+}
+```
+
+Check the Runtime's reported loopback `/readyz` and refresh the private ChatGPT connector. Its tools are `codex_query`, `codex_call`, `codex_receive`, and `codex_respond`. The loopback token authenticates the Runtime to the Bridge. The private connector controls remote access.
+
+### Call and observe
+
+1. Call `codex_query` with `{"method":"bridge/status"}` and record readiness, Codex version, epoch, and methods. Discovery and status do not create a Thread.
+2. Call `codex_call` with the current `expectedEpoch`, a fresh `requestKey`, `method: "thread/start"`, and `params: {cwd: "<authorized directory>"}`. Use the returned native Thread ID and a new key for `turn/start`.
+3. Read `codex_receive` with the epoch, explicit Thread ID, and its cursor. For a pending RPC, supply its `rpcId` instead. Check the actual native terminal event and status. For long Turns, use the same Thread ID and cursor in a later Chat turn. Each receive waits at most 30 seconds.
+4. On a gap, truncation, or unknown outcome, use scoped native history to reconcile. The request-key retention applies to one epoch. Avoid replaying a write after its RPC record expires or the Bridge restarts. Previously unseen Threads require installed native account-scoping fields for history and resume.
+5. For an active Turn, `turn/steer` requires its expected ID and `turn/interrupt` requires its explicit ID. `codex_respond` takes a pending Thread-bound handle and a native decision. Check the native event or final Turn state after the reply.
+6. Stop the Runtime and the Bridge with Ctrl+C in their respective terminals. If the native connection closes, `bridge/status` reports `ready: false`. A manual Bridge restart gives a new epoch. Query native history before resuming. Record PIDs and epochs for restart acceptance.
+
+The Bridge uses one native process across multiple Threads and retains bounded communication records. See the [acceptance record](docs/evidence/R2-verification.md) for the Windows, concurrency, approval, and restart evidence.
+
 
 ## G01: local preparation (Windows PowerShell)
 
@@ -13,7 +84,7 @@ Use a trusted private connector that only the owner can access. The loopback tok
 
 ### Optional single-terminal startup helper
 
-The implementation owner is Chat. Codex is reserved for the final independent review and merge decision, not intermediate development. For G01 only, the local owner can use the checked-in helper instead of handing the task to Codex. Stop the previous embedded demo client first (Ctrl+C in its own terminal); then run from the repository root:
+For G01 only, the local owner can use the checked-in helper. Stop the previous embedded demo client first (Ctrl+C in its own terminal); then run from the repository root:
 
 ```powershell
 .\scripts\g01-local.ps1 -TunnelClientPath '<verified official Windows executable>' -PreviousTunnelStopped
@@ -30,12 +101,12 @@ From the checked-out `develop` branch, with Node.js 22.13+ and npm:
 ```powershell
 node --version
 npm --version
-npm install --ignore-scripts --no-audit --no-fund
+npm ci --ignore-scripts --no-audit --no-fund
 npm test
 npm run test:mcp
 ```
 
-Commit the generated `package-lock.json` after review before marking the POC ready for merge; use `npm ci` for subsequent clean reproduction. Direct dependency versions are pinned. Do not proceed to the remote test if dependency installation or the local MCP integration test fails.
+Use the committed `package-lock.json` for reproduction. Do not proceed to the remote test if dependency installation or the local MCP integration test fails.
 
 Start the probe in its own local process:
 
@@ -67,21 +138,3 @@ Check the binary's help and readiness at its reported local health address. Runt
 3. Call `g01_read_marker` with the returned ID. Compare the returned fields. Independently open the matching JSON file in the local evidence directory; verify its content matches both results. A successful local test alone is not G01.
 4. Record the versions, tool annotations, actual tool calls, local file evidence and any authorization errors. Never record credentials. If the host hides, rejects or prohibits the write tool, G01 is BLOCKED; do not relabel it read-only or route a write through another tool.
 5. Stop the probe and the temporary tunnel binding. After evidence has been recorded, the local owner may delete only the printed POC evidence directory and clear the POC token, then restore the original demo binding if needed.
-
-## Initial verification evidence
-
-- Chat environment: Linux, Node.js v22.16.0, npm 10.9.2.
-- `node --check poc/g01/server.mjs` and `node --check poc/g01/mcp.test.mjs`: passed (syntax only).
-- `npm test`: 3 tests passed (actual local marker write/read, invalid input and isolation, concurrent write cap).
-- `npm view @modelcontextprotocol/sdk version`: blocked by `EAI_AGAIN` resolving registry.npmjs.org. The SDK and Zod could not be installed, so no lockfile or SDK integration result is claimed.
-- MCP SDK 1.32.2 package and transport example reviewed against its [official release source](https://github.com/modelcontextprotocol/typescript-sdk/tree/1.32.2). Tunnel configuration checked against [v0.0.21](https://github.com/openai/tunnel-client/blob/v0.0.21/docs/configuration.md).
-- The original environment limitations above are historical. G01 functional verification subsequently passed, including a separate Windows disk readback. See [G01/G02 evidence](docs/evidence/G01-G02.md).
-- The core remains under development. Run `npm run test:core` for dependency-free Node tests of native transport and communication boundaries. See [current implementation evidence](docs/evidence/core-boundary-messages.md). Actual Windows App Server, installed-version schema, full MCP integration and G02–G09 acceptance remain unverified. Keep PR #1 draft/unmerged until final independent verification.
-
-
-## Current core increment
-
-- `src/protocol.mjs` loads generated native request, response and notification schemas. Production uses Ajv; the injected fixture compiler is only for tests. The actual schema must be generated by the installed native Codex executable at startup, not copied from upstream main. Older versions that cannot verify scoped saved Threads reject their history/resume access.
-- `src/bridge.mjs`, `src/approvals.mjs`, `src/mcp.mjs` connect the communication primitives to the four tool contracts. Only the currently owned active Turn can receive an approval reply; command/file/elicitation acceptance requires a local human confirmation callback. Additional permission grants, persistent approval, automatic acceptance and unhandled requests are not supported. Local terminal confirmation and startup wiring remain to implement; without a local callback positive approval is refused.
-- `npm run test:core` runs all three dependency-free test files. `npm run test:integration` additionally needs the official SDK, Zod and Ajv installed. The integration tests in this increment are present but blocked by the Chat environment's npm DNS restriction.
-- The current controller tests use native protocol fixtures, not a real Codex process. See [core integration evidence](docs/evidence/core-controller.md). Native-version verification, Windows launch, real local approval, final deploy, dependency lockfile, and G02–G09 real acceptance remain outstanding. PR #1 stays draft/unmerged.

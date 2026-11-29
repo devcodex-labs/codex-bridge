@@ -26,7 +26,7 @@ export class RpcLedger {
   #keys = new Map();
   #closed = false;
   #waiters = 0;
-  constructor(epoch, { capacity = 256, retentionMs = 1800000, maxResultBytes = 128 * 1024 } = {}) {
+  constructor(epoch, { capacity = 256, retentionMs = 1800000, maxResultBytes = 128 * 1024 - 512 } = {}) {
     this.epoch = epoch;
     this.capacity = bound(capacity, 1, 4096);
     this.retentionMs = bound(retentionMs, 1, 86400000);

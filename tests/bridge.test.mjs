@@ -69,10 +69,14 @@ test('positive approval requires local callback, simultaneous response does not 
 });
 
 test('native resolved/turn completed while local approval pending prevents late send', async t => {
-  let resolve; const { p, sent } = pendingFixture(t, { confirmLocal: () => new Promise(r => { resolve = r; }) });
+  let resolve, signal; const { p, sent } = pendingFixture(t, { confirmLocal: confirmation => {
+    signal = confirmation.signal;
+    return new Promise(r => { resolve = r; });
+  } });
   await p.ingest(nativeRequest(1)); const h = p.list('a')[0].requestHandle;
   const response = p.respond(replyArgs(h, 'accept')); p.resolved('b', 1); assert.equal(p.list('a').length, 1);
-  p.resolved('a', 1); resolve(true); assert.equal((await response).state, 'stale'); assert.equal(sent.length, 0);
+  p.resolved('a', 1); assert.equal(signal.aborted, true); resolve(true);
+  assert.equal((await response).state, 'stale'); assert.equal(sent.length, 0);
   await p.ingest(nativeRequest(2)); const h2 = p.list('a')[0].requestHandle; p.completed('a', 't');
   assert.equal((await p.respond(replyArgs(h2))).state, 'stale');
 });
@@ -189,7 +193,8 @@ test('approval exposed only for owned active Turn and reply rejected after compl
   connection.emit('request',nativeRequest(1,x,'wrong')); connection.emit('request',nativeRequest(2,x,turn));
   await new Promise(r=>setImmediate(r)); const ev=await bridge.receive({epoch:'e',threadId:x,waitMs:0}); assert.equal(ev.pendingRequests.length,1);
   assert.equal((await bridge.respond({epoch:'e',threadId:y,requestHandle:ev.pendingRequests[0].requestHandle,result:{decision:'accept'}})).state,'stale');
-  assert.equal((await bridge.respond({epoch:'e',threadId:x,requestHandle:ev.pendingRequests[0].requestHandle,result:{decision:'accept'}})).state,'forwarded'); assert.equal(connection.sent.length,1);
+  assert.equal((await bridge.respond({epoch:'e',threadId:x,requestHandle:ev.pendingRequests[0].requestHandle,result:{decision:'accept'}})).state,'forwarded');
+  assert.deepEqual(connection.sent.map(({id,payload}) => [id, payload.result?.decision ?? payload.error.code]), [[1,-32000],[2,'accept']]);
   connection.emit('request',nativeRequest(3,x,turn)); await new Promise(r=>setImmediate(r)); const pending=(await bridge.receive({epoch:'e',threadId:x,waitMs:0})).pendingRequests[0];
   connection.complete(x,turn); assert.equal((await bridge.respond({epoch:'e',threadId:x,requestHandle:pending.requestHandle,result:{decision:'decline'}})).state,'stale');
 });

@@ -56,6 +56,8 @@ export async function loadProtocol(dir, { compile } = {}) {
   const client = await load(dir, 'ClientRequest.json');
   const server = await load(dir, 'ServerRequest.json');
   const notifications = await load(dir, 'ServerNotification.json');
+  const initialization = await load(dir, 'v1/InitializeResponse.json', true) ?? await load(dir, 'InitializeResponse.json', true);
+  const initialized = initialization && compile(initialization);
   const fields = new Map(), params = new Map(), results = new Map(), requests = new Map(), replies = new Map(), events = new Map();
   const clientVariants = client.oneOf ?? client.anyOf ?? [];
   for (const m of [...queryMethods, ...callMethods]) {
@@ -84,6 +86,7 @@ export async function loadProtocol(dir, { compile } = {}) {
   if (!fields.has('thread/read')) throw new Error('Installed protocol lacks thread/read');
   return {
     fields, methods: [...fields.keys()], approvals: [...requests.keys()], events: [...events.keys()],
+    initialization: result => !!initialized && validate(initialized, result),
     params: (m, p) => params.has(m) && validate(params.get(m), p),
     result: (m, r) => results.has(m) && validate(results.get(m), r),
     notification: (m, p) => events.has(m) && validate(events.get(m), p),

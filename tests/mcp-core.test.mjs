@@ -24,6 +24,7 @@ test('official MCP HTTP discovery, auth, four tools and reconnect', async t => {
   const unauthorized = await fetch(endpoint, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
   assert.equal(unauthorized.status, 401);
   const headers = { 'x-codex-bridge-token': token };
+  assert.equal((await fetch(endpoint, { headers: { ...headers, origin: 'https://example.invalid' } })).status, 403);
   assert.equal((await fetch(endpoint, { headers })).status, 405);
   assert.equal((await fetch(endpoint, { method: 'POST', headers })).status, 415);
   async function connect() {

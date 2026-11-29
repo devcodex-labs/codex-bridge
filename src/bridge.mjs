@@ -14,7 +14,7 @@ function identifier(v) {
 // Best-effort secret filtering; this cannot recognize every arbitrary secret printed by an agent.
 export function createSanitizer(secrets = []) {
   const known = [...new Set(secrets.filter(s => typeof s === 'string' && s.length >= 8))].sort((a, b) => b.length - a.length);
-  const secretKey = /^(?:authorization|cookie|set-cookie|password|credentials?|secret|api[-_]?key|access[-_]?token|refresh[-_]?token|id[-_]?token|auth[-_]?token|control_plane_api_key|openai_api_key|g01_poc_token|codex_bridge_token)$/i;
+  const secretKey = /^(?:authorization|cookie|set-cookie|password|credentials?|secret|api[-_]?key|access[-_]?token|refresh[-_]?token|id[-_]?token|auth[-_]?token|control_plane_api_key|openai_api_key|openai_admin_key|g01_poc_token|(?:x-)?codex[-_]bridge[-_]token)$/i;
   const string = v => {
     for (const s of known) v = v.replaceAll(s, '[REDACTED]');
     return v.replace(/\bBearer\s+[A-Za-z0-9._~+\/=-]{8,}/gi, 'Bearer [REDACTED]')
@@ -30,7 +30,11 @@ export function createSanitizer(secrets = []) {
   }
   return sanitize;
 }
-const nativeError = (r, sanitize) => ({ state: 'error', error: sanitize(r.error) });
+const nativeError = (r, sanitize) => ({
+  state: 'error',
+  error: sanitize({ code: r.error.code, message: r.error.message,
+    ...(Object.hasOwn(r.error, 'data') ? { data: r.error.data } : {}) })
+});
 
 export class Bridge {
   #threads = new Map(); #starts = 0; #resuming = new Set();
@@ -43,7 +47,8 @@ export class Bridge {
     this.pending.onFailure = () => connection.close();
     connection.on('request', m => {
       const t = this.#threads.get(m.params?.threadId);
-      void this.pending.ingest(m, t && !t.uncertain ? t.active : undefined).then(accepted => {
+      void this.pending.ingest(m, t && !t.uncertain ? t.active : undefined,
+        t?.starting && !t.uncertain && !t.active).then(accepted => {
         if (accepted) this.events.append({ source: 'bridge', method: 'bridge/pendingRequest', params: { threadId: m.params.threadId } });
       }).catch(() => connection.close());
     });
@@ -156,10 +161,10 @@ export class Bridge {
     if (args.method === 'bridge/status') {
       if (args.expectedEpoch !== undefined && args.expectedEpoch !== this.epoch) throw new Error('Stale epoch');
       if (args.params && Object.keys(args.params).length) throw new Error('Status takes no params');
-      return { epoch: this.epoch, state: 'ok', result: { ready: this.connection.state === 'ready', version: this.version, methods: this.protocol.methods, approvals: this.protocol.approvals, sandbox: this.boundary.sandbox } };
+      return { epoch: this.epoch, state: 'ok', result: { ready: this.connection.state === 'ready', version: this.version, methods: this.boundary.methods, approvals: this.protocol.approvals, sandbox: this.boundary.sandbox } };
     }
     this.#check(args.expectedEpoch);
-    if (!queryMethods.includes(args.method)) throw new Error('Method not allowed');
+    if (!queryMethods.includes(args.method) || !this.boundary.methods.includes(args.method)) throw new Error('Method not allowed');
     const params = args.params ?? {};
     const id = this.ledger.submit({ epoch: this.epoch, method: args.method, params }, () => this.#run('query', args.method, params));
     return this.ledger.receive({ epoch: this.epoch, rpcId: id, waitMs: this.waitMs });
@@ -167,7 +172,7 @@ export class Bridge {
   async call(args) {
     fields(args, ['method', 'params', 'expectedEpoch', 'requestKey']); this.#check(args.expectedEpoch);
     identifier(args.requestKey);
-    if (!callMethods.includes(args.method)) throw new Error('Method not allowed');
+    if (!callMethods.includes(args.method) || !this.boundary.methods.includes(args.method)) throw new Error('Method not allowed');
     const id = this.ledger.submit({ epoch: this.epoch, requestKey: args.requestKey, method: args.method, params: args.params }, () => this.#run('call', args.method, args.params));
     return this.ledger.receive({ epoch: this.epoch, rpcId: id, waitMs: this.waitMs });
   }

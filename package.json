@@ -7,15 +7,16 @@
     "node": ">=22.13.0"
   },
   "scripts": {
+    "start": "node src/index.mjs",
     "poc:g01": "node poc/g01/server.mjs",
     "test": "node --test poc/g01/markers.test.mjs",
     "test:mcp": "node --test poc/g01/mcp.test.mjs",
     "test:core": "node --test tests/app-server.test.mjs tests/boundary-messages.test.mjs tests/bridge.test.mjs",
-    "test:integration": "node --test poc/g01/mcp.test.mjs tests/mcp-core.test.mjs"
+    "test:integration": "node --test poc/g01/mcp.test.mjs tests/mcp-core.test.mjs tests/startup.test.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",
     "zod": "4.6.7",
-    "ajv": "8.17.1"
+    "ajv": "8.18.0"
   }
 }

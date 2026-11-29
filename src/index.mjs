@@ -1,0 +1,161 @@
+import { execFile } from 'node:child_process';
+import { mkdtemp, readFile, realpath, rm, stat } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { createInterface } from 'node:readline';
+import { pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
+import { filteredEnvironment, idKey, spawnAppServer } from './app-server.mjs';
+import { createBoundary } from './boundary.mjs';
+import { Bridge, createSanitizer } from './bridge.mjs';
+import { startMcp } from './mcp.mjs';
+import { loadProtocol } from './protocol.mjs';
+
+const exec = promisify(execFile);
+const configFields = new Set(['host', 'port', 'allowedRoots', 'codexExecutable', 'sandbox']);
+const tokenPattern = /^[A-Za-z0-9_-]{32,128}$/;
+
+async function readConfig(file) {
+  let config;
+  try {
+    config = JSON.parse(await readFile(file, 'utf8'));
+  } catch {
+    throw new Error('Cannot read the local Bridge JSON configuration');
+  }
+  if (!config || typeof config !== 'object' || Array.isArray(config) || Object.keys(config).some(key => !configFields.has(key))) {
+    throw new Error('Invalid local Bridge configuration fields');
+  }
+  const { host = '127.0.0.1', port = 8765, allowedRoots, codexExecutable, sandbox = 'read-only' } = config;
+  if (host !== '127.0.0.1' || !Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error('Bridge requires the IPv4 loopback address and a valid port');
+  }
+  if (typeof codexExecutable !== 'string' || !path.isAbsolute(codexExecutable)) {
+    throw new Error('Configure an absolute path to the local native Codex executable');
+  }
+  if (!Array.isArray(allowedRoots) || allowedRoots.length < 1 || allowedRoots.length > 32 ||
+      !allowedRoots.every(root => typeof root === 'string' && path.isAbsolute(root))) {
+    throw new Error('Configure 1–32 absolute authorized project directories');
+  }
+  if (!['read-only', 'workspace-write'].includes(sandbox)) throw new Error('Invalid local sandbox policy');
+  return { port, allowedRoots, codexExecutable, sandbox };
+}
+
+async function nativeProtocol(executable, cwd) {
+  const directory = await mkdtemp(path.join(tmpdir(), 'codex-bridge-schema-'));
+  const options = { cwd, env: filteredEnvironment(), timeout: 30000, maxBuffer: 65536, windowsHide: true };
+  try {
+    let version;
+    try {
+      version = (await exec(executable, ['--version'], options)).stdout.trim();
+      if (!/^codex(?:-cli)? [\w.+-]+$/.test(version)) throw new Error();
+    } catch {
+      throw new Error('Could not verify the configured Codex version');
+    }
+    try {
+      await exec(executable, ['app-server', 'generate-json-schema', '--out', directory], options);
+    } catch {
+      throw new Error('Could not generate the installed Codex protocol schema');
+    }
+    return { version, protocol: await loadProtocol(directory) };
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+}
+
+function localConfirmation(sanitize) {
+  let busy = false;
+  return async ({ requestHandle, method, params, result, expiresAt, signal }) => {
+    const waitMs = Math.min(20000, expiresAt - Date.now());
+    if (busy || waitMs <= 0 || signal.aborted || !process.stdin.isTTY || !process.stderr.isTTY) return false;
+    busy = true;
+    const expected = 'approve ' + requestHandle.slice(-8);
+    try {
+      return await new Promise(resolve => {
+        const reader = createInterface({ input: process.stdin, terminal: false });
+        const finish = allowed => {
+          clearTimeout(timer);
+          signal.removeEventListener('abort', cancel);
+          reader.removeListener('close', cancel);
+          reader.close();
+          resolve(allowed);
+        };
+        const cancel = () => finish(false);
+        const timer = setTimeout(cancel, waitMs);
+        reader.once('line', line => finish(line === expected));
+        reader.once('close', cancel);
+        reader.once('error', cancel);
+        signal.addEventListener('abort', cancel, { once: true });
+        const details = JSON.stringify(sanitize({ method, params, result })).replace(/[\u007f-\u009f\u2028-\u202e\u2066-\u2069]/g, c =>
+          '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
+        process.stderr.write(`\nCodex native approval (${Math.ceil(waitMs / 1000)}s)\n${details}\nType ${expected} to confirm this request.\n`);
+      });
+    } finally {
+      busy = false;
+    }
+  };
+}
+
+async function main() {
+  if (process.argv.length !== 3) throw new Error('Usage: node src/index.mjs <local-configuration.json>');
+  const configPath = path.resolve(process.argv[2]);
+  const token = process.env.CODEX_BRIDGE_TOKEN;
+  if (!tokenPattern.test(token ?? '')) throw new Error('Set CODEX_BRIDGE_TOKEN to an independent random base64url token');
+  const config = await readConfig(configPath);
+  let executable;
+  try {
+    executable = await realpath(config.codexExecutable);
+    if (!(await stat(executable)).isFile() || (process.platform === 'win32' && path.extname(executable).toLowerCase() !== '.exe')) throw new Error();
+  } catch {
+    throw new Error('The configured Codex path must resolve to the native executable');
+  }
+  const cwd = await realpath(config.allowedRoots[0]);
+  const { version, protocol } = await nativeProtocol(executable, cwd);
+  const boundary = await createBoundary({ allowedRoots: config.allowedRoots, nativeFields: protocol.fields, sandbox: config.sandbox });
+  const sanitize = createSanitizer([token, process.env.CONTROL_PLANE_API_KEY, process.env.OPENAI_API_KEY, process.env.OPENAI_ADMIN_KEY]);
+  const connection = await spawnAppServer({ executable, cwd: boundary.roots[0] });
+  let http;
+  let stopping = false;
+  const stop = () => {
+    if (stopping) return;
+    stopping = true;
+    connection.close();
+    http?.close();
+    http?.closeAllConnections();
+    process.removeListener('SIGINT', stop);
+    process.removeListener('SIGTERM', stop);
+  };
+  process.once('SIGINT', stop);
+  process.once('SIGTERM', stop);
+  try {
+    const bridge = new Bridge({ connection, protocol, boundary, idKey, confirmLocal: localConfirmation(sanitize), sanitize, version });
+    const initialized = await connection.initialize();
+    if (stopping) return;
+    if (!protocol.initialization(initialized)) throw new Error('Invalid native initialization response or missing installed-version schema');
+    http = await startMcp({ bridge, token, port: config.port });
+    if (stopping) { http.close(); http.closeAllConnections(); return; }
+    http.on('error', () => {
+      process.stderr.write('Bridge loopback listener failed\n');
+      process.exitCode = 1;
+      stop();
+    });
+    connection.on('disconnected', reason => {
+      if (!stopping) process.stderr.write(`Native App Server disconnected (${reason}). Restart the Bridge after checking native state.\n`);
+    });
+    if (connection.state !== 'ready') throw new Error('Native App Server closed during startup');
+    process.stdout.write(`Codex Bridge ready at http://127.0.0.1:${config.port}/mcp (${version})\n`);
+  } catch (error) {
+    stop();
+    throw error;
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main().catch(error => {
+    // Errors from exec, filesystem paths, or HTTP internals can contain local configuration.
+    const safe = /^(?:Usage:|Cannot read|Invalid local|Bridge requires|Configure |Set CODEX_BRIDGE_TOKEN|The configured|Could not|Cannot load generated|Installed protocol|Invalid native initialization|Native )/;
+    const detail = error.code === 'EADDRINUSE' ? 'Loopback port is already in use'
+      : safe.test(error.message) ? error.message : 'Check the local configuration, native executable and listener';
+    process.stderr.write(`Codex Bridge startup failed. ${detail}\n`);
+    process.exitCode = 1;
+  });
+}

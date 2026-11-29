@@ -36,23 +36,34 @@ export class PendingRequests {
     Object.assign(this, { epoch, send, idKey, protocol, admitted, canRespond, confirmLocal, sanitize, now, ttlMs, capacity });
   }
   async #reject(id) { await this.send(id, { error: { code: -32000, message: 'Request unavailable or not authorized by Bridge' } }); }
+  #remember(r, status) {
+    this.#history.delete(r.handle);
+    this.#history.set(r.handle, { threadId: r.threadId, status });
+    while (this.#history.size > 128) this.#history.delete(this.#history.keys().next().value);
+  }
   #finish(r, status) {
     if (this.#active.get(r.handle) !== r) return false;
     clearTimeout(r.timer); this.#active.delete(r.handle); this.#byId.delete(r.key);
-    this.#history.set(r.handle, { threadId: r.threadId, status });
-    while (this.#history.size > 128) this.#history.delete(this.#history.keys().next().value);
+    r.confirmation?.abort();
+    this.#remember(r, status);
     return true;
   }
-  async ingest(message, observedTurnId) {
+  async ingest(message, observedTurnId, starting = false) {
     if (this.#closed) throw new Error('Connection closed');
     const { id, method, params } = message, key = this.idKey(id);
     if (this.#byId.has(key)) throw new Error('Duplicate native server request ID');
     const threadId = params?.threadId;
-    if (typeof threadId !== 'string' || !threadId || threadId.length > 512 || !this.protocol.request(method, params) || bytes(params) > 6144 || this.#active.size >= this.capacity) {
+    const turnId = params?.turnId ?? observedTurnId;
+    const canBind = typeof turnId === 'string' && turnId.length > 0 && turnId.length <= 512 &&
+      (this.canRespond(threadId, turnId) || (starting && typeof params?.turnId === 'string'));
+    if (typeof threadId !== 'string' || !threadId || threadId.length > 512 || !this.admitted(threadId) || !canBind ||
+        !this.protocol.request(method, params) || bytes(params) > 6144 || this.#active.size >= this.capacity) {
       await this.#reject(id); return false;
     }
+    const safeParams = this.sanitize(params);
+    if (bytes(safeParams) > 6144) { await this.#reject(id); return false; }
     const handle = randomUUID();
-    const r = { handle, key, id, method, params, threadId, turnId: params.turnId ?? observedTurnId, expiresAt: this.now() + this.ttlMs, responding: false };
+    const r = { handle, key, id, method, params, safeParams, threadId, turnId, expiresAt: this.now() + this.ttlMs, responding: false };
     this.#active.set(handle, r); this.#byId.set(key, r);
     r.timer = setTimeout(() => { this.#expire(r).catch(() => this.onFailure?.()); }, this.ttlMs);
     r.timer.unref?.();
@@ -65,7 +76,7 @@ export class PendingRequests {
   list(threadId) {
     if (this.#closed || !this.admitted(threadId)) return [];
     return [...this.#active.values()].filter(r => r.threadId === threadId && r.expiresAt > this.now() && this.canRespond(threadId, r.turnId))
-      .map(r => ({ requestHandle: r.handle, method: r.method, params: this.sanitize(r.params), expiresAt: r.expiresAt, responding: r.responding }));
+      .map(r => ({ requestHandle: r.handle, method: r.method, params: r.safeParams, expiresAt: r.expiresAt, responding: r.responding }));
   }
   resolved(threadId, id) {
     const r = this.#byId.get(this.idKey(id));
@@ -90,17 +101,20 @@ export class PendingRequests {
     try {
       if (confirm) {
         // This callback MUST be the local operator's confirmation, never a Chat field.
-        const allowed = this.confirmLocal && await this.confirmLocal({ requestHandle: r.handle, method: r.method, params: r.params, result: payload.result, expiresAt: r.expiresAt });
+        r.confirmation = new AbortController();
+        const allowed = this.confirmLocal && await this.confirmLocal({ requestHandle: r.handle, method: r.method, params: r.params, result: payload.result, expiresAt: r.expiresAt, signal: r.confirmation.signal });
+        if (r.confirmation.signal.aborted) return { state: 'stale' };
+        r.confirmation = undefined;
         if (!allowed) return { state: 'error', error: { message: 'Local human confirmation required; decline or cancel instead' } };
       }
       if (this.#active.get(r.handle) !== r || this.#closed || r.expiresAt <= this.now() || !this.canRespond(threadId, r.turnId)) return { state: 'stale' };
       // Reserve terminal state before writing to prevent any second response.
       this.#finish(r, 'forwarding');
       try { await this.send(r.id, payload); }
-      catch { this.#history.set(r.handle, { threadId, status: 'unknown' }); this.onFailure?.(); return { state: 'unknown' }; }
-      this.#history.set(r.handle, { threadId, status: 'forwarded' });
+      catch { this.#remember(r, 'unknown'); this.onFailure?.(); return { state: 'unknown' }; }
+      this.#remember(r, 'forwarded');
       return { state: 'forwarded' };
-    } finally { r.responding = false; }
+    } finally { r.confirmation = undefined; r.responding = false; }
   }
   disconnect() { this.#closed = true; for (const r of this.#active.values()) this.#finish(r, 'stale'); }
 }

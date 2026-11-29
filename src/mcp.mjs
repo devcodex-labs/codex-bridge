@@ -48,6 +48,11 @@ export async function startMcp({ bridge, token, port = 8765 }) {
   let active = 0;
   const http = createServer(async (req, res) => {
     if (req.url !== '/mcp') return void res.writeHead(404).end();
+    const localPort = req.socket.localPort;
+    const host = localPort === 80 ? '127.0.0.1' : `127.0.0.1:${localPort}`;
+    if (req.headers.host !== host || (req.headers.origin !== undefined && req.headers.origin !== `http://${host}`)) {
+      return void res.writeHead(403).end();
+    }
     if (!authorized(req.headers['x-codex-bridge-token'], token)) return void res.writeHead(401).end();
     if (req.method !== 'POST') return void res.writeHead(405, { Allow: 'POST' }).end();
     if (!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] ?? '')) return void res.writeHead(415).end();
