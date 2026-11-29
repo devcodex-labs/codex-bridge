@@ -50,6 +50,10 @@ The private Windows connector and Codex CLI 0.169.1 returned these live UI Autom
 | Launch Grok from Start | Windows activated the installed `Grok` entry and returned a `Grok` window hosted by `msedge`. The test covered launch. | `01a227a4-8c4d-7030-be95-bd84dda672ad` / `01a227a7-8099-7422-84a2-1c49bed2db21` |
 | Operate Windows Calculator | A new `CalculatorApp` window received `InvokePattern` calls for `2`, `+`, `3` and `=`. The actual `CalculatorResults` control read `显示为 5`. | `01a227a4-8c4d-7030-be95-bd84dda672ad` / `01a227aa-0a96-70d0-b16e-fd26d3b40a37` |
 
+### Windows manual-approval startup probe
+
+An isolated loopback Bridge using Windows Codex CLI 0.169.1, `read-only`, `on-request` and reviewer `user` timed out during the first App Server handshake at the 15-second Bridge limit. A direct native handshake subsequently completed in 13.501 seconds. The production-entry retry became ready and started a native Thread and Turn. Turn `01a227b7-0043-7391-bda6-543d7eaea851` completed with the model reporting `BLOCKED`. The Bridge returned no pending approval or resolution event, and the temporary marker did not exist. The test stopped its child processes and removed its temporary resources. This proves startup with the tested local settings on retry. The manual approval replies and native request ID evidence remain open.
+
 ### Windows reconnect and saved Thread recovery
 
 On 2026-11-29 the private connector started a single read-only Node.js command through Codex CLI 0.169.1. Its `BEGIN` and `END` markers were 210.010 seconds apart, both from PID 20664, and its exit code was 0. The controller stopped Tunnel PID 19316 at 19:34:18.549 +08:00 while the command was active. The local readiness probe observed an interruption. The normal launcher reused the running Bridge and Tunnel PID 21240 was ready at 19:34:41.940 +08:00. Bridge PID 21068 and App Server PID 22604 were unchanged, and the ChatGPT status query returned the original epoch.
