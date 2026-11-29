@@ -1,6 +1,6 @@
 #Requires -Version 7.2
 [CmdletBinding()]
-param([switch]$Configure, [switch]$Help)
+param([switch]$Configure, [switch]$Help, [switch]$InitializeFunctionsOnly)
 
 $ErrorActionPreference = 'Stop'
 if (-not $IsWindows) { throw 'Run this launcher on Windows in PowerShell 7.2 or later.' }
@@ -128,7 +128,7 @@ function Get-BridgeStatus($Endpoint, $Token) {
     }
 }
 
-if ($MyInvocation.InvocationName -eq '.') { return }
+if ($InitializeFunctionsOnly) { return }
 if ($Help) {
     Write-Output 'Usage: npm run start [-- --configure]'
     return

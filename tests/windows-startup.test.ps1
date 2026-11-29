@@ -1,6 +1,6 @@
 #Requires -Version 7.2
 $ErrorActionPreference = 'Stop'
-. (Join-Path $PSScriptRoot '../scripts/start-windows.ps1')
+. (Join-Path $PSScriptRoot '../scripts/start-windows.ps1') -InitializeFunctionsOnly
 
 $root = Join-Path ([IO.Path]::GetTempPath()) ("bridge-launcher-test-" + [Guid]::NewGuid())
 $script:prompts = 0
