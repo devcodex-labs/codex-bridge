@@ -53,8 +53,8 @@ test('Windows syntax rejects UNC, device, drive-relative, ADS and ambiguous path
 
 test('remote method and policy overrides rejected before native dispatch', async t => {
   const { boundary, a, metadata } = await fixture(t);
-  assert.deepEqual(await boundary.prepare('call', 'thread/start', { cwd: a }), { cwd: a, ephemeral: false, sandbox: 'read-only', approvalPolicy: 'never', approvalsReviewer: 'user' });
-  for (const params of [{ cwd: a, ephemeral: true }, { cwd: a, sandbox: 'danger-full-access' }, { cwd: a, config: {} }, { cwd: a, approvalPolicy: 'on-request' }]) {
+  assert.deepEqual(await boundary.prepare('call', 'thread/start', { cwd: a }), { cwd: a, ephemeral: false, sandbox: 'read-only', approvalPolicy: 'on-request', approvalsReviewer: 'user' });
+  for (const params of [{ cwd: a, ephemeral: true }, { cwd: a, sandbox: 'danger-full-access' }, { cwd: a, config: {} }, { cwd: a, approvalPolicy: 'never' }, { cwd: a, approvalsReviewer: 'auto_review' }]) {
     await assert.rejects(boundary.prepare('call', 'thread/start', params));
   }
   for (const method of ['thread/shellCommand', 'command/exec', 'fs/readFile', 'account/login/start', 'constructor']) await assert.rejects(boundary.prepare('call', method, {}));
@@ -65,7 +65,7 @@ test('remote method and policy overrides rejected before native dispatch', async
 
 test('resume and turn start pin local cwd/policy and reject foreign IDs and file inputs', async t => {
   const { boundary, a, metadata } = await fixture(t, { sandbox: 'workspace-write' });
-  assert.deepEqual(await boundary.prepare('call', 'thread/resume', { threadId: 'a' }, metadata), { threadId: 'a', cwd: a, sandbox: 'workspace-write', approvalPolicy: 'never' });
+  assert.deepEqual(await boundary.prepare('call', 'thread/resume', { threadId: 'a' }, metadata), { threadId: 'a', cwd: a, sandbox: 'workspace-write', approvalPolicy: 'on-request' });
   const p = await boundary.prepare('call', 'turn/start', { threadId: 'a', input: prompt }, metadata);
   assert.equal(p.cwd, a); assert.equal(p.sandboxPolicy.type, 'workspaceWrite'); assert.deepEqual(p.sandboxPolicy.writableRoots, []);
   assert.equal(p.sandboxPolicy.networkAccess, false); assert.equal(p.sandboxPolicy.excludeTmpdirEnvVar, true);

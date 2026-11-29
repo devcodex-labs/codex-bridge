@@ -67,8 +67,8 @@ async function canonicalDirectory(value) {
 
 // nativeFields is derived from the installed version's generated schema by the caller.
 // The boundary never grants capabilities merely because an upstream method exists.
-export async function createBoundary({ allowedRoots, nativeFields, sandbox = 'read-only', approvalPolicy = 'never',
-  networkAccess = false, defaultModel, defaultReasoningEffort }) {
+export async function createBoundary({ allowedRoots, nativeFields, sandbox = 'read-only', approvalPolicy = 'on-request',
+  approvalsReviewer = 'user', networkAccess = false, defaultModel, defaultReasoningEffort }) {
   const sandboxType = nativeSandboxTypes.get(sandbox);
   if (!sandboxType) fail('Invalid local sandbox policy');
   if (!Array.isArray(allowedRoots) || !allowedRoots.length || allowedRoots.length > 32) fail('Configure 1–32 explicit project directories');
@@ -115,7 +115,7 @@ export async function createBoundary({ allowedRoots, nativeFields, sandbox = 're
     const fields = nativeFields.get(method);
     return fields instanceof Set && required.every(key => fields.has(key));
   }).map(([method]) => method));
-  const reviewer = method => nativeFields.get(method)?.has('approvalsReviewer') ? { approvalsReviewer: 'user' } : {};
+  const reviewer = method => nativeFields.get(method)?.has('approvalsReviewer') ? { approvalsReviewer } : {};
   function policy(method) {
     const settings = { sandbox, approvalPolicy, ...reviewer(method) };
     if (sandbox === 'workspace-write' && nativeFields.get(method)?.has('config')) {
@@ -188,5 +188,5 @@ export async function createBoundary({ allowedRoots, nativeFields, sandbox = 're
     return result;
   }
   return { directory, scope, prepare, filterResult, roots: Object.freeze([...roots]), sandbox, sandboxType,
-    approvalPolicy, networkAccess, defaultModel, defaultReasoningEffort, methods };
+    approvalPolicy, approvalsReviewer, networkAccess, defaultModel, defaultReasoningEffort, methods };
 }

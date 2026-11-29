@@ -13,7 +13,7 @@ import { startMcp } from './mcp.mjs';
 import { loadProtocol } from './protocol.mjs';
 
 const exec = promisify(execFile);
-const configFields = new Set(['host', 'port', 'allowedRoots', 'codexExecutable', 'sandbox', 'approvalPolicy', 'workspaceWrite', 'defaultModel', 'defaultReasoningEffort']);
+const configFields = new Set(['host', 'port', 'allowedRoots', 'codexExecutable', 'sandbox', 'approvalPolicy', 'approvalsReviewer', 'workspaceWrite', 'defaultModel', 'defaultReasoningEffort']);
 const tokenPattern = /^[A-Za-z0-9_-]{32,128}$/;
 
 async function readConfig(file, optional) {
@@ -30,7 +30,7 @@ async function readConfig(file, optional) {
   const unknownField = Object.keys(config).find(key => !configFields.has(key));
   if (unknownField !== undefined) throw new Error(`Invalid local Bridge configuration field: ${JSON.stringify(unknownField)}`);
   const { host = '127.0.0.1', port = 8765, allowedRoots, codexExecutable, sandbox = 'read-only',
-    approvalPolicy, workspaceWrite, defaultModel, defaultReasoningEffort } = config;
+    approvalPolicy, approvalsReviewer, workspaceWrite, defaultModel, defaultReasoningEffort } = config;
   if (host !== '127.0.0.1' || !Number.isInteger(port) || port < 1 || port > 65535) {
     throw new Error('Bridge requires the IPv4 loopback address and a valid port');
   }
@@ -48,6 +48,12 @@ async function readConfig(file, optional) {
   if (approvalPolicy !== undefined && !['on-request', 'never'].includes(approvalPolicy)) {
     throw new Error('Invalid local approvalPolicy; expected on-request or never');
   }
+  if (approvalsReviewer !== undefined && !['user', 'auto_review'].includes(approvalsReviewer)) {
+    throw new Error('Invalid local approvalsReviewer; expected user or auto_review');
+  }
+  if (approvalsReviewer === 'auto_review' && approvalPolicy === 'never') {
+    throw new Error('Invalid local approvalsReviewer; auto_review requires approvalPolicy on-request');
+  }
   if (workspaceWrite !== undefined) {
     if (sandbox !== 'workspace-write') throw new Error('Invalid local workspaceWrite; requires the workspace-write sandbox');
     if (!workspaceWrite || typeof workspaceWrite !== 'object' || Array.isArray(workspaceWrite) ||
@@ -64,7 +70,7 @@ async function readConfig(file, optional) {
       !/^[a-z][a-z0-9_-]{0,63}$/.test(defaultReasoningEffort))) {
     throw new Error('Invalid local defaultReasoningEffort; use a reasoning effort advertised by model/list');
   }
-  return { port, allowedRoots, codexExecutable, sandbox, approvalPolicy,
+  return { port, allowedRoots, codexExecutable, sandbox, approvalPolicy, approvalsReviewer,
     networkAccess: workspaceWrite?.networkAccess ?? false, defaultModel, defaultReasoningEffort };
 }
 
@@ -150,9 +156,13 @@ async function main() {
   const allowedRoots = config.allowedRoots ?? [await defaultWorkspace()];
   const cwd = await realpath(allowedRoots[0]);
   const { version, protocol } = await nativeProtocol(executable, cwd);
-  const { sandbox, approvalPolicy, networkAccess, defaultModel, defaultReasoningEffort } = config;
+  const { sandbox, approvalPolicy, approvalsReviewer, networkAccess, defaultModel, defaultReasoningEffort } = config;
+  if (approvalsReviewer === 'auto_review' && !['thread/start', 'thread/resume', 'turn/start']
+    .every(method => protocol.supportsApprovalsReviewer(method, approvalsReviewer))) {
+    throw new Error('Installed protocol does not support approvalsReviewer auto_review');
+  }
   const boundary = await createBoundary({
-    allowedRoots, nativeFields: protocol.fields, sandbox, approvalPolicy, networkAccess, defaultModel, defaultReasoningEffort
+    allowedRoots, nativeFields: protocol.fields, sandbox, approvalPolicy, approvalsReviewer, networkAccess, defaultModel, defaultReasoningEffort
   });
   const sanitize = createSanitizer([token, process.env.CONTROL_PLANE_API_KEY, process.env.OPENAI_API_KEY, process.env.OPENAI_ADMIN_KEY]);
   const connection = await spawnAppServer({ executable, cwd: boundary.roots[0] });

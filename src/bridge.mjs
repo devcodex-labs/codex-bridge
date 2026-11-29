@@ -121,8 +121,10 @@ export class Bridge {
   }
   async #admit(method, params, result) {
     const thread = result.thread, id = identifier(thread.id), cwd = await this.boundary.scope(thread, id);
-    const { approvalPolicy, sandboxType, networkAccess } = this.boundary;
-    if (cwd !== params.cwd || await this.boundary.directory(result.cwd) !== cwd || result.approvalPolicy !== approvalPolicy || (result.approvalsReviewer !== undefined && result.approvalsReviewer !== 'user')) throw new Error('Native policy mismatch');
+    const { approvalPolicy, approvalsReviewer, sandboxType, networkAccess } = this.boundary;
+    const { approvalsReviewer: nativeReviewer = 'user' } = result;
+    if (cwd !== params.cwd || await this.boundary.directory(result.cwd) !== cwd ||
+        result.approvalPolicy !== approvalPolicy || nativeReviewer !== approvalsReviewer) throw new Error('Native policy mismatch');
     const sandbox = result.sandbox;
     if (!sandbox || sandbox.type !== sandboxType || (sandbox.networkAccess === true) !== networkAccess || (sandbox.writableRoots ?? []).length) throw new Error('Native sandbox mismatch');
     if (method === 'thread/start' && params.model !== undefined && result.model !== params.model) throw new Error('Native model mismatch');
@@ -182,10 +184,10 @@ export class Bridge {
     if (args.method === 'bridge/status') {
       if (args.expectedEpoch !== undefined && args.expectedEpoch !== this.epoch) throw new Error('Stale epoch');
       if (args.params && Object.keys(args.params).length) throw new Error('Status takes no params');
-      const { sandbox, approvalPolicy, networkAccess, defaultModel, defaultReasoningEffort, methods } = this.boundary;
+      const { sandbox, approvalPolicy, approvalsReviewer, networkAccess, defaultModel, defaultReasoningEffort, methods } = this.boundary;
       return { epoch: this.epoch, state: 'ok', result: {
         ready: this.connection.state === 'ready', version: this.version, methods, approvals: this.protocol.approvals,
-        sandbox, approvalPolicy, defaultModel: defaultModel ?? null, defaultReasoningEffort: defaultReasoningEffort ?? null,
+        sandbox, approvalPolicy, approvalsReviewer, defaultModel: defaultModel ?? null, defaultReasoningEffort: defaultReasoningEffort ?? null,
         ...(sandbox === 'workspace-write' ? { workspaceWrite: { networkAccess } } : {})
       } };
     }

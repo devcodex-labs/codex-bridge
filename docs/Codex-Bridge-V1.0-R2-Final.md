@@ -173,6 +173,8 @@ App Server 发出的服务端主动 Request 以普通 MCP 工具结果返回，�
 
 审批流程：从 `codex_receive` 返回实际申请内容（命令、路径、原因、权限范围等），Chat 展示给人，用户明确决策后再调用 `codex_respond`。不能把模型自行判断或参数中的布尔值当成人类授权证据。若宿主没有可验证的确认机制，涉及升级权限、沙箱外操作等须由本机操作者明确确认，或者按原生方式拒绝/取消；不开发独立审批平台。默认不自动接受长期授权、不自动改变 Codex 策略。拒绝过期、错误 Thread、错误 epoch、重复或已 resolved 的回复。实际批准、拒绝和取消均需验收。普通审批请求的 `requestHandle` 只防止错配，绝不是访问凭据或授权证明。
 
+本机操作者可以选择 Codex 原生 `auto_review`，由 App Server 在内部处理符合条件的审批。发给 Bridge 的人工审批请求仍走上述流程。远端工具无权选择审批人。
+
 ## 6. 通信实现与最小安全边界
 
 内部只需少量职责（不强制每项拆成一个文件或类）：
@@ -186,7 +188,7 @@ App Server 发出的服务端主动 Request 以普通 MCP 工具结果返回，�
 不是自研权限系统，但对远程通信入口仍需建立最小安全边界：
 
 1. 本机只配置已授权工作目录（静态列表，不做管理后台），Windows 路径检查实际解析路径、大小写、盘符/UNC、junction/symlink/reparse point 等，不仅做字符串前缀比较。无法确认的目标拒绝。Thread 恢复、输入中可能改变 cwd、环境、额外可写根、模型 provider、配置和 Sandbox 的字段同样按本机约束检查。不能只验证 `thread/start` 然后让 `turn/start` 任意改写 cwd。静态入口限制不是替代 OS/Codex 沙箱，也不保证阻止 Codex 原生获准的所有外部读取。
-2. 默认使用原生 `read-only`，本机可选择 `workspace-write`。私有连接的本机操作者也可以显式选择原生 `danger-full-access`，让任务以启动 App Server 的操作系统用户权限访问文件和网络。`allowedRoots` 用于校验会话工作目录和历史范围。`approvalPolicy` 默认 `never`，关闭原生审批提示。本机可显式选择 `on-request` 启用按需确认。选择 `workspace-write` 时，本机可用 `workspaceWrite.networkAccess` 启用联网，默认为关闭。远端输入只允许使用本机选定的权限。全访问验收应验证工作目录之外的文件读写，以及未列出目录作为会话工作目录时的拒绝结果。
+2. 默认使用原生 `read-only`，本机可选择 `workspace-write`。私有连接的本机操作者也可以显式选择原生 `danger-full-access`，让任务以启动 App Server 的操作系统用户权限访问文件和网络。`allowedRoots` 用于校验会话工作目录和历史范围。`approvalPolicy` 默认 `on-request`，`approvalsReviewer` 默认 `user`。本机可显式选择 `never` 关闭审批提示，或在 `on-request` 时选择原生 `auto_review`。选择 `workspace-write` 时，本机可用 `workspaceWrite.networkAccess` 启用联网，默认为关闭。远端输入只允许使用本机选定的权限。全访问验收应验证工作目录之外的文件读写，以及未列出目录作为会话工作目录时的拒绝结果。
 3. 默认不开放 `thread/shellCommand`、`process/*`、`command/exec`、`fs/*`、账户登录/登出/令牌、配置写入、删除 Thread、注入任意模型历史等与正常对话无关或可绕过约束的 RPC；原生 Codex 在 Turn 内按其规则使用命令、文件、Skills、MCP 等。明确写工具（`codex_call`、`codex_respond`）不能宣称 readOnly。
 4. 禁止将 Tunnel key、Codex auth token、环境秘密、凭据文件或不相关本机数据作为工具结果传出。仅授权本人使用，不转成公共连接器；普通 Chat 多会话逻辑路由不是用户身份隔离。
 5. 无需新建 GitHub 操作工具；代码修改、测试、Commit、Push、PR、Merge 在 Codex 原生执行环境中依据用户授权处理。Chat 默认负责静态复审、提出最终建议；Codex 按需补充实际复证。未经用户授权不合并、不发布、不强推、不变更生产资源。
@@ -257,7 +259,8 @@ codex-bridge/
 {
   "allowedRoots": ["D:/Worker"],
   "sandbox": "workspace-write",
-  "approvalPolicy": "never",
+  "approvalPolicy": "on-request",
+  "approvalsReviewer": "user",
   "workspaceWrite": { "networkAccess": true },
   "defaultModel": "gpt-6.2-sol",
   "defaultReasoningEffort": "high"
@@ -268,7 +271,8 @@ codex-bridge/
 | --- | --- | --- |
 | `allowedRoots` | 1–32 个已存在的绝对目录 | 在默认只读模式下可省略，使用 Bridge 的本机临时工作区。写入模式需要显式配置。 |
 | `sandbox` | `read-only`、`workspace-write`、`danger-full-access` | 默认 `read-only`。选择原生文件和网络权限。 |
-| `approvalPolicy` | `never` 或 `on-request` | 默认 `never`。按本机配置应用到会话新建、恢复和任务执行。显式设置 `on-request` 启用原生按需确认。沙箱规则和 ChatGPT 宿主的工具审查各自生效。 |
+| `approvalPolicy` | `on-request` 或 `never` | 默认 `on-request`。按本机配置应用到会话新建、恢复和任务执行。显式设置 `never` 关闭原生审批提示。沙箱规则和 ChatGPT 宿主的工具审查各自生效。 |
+| `approvalsReviewer` | `user` 或 `auto_review` | 默认 `user`。`auto_review` 要求 `on-request` 和已安装 App Server 的协议支持，由 Codex 自带的审查代理处理适用请求。 |
 | `workspaceWrite.networkAccess` | 布尔值，仅用于 `workspace-write` | 默认 `false`。设置于会话新建、恢复和任务执行。该设置控制沙箱内命令联网。 |
 | `defaultModel` | 1–256 个字符，无空白和控制字符，使用 `model/list` 返回的 `model` 值 | 省略时由 Codex 选择。只用于新建会话。恢复会话和后续 Turn 沿用原生选择。 |
 | `defaultReasoningEffort` | 1–64 个字符，以小写英文字母开头，使用所选模型在 `model/list` 中的推理等级 | 省略时由 Codex 选择。新会话通过原生 `model_reasoning_effort` 应用。恢复会话和后续 Turn 沿用原生选择。 |
@@ -276,7 +280,7 @@ codex-bridge/
 | `codexExecutable` | 本机 Codex 原生可执行文件的绝对路径 | 省略时自动发现。 |
 | `host` | `127.0.0.1` | 保留兼容。默认监听该地址。 |
 
-改动后重启 Bridge。无效字段和值会导致启动失败，提示指出对应字段。已安装原生协议缺少显式模型、推理等级或联网设置所需字段时，启动失败并说明缺少的能力。`bridge/status` 返回当前配置的 `sandbox`、`approvalPolicy`、`defaultModel`、`defaultReasoningEffort`，以及 `workspace-write` 模式下的 `workspaceWrite.networkAccess`。未设定的模型和推理等级返回 `null`。Bridge 核验原生会话响应中的模型、推理等级和权限，匹配后允许执行任务。
+改动后重启 Bridge。无效字段和值会导致启动失败，提示指出对应字段。已安装原生协议缺少显式模型、推理等级、联网设置或原生自动审查所需的能力时，启动失败并说明缺少的能力。`bridge/status` 返回当前配置的 `sandbox`、`approvalPolicy`、`approvalsReviewer`、`defaultModel`、`defaultReasoningEffort`，以及 `workspace-write` 模式下的 `workspaceWrite.networkAccess`。未设定的模型和推理等级返回 `null`。Bridge 核验原生会话响应中的模型、推理等级和权限，匹配后允许执行任务。
 
 配置专项验收覆盖默认配置、两种审批策略、工作区联网开启与关闭、新会话模型和推理等级、恢复时无默认覆盖、非法本机配置与远端策略覆盖。原生协议验证记录新建和恢复的实际响应。命令联网验收使用真实 Windows 主机和可控的无敏感数据地址，分别核对两种联网设置。供应商、MCP、Skills 和登录由 Codex 原生配置决定。Windows 启动验收覆盖 npm 入口、首次保存、后续免输入和凭据轮换。
 

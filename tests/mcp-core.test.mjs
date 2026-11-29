@@ -52,13 +52,25 @@ test('actual Ajv compiles generated-style schemas and checks native request and 
   const put = (name, data) => writeFile(join(root, name), JSON.stringify(data));
   const p = { type: 'object', additionalProperties: false, required: ['threadId'], properties: { threadId: { type: 'string' }, includeTurns: { type: 'boolean' } } };
   const variant = (method, params) => ({ type: 'object', properties: { method: { enum: [method] }, params } });
-  await put('ClientRequest.json', { definitions: { Read: p }, oneOf: [variant('thread/read', { $ref: '#/definitions/Read' })] });
+  const reviewerParams = enumValues => ({ type: 'object', properties: {
+    approvalsReviewer: { anyOf: [{ enum: enumValues }, { type: 'null' }] }
+  } });
+  await put('ClientRequest.json', { definitions: { Read: p, Reviewer: { enum: ['user', 'auto_review'] } }, oneOf: [
+    variant('thread/read', { $ref: '#/definitions/Read' }),
+    variant('thread/start', { type: 'object', properties: { approvalsReviewer: { $ref: '#/definitions/Reviewer' } } }),
+    variant('turn/start', reviewerParams(['user', 'guardian_subagent']))
+  ] });
   await put('ServerRequest.json', { oneOf: [] }); await put('ServerNotification.json', { oneOf: [] });
   await put('v2/ThreadReadResponse.json', { type: 'object', required: ['thread'], properties: { thread: { type: 'object', required: ['id'], properties: { id: { type: 'string' } } } } });
+  await put('v2/ThreadStartResponse.json', { type: 'object' });
+  await put('v2/TurnStartResponse.json', { type: 'object' });
   const schema = await loadProtocol(root);
   assert.equal(schema.params('thread/read', { threadId: 'x', includeTurns: false }), true);
   assert.equal(schema.params('thread/read', { threadId: 1 }), false);
   assert.equal(schema.params('thread/read', { threadId: 'x', injected: true }), false);
   assert.equal(schema.result('thread/read', { thread: { id: 'x' } }), true);
   assert.equal(schema.result('thread/read', { thread: { id: 1 } }), false);
+  assert.equal(schema.supportsApprovalsReviewer('thread/start', 'auto_review'), true);
+  assert.equal(schema.supportsApprovalsReviewer('turn/start', 'auto_review'), false);
+  assert.equal(schema.supportsApprovalsReviewer('thread/read', 'auto_review'), false);
 });

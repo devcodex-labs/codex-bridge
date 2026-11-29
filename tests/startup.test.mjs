@@ -73,6 +73,8 @@ test('CLI rejects invalid host, missing token and non-native executable before l
 
   const invalidOptions = [
     [{ approvalPolicy: 'always' }, /Invalid local approvalPolicy/],
+    [{ approvalsReviewer: 'autoReview' }, /Invalid local approvalsReviewer/],
+    [{ approvalsReviewer: 'auto_review', approvalPolicy: 'never' }, /auto_review requires approvalPolicy on-request/],
     [{ defaultModel: 'contains whitespace' }, /Invalid local defaultModel/],
     [{ defaultReasoningEffort: 'very high' }, /Invalid local defaultReasoningEffort/],
     [{ sandbox: 'danger-full-access', workspaceWrite: { networkAccess: true } }, /workspaceWrite; requires/],
@@ -148,7 +150,8 @@ reader.on('line', line => {
     const r = await client.callTool({ name: 'codex_query', arguments: { method: 'bridge/status' } });
     assert.equal(r.structuredContent.result.ready, true);
     assert.equal(r.structuredContent.result.version, 'codex-cli 1.2.3');
-    assert.equal(r.structuredContent.result.approvalPolicy, 'never');
+    assert.equal(r.structuredContent.result.approvalPolicy, 'on-request');
+    assert.equal(r.structuredContent.result.approvalsReviewer, 'user');
     epochs.push(r.structuredContent.epoch);
     await client.close();
   }
@@ -159,16 +162,21 @@ reader.on('line', line => {
   child.kill('SIGTERM');
   assert.equal((await closed).code, 0);
   assert.throws(() => process.kill(Number(starts[0]), 0), { code: 'ESRCH' });
+
+  await writeFile(config, JSON.stringify({ port, approvalsReviewer: 'auto_review' }));
+  const unsupported = await launch(config, { HOME: root, PATH: root + delimiter + process.env.PATH }).closed;
+  assert.equal(unsupported.code, 1);
+  assert.match(unsupported.stderr, /Installed protocol does not support approvalsReviewer auto_review/);
 });
 
 const nativeExecutable = process.env.BRIDGE_TEST_CODEX_EXECUTABLE;
 const nativeCases = [
   { sandbox: 'read-only' },
-  { sandbox: 'danger-full-access' },
-  { sandbox: 'workspace-write', networkAccess: false },
+  { sandbox: 'danger-full-access', approvalsReviewer: 'auto_review' },
+  { sandbox: 'workspace-write', networkAccess: false, approvalPolicy: 'never' },
   { sandbox: 'workspace-write', networkAccess: true, approvalPolicy: 'on-request', defaultModel: 'gpt-6.2-astra', defaultReasoningEffort: 'high' }
 ];
-for (const { sandbox, networkAccess, approvalPolicy, defaultModel, defaultReasoningEffort } of nativeCases) {
+for (const { sandbox, networkAccess, approvalPolicy, approvalsReviewer, defaultModel, defaultReasoningEffort } of nativeCases) {
   const description = networkAccess === undefined ? sandbox : `${sandbox} with network ${networkAccess ? 'on' : 'off'}`;
   test(`installed native executable checks ${description} without starting a model Turn`, { skip: !nativeExecutable, timeout: 90000 }, async t => {
     const root = await mkdtemp(join(tmpdir(), 'bridge-native-smoke-'));
@@ -204,7 +212,7 @@ for (const { sandbox, networkAccess, approvalPolicy, defaultModel, defaultReason
     const workspaceWrite = networkAccess === undefined ? undefined : { networkAccess };
     await writeFile(config, JSON.stringify({
       port, ...(sandbox === 'read-only' ? {} : { sandbox, allowedRoots: [cwd] }),
-      approvalPolicy, workspaceWrite, defaultModel, defaultReasoningEffort
+      approvalPolicy, approvalsReviewer, workspaceWrite, defaultModel, defaultReasoningEffort
     }));
     bridge = launch(config, process.platform === 'win32' ? { LOCALAPPDATA: root } : { HOME: root });
     await waitUntilReady(bridge);
@@ -215,7 +223,8 @@ for (const { sandbox, networkAccess, approvalPolicy, defaultModel, defaultReason
     const status = await call('codex_query', { method: 'bridge/status' });
     assert.equal(status.result.ready, true);
     assert.equal(status.result.sandbox, sandbox);
-    assert.equal(status.result.approvalPolicy, approvalPolicy ?? 'never');
+    assert.equal(status.result.approvalPolicy, approvalPolicy ?? 'on-request');
+    assert.equal(status.result.approvalsReviewer, approvalsReviewer ?? 'user');
     assert.equal(status.result.defaultModel, defaultModel ?? null);
     assert.equal(status.result.defaultReasoningEffort, defaultReasoningEffort ?? null);
     assert.deepEqual(status.result.workspaceWrite, workspaceWrite);
@@ -230,15 +239,15 @@ for (const { sandbox, networkAccess, approvalPolicy, defaultModel, defaultReason
     const forbidden = await call('codex_call', { method: 'thread/start', expectedEpoch, requestKey: 'outside-workspace', params: { cwd: root } });
     assert.equal(forbidden.state, 'error');
     const started = await call('codex_call', { method: 'thread/start', expectedEpoch, requestKey: 'native-smoke', params: { cwd } });
-    if (started.state !== 'ok' && workspaceWrite) {
+    if (started.state !== 'ok') {
       const probe = await spawnAppServer({ executable: nativeExecutable, cwd });
       const stopped = once(probe.child, 'close');
       try {
         await probe.initialize(15000);
         const nativeStart = await probe.request('thread/start', {
-          cwd, ephemeral: false, sandbox, approvalPolicy: approvalPolicy ?? 'never', approvalsReviewer: 'user',
-          model: defaultModel, config: { 'sandbox_workspace_write.network_access': networkAccess,
-            model_reasoning_effort: defaultReasoningEffort }
+          cwd, ephemeral: false, sandbox, approvalPolicy: approvalPolicy ?? 'on-request', approvalsReviewer: approvalsReviewer ?? 'user',
+          model: defaultModel, config: workspaceWrite ? { 'sandbox_workspace_write.network_access': networkAccess,
+            model_reasoning_effort: defaultReasoningEffort } : undefined
         }).promise;
         const { result, error } = nativeStart;
         t.diagnostic(JSON.stringify({ error, threadCwd: result?.thread?.cwd, status: result?.thread?.status,
@@ -252,7 +261,8 @@ for (const { sandbox, networkAccess, approvalPolicy, defaultModel, defaultReason
     assert.equal(started.state, 'ok', JSON.stringify(started));
     const sandboxType = { 'read-only': 'readOnly', 'workspace-write': 'workspaceWrite', 'danger-full-access': 'dangerFullAccess' }[sandbox];
     assert.equal(started.result.sandbox.type, sandboxType);
-    assert.equal(started.result.approvalPolicy, approvalPolicy ?? 'never');
+    assert.equal(started.result.approvalPolicy, approvalPolicy ?? 'on-request');
+    assert.equal(started.result.approvalsReviewer, approvalsReviewer ?? 'user');
     if (workspaceWrite) assert.equal(started.result.sandbox.networkAccess, networkAccess);
     if (defaultModel) assert.equal(started.result.model, defaultModel);
     if (defaultReasoningEffort) assert.equal(started.result.reasoningEffort, defaultReasoningEffort);

@@ -63,23 +63,27 @@
 
 | 字段 | 设置 |
 | --- | --- |
-| `approvalPolicy` | 默认 `never`，关闭 Codex 原生审批提示。需要按请求确认时，在 `config.local.json` 中显式设置 `on-request`。沙箱规则和 ChatGPT 宿主的工具审查各自生效。 |
+| `approvalPolicy` | 默认 `on-request`，Codex 按需请求审批。显式设置 `never` 会关闭原生提示，需要审批的操作可能被拒绝。 |
+| `approvalsReviewer` | 默认 `user`，由本机操作者确认。设为 `auto_review` 后，符合条件的请求由 Codex 原生审查代理处理，要求 `approvalPolicy` 为 `on-request`。 |
 | `workspaceWrite.networkAccess` | 仅用于 `workspace-write`，默认 `false`。需要从工作区运行联网命令时显式设为 `true`。 |
 | `defaultModel` | 可选，只用于新建会话。使用 `model/list` 返回的 `model` 值。省略时由原生 Codex 选择。 |
 | `defaultReasoningEffort` | 可选，只用于新建会话。选择对应模型在 `model/list` 中的 `supportedReasoningEfforts[].reasoningEffort`。省略时由 Codex 选择。 |
 
-以下示例允许工作区任务联网，并指定新会话模型和推理等级。
+以下示例启用原生自动审查，允许工作区任务联网，并指定新会话模型和推理等级。
 
 ```json
 {
   "allowedRoots": ["D:/Worker"],
   "sandbox": "workspace-write",
-  "approvalPolicy": "never",
+  "approvalPolicy": "on-request",
+  "approvalsReviewer": "auto_review",
   "workspaceWrite": { "networkAccess": true },
   "defaultModel": "gpt-6.2-sol",
   "defaultReasoningEffort": "high"
 }
 ```
+
+已有 `config.local.json` 时，直接修改其中的审批字段。显式填写的 `approvalPolicy` 优先于新版默认值。原生自动审查可能批准或拒绝操作，ChatGPT 对 MCP 写工具的确认独立生效。[Codex 官方自动审查说明](https://learn.chatgpt.com/docs/sandboxing/auto-review)
 
 模型供应商由 Codex 原生配置决定。运行在 `danger-full-access` 下时，配置中省略 `workspaceWrite`。在创建会话的返回结果中查看 `result.model` 和 `result.reasoningEffort`，可确认实际选用的值。
 
@@ -89,7 +93,7 @@ Windows 上使用 `workspace-write` 时，先在 Codex 原生配置中启用[受
 
 1. 保存配置。在启动器窗口和 Bridge 窗口分别按 `Ctrl+C`，然后在仓库根目录重新执行 `npm run start`。只重启 Tunnel 会尝试复用仍在运行的 Bridge。
 2. 检查 Bridge 窗口中的 `Authorized directories`，确认目录和括号内显示的沙箱模式。
-3. 在 ChatGPT 中用 `codex_query` 调用 `bridge/status`，确认 `ready: true` 与预期的 `sandbox`、`approvalPolicy`、`defaultModel` 和 `defaultReasoningEffort`。`workspace-write` 还会显示 `workspaceWrite.networkAccess`。后续请求使用新的 `epoch`。
+3. 在 ChatGPT 中用 `codex_query` 调用 `bridge/status`，确认 `ready: true` 与预期的 `sandbox`、`approvalPolicy`、`approvalsReviewer`、`defaultModel` 和 `defaultReasoningEffort`。`workspace-write` 还会显示 `workspaceWrite.networkAccess`。后续请求使用新的 `epoch`。
 4. 用 `codex_query` 调用 `thread/list`，在 `params.cwd` 中传入该目录，核对返回的历史会话。空的 `result.data` 表示该目录下没有可见的匹配记录。
 
 ```json

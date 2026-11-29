@@ -59,6 +59,7 @@ export async function loadProtocol(dir, { compile } = {}) {
   const initialization = await load(dir, 'v1/InitializeResponse.json', true) ?? await load(dir, 'InitializeResponse.json', true);
   const initialized = initialization && compile(initialization);
   const fields = new Map(), params = new Map(), results = new Map(), requests = new Map(), replies = new Map(), events = new Map();
+  const reviewerSchemas = new Map();
   const clientVariants = client.oneOf ?? client.anyOf ?? [];
   for (const m of [...queryMethods, ...callMethods]) {
     const variant = clientVariants.find(v => methodOf(v) === m);
@@ -68,6 +69,7 @@ export async function loadProtocol(dir, { compile } = {}) {
     const result = await load(dir, 'v2/' + responseFiles[m], true);
     if (!result) continue;
     fields.set(m, new Set(Object.keys(resolved.properties)));
+    if (resolved.properties.approvalsReviewer) reviewerSchemas.set(m, resolved.properties.approvalsReviewer);
     params.set(m, compilePart(compile, client, part));
     results.set(m, compile(result));
   }
@@ -86,6 +88,10 @@ export async function loadProtocol(dir, { compile } = {}) {
   if (!fields.has('thread/read')) throw new Error('Installed protocol lacks thread/read');
   return {
     fields, methods: [...fields.keys()], approvals: [...requests.keys()], events: [...events.keys()],
+    supportsApprovalsReviewer: (method, reviewer) => {
+      const schema = reviewerSchemas.get(method);
+      return !!schema && validate(compilePart(compile, client, schema), reviewer);
+    },
     initialization: result => !!initialized && validate(initialized, result),
     params: (m, p) => params.has(m) && validate(params.get(m), p),
     result: (m, r) => results.has(m) && validate(results.get(m), r),

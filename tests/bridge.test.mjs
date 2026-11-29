@@ -103,6 +103,7 @@ class FixtureConnection extends EventEmitter {
   sandboxOverride;
   networkOverride;
   approvalOverride;
+  reviewerOverride;
   modelOverride;
   effortOverride;
   request(method, p) {
@@ -116,7 +117,7 @@ class FixtureConnection extends EventEmitter {
         const networkAccess = this.networkOverride ?? p.config?.['sandbox_workspace_write.network_access'];
         this.threads.set(id, thread); this.emit('notification', { method: 'thread/started', params: { thread } });
         return { result: { thread, cwd: p.cwd, sandbox: { type: this.sandboxOverride ?? sandboxTypes[p.sandbox], networkAccess },
-          approvalPolicy: this.approvalOverride ?? p.approvalPolicy, approvalsReviewer: 'user',
+          approvalPolicy: this.approvalOverride ?? p.approvalPolicy, approvalsReviewer: this.reviewerOverride ?? p.approvalsReviewer,
           model: this.modelOverride ?? model, reasoningEffort } };
       }
       if (method === 'thread/read') {
@@ -145,12 +146,12 @@ class FixtureConnection extends EventEmitter {
   async respond(id, payload) { this.sent.push({ id, payload }); }
   close() { if (this.state !== 'closed') { this.state = 'closed'; this.emit('disconnected'); } }
 }
-async function fixture(t, { sandbox, approvalPolicy, networkAccess, defaultModel, defaultReasoningEffort,
+async function fixture(t, { sandbox, approvalPolicy, approvalsReviewer, networkAccess, defaultModel, defaultReasoningEffort,
   nativeProtocol = protocol, ...options } = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'bridge-integrated-'))); const a = join(root, 'a'), b = join(root, 'b'), outside = join(root, 'outside');
   await Promise.all([a,b,outside].map(p => mkdir(p)));
   const boundary = await createBoundary({
-    allowedRoots: [a,b], nativeFields: nativeProtocol.fields, sandbox, approvalPolicy, networkAccess, defaultModel, defaultReasoningEffort
+    allowedRoots: [a,b], nativeFields: nativeProtocol.fields, sandbox, approvalPolicy, approvalsReviewer, networkAccess, defaultModel, defaultReasoningEffort
   });
   const connection = new FixtureConnection();
   const bridge = new Bridge({ connection, boundary, protocol: nativeProtocol, idKey, sanitize: createSanitizer(['private-test-secret']), ...options });
@@ -164,7 +165,7 @@ test('local full access delegates sandbox policy to native Codex within scoped s
   const { bridge, connection, a, outside, start, call } = await fixture(t, { sandbox: 'danger-full-access' });
   assert.equal((await bridge.query({ method: 'bridge/status' })).result.sandbox, 'danger-full-access');
   assert.equal((await call('thread/start', { cwd: outside })).state, 'error');
-  assert.equal((await call('thread/start', { cwd: a, approvalPolicy: 'on-request' })).state, 'error');
+  assert.equal((await call('thread/start', { cwd: a, approvalPolicy: 'never' })).state, 'error');
   assert.equal(connection.history.length, 0);
 
   const threadId = await start(a);
@@ -174,12 +175,14 @@ test('local full access delegates sandbox policy to native Codex within scoped s
     const entry = connection.history.find(entry => entry.method === method);
     assert.equal(entry.p.cwd, a);
     assert.equal(entry.p.sandbox, 'danger-full-access');
-    assert.equal(entry.p.approvalPolicy, 'never');
+    assert.equal(entry.p.approvalPolicy, 'on-request');
+    assert.equal(entry.p.approvalsReviewer, 'user');
   }
   assert.equal((await call('turn/start', { threadId, input: turnInput })).state, 'ok');
   const { p } = connection.history.find(entry => entry.method === 'turn/start');
   assert.equal(p.cwd, a);
-  assert.equal(p.approvalPolicy, 'never');
+  assert.equal(p.approvalPolicy, 'on-request');
+  assert.equal(p.approvalsReviewer, 'user');
   assert.deepEqual(p.sandboxPolicy, { type: 'dangerFullAccess' });
 
   connection.sandboxOverride = 'workspaceWrite';
@@ -192,14 +195,15 @@ test('local approvals, workspace networking and fresh-session model and effort a
   const defaultModel = 'test-model';
   const defaultReasoningEffort = 'high';
   const { bridge, connection, a, call } = await fixture(t, {
-    sandbox: 'workspace-write', approvalPolicy: 'on-request', networkAccess: true, defaultModel, defaultReasoningEffort
+    sandbox: 'workspace-write', approvalsReviewer: 'auto_review', networkAccess: true, defaultModel, defaultReasoningEffort
   });
   const status = (await bridge.query({ method: 'bridge/status' })).result;
   assert.equal(status.approvalPolicy, 'on-request');
+  assert.equal(status.approvalsReviewer, 'auto_review');
   assert.equal(status.defaultModel, defaultModel);
   assert.equal(status.defaultReasoningEffort, defaultReasoningEffort);
   assert.deepEqual(status.workspaceWrite, { networkAccess: true });
-  for (const remote of [{ model: 'remote' }, { config: { 'sandbox_workspace_write.network_access': false } }, { approvalPolicy: 'never' }]) {
+  for (const remote of [{ model: 'remote' }, { config: { 'sandbox_workspace_write.network_access': false } }, { approvalPolicy: 'never' }, { approvalsReviewer: 'user' }]) {
     assert.equal((await call('thread/start', { cwd: a, ...remote })).state, 'error');
   }
   assert.equal(connection.history.length, 0);
@@ -215,17 +219,19 @@ test('local approvals, workspace networking and fresh-session model and effort a
     assert.deepEqual(p.config, { 'sandbox_workspace_write.network_access': true,
       ...(method === 'thread/start' ? { model_reasoning_effort: defaultReasoningEffort } : {}) });
     assert.equal(p.approvalPolicy, 'on-request');
+    assert.equal(p.approvalsReviewer, 'auto_review');
     assert.equal(p.model, method === 'thread/start' ? defaultModel : undefined);
   }
   assert.equal((await call('turn/start', { threadId, input: turnInput })).state, 'ok');
   const { p } = connection.history.find(entry => entry.method === 'turn/start');
   assert.equal(p.sandboxPolicy.networkAccess, true);
   assert.equal(p.approvalPolicy, 'on-request');
+  assert.equal(p.approvalsReviewer, 'auto_review');
   assert.equal(p.model, undefined);
   assert.equal(p.effort, undefined);
 
   for (const [field, value] of [['modelOverride', 'different-model'], ['networkOverride', false],
-    ['approvalOverride', 'never'], ['effortOverride', 'low']]) {
+    ['approvalOverride', 'never'], ['reviewerOverride', 'user'], ['effortOverride', 'low']]) {
     connection[field] = value;
     assert.equal((await call('thread/start', { cwd: a })).state, 'unknown');
     connection[field] = undefined;
