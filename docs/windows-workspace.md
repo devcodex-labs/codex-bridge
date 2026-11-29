@@ -67,6 +67,8 @@
 
 模型的推理强度和供应商由 Codex 原生配置决定。运行在 `danger-full-access` 下时，配置中省略 `workspaceWrite`。想确认实际使用的模型，可在创建会话的返回结果中查看 `result.model`。
 
+Windows 上使用 `workspace-write` 时，先在 Codex 原生配置中启用[受支持的 Windows 沙箱](https://learn.chatgpt.com/docs/windows/windows-sandbox)。原生 Codex 如果将会话降级为只读，Bridge 会拒绝把该会话作为可写会话使用。
+
 ## 生效和验证
 
 1. 保存配置。在启动脚本窗口和 Bridge 窗口分别按 `Ctrl+C`，然后在仓库根目录重新执行 `.\scripts\start-windows.ps1`。只重启 Tunnel 可能会复用仍在运行的 Bridge。

@@ -38,6 +38,13 @@ jobs:
           if ($executables.Count -ne 1) { throw 'Expected exactly one verified native codex.exe from the pinned package' }
           if (-not (Test-Path (Join-Path $nativeRoot 'codex.cmd'))) { throw 'Expected the official npm Windows shim' }
           $env:Path = "$nativeRoot;$env:Path"
+          $codexTestHome = Join-Path $env:RUNNER_TEMP 'bridge-codex-home'
+          New-Item -ItemType Directory -Path $codexTestHome | Out-Null
+          @'
+          [windows]
+          sandbox = "unelevated"
+          '@ | Set-Content -LiteralPath (Join-Path $codexTestHome 'config.toml')
+          $env:CODEX_HOME = $codexTestHome
           $env:BRIDGE_TEST_CODEX_EXECUTABLE = $executables[0].FullName
           $tokens = $null
           $parseErrors = $null

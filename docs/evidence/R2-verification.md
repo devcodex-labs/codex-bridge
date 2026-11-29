@@ -33,6 +33,8 @@ The full-access Windows acceptance passed on the owner's private connector using
 
 The configuration update for `approvalPolicy`, `workspaceWrite.networkAccess`, and `defaultModel` passed 36 Linux core tests, 5 integration tests and 3 marker tests. The core tests use native protocol fixtures for request forwarding, model selection, response checking, and remote policy override rejection. The Linux integration run used actual MCP/HTTP and skipped four optional installed-native tests. The Windows CI smoke checks the actual App Server thread responses for both network settings and the explicitly configured approval and model values. A Windows Turn that executes a network request in both workspace modes remains a separate acceptance check.
 
+The initial Windows configuration smoke runner received `readOnly` from Codex 0.172.0 when requesting `workspace-write` with either network setting. Bridge rejected both sessions as configured. The [native diagnostic run](https://github.com/devcodex-labs/codex-bridge/actions/runs/46249750005/job/141305048502) confirmed the native fallback. The Windows CI smoke now explicitly configures the supported `unelevated` Windows sandbox in an isolated Codex test profile.
+
 | Gate | Status and evidence | Missing target evidence |
 |---|---|---|
 | G01 | Functional pass on the current private connection. Actual remote write, independent Windows disk read in the [cumulative G01 record](G01-G02.md), and a subsequent live read matched marker `7cc0e356-008e-4e8f-b704-95e6b61e50d8` at `2026-11-29 00:44:34.545 +08:00`. | Exact deployed POC revision and host-side tool annotation snapshot. The original G01 probe was a feasibility test. |
