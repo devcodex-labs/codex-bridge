@@ -29,7 +29,7 @@
 }
 ```
 
-也可以从 [config.example.json](../config.example.json) 开始。现有配置中的其他选项可以继续保留。启动器会自动查找 Codex 可执行文件。`config.local.json` 由 Git 忽略。
+第一次配置可以把 `config.example.json` 复制为 `config.local.json`，再把示例目录改为本机路径。已有 `config.local.json` 时，在原文件中加入需要的字段。仓库更新会同步模板，`config.local.json` 通过 Git 忽略以保留本机配置。示例模型和推理等级可替换，也可省略以沿用 Codex 的选择。启动器会自动查找 Codex 可执行文件。[配置模板](../config.example.json)
 
 ## 选择沙箱模式
 

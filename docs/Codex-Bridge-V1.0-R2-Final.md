@@ -251,7 +251,7 @@ codex-bridge/
 
 文件组织仅为建议；可进一步合并，不强制增加类、包或目录。依赖官方 MCP SDK、Node 标准库、Codex CLI；必要时使用经过验证的无损 JSON/schema 校验库，避免重写通用协议库。不要引入 Web 框架、数据库、队列或工作流框架作为前置依赖。
 
-本机运行配置位于仓库根目录的 `config.local.json`。下例在指定工作区内修改文件，允许命令联网，并为新会话选用本机 Codex 账号可用的模型和推理等级。
+本机运行配置位于仓库根目录的 `config.local.json`。仓库跟踪的 `config.example.json` 提供示例字段。Git 忽略 `config.local.json`，已有本机配置可按需加入新字段。下例在指定工作区内修改文件，允许命令联网，并为新会话选用本机 Codex 账号可用的模型和推理等级。
 
 ```json
 {
