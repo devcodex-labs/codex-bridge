@@ -33,9 +33,9 @@
 
 ## 指定任务产物的位置
 
-Codex 从会话的 `cwd` 执行，代码修改保存在项目本身。报告、导出文件或验收证据可以在任务里指定相对路径，例如「把报告保存到 `artifacts/review/report.md`，在回复里给出实际保存路径」。若会话的 `cwd` 是 `D:/Worker/project-a`，这份报告的目标就是 `D:/Worker/project-a/artifacts/review/report.md`。目标目录的写入仍取决于本机沙箱和审批策略。
+临时报告、预览和日志可以统一放在独立目录下。在任务里指定绝对路径，例如「把验收日志写到 `D:/CodexBridge/temp-artifacts/review-01/test.log`，核对文件后返回绝对路径」。为各任务选用不同的子目录，同一任务跨轮次可以继续使用原目录。当前由任务指定这些路径，写入仍取决于本机的沙箱和审批策略。[Windows 真机写入和独立回读证据](evidence/R2-verification.md#windows-temporary-artifact-handoff)
 
-经常生成产物的项目可以在自己的 `AGENTS.md` 约定默认目录，再按任务指定例外。`cwd` 负责项目定位，项目约定负责产物路径。`CODEX_HOME` 用于 Codex 自己的配置和会话历史。[Codex 本机配置与历史](https://learn.chatgpt.com/docs/config-file/config-advanced)
+项目代码和需要随仓库交付的文件使用会话的 `cwd`。相对路径以该工作目录为起点，项目可以在 `AGENTS.md` 约定自己的交付路径。`CODEX_HOME` 用于 Codex 自己的配置和会话历史。[Codex 本机配置与历史](https://learn.chatgpt.com/docs/config-file/config-advanced)
 
 ## 选择沙箱模式
 
