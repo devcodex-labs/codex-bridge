@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { createServer } from 'node:net';
+import { spawnAppServer } from '../src/app-server.mjs';
 
 const entry = fileURLToPath(new URL('../src/index.mjs', import.meta.url));
 const token = randomBytes(32).toString('base64url');
@@ -24,6 +25,22 @@ function launch(config, overrides = {}) {
   child.stderr.on('data', bytes => { stderr += bytes; });
   const closed = once(child, 'close').then(([code]) => ({ code, stdout, stderr }));
   return { child, closed, output: () => ({ stdout, stderr }) };
+}
+
+async function freePort() {
+  const reservation = createServer();
+  reservation.listen(0, '127.0.0.1');
+  await once(reservation, 'listening');
+  const port = reservation.address().port;
+  await new Promise(resolve => reservation.close(resolve));
+  return port;
+}
+
+function waitUntilReady({ child, closed, output }) {
+  return new Promise((resolve, reject) => {
+    child.stdout.on('data', () => { if (output().stdout.includes('ready at')) resolve(); });
+    void closed.then(result => reject(new Error(result.stderr || 'Bridge exited before readiness')));
+  });
 }
 
 test('CLI rejects invalid host, missing token and non-native executable before listening', async t => {
@@ -51,11 +68,7 @@ test('CLI owns one child across multiple MCP exchanges and shuts down only that 
   const root = await mkdtemp(join(tmpdir(), 'bridge-startup-'));
   const config = join(root, 'config.json');
   const executable = join(root, 'codex-fixture');
-  const reservation = createServer();
-  reservation.listen(0, '127.0.0.1');
-  await once(reservation, 'listening');
-  const port = reservation.address().port;
-  await new Promise(resolve => reservation.close(resolve));
+  const port = await freePort();
   await writeFile(executable, `#!${process.execPath}
 const fs = require('node:fs');
 const path = require('node:path');
@@ -89,10 +102,7 @@ reader.on('line', line => {
     await closed;
     await rm(root, { recursive: true, force: true });
   });
-  await new Promise((resolve, reject) => {
-    child.stdout.on('data', () => { if (output().stdout.includes('ready at')) resolve(); });
-    void closed.then(result => reject(new Error(result.stderr || 'Bridge exited before readiness')));
-  });
+  await waitUntilReady({ child, closed, output });
   const url = new URL(`http://127.0.0.1:${port}/mcp`);
   const clients = [];
   t.after(() => Promise.all(clients.map(client => client.close())));
@@ -117,3 +127,58 @@ reader.on('line', line => {
   assert.equal((await closed).code, 0);
   assert.throws(() => process.kill(Number(starts[0]), 0), { code: 'ESRCH' });
 });
+
+const nativeExecutable = process.env.BRIDGE_TEST_CODEX_EXECUTABLE;
+test('installed native executable handles stdio and Bridge calls without starting a model Turn',
+  { skip: !nativeExecutable, timeout: 90000 }, async t => {
+    const root = await mkdtemp(join(tmpdir(), 'bridge-native-smoke-'));
+    let bridge, client;
+    t.after(async () => {
+      await client?.close();
+      if (bridge) {
+        bridge.child.kill('SIGTERM');
+        await bridge.closed;
+      }
+      await rm(root, { recursive: true, force: true, maxRetries: 7, retryDelay: 100 });
+    });
+    const native = await spawnAppServer({ executable: nativeExecutable, cwd: root });
+    const nativeStopped = once(native.child, 'close');
+    t.after(() => native.close());
+    try {
+      const initialized = await native.initialize(30000);
+      assert.equal(typeof initialized.userAgent, 'string');
+      const malformed = await native.request('thread/read', {}).promise;
+      assert.equal(typeof malformed.error?.code, 'number');
+      t.diagnostic(`Real ${process.platform} native initialization and RPC error code ${malformed.error.code}`);
+    } finally {
+      native.close();
+      await nativeStopped;
+    }
+
+    const config = join(root, 'config.json');
+    const port = await freePort();
+    await writeFile(config, JSON.stringify({ codexExecutable: nativeExecutable, allowedRoots: [root], port }));
+    bridge = launch(config);
+    await waitUntilReady(bridge);
+    client = new Client({ name: 'bridge-native-smoke', version: '1.0.0' });
+    const url = new URL(`http://127.0.0.1:${port}/mcp`);
+    await client.connect(new StreamableHTTPClientTransport(url, { requestInit: { headers: { 'x-codex-bridge-token': token } } }));
+    const call = async (name, args) => (await client.callTool({ name, arguments: args })).structuredContent;
+    const status = await call('codex_query', { method: 'bridge/status' });
+    assert.equal(status.result.ready, true);
+    t.diagnostic(status.result.version);
+    const expectedEpoch = status.epoch;
+    const loaded = await call('codex_query', { method: 'thread/loaded/list', expectedEpoch });
+    assert.equal(loaded.state, 'ok', JSON.stringify(loaded));
+    assert.deepEqual(loaded.result.data, []);
+    const rejected = await call('codex_query', { method: 'fs/readFile', expectedEpoch });
+    assert.equal(rejected.state, 'error');
+    assert.match(rejected.error.message, /Method not allowed/);
+    const started = await call('codex_call', { method: 'thread/start', expectedEpoch, requestKey: 'native-smoke', params: { cwd: root } });
+    assert.equal(started.state, 'ok', JSON.stringify(started));
+    const threadId = started.result.thread.id;
+    assert.equal(typeof threadId, 'string');
+    const after = await call('codex_query', { method: 'thread/loaded/list', expectedEpoch });
+    assert.equal(after.state, 'ok', JSON.stringify(after));
+    assert.ok(after.result.data.includes(threadId));
+  });

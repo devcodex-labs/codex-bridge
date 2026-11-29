@@ -27,3 +27,15 @@ jobs:
       - run: npm test
       - run: npm run test:core
       - run: npm run test:integration
+      - name: Windows native App Server smoke
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $nativeRoot = Join-Path $env:RUNNER_TEMP 'bridge-codex'
+          npm install --prefix $nativeRoot --ignore-scripts --no-audit --no-fund @openai/codex@0.172.0
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $executables = @(Get-ChildItem -LiteralPath $nativeRoot -Recurse -File -Filter codex.exe)
+          if ($executables.Count -ne 1) { throw 'Expected exactly one verified native codex.exe from the pinned package' }
+          $env:BRIDGE_TEST_CODEX_EXECUTABLE = $executables[0].FullName
+          node --test --test-name-pattern 'installed native executable' tests/startup.test.mjs
+          exit $LASTEXITCODE

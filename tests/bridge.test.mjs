@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createBoundary } from '../src/boundary.mjs';
@@ -134,7 +134,7 @@ class FixtureConnection extends EventEmitter {
   close() { if (this.state !== 'closed') { this.state = 'closed'; this.emit('disconnected'); } }
 }
 async function fixture(t, options = {}) {
-  const root = await mkdtemp(join(tmpdir(), 'bridge-integrated-')); const a = join(root, 'a'), b = join(root, 'b'), outside = join(root, 'outside');
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'bridge-integrated-'))); const a = join(root, 'a'), b = join(root, 'b'), outside = join(root, 'outside');
   await Promise.all([a,b,outside].map(p => mkdir(p))); const boundary = await createBoundary({ allowedRoots: [a,b], nativeFields: protocolFields });
   const connection = new FixtureConnection(); const bridge = new Bridge({ connection, boundary, protocol, idKey, sanitize: createSanitizer(['private-test-secret']), ...options });
   t.after(async () => { connection.close(); await rm(root, { recursive: true, force: true }); });

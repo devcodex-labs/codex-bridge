@@ -17,6 +17,8 @@ Date: 2026-11-29 (UTC+08:00). Development baseline: `1dc273e3def5cfd36a4a733d1c8
 
 The source review covered loopback binding, Host and Origin checks, the token boundary, filtered child environment, method and parameter allowlists, canonical project paths, RPC and event limits, and approval correlation. Known secrets and sensitive structured values are filtered. Arbitrary command output or model text can contain values that filtering cannot recognize. G05 and G07 still require real Windows tests with the actual native policy and private connector.
 
+The first [GitHub Actions regression](https://github.com/devcodex-labs/codex-bridge/actions/runs/46226137702) passed on Linux and found a Windows-only failure in the saved-Thread resume fixture. The follow-up canonicalizes the Windows fixture root and confirms saved-Thread identity with canonical directory comparisons on both native results. CI also runs the exact Codex CLI 0.172.0 Windows executable through the production startup and real SDK without starting a model Turn. Its logs record the native result.
+
 ## Acceptance gates
 
 | Gate | Status and evidence | Missing target evidence |

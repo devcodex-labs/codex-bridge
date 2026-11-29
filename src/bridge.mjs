@@ -100,7 +100,8 @@ export class Bridge {
       const f = this.protocol.fields.get('thread/list');
       if (!f?.has('currentAccountOnly') || !f.has('includedThreadIds')) throw new Error('Installed version cannot verify unknown Thread account scope');
       const list = await this.#rpc('thread/list', { cwd, currentAccountOnly: true, includedThreadIds: [id], limit: 1 });
-      if (Object.hasOwn(list, 'error') || !list.result.data.some(x => x.id === id && x.cwd === t.cwd)) throw new Error('Thread not in authorized account scope');
+      const match = !Object.hasOwn(list, 'error') && list.result.data.find(entry => entry.id === id);
+      if (!match || await this.boundary.scope(match, id) !== cwd) throw new Error('Thread not in authorized account scope');
     }
     return t;
   }
