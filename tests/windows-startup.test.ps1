@@ -103,7 +103,7 @@ server.listen(0, '127.0.0.1', () => {
   renameSync('port.tmp', 'port');
 });
 '@ | Set-Content -LiteralPath (Join-Path $root 'http-fixture.cjs')
-    $node = (Get-Command node.exe -CommandType Application).Source
+    $node = (Get-Command node.exe -CommandType Application | Select-Object -First 1).Source
     $listener = Start-Process -FilePath $node -ArgumentList 'http-fixture.cjs' -WorkingDirectory $root -NoNewWindow -PassThru
     $portFile = Join-Path $root 'port'
     for ($attempt = 0; $attempt -lt 100 -and !(Test-Path -LiteralPath $portFile); $attempt++) {

@@ -236,7 +236,7 @@ $suppliedKey = $env:CONTROL_PLANE_API_KEY
 Remove-Item -LiteralPath Env:CONTROL_PLANE_API_KEY, Env:CONTROL_PLANE_TUNNEL_ID -ErrorAction SilentlyContinue
 Push-Location $project
 try {
-    $node = (Get-Command node.exe -CommandType Application -ErrorAction Stop).Source
+    $node = (Get-Command node.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
     $nodeVersion = & $node --version
     if ($LASTEXITCODE -ne 0 -or $nodeVersion -notmatch '^v(\d+\.\d+\.\d+)' -or [version]$Matches[1] -lt [version]'22.13.0') {
         throw 'Install Node.js 22.13.0 or later.'
@@ -250,7 +250,7 @@ try {
     if (!(Test-Path -LiteralPath $stamp -PathType Leaf) -or
         !(Test-Path -LiteralPath 'node_modules/@modelcontextprotocol/sdk/package.json' -PathType Leaf) -or
         (Get-Content -LiteralPath $stamp -Raw).Trim() -ne $lockHash) {
-        $npm = (Get-Command npm.cmd -CommandType Application -ErrorAction Stop).Source
+        $npm = (Get-Command npm.cmd -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
         & $npm ci --ignore-scripts --no-audit --no-fund
         if ($LASTEXITCODE -ne 0) { throw 'Could not install the locked Bridge dependencies.' }
         Set-Content -LiteralPath $stamp -Value $lockHash
