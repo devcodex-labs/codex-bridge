@@ -70,6 +70,20 @@ test('CLI rejects invalid host, missing token and non-native executable before l
   const fullAccessScope = await launch(config).closed;
   assert.equal(fullAccessScope.code, 1);
   assert.match(fullAccessScope.stderr, /explicit authorized project directories for danger-full-access/);
+
+  const invalidOptions = [
+    [{ approvalPolicy: 'always' }, /Invalid local approvalPolicy/],
+    [{ defaultModel: 'contains whitespace' }, /Invalid local defaultModel/],
+    [{ sandbox: 'danger-full-access', workspaceWrite: { networkAccess: true } }, /workspaceWrite; requires/],
+    [{ sandbox: 'workspace-write', workspaceWrite: { networkAccess: 'true' } }, /workspaceWrite\.networkAccess/],
+    [{ sandbox: 'workspace-write', workspaceWrite: { writableRoots: [] } }, /Invalid local workspaceWrite fields/]
+  ];
+  for (const [options, message] of invalidOptions) {
+    await writeFile(config, JSON.stringify({ ...base, ...options }));
+    const result = await launch(config).closed;
+    assert.equal(result.code, 1);
+    assert.match(result.stderr, message);
+  }
 });
 
 // Real CLI/SDK HTTP and OS pipes, with an App Server fixture executable.
@@ -146,8 +160,15 @@ reader.on('line', line => {
 });
 
 const nativeExecutable = process.env.BRIDGE_TEST_CODEX_EXECUTABLE;
-for (const sandbox of ['read-only', 'danger-full-access']) {
-  test(`installed native executable checks ${sandbox} without starting a model Turn`, { skip: !nativeExecutable, timeout: 90000 }, async t => {
+const nativeCases = [
+  { sandbox: 'read-only' },
+  { sandbox: 'danger-full-access' },
+  { sandbox: 'workspace-write', networkAccess: false },
+  { sandbox: 'workspace-write', networkAccess: true, approvalPolicy: 'never', defaultModel: 'gpt-6.2-astra' }
+];
+for (const { sandbox, networkAccess, approvalPolicy, defaultModel } of nativeCases) {
+  const description = networkAccess === undefined ? sandbox : `${sandbox} with network ${networkAccess ? 'on' : 'off'}`;
+  test(`installed native executable checks ${description} without starting a model Turn`, { skip: !nativeExecutable, timeout: 90000 }, async t => {
     const root = await mkdtemp(join(tmpdir(), 'bridge-native-smoke-'));
     assert.equal((await resolveCodexExecutable()).toLowerCase(), (await resolveCodexExecutable(nativeExecutable)).toLowerCase());
     let bridge, client;
@@ -177,8 +198,12 @@ for (const sandbox of ['read-only', 'danger-full-access']) {
     const port = await freePort();
     const data = process.platform === 'win32' ? root : join(root, '.local', 'share');
     const cwd = join(data, 'CodexBridge', 'workspace');
-    if (sandbox === 'danger-full-access') await mkdir(cwd, { recursive: true });
-    await writeFile(config, JSON.stringify(sandbox === 'read-only' ? { port } : { port, sandbox, allowedRoots: [cwd] }));
+    if (sandbox !== 'read-only') await mkdir(cwd, { recursive: true });
+    const workspaceWrite = networkAccess === undefined ? undefined : { networkAccess };
+    await writeFile(config, JSON.stringify({
+      port, ...(sandbox === 'read-only' ? {} : { sandbox, allowedRoots: [cwd] }),
+      approvalPolicy, workspaceWrite, defaultModel
+    }));
     bridge = launch(config, process.platform === 'win32' ? { LOCALAPPDATA: root } : { HOME: root });
     await waitUntilReady(bridge);
     client = new Client({ name: 'bridge-native-smoke', version: '1.0.0' });
@@ -188,6 +213,9 @@ for (const sandbox of ['read-only', 'danger-full-access']) {
     const status = await call('codex_query', { method: 'bridge/status' });
     assert.equal(status.result.ready, true);
     assert.equal(status.result.sandbox, sandbox);
+    assert.equal(status.result.approvalPolicy, approvalPolicy ?? 'on-request');
+    assert.equal(status.result.defaultModel, defaultModel ?? null);
+    assert.deepEqual(status.result.workspaceWrite, workspaceWrite);
     t.diagnostic(status.result.version);
     const expectedEpoch = status.epoch;
     const loaded = await call('codex_query', { method: 'thread/loaded/list', expectedEpoch });
@@ -200,7 +228,11 @@ for (const sandbox of ['read-only', 'danger-full-access']) {
     assert.equal(forbidden.state, 'error');
     const started = await call('codex_call', { method: 'thread/start', expectedEpoch, requestKey: 'native-smoke', params: { cwd } });
     assert.equal(started.state, 'ok', JSON.stringify(started));
-    assert.equal(started.result.sandbox.type, sandbox === 'read-only' ? 'readOnly' : 'dangerFullAccess');
+    const sandboxType = { 'read-only': 'readOnly', 'workspace-write': 'workspaceWrite', 'danger-full-access': 'dangerFullAccess' }[sandbox];
+    assert.equal(started.result.sandbox.type, sandboxType);
+    assert.equal(started.result.approvalPolicy, approvalPolicy ?? 'on-request');
+    if (workspaceWrite) assert.equal(started.result.sandbox.networkAccess, networkAccess);
+    if (defaultModel) assert.equal(started.result.model, defaultModel);
     const threadId = started.result.thread.id;
     assert.equal(typeof threadId, 'string');
     const after = await call('codex_query', { method: 'thread/loaded/list', expectedEpoch });

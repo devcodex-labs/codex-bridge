@@ -88,6 +88,13 @@ test('installed method/field capability gate and postfilter native scoped lists'
   await assert.rejects(boundary.filterResult('thread/resume', { threadId: 'a', cwd: a }, { thread: metadata('b') }));
 });
 
+test('requested options are rejected when the installed protocol lacks their fields', async t => {
+  const { a } = await fixture(t);
+  const options = { allowedRoots: [a], nativeFields: capabilities(), sandbox: 'workspace-write' };
+  await assert.rejects(createBoundary({ ...options, networkAccess: true }), /does not support workspaceWrite.networkAccess/);
+  await assert.rejects(createBoundary({ ...options, defaultModel: 'test-model' }), /does not support defaultModel/);
+});
+
 const request = { epoch: 'e', requestKey: 'k', method: 'turn/start', params: { threadId: 'a', input: prompt } };
 const ok = result => ({ state: 'ok', result });
 const note = (threadId, n, method = 'turn/completed') => ({ method, params: { threadId, turn: { id: String(n), status: 'completed' } } });

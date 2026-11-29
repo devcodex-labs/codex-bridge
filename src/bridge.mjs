@@ -107,9 +107,11 @@ export class Bridge {
   }
   async #admit(method, params, result) {
     const thread = result.thread, id = identifier(thread.id), cwd = await this.boundary.scope(thread, id);
-    if (cwd !== params.cwd || await this.boundary.directory(result.cwd) !== cwd || result.approvalPolicy !== 'on-request' || (result.approvalsReviewer !== undefined && result.approvalsReviewer !== 'user')) throw new Error('Native policy mismatch');
+    const { approvalPolicy, sandboxType, networkAccess } = this.boundary;
+    if (cwd !== params.cwd || await this.boundary.directory(result.cwd) !== cwd || result.approvalPolicy !== approvalPolicy || (result.approvalsReviewer !== undefined && result.approvalsReviewer !== 'user')) throw new Error('Native policy mismatch');
     const sandbox = result.sandbox;
-    if (!sandbox || sandbox.type !== this.boundary.sandboxType || sandbox.networkAccess === true || (sandbox.writableRoots ?? []).length) throw new Error('Native sandbox mismatch');
+    if (!sandbox || sandbox.type !== sandboxType || (sandbox.networkAccess === true) !== networkAccess || (sandbox.writableRoots ?? []).length) throw new Error('Native sandbox mismatch');
+    if (method === 'thread/start' && params.model !== undefined && result.model !== params.model) throw new Error('Native model mismatch');
     if (thread.status?.type !== 'idle' && thread.status?.type !== 'notLoaded') throw new Error('Native Thread is not idle');
     if (this.#threads.has(id)) throw new Error('Thread already admitted');
     this.events.admit(id); this.#threads.set(id, { cwd, active: null, starting: false, completedDuringStart: null, uncertain: false });
@@ -162,7 +164,12 @@ export class Bridge {
     if (args.method === 'bridge/status') {
       if (args.expectedEpoch !== undefined && args.expectedEpoch !== this.epoch) throw new Error('Stale epoch');
       if (args.params && Object.keys(args.params).length) throw new Error('Status takes no params');
-      return { epoch: this.epoch, state: 'ok', result: { ready: this.connection.state === 'ready', version: this.version, methods: this.boundary.methods, approvals: this.protocol.approvals, sandbox: this.boundary.sandbox } };
+      const { sandbox, approvalPolicy, networkAccess, defaultModel, methods } = this.boundary;
+      return { epoch: this.epoch, state: 'ok', result: {
+        ready: this.connection.state === 'ready', version: this.version, methods, approvals: this.protocol.approvals,
+        sandbox, approvalPolicy, defaultModel: defaultModel ?? null,
+        ...(sandbox === 'workspace-write' ? { workspaceWrite: { networkAccess } } : {})
+      } };
     }
     this.#check(args.expectedEpoch);
     if (!queryMethods.includes(args.method) || !this.boundary.methods.includes(args.method)) throw new Error('Method not allowed');

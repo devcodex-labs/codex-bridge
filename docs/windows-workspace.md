@@ -43,13 +43,35 @@
 }
 ```
 
-在 ChatGPT 发起会话时继续使用 `cwd: "D:/Worker"`。此模式由原生 Codex 按当前 Windows 用户的权限运行，包含网络访问。Windows 自身的权限限制和 Codex 的 `on-request` 审批策略仍适用。
+在 ChatGPT 发起会话时使用 `cwd: "D:/Worker"`。此模式由原生 Codex 按当前 Windows 用户的权限运行，包含网络访问。
+
+## 配置审批、联网和新会话模型
+
+| 字段 | 设置 |
+| --- | --- |
+| `approvalPolicy` | 默认 `on-request`。如果本机希望关闭 Codex 原生审批提示，可以选择 `never`。沙箱规则和 ChatGPT 宿主的工具审查仍各自生效。 |
+| `workspaceWrite.networkAccess` | 仅用于 `workspace-write`，默认 `false`。需要从工作区运行联网命令时显式设为 `true`。 |
+| `defaultModel` | 可选，只用于新建会话。使用 `model/list` 返回的 `model` 值。省略时由原生 Codex 选择。 |
+
+以下示例允许工作区任务联网，并指定新会话模型。
+
+```json
+{
+  "allowedRoots": ["D:/Worker"],
+  "sandbox": "workspace-write",
+  "approvalPolicy": "on-request",
+  "workspaceWrite": { "networkAccess": true },
+  "defaultModel": "gpt-6.2-sol"
+}
+```
+
+模型的推理强度和供应商由 Codex 原生配置决定。运行在 `danger-full-access` 下时，配置中省略 `workspaceWrite`。想确认实际使用的模型，可在创建会话的返回结果中查看 `result.model`。
 
 ## 生效和验证
 
 1. 保存配置。在启动脚本窗口和 Bridge 窗口分别按 `Ctrl+C`，然后在仓库根目录重新执行 `.\scripts\start-windows.ps1`。只重启 Tunnel 可能会复用仍在运行的 Bridge。
 2. 检查 Bridge 窗口中的 `Authorized directories`，确认目录和括号内显示的沙箱模式。
-3. 在 ChatGPT 中用 `codex_query` 调用 `bridge/status`，确认 `ready: true` 和预期的 `sandbox`，并使用返回的新 `epoch` 发起后续请求。
+3. 在 ChatGPT 中用 `codex_query` 调用 `bridge/status`，确认 `ready: true` 与预期的 `sandbox`、`approvalPolicy` 和 `defaultModel`。`workspace-write` 还会显示 `workspaceWrite.networkAccess`。后续请求使用新的 `epoch`。
 4. 用 `codex_query` 调用 `thread/list`，在 `params.cwd` 中传入该目录，核对返回的历史会话。空的 `result.data` 表示该目录下没有可见的匹配记录。
 
 ```json

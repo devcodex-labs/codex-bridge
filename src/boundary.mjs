@@ -67,11 +67,18 @@ async function canonicalDirectory(value) {
 
 // nativeFields is derived from the installed version's generated schema by the caller.
 // The boundary never grants capabilities merely because an upstream method exists.
-export async function createBoundary({ allowedRoots, nativeFields, sandbox = 'read-only' }) {
+export async function createBoundary({ allowedRoots, nativeFields, sandbox = 'read-only', approvalPolicy = 'on-request',
+  networkAccess = false, defaultModel }) {
   const sandboxType = nativeSandboxTypes.get(sandbox);
   if (!sandboxType) fail('Invalid local sandbox policy');
   if (!Array.isArray(allowedRoots) || !allowedRoots.length || allowedRoots.length > 32) fail('Configure 1–32 explicit project directories');
   if (!(nativeFields instanceof Map)) fail('Installed protocol capabilities required');
+  if (networkAccess && !['thread/start', 'thread/resume'].every(method => nativeFields.get(method)?.has('config'))) {
+    fail('Installed protocol does not support workspaceWrite.networkAccess');
+  }
+  if (defaultModel !== undefined && !nativeFields.get('thread/start')?.has('model')) {
+    fail('Installed protocol does not support defaultModel');
+  }
   const roots = new Set(await Promise.all(allowedRoots.map(canonicalDirectory)));
   async function directory(value) {
     let canonical;
@@ -105,12 +112,18 @@ export async function createBoundary({ allowedRoots, nativeFields, sandbox = 're
     const fields = nativeFields.get(method);
     return fields instanceof Set && required.every(key => fields.has(key));
   }).map(([method]) => method));
-  const policy = method => ({ sandbox, approvalPolicy: 'on-request',
-    ...(nativeFields.get(method)?.has('approvalsReviewer') ? { approvalsReviewer: 'user' } : {}) });
+  const reviewer = method => nativeFields.get(method)?.has('approvalsReviewer') ? { approvalsReviewer: 'user' } : {};
+  function policy(method) {
+    const settings = { sandbox, approvalPolicy, ...reviewer(method) };
+    if (sandbox === 'workspace-write' && nativeFields.get(method)?.has('config')) {
+      settings.config = { 'sandbox_workspace_write.network_access': networkAccess };
+    }
+    return settings;
+  }
   function turnPolicy() {
     if (sandbox === 'danger-full-access') return { type: sandboxType };
     if (sandbox === 'read-only') return { type: sandboxType, networkAccess: false };
-    return { type: sandboxType, writableRoots: [], networkAccess: false, excludeTmpdirEnvVar: true, excludeSlashTmp: true };
+    return { type: sandboxType, writableRoots: [], networkAccess, excludeTmpdirEnvVar: true, excludeSlashTmp: true };
   }
   async function prepare(kind, method, params = {}, resolveThread) {
     const fields = kind === 'query' ? queryFields : kind === 'call' ? callFields : null;
@@ -124,7 +137,8 @@ export async function createBoundary({ allowedRoots, nativeFields, sandbox = 're
     if (Object.hasOwn(p, 'turnId')) text(p.turnId);
     if (method === 'thread/start') {
       if (Object.hasOwn(p, 'ephemeral') && p.ephemeral !== false) fail('Persistent threads only');
-      return native(method, { cwd: await directory(p.cwd), ephemeral: false, ...policy(method) });
+      return native(method, { cwd: await directory(p.cwd), ephemeral: false, ...policy(method),
+        ...(defaultModel === undefined ? {} : { model: defaultModel }) });
     }
     if (method === 'thread/list') {
       // Refuse versions which cannot constrain history to the current account and cwd.
@@ -136,8 +150,7 @@ export async function createBoundary({ allowedRoots, nativeFields, sandbox = 're
     const cwd = await scope(await resolveThread(p.threadId), p.threadId);
     if (method === 'thread/resume') return native(method, { threadId: p.threadId, cwd, ...policy(method) });
     if (method === 'turn/start') return native(method, { threadId: p.threadId, input: input(p.input), cwd,
-      sandboxPolicy: turnPolicy(), approvalPolicy: 'on-request',
-      ...(nativeFields.get(method)?.has('approvalsReviewer') ? { approvalsReviewer: 'user' } : {}) });
+      sandboxPolicy: turnPolicy(), approvalPolicy, ...reviewer(method) });
     if (method === 'turn/steer') return native(method, { threadId: p.threadId, expectedTurnId: text(p.expectedTurnId), input: input(p.input) });
     if (method === 'turn/interrupt') text(p.turnId);
     return native(method, p);
@@ -167,5 +180,6 @@ export async function createBoundary({ allowedRoots, nativeFields, sandbox = 're
     }
     return result;
   }
-  return { directory, scope, prepare, filterResult, roots: Object.freeze([...roots]), sandbox, sandboxType, methods };
+  return { directory, scope, prepare, filterResult, roots: Object.freeze([...roots]), sandbox, sandboxType,
+    approvalPolicy, networkAccess, defaultModel, methods };
 }
