@@ -39,6 +39,17 @@ The approval defaults update passed 37 core, 5 integration and 3 marker tests on
 
 On 2026-11-29 the private connector on Windows reported Codex CLI 0.169.1, `approvalPolicy: on-request` and `approvalsReviewer: auto_review` on the restarted Bridge. Native `thread/start` returned both configured values. In Thread `01a2278f-c7ed-7351-997e-0c7c09a667fb`, Turn `01a2278f-fe87-76c1-b1ec-ae5d01da0e1b` contained one completed PowerShell `Start-Process` execution for `https://example.com` with exit code 0. The Bridge showed no pending human approval during the test. The subsequent read-only Turn `01a22790-d5e5-75c2-8a9d-6b07f0a703d9` returned `chrome` for a window whose title matched `Example Domain`. The scoped rollout check found no structured review decision for the launch Turn. This verifies the browser launch with automatic review configured. Native review verdict telemetry and the manual approval cases remain open.
 
+### Windows browser and desktop controls
+
+The private Windows connector and Codex CLI 0.169.1 returned these live UI Automation results. Each successful command exited with code 0.
+
+| Action | Observed result | Native Thread and Turn |
+|---|---|---|
+| Read and focus Google | A dedicated Chrome window showed host `google.com`, document `Google`, the `Search` combo box and public search buttons. The search box reported keyboard focus after `SetFocus`. | `01a22798-766b-7ab1-9a08-597e52b7e3dc` / `01a2279f-f5d1-7e62-824c-209d66ee6036` |
+| Write, read back and clear Google search text | In a new, verified Google window, the initially empty search box read back `Codex Bridge UI Test` after `UIA.ValuePattern.SetValue` and an empty string after clearing. The test did not submit a search. A prior attempt stopped on an unidentified foreground page and did not enter text. | `01a22798-766b-7ab1-9a08-597e52b7e3dc` / `01a227a8-6169-7633-8222-7bb67f8a94e8` |
+| Launch Grok from Start | Windows activated the installed `Grok` entry and returned a `Grok` window hosted by `msedge`. The test covered launch. | `01a227a4-8c4d-7030-be95-bd84dda672ad` / `01a227a7-8099-7422-84a2-1c49bed2db21` |
+| Operate Windows Calculator | A new `CalculatorApp` window received `InvokePattern` calls for `2`, `+`, `3` and `=`. The actual `CalculatorResults` control read `显示为 5`. | `01a227a4-8c4d-7030-be95-bd84dda672ad` / `01a227aa-0a96-70d0-b16e-fd26d3b40a37` |
+
 ### Windows reconnect and saved Thread recovery
 
 On 2026-11-29 the private connector started a single read-only Node.js command through Codex CLI 0.169.1. Its `BEGIN` and `END` markers were 210.010 seconds apart, both from PID 20664, and its exit code was 0. The controller stopped Tunnel PID 19316 at 19:34:18.549 +08:00 while the command was active. The local readiness probe observed an interruption. The normal launcher reused the running Bridge and Tunnel PID 21240 was ready at 19:34:41.940 +08:00. Bridge PID 21068 and App Server PID 22604 were unchanged, and the ChatGPT status query returned the original epoch.

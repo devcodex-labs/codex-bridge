@@ -31,6 +31,12 @@
 
 第一次配置可以把 `config.example.json` 复制为 `config.local.json`，再把示例目录改为本机路径。已有 `config.local.json` 时，在原文件中加入需要的字段。仓库更新会同步模板，`config.local.json` 通过 Git 忽略以保留本机配置。示例模型和推理等级可替换，也可省略以沿用 Codex 的选择。启动器会自动查找 Codex 可执行文件。[配置模板](../config.example.json)
 
+## 指定任务产物的位置
+
+Codex 从会话的 `cwd` 执行，代码修改保存在项目本身。报告、导出文件或验收证据可以在任务里指定相对路径，例如「把报告保存到 `artifacts/review/report.md`，在回复里给出实际保存路径」。若会话的 `cwd` 是 `D:/Worker/project-a`，这份报告的目标就是 `D:/Worker/project-a/artifacts/review/report.md`。目标目录的写入仍取决于本机沙箱和审批策略。
+
+经常生成产物的项目可以在自己的 `AGENTS.md` 约定默认目录，再按任务指定例外。`cwd` 负责项目定位，项目约定负责产物路径。`CODEX_HOME` 用于 Codex 自己的配置和会话历史。[Codex 本机配置与历史](https://learn.chatgpt.com/docs/config-file/config-advanced)
+
 ## 选择沙箱模式
 
 | 模式 | 适用场景 | 使用条件 |
