@@ -30,7 +30,7 @@ async function readConfig(file, optional) {
   const unknownField = Object.keys(config).find(key => !configFields.has(key));
   if (unknownField !== undefined) throw new Error(`Invalid local Bridge configuration field: ${JSON.stringify(unknownField)}`);
   const { host = '127.0.0.1', port = 8765, allowedRoots, codexExecutable, sandbox = 'read-only',
-    approvalPolicy = 'on-request', workspaceWrite, defaultModel, defaultReasoningEffort } = config;
+    approvalPolicy, workspaceWrite, defaultModel, defaultReasoningEffort } = config;
   if (host !== '127.0.0.1' || !Number.isInteger(port) || port < 1 || port > 65535) {
     throw new Error('Bridge requires the IPv4 loopback address and a valid port');
   }
@@ -45,7 +45,9 @@ async function readConfig(file, optional) {
   if (allowedRoots === undefined && sandbox !== 'read-only') {
     throw new Error(`Configure explicit authorized project directories for ${sandbox}`);
   }
-  if (!['on-request', 'never'].includes(approvalPolicy)) throw new Error('Invalid local approvalPolicy; expected on-request or never');
+  if (approvalPolicy !== undefined && !['on-request', 'never'].includes(approvalPolicy)) {
+    throw new Error('Invalid local approvalPolicy; expected on-request or never');
+  }
   if (workspaceWrite !== undefined) {
     if (sandbox !== 'workspace-write') throw new Error('Invalid local workspaceWrite; requires the workspace-write sandbox');
     if (!workspaceWrite || typeof workspaceWrite !== 'object' || Array.isArray(workspaceWrite) ||

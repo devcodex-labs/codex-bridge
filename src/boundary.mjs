@@ -67,7 +67,7 @@ async function canonicalDirectory(value) {
 
 // nativeFields is derived from the installed version's generated schema by the caller.
 // The boundary never grants capabilities merely because an upstream method exists.
-export async function createBoundary({ allowedRoots, nativeFields, sandbox = 'read-only', approvalPolicy = 'on-request',
+export async function createBoundary({ allowedRoots, nativeFields, sandbox = 'read-only', approvalPolicy = 'never',
   networkAccess = false, defaultModel, defaultReasoningEffort }) {
   const sandboxType = nativeSandboxTypes.get(sandbox);
   if (!sandboxType) fail('Invalid local sandbox policy');

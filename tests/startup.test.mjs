@@ -148,6 +148,7 @@ reader.on('line', line => {
     const r = await client.callTool({ name: 'codex_query', arguments: { method: 'bridge/status' } });
     assert.equal(r.structuredContent.result.ready, true);
     assert.equal(r.structuredContent.result.version, 'codex-cli 1.2.3');
+    assert.equal(r.structuredContent.result.approvalPolicy, 'never');
     epochs.push(r.structuredContent.epoch);
     await client.close();
   }
@@ -165,7 +166,7 @@ const nativeCases = [
   { sandbox: 'read-only' },
   { sandbox: 'danger-full-access' },
   { sandbox: 'workspace-write', networkAccess: false },
-  { sandbox: 'workspace-write', networkAccess: true, approvalPolicy: 'never', defaultModel: 'gpt-6.2-astra', defaultReasoningEffort: 'high' }
+  { sandbox: 'workspace-write', networkAccess: true, approvalPolicy: 'on-request', defaultModel: 'gpt-6.2-astra', defaultReasoningEffort: 'high' }
 ];
 for (const { sandbox, networkAccess, approvalPolicy, defaultModel, defaultReasoningEffort } of nativeCases) {
   const description = networkAccess === undefined ? sandbox : `${sandbox} with network ${networkAccess ? 'on' : 'off'}`;
@@ -214,7 +215,7 @@ for (const { sandbox, networkAccess, approvalPolicy, defaultModel, defaultReason
     const status = await call('codex_query', { method: 'bridge/status' });
     assert.equal(status.result.ready, true);
     assert.equal(status.result.sandbox, sandbox);
-    assert.equal(status.result.approvalPolicy, approvalPolicy ?? 'on-request');
+    assert.equal(status.result.approvalPolicy, approvalPolicy ?? 'never');
     assert.equal(status.result.defaultModel, defaultModel ?? null);
     assert.equal(status.result.defaultReasoningEffort, defaultReasoningEffort ?? null);
     assert.deepEqual(status.result.workspaceWrite, workspaceWrite);
@@ -235,7 +236,7 @@ for (const { sandbox, networkAccess, approvalPolicy, defaultModel, defaultReason
       try {
         await probe.initialize(15000);
         const nativeStart = await probe.request('thread/start', {
-          cwd, ephemeral: false, sandbox, approvalPolicy: approvalPolicy ?? 'on-request', approvalsReviewer: 'user',
+          cwd, ephemeral: false, sandbox, approvalPolicy: approvalPolicy ?? 'never', approvalsReviewer: 'user',
           model: defaultModel, config: { 'sandbox_workspace_write.network_access': networkAccess,
             model_reasoning_effort: defaultReasoningEffort }
         }).promise;
@@ -251,7 +252,7 @@ for (const { sandbox, networkAccess, approvalPolicy, defaultModel, defaultReason
     assert.equal(started.state, 'ok', JSON.stringify(started));
     const sandboxType = { 'read-only': 'readOnly', 'workspace-write': 'workspaceWrite', 'danger-full-access': 'dangerFullAccess' }[sandbox];
     assert.equal(started.result.sandbox.type, sandboxType);
-    assert.equal(started.result.approvalPolicy, approvalPolicy ?? 'on-request');
+    assert.equal(started.result.approvalPolicy, approvalPolicy ?? 'never');
     if (workspaceWrite) assert.equal(started.result.sandbox.networkAccess, networkAccess);
     if (defaultModel) assert.equal(started.result.model, defaultModel);
     if (defaultReasoningEffort) assert.equal(started.result.reasoningEffort, defaultReasoningEffort);

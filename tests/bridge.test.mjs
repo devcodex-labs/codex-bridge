@@ -164,7 +164,7 @@ test('local full access delegates sandbox policy to native Codex within scoped s
   const { bridge, connection, a, outside, start, call } = await fixture(t, { sandbox: 'danger-full-access' });
   assert.equal((await bridge.query({ method: 'bridge/status' })).result.sandbox, 'danger-full-access');
   assert.equal((await call('thread/start', { cwd: outside })).state, 'error');
-  assert.equal((await call('thread/start', { cwd: a, approvalPolicy: 'never' })).state, 'error');
+  assert.equal((await call('thread/start', { cwd: a, approvalPolicy: 'on-request' })).state, 'error');
   assert.equal(connection.history.length, 0);
 
   const threadId = await start(a);
@@ -174,12 +174,12 @@ test('local full access delegates sandbox policy to native Codex within scoped s
     const entry = connection.history.find(entry => entry.method === method);
     assert.equal(entry.p.cwd, a);
     assert.equal(entry.p.sandbox, 'danger-full-access');
-    assert.equal(entry.p.approvalPolicy, 'on-request');
+    assert.equal(entry.p.approvalPolicy, 'never');
   }
   assert.equal((await call('turn/start', { threadId, input: turnInput })).state, 'ok');
   const { p } = connection.history.find(entry => entry.method === 'turn/start');
   assert.equal(p.cwd, a);
-  assert.equal(p.approvalPolicy, 'on-request');
+  assert.equal(p.approvalPolicy, 'never');
   assert.deepEqual(p.sandboxPolicy, { type: 'dangerFullAccess' });
 
   connection.sandboxOverride = 'workspaceWrite';
@@ -192,14 +192,14 @@ test('local approvals, workspace networking and fresh-session model and effort a
   const defaultModel = 'test-model';
   const defaultReasoningEffort = 'high';
   const { bridge, connection, a, call } = await fixture(t, {
-    sandbox: 'workspace-write', approvalPolicy: 'never', networkAccess: true, defaultModel, defaultReasoningEffort
+    sandbox: 'workspace-write', approvalPolicy: 'on-request', networkAccess: true, defaultModel, defaultReasoningEffort
   });
   const status = (await bridge.query({ method: 'bridge/status' })).result;
-  assert.equal(status.approvalPolicy, 'never');
+  assert.equal(status.approvalPolicy, 'on-request');
   assert.equal(status.defaultModel, defaultModel);
   assert.equal(status.defaultReasoningEffort, defaultReasoningEffort);
   assert.deepEqual(status.workspaceWrite, { networkAccess: true });
-  for (const remote of [{ model: 'remote' }, { config: { 'sandbox_workspace_write.network_access': false } }, { approvalPolicy: 'on-request' }]) {
+  for (const remote of [{ model: 'remote' }, { config: { 'sandbox_workspace_write.network_access': false } }, { approvalPolicy: 'never' }]) {
     assert.equal((await call('thread/start', { cwd: a, ...remote })).state, 'error');
   }
   assert.equal(connection.history.length, 0);
@@ -214,18 +214,18 @@ test('local approvals, workspace networking and fresh-session model and effort a
     const { p } = connection.history.find(entry => entry.method === method);
     assert.deepEqual(p.config, { 'sandbox_workspace_write.network_access': true,
       ...(method === 'thread/start' ? { model_reasoning_effort: defaultReasoningEffort } : {}) });
-    assert.equal(p.approvalPolicy, 'never');
+    assert.equal(p.approvalPolicy, 'on-request');
     assert.equal(p.model, method === 'thread/start' ? defaultModel : undefined);
   }
   assert.equal((await call('turn/start', { threadId, input: turnInput })).state, 'ok');
   const { p } = connection.history.find(entry => entry.method === 'turn/start');
   assert.equal(p.sandboxPolicy.networkAccess, true);
-  assert.equal(p.approvalPolicy, 'never');
+  assert.equal(p.approvalPolicy, 'on-request');
   assert.equal(p.model, undefined);
   assert.equal(p.effort, undefined);
 
   for (const [field, value] of [['modelOverride', 'different-model'], ['networkOverride', false],
-    ['approvalOverride', 'on-request'], ['effortOverride', 'low']]) {
+    ['approvalOverride', 'never'], ['effortOverride', 'low']]) {
     connection[field] = value;
     assert.equal((await call('thread/start', { cwd: a })).state, 'unknown');
     connection[field] = undefined;
@@ -305,7 +305,10 @@ test('early completed and invalid native Turn response do not permit unsafe repl
 });
 
 test('approval exposed only for owned active Turn and reply rejected after completion', async t => {
-  const { bridge, connection, a,b,start,call } = await fixture(t,{confirmLocal:async()=>true}); const x=await start(a), y=await start(b);
+  const { bridge, connection, a, b, start, call } = await fixture(t, {
+    approvalPolicy: 'on-request', confirmLocal: async () => true
+  });
+  const x = await start(a), y = await start(b);
   const turn=(await call('turn/start',{threadId:x,input:turnInput})).result.turn.id;
   connection.emit('request',nativeRequest(1,x,'wrong')); connection.emit('request',nativeRequest(2,x,turn));
   await new Promise(r=>setImmediate(r)); const ev=await bridge.receive({epoch:'e',threadId:x,waitMs:0}); assert.equal(ev.pendingRequests.length,1);

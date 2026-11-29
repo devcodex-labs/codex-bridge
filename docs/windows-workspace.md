@@ -63,7 +63,7 @@
 
 | 字段 | 设置 |
 | --- | --- |
-| `approvalPolicy` | 默认 `on-request`。如果本机希望关闭 Codex 原生审批提示，可以选择 `never`。沙箱规则和 ChatGPT 宿主的工具审查仍各自生效。 |
+| `approvalPolicy` | 默认 `never`，关闭 Codex 原生审批提示。需要按请求确认时，在 `config.local.json` 中显式设置 `on-request`。沙箱规则和 ChatGPT 宿主的工具审查各自生效。 |
 | `workspaceWrite.networkAccess` | 仅用于 `workspace-write`，默认 `false`。需要从工作区运行联网命令时显式设为 `true`。 |
 | `defaultModel` | 可选，只用于新建会话。使用 `model/list` 返回的 `model` 值。省略时由原生 Codex 选择。 |
 | `defaultReasoningEffort` | 可选，只用于新建会话。选择对应模型在 `model/list` 中的 `supportedReasoningEfforts[].reasoningEffort`。省略时由 Codex 选择。 |
@@ -74,7 +74,7 @@
 {
   "allowedRoots": ["D:/Worker"],
   "sandbox": "workspace-write",
-  "approvalPolicy": "on-request",
+  "approvalPolicy": "never",
   "workspaceWrite": { "networkAccess": true },
   "defaultModel": "gpt-6.2-sol",
   "defaultReasoningEffort": "high"

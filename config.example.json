@@ -2,7 +2,7 @@
   "port": 8765,
   "allowedRoots": ["D:/workspace/project-a", "D:/workspace/project-b", "D:/workspace/project-c"],
   "sandbox": "read-only",
-  "approvalPolicy": "on-request",
+  "approvalPolicy": "never",
   "defaultModel": "gpt-6.2-sol",
   "defaultReasoningEffort": "high"
 }
