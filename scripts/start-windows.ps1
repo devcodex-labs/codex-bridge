@@ -28,7 +28,7 @@ function Get-TunnelCredentials([string]$Directory, [string]$TunnelId, [string]$S
             $key = ConvertTo-SecureString -String $saved.runtimeKeyDpapi
             if (!$key.Length) { throw 'Empty Tunnel Runtime Key.' }
             return [PSCredential]::new($saved.tunnelId, $key)
-        } catch { throw 'Cannot load saved Tunnel credentials. Run npm run start -- --configure.' }
+        } catch { throw 'Cannot load saved Tunnel credentials. Run npm run start:configure.' }
     }
 
     if (!$TunnelId) { $TunnelId = Read-Host 'Existing ChatGPT Tunnel ID' }
@@ -130,7 +130,7 @@ function Get-BridgeStatus($Endpoint, $Token) {
 
 if ($InitializeFunctionsOnly) { return }
 if ($Help) {
-    Write-Output 'Usage: npm run start [-- --configure]'
+    Write-Output 'Usage: npm run start or npm run start:configure'
     return
 }
 

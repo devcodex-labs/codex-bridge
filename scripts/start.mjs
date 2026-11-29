@@ -6,8 +6,11 @@ const windows = process.platform === 'win32';
 const entry = fileURLToPath(new URL(windows ? './start-windows.ps1' : '../src/index.mjs', import.meta.url));
 const switches = new Map([['--configure', '-Configure'], ['--help', '-Help']]);
 
-if (windows && (input.length > 1 || input.some(argument => !switches.has(argument)))) {
-  process.stderr.write('Usage: npm run start [-- --configure]\n');
+if (!windows && input.length === 1 && input[0] === '--configure') {
+  process.stderr.write('Tunnel credential setup uses the Windows launcher.\n');
+  process.exitCode = 1;
+} else if (windows && (input.length > 1 || input.some(argument => !switches.has(argument)))) {
+  process.stderr.write('Usage: npm run start or npm run start:configure\n');
   process.exitCode = 1;
 } else {
   const executable = windows ? 'pwsh.exe' : process.execPath;

@@ -31,7 +31,7 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $help = npm run start -- --help
+          $help = npm.cmd run start -- --help
           $launchExit = $LASTEXITCODE
           $help | Write-Output
           if ($launchExit -ne 0 -or ($help -join "`n") -notmatch 'Usage: npm run start') { throw 'npm start did not reach the Windows launcher' }
