@@ -72,6 +72,23 @@ After the owner restarted the Windows Bridge on `88551bf`, the new Bridge return
 
 After a further owner-performed restart, the Windows Bridge on Codex CLI 0.169.1 returned a fresh epoch and rejected the previous epoch. `thread/read` returned the original test Thread `01a22711-040d-7471-8668-11c5ce6e4cae` as `notLoaded`. Its saved Turn `01a22712-0cee-7e02-ab5e-d05bd5a6532b` was completed and contained exactly one command execution, with matching BEGIN and END markers and exit code 0. Native `thread/resume` succeeded on that same Thread and returned it as `idle`. A distinct read-only Turn `01a22740-02ce-7793-9d19-efb08369fd1e` completed with the reply `CB_R2_RESUME_9c5e6b91`. Its native history contained only the user message and the assistant reply. A final read of the original Thread returned `idle` and exactly the two completed Turns.
 
+### G01 Windows POC reconstruction and original disk readback
+
+On 2026-11-30 (UTC+08:00), Windows checkout `cee320b6874a8c36c154550ce2ce13acd1a3fe05` ran the official MCP SDK client against the real POC on its own authenticated loopback port. Git reported no diff for `poc/g01/server.mjs` and `poc/g01/markers.mjs` from `9793bef0d17efb85762c4d5344202f16894c2d8b`. The SDK `tools/list` output included these annotation fields.
+
+| Discovered tool | readOnlyHint | destructiveHint | idempotentHint | openWorldHint |
+|---|---|---|---|---|
+| `g01_write_marker` | false | false | false | false |
+| `g01_read_marker` | true | Omitted | Omitted | false |
+
+The local client called both tools. A separate filesystem read matched new marker `35c38dbd-ca33-4bc4-8461-fe5fb0e73afb` and the MCP read result. The probe removed its own marker directory after recording the result. Independently, the Windows disk still held original remote marker `7cc0e356-008e-4e8f-b704-95e6b61e50d8`. Its recorded challenge and timestamp `2026-11-28T16:44:34.545Z` matched the earlier live Chat and Tunnel evidence in [PR #1](https://github.com/devcodex-labs/codex-bridge/pull/1). The fresh annotation snapshot comes from the local MCP endpoint. Evidence of the exact original deployed checkout and the historical Chat-side annotation snapshot is unavailable.
+
+### G02 Windows native schema and ID fidelity
+
+The Windows diagnostic reused the production executable resolver, stdio `NativeConnection`, JSONL reader and Ajv loader on Node.js `v24.22.2`. The resolved `codex-cli 0.169.1` executable ran `app-server generate-json-schema` and then `app-server`. The generated `ClientRequest.json` SHA-256 was `e3e0ba22dec2b229df277fac2de7405c71a351cda248ff6e6bf3620fe5a7f70b`. The installed schema validated a real initialization and scoped `thread/list` reply. The response echoed request UUID `e5f7dcad-cf99-4cac-81b0-146cd803f675`. A nonexistent Thread query echoed its own UUID `9a5481c7-423c-4119-b71f-98bcbe9c5369` and returned code `-32600`.
+
+The same isolated stdio connection received genuine Codex error replies to two deliberately nonexistent Thread queries with caller-supplied numeric IDs. The production JSONL reader preserved exact signed-64-bit boundary IDs `9223372036854775807` and `-9223372036854775808`, both with error code `-32600`. The live private connector independently rejected an unlisted Bridge method with `Method not allowed`. The Windows probe exited 0 with the evidence on Thread `01a2299f-f2ba-70c1-8d86-f5fc8baeb071`, Turn `01a229a0-a33b-7180-9553-3583ecb970cf`. This establishes real native client-request and response ID handling. App Server-initiated requests remain part of the deferred native approval validation.
+
 ### G04 Windows project concurrency
 
 A Windows test controller reused the deployed Bridge modules in a separate authenticated loopback instance with one native Codex CLI 0.169.1 App Server (PID `31604`). Its three exact authorized roots were `D:\Worker\agent-runtime`, `D:\Worker\runtime-memory` and `D:\Worker\capability-graph`. Native `thread/start` cwd and the command's PowerShell `Get-Location` agreed for each test. The controller used `Promise.all` to send three MCP `turn/start` calls. Each Turn recorded one native `item/completed` command with a project marker and UTC Unix millisecond timestamps around `Start-Sleep -Seconds 30`. All three commands exited 0.
@@ -96,6 +113,8 @@ One Chat session exercised two native Threads via the live private connector. In
 | B | `01a227ea-140b-78e0-93af-daa2cae8544f` | `01a227eb-0a8b-7d03-bb8a-2e41e0e53dd1` | `01a227ec-e3a8-7983-ae42-4fed5201f711` | 1795966170986 to 1795966203216 |
 
 Interleaved `thread/read` calls saw both delayed Turns active. Event reads saw each command start. Reading again from the saved cursors returned the intended `BRIDGE-LATE-mx1zrckm-A-END` and `BRIDGE-LATE-mx1zrckm-B-END` markers for the respective 22- and 32-second commands. Both exited 0 and each stream contained its own completed Turn and no foreign marker. There was no event gap. This exercised late Turn output on one user's connector. Real interleaving from two independent Chat sessions and native pending approval isolation remain unverified. The connector provides Thread scope within one OS user's environment.
+
+A fresh live-connector run from the original Work conversation saved its cursor while Thread `01a229a1-a164-7c53-9a80-abdddbb0608e`, Turn `01a229a1-aabb-7091-8711-4547e70e8a88` was still running. Native history and a later `codex_receive` both returned the two A markers for run `mx2gum2p`. The PowerShell command ran 15389 ms and exited 0. The available cloud browser was signed out. The owner was given a single test prompt for an independent signed-in Chat to run the B Turn and attempt the cross-Thread cursor read. The second conversation receipt is pending.
 
 ### G06 Windows event gap reconciliation
 
@@ -133,11 +152,11 @@ The remote static review confirmed one commit and only the two intended files. [
 
 | Gate | Status and evidence | Missing target evidence |
 |---|---|---|
-| G01 | Functional pass on the current private connection. Actual remote write, independent Windows disk read in the [cumulative G01 record](G01-G02.md), and a subsequent live read matched marker `7cc0e356-008e-4e8f-b704-95e6b61e50d8` at `2026-11-29 00:44:34.545 +08:00`. | Exact deployed POC revision and host-side tool annotation snapshot. The original G01 probe was a feasibility test. |
-| G02 | Partial. Windows startup, the private connector, scoped listing and history reads verified against the owner's Codex 0.169.1. SDK/Ajv and the native RPC fixture cover schema and transport cases. | Observe real App Server requests and record their ID handling. |
+| G01 | Functional pass on the private Chat connection. Original marker matched a fresh Windows disk read. Windows loopback reconstruction captured MCP annotations and an independent write/read/disk match from the unchanged POC files. | Historical deployed POC revision and original Chat-side tool annotation snapshot. |
+| G02 | Partial. Windows Codex 0.169.1 generated and passed its installed schema and initialization. Real stdio requests returned success, native errors and exact signed-64-bit boundary IDs. The private Bridge rejected an unknown method. | Native App Server-initiated request and reply IDs in the approval round trip. |
 | G03 | Passed on the owner's private Windows connector. After restart, the original Thread and its completed Turn were read from native history, the same Thread resumed, and a distinct read-only Turn completed. The original command appears once in native history. | — |
 | G04 | Passed on Windows through an isolated loopback Bridge. Three authorized project Turns used one native App Server and overlapped for 25,239 ms. All three proof files matched their commands. | — |
-| G05 | Partial. The live Windows connector isolated two native Threads, rejected exchanged cursors and a stale epoch, and returned late Turn outputs to the correct Thread. | Two independent Chat sessions and native pending approval isolation. Late RPC isolation across two independent Chat sessions remains unverified. |
+| G05 | Partial. The private connector preserved isolation between native Threads. Conversation A's new delayed Turn and cursor readback passed. | Independent Chat B tool receipt and native pending approval isolation. |
 | G06 | Passed. The private Windows connector completed the 210-second Turn once and reconciled an actual event gap from native history. A real native RPC returned pending and was recovered after a controlled delivery delay. | — |
 | G07 | Partial. Real interrupt verified by both event and history. A real steer on the full-access write Turn returned its expected Turn ID. Approval cases exercised with fixtures. | Separate approved, declined and cancelled native requests, including fail-closed human confirmation. |
 | G08 | Process lifecycle verified. A live Tunnel restart preserved PIDs and epoch. Isolated Windows Bridge shutdown, restart, native resume and active App Server exit matched the observed process and protocol boundaries. | Native pending approval invalidation on disconnect and restart. |
