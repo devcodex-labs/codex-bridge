@@ -13,7 +13,7 @@ import { startMcp } from './mcp.mjs';
 import { loadProtocol } from './protocol.mjs';
 
 const exec = promisify(execFile);
-const configFields = new Set(['host', 'port', 'allowedRoots', 'codexExecutable', 'sandbox', 'approvalPolicy', 'workspaceWrite', 'defaultModel']);
+const configFields = new Set(['host', 'port', 'allowedRoots', 'codexExecutable', 'sandbox', 'approvalPolicy', 'workspaceWrite', 'defaultModel', 'defaultReasoningEffort']);
 const tokenPattern = /^[A-Za-z0-9_-]{32,128}$/;
 
 async function readConfig(file, optional) {
@@ -30,7 +30,7 @@ async function readConfig(file, optional) {
   const unknownField = Object.keys(config).find(key => !configFields.has(key));
   if (unknownField !== undefined) throw new Error(`Invalid local Bridge configuration field: ${JSON.stringify(unknownField)}`);
   const { host = '127.0.0.1', port = 8765, allowedRoots, codexExecutable, sandbox = 'read-only',
-    approvalPolicy = 'on-request', workspaceWrite, defaultModel } = config;
+    approvalPolicy = 'on-request', workspaceWrite, defaultModel, defaultReasoningEffort } = config;
   if (host !== '127.0.0.1' || !Number.isInteger(port) || port < 1 || port > 65535) {
     throw new Error('Bridge requires the IPv4 loopback address and a valid port');
   }
@@ -58,7 +58,12 @@ async function readConfig(file, optional) {
       defaultModel.length > 256 || /[\s\u0000-\u001f\u007f]/u.test(defaultModel))) {
     throw new Error('Invalid local defaultModel; expected a model identifier');
   }
-  return { port, allowedRoots, codexExecutable, sandbox, approvalPolicy, networkAccess: workspaceWrite?.networkAccess ?? false, defaultModel };
+  if (defaultReasoningEffort !== undefined && (typeof defaultReasoningEffort !== 'string' ||
+      !/^[a-z][a-z0-9_-]{0,63}$/.test(defaultReasoningEffort))) {
+    throw new Error('Invalid local defaultReasoningEffort; use a reasoning effort advertised by model/list');
+  }
+  return { port, allowedRoots, codexExecutable, sandbox, approvalPolicy,
+    networkAccess: workspaceWrite?.networkAccess ?? false, defaultModel, defaultReasoningEffort };
 }
 
 async function defaultWorkspace() {
@@ -143,8 +148,10 @@ async function main() {
   const allowedRoots = config.allowedRoots ?? [await defaultWorkspace()];
   const cwd = await realpath(allowedRoots[0]);
   const { version, protocol } = await nativeProtocol(executable, cwd);
-  const { sandbox, approvalPolicy, networkAccess, defaultModel } = config;
-  const boundary = await createBoundary({ allowedRoots, nativeFields: protocol.fields, sandbox, approvalPolicy, networkAccess, defaultModel });
+  const { sandbox, approvalPolicy, networkAccess, defaultModel, defaultReasoningEffort } = config;
+  const boundary = await createBoundary({
+    allowedRoots, nativeFields: protocol.fields, sandbox, approvalPolicy, networkAccess, defaultModel, defaultReasoningEffort
+  });
   const sanitize = createSanitizer([token, process.env.CONTROL_PLANE_API_KEY, process.env.OPENAI_API_KEY, process.env.OPENAI_ADMIN_KEY]);
   const connection = await spawnAppServer({ executable, cwd: boundary.roots[0] });
   let http;

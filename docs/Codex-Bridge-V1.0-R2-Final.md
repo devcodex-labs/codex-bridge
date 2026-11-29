@@ -70,7 +70,7 @@ flowchart TD
 
 - Node.js 采用一个经过实际测试的受支持 LTS 版本；记录精确 Node、npm、Codex、MCP SDK、Tunnel 版本，锁定依赖，不默认升级。
 - 从本机 `codex --version` 及 `codex app-server generate-json-schema --out <dir>` 获得协议基线。确保生成 Schema 与 Bridge 实际启动的 Codex 可执行文件属于同一版本，不以网上 main 分支或另一个 PATH 入口的 Schema 替代。以实际版本 Schema 判定字段、能力和稳定 API。若该版本不支持某方法，不假造接口。
-- Codex 沿用本机已授权的正常登录与原生权限配置；Tunnel Runtime Key 仅用于 Tunnel 控制面，不当作模型 API Key，不交给 Bridge 或 Codex。采用受保护的本地密钥引用，不打印密钥、不提交配置中的实际密钥。
+- Codex 沿用本机已授权的正常登录与原生权限配置。Windows 用 `npm run start` 启动。首次使用时输入一次 Tunnel ID 和 Runtime Key，后续从当前用户的 `%LOCALAPPDATA%\CodexBridge\tunnel.local.json` 读取。Runtime Key 使用 Windows DPAPI 加密保存，并通过环境引用交给 Tunnel Runtime。用 `npm run start -- --configure` 更新保存的凭据。
 - 通过现有 ChatGPT 支持的自定义 MCP 授权建立远程访问。仅可信本人可使用；本机 HTTP 独立令牌只保护 loopback 接口，不证明远端调用者身份。若现有私有连接不能提供可信访问控制，先补足宿主支持的认证授权，否则禁止启用写操作。
 - 保持本机同一 OS 用户的边界认知：进程隔离与清理环境变量不等同于隔离同一用户可访问的所有文件。
 
@@ -250,7 +250,7 @@ codex-bridge/
 
 文件组织仅为建议；可进一步合并，不强制增加类、包或目录。依赖官方 MCP SDK、Node 标准库、Codex CLI；必要时使用经过验证的无损 JSON/schema 校验库，避免重写通用协议库。不要引入 Web 框架、数据库、队列或工作流框架作为前置依赖。
 
-本机配置位于仓库根目录的 `config.local.json`。下例在指定工作区内修改文件，允许命令联网，并为新会话选用本机 Codex 账号可用的模型。启动时仍使用现有的 ChatGPT Tunnel 配置。
+本机运行配置位于仓库根目录的 `config.local.json`。下例在指定工作区内修改文件，允许命令联网，并为新会话选用本机 Codex 账号可用的模型和推理等级。
 
 ```json
 {
@@ -258,7 +258,8 @@ codex-bridge/
   "sandbox": "workspace-write",
   "approvalPolicy": "on-request",
   "workspaceWrite": { "networkAccess": true },
-  "defaultModel": "gpt-6.2-sol"
+  "defaultModel": "gpt-6.2-sol",
+  "defaultReasoningEffort": "high"
 }
 ```
 
@@ -269,13 +270,14 @@ codex-bridge/
 | `approvalPolicy` | `on-request` 或 `never` | 默认 `on-request`。按本机配置应用到会话新建、恢复和任务执行。`never` 关闭原生审批提示，仍使用选定的沙箱规则。ChatGPT 宿主有独立的工具审查。 |
 | `workspaceWrite.networkAccess` | 布尔值，仅用于 `workspace-write` | 默认 `false`。设置于会话新建、恢复和任务执行。该设置控制沙箱内命令联网。 |
 | `defaultModel` | 1–256 个字符，无空白和控制字符，使用 `model/list` 返回的 `model` 值 | 省略时由 Codex 选择。只用于新建会话。恢复会话和后续 Turn 沿用原生选择。 |
+| `defaultReasoningEffort` | 1–64 个字符，以小写英文字母开头，使用所选模型在 `model/list` 中的推理等级 | 省略时由 Codex 选择。新会话通过原生 `model_reasoning_effort` 应用。恢复会话和后续 Turn 沿用原生选择。 |
 | `port` | 1–65535 的整数 | 默认为 `8765`，用于解决本机端口冲突。 |
 | `codexExecutable` | 本机 Codex 原生可执行文件的绝对路径 | 省略时自动发现。 |
 | `host` | `127.0.0.1` | 保留兼容。默认监听该地址。 |
 
-改动后重启 Bridge。无效字段和值会导致启动失败，提示指出对应字段。已安装原生协议缺少显式模型或联网设置所需字段时，启动失败并说明缺少的能力。`bridge/status` 返回当前配置的 `sandbox`、`approvalPolicy`、`defaultModel`（未配置时为 `null`），以及 `workspace-write` 模式下的 `workspaceWrite.networkAccess`。原生会话响应返回实际模型和生效的权限。Bridge 核验会话响应，匹配后才允许执行任务。模型可用性由实际 Codex 登录账号和模型服务决定。
+改动后重启 Bridge。无效字段和值会导致启动失败，提示指出对应字段。已安装原生协议缺少显式模型、推理等级或联网设置所需字段时，启动失败并说明缺少的能力。`bridge/status` 返回当前配置的 `sandbox`、`approvalPolicy`、`defaultModel`、`defaultReasoningEffort`，以及 `workspace-write` 模式下的 `workspaceWrite.networkAccess`。未设定的模型和推理等级返回 `null`。Bridge 核验原生会话响应中的模型、推理等级和权限，匹配后允许执行任务。
 
-配置专项验收覆盖默认配置、两种审批策略、工作区联网开启与关闭、新会话模型、恢复时无默认模型覆盖、非法本机配置与远端策略覆盖。原生协议验证记录新建和恢复的实际响应。命令联网验收使用真实 Windows 主机和可控的无敏感数据地址，分别核对两种联网设置。推理强度、供应商、MCP、Skills 和登录由 Codex 原生配置决定。
+配置专项验收覆盖默认配置、两种审批策略、工作区联网开启与关闭、新会话模型和推理等级、恢复时无默认覆盖、非法本机配置与远端策略覆盖。原生协议验证记录新建和恢复的实际响应。命令联网验收使用真实 Windows 主机和可控的无敏感数据地址，分别核对两种联网设置。供应商、MCP、Skills 和登录由 Codex 原生配置决定。Windows 启动验收覆盖 npm 入口、首次保存、后续免输入和凭据轮换。
 
 本机 `spawn` 通信示意（不是完整可执行 POC；实际环境、错误处理和初始化按 G02 复核）：
 

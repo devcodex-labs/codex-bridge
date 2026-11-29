@@ -1,5 +1,13 @@
 # Windows 工作目录与沙箱配置
 
+## 启动与 Tunnel 凭据
+
+在仓库根目录执行 `npm run start`。首次启动输入一次现有的 ChatGPT Tunnel ID 和 Runtime Key，之后自动复用。凭据保存在当前 Windows 用户的 `%LOCALAPPDATA%\CodexBridge\tunnel.local.json`。ID 为普通文本，Runtime Key 由 Windows DPAPI 加密。
+
+需要换 Tunnel 或轮换 Key 时，执行 `npm run start -- --configure`。通过 `CONTROL_PLANE_TUNNEL_ID`、`CONTROL_PLANE_API_KEY` 提供的凭据优先用于本次启动。只提供一个环境变量时，会提示补齐另一个。Bridge 的本机通信令牌由启动器自动生成并加密保存。
+
+首次从旧启动方式升级时，先结束旧 Tunnel 和 Bridge 的两个窗口，再执行 npm 命令。
+
 在 Codex Bridge 仓库根目录创建或编辑 `config.local.json`，就能指定 Codex 可以操作的项目目录。目录授权由 Windows 本机配置。远程对话用 `cwd` 选择已授权的目录。
 
 ## 选择工作目录
@@ -52,8 +60,9 @@
 | `approvalPolicy` | 默认 `on-request`。如果本机希望关闭 Codex 原生审批提示，可以选择 `never`。沙箱规则和 ChatGPT 宿主的工具审查仍各自生效。 |
 | `workspaceWrite.networkAccess` | 仅用于 `workspace-write`，默认 `false`。需要从工作区运行联网命令时显式设为 `true`。 |
 | `defaultModel` | 可选，只用于新建会话。使用 `model/list` 返回的 `model` 值。省略时由原生 Codex 选择。 |
+| `defaultReasoningEffort` | 可选，只用于新建会话。选择对应模型在 `model/list` 中的 `supportedReasoningEfforts[].reasoningEffort`。省略时由 Codex 选择。 |
 
-以下示例允许工作区任务联网，并指定新会话模型。
+以下示例允许工作区任务联网，并指定新会话模型和推理等级。
 
 ```json
 {
@@ -61,19 +70,20 @@
   "sandbox": "workspace-write",
   "approvalPolicy": "on-request",
   "workspaceWrite": { "networkAccess": true },
-  "defaultModel": "gpt-6.2-sol"
+  "defaultModel": "gpt-6.2-sol",
+  "defaultReasoningEffort": "high"
 }
 ```
 
-模型的推理强度和供应商由 Codex 原生配置决定。运行在 `danger-full-access` 下时，配置中省略 `workspaceWrite`。想确认实际使用的模型，可在创建会话的返回结果中查看 `result.model`。
+模型供应商由 Codex 原生配置决定。运行在 `danger-full-access` 下时，配置中省略 `workspaceWrite`。在创建会话的返回结果中查看 `result.model` 和 `result.reasoningEffort`，可确认实际选用的值。
 
 Windows 上使用 `workspace-write` 时，先在 Codex 原生配置中启用[受支持的 Windows 沙箱](https://learn.chatgpt.com/docs/windows/windows-sandbox)。原生 Codex 如果将会话降级为只读，Bridge 会拒绝把该会话作为可写会话使用。
 
 ## 生效和验证
 
-1. 保存配置。在启动脚本窗口和 Bridge 窗口分别按 `Ctrl+C`，然后在仓库根目录重新执行 `.\scripts\start-windows.ps1`。只重启 Tunnel 可能会复用仍在运行的 Bridge。
+1. 保存配置。在启动器窗口和 Bridge 窗口分别按 `Ctrl+C`，然后在仓库根目录重新执行 `npm run start`。只重启 Tunnel 会尝试复用仍在运行的 Bridge。
 2. 检查 Bridge 窗口中的 `Authorized directories`，确认目录和括号内显示的沙箱模式。
-3. 在 ChatGPT 中用 `codex_query` 调用 `bridge/status`，确认 `ready: true` 与预期的 `sandbox`、`approvalPolicy` 和 `defaultModel`。`workspace-write` 还会显示 `workspaceWrite.networkAccess`。后续请求使用新的 `epoch`。
+3. 在 ChatGPT 中用 `codex_query` 调用 `bridge/status`，确认 `ready: true` 与预期的 `sandbox`、`approvalPolicy`、`defaultModel` 和 `defaultReasoningEffort`。`workspace-write` 还会显示 `workspaceWrite.networkAccess`。后续请求使用新的 `epoch`。
 4. 用 `codex_query` 调用 `thread/list`，在 `params.cwd` 中传入该目录，核对返回的历史会话。空的 `result.data` 表示该目录下没有可见的匹配记录。
 
 ```json

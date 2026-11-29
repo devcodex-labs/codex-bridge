@@ -93,6 +93,7 @@ test('requested options are rejected when the installed protocol lacks their fie
   const options = { allowedRoots: [a], nativeFields: capabilities(), sandbox: 'workspace-write' };
   await assert.rejects(createBoundary({ ...options, networkAccess: true }), /does not support workspaceWrite.networkAccess/);
   await assert.rejects(createBoundary({ ...options, defaultModel: 'test-model' }), /does not support defaultModel/);
+  await assert.rejects(createBoundary({ ...options, defaultReasoningEffort: 'high' }), /does not support defaultReasoningEffort/);
 });
 
 const request = { epoch: 'e', requestKey: 'k', method: 'turn/start', params: { threadId: 'a', input: prompt } };

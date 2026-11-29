@@ -9,14 +9,14 @@ Use PowerShell 7.2 or later, Node.js 22.13 or later, and a locally installed Cod
 From the checked-out repository, run this command.
 
 ```powershell
-.\scripts\start-windows.ps1
+npm run start
 ```
 
 The launcher installs the locked npm dependencies when needed, verifies and caches official Tunnel Runtime-only v0.0.21, generates a private loopback token, and opens a separate console for the Bridge. The Bridge finds the installed native Codex from PATH or the Windows npm installation, generates schemas from the same executable, and starts its own stdio App Server.
 
-- **Connect:** enter the existing **ChatGPT Tunnel ID** and **Tunnel Runtime Key**. The key entry is masked. The launcher also reads these from `CONTROL_PLANE_TUNNEL_ID` and `CONTROL_PLANE_API_KEY` when present. The key is used only for the Runtime process.
+- **Connect once:** enter the existing **ChatGPT Tunnel ID** and **Tunnel Runtime Key**. The launcher masks the input and saves the key with Windows DPAPI in `%LOCALAPPDATA%\CodexBridge\tunnel.local.json`. Later launches reuse it. Run `npm run start -- --configure` to replace the saved credentials. Environment-supplied credentials apply to the current launch. The Runtime receives the key through its environment.
 - **Default workspace:** no configuration file is needed. The Bridge creates and prints `%LOCALAPPDATA%\CodexBridge\workspace` and authorizes it in `read-only` mode. It listens on `127.0.0.1:8765`.
-- **Your own repositories:** set the exact authorized directories and choose `read-only` or `workspace-write` in `config.local.json`. Restart the Bridge after changing this file. See [Windows 工作目录与沙箱配置](docs/windows-workspace.md).
+- **Your own repositories:** set the authorized directories, permissions, and optional model and reasoning defaults in `config.local.json`. Restart the Bridge after changing this file. See [Windows 工作目录与沙箱配置](docs/windows-workspace.md).
 - **Tunnel restart:** press Ctrl+C in the launcher window and rerun the same command from that PowerShell session. The launcher can reuse the live Bridge and its loopback token. To stop the Bridge itself, press Ctrl+C in its separate window. Keep that window available for native approvals. A positive approval requires typing the displayed confirmation within 20 seconds.
 
 When the Runtime is ready, refresh the existing private ChatGPT connector. Its tools are `codex_query`, `codex_call`, `codex_receive`, and `codex_respond`. The loopback token authenticates the Runtime to the Bridge. The private connector controls remote access. For manual operation, use `node src/index.mjs [local-configuration.json]` with a local `CODEX_BRIDGE_TOKEN`, and run the [official Runtime-only binary](https://github.com/openai/tunnel-client/releases/tag/v0.0.21) separately.

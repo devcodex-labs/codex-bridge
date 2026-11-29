@@ -27,6 +27,13 @@ jobs:
       - run: npm test
       - run: npm run test:core
       - run: npm run test:integration
+      - name: Windows npm launcher and credential storage
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $help = npm run start -- --help
+          if ($LASTEXITCODE -ne 0 -or !($help -match 'Usage: npm run start')) { throw 'npm start did not reach the Windows launcher' }
+          & ./tests/windows-startup.test.ps1
       - name: Windows native App Server smoke
         if: runner.os == 'Windows'
         shell: pwsh

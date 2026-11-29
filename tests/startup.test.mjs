@@ -74,6 +74,7 @@ test('CLI rejects invalid host, missing token and non-native executable before l
   const invalidOptions = [
     [{ approvalPolicy: 'always' }, /Invalid local approvalPolicy/],
     [{ defaultModel: 'contains whitespace' }, /Invalid local defaultModel/],
+    [{ defaultReasoningEffort: 'very high' }, /Invalid local defaultReasoningEffort/],
     [{ sandbox: 'danger-full-access', workspaceWrite: { networkAccess: true } }, /workspaceWrite; requires/],
     [{ sandbox: 'workspace-write', workspaceWrite: { networkAccess: 'true' } }, /workspaceWrite\.networkAccess/],
     [{ sandbox: 'workspace-write', workspaceWrite: { writableRoots: [] } }, /Invalid local workspaceWrite fields/]
@@ -164,9 +165,9 @@ const nativeCases = [
   { sandbox: 'read-only' },
   { sandbox: 'danger-full-access' },
   { sandbox: 'workspace-write', networkAccess: false },
-  { sandbox: 'workspace-write', networkAccess: true, approvalPolicy: 'never', defaultModel: 'gpt-6.2-astra' }
+  { sandbox: 'workspace-write', networkAccess: true, approvalPolicy: 'never', defaultModel: 'gpt-6.2-astra', defaultReasoningEffort: 'high' }
 ];
-for (const { sandbox, networkAccess, approvalPolicy, defaultModel } of nativeCases) {
+for (const { sandbox, networkAccess, approvalPolicy, defaultModel, defaultReasoningEffort } of nativeCases) {
   const description = networkAccess === undefined ? sandbox : `${sandbox} with network ${networkAccess ? 'on' : 'off'}`;
   test(`installed native executable checks ${description} without starting a model Turn`, { skip: !nativeExecutable, timeout: 90000 }, async t => {
     const root = await mkdtemp(join(tmpdir(), 'bridge-native-smoke-'));
@@ -202,7 +203,7 @@ for (const { sandbox, networkAccess, approvalPolicy, defaultModel } of nativeCas
     const workspaceWrite = networkAccess === undefined ? undefined : { networkAccess };
     await writeFile(config, JSON.stringify({
       port, ...(sandbox === 'read-only' ? {} : { sandbox, allowedRoots: [cwd] }),
-      approvalPolicy, workspaceWrite, defaultModel
+      approvalPolicy, workspaceWrite, defaultModel, defaultReasoningEffort
     }));
     bridge = launch(config, process.platform === 'win32' ? { LOCALAPPDATA: root } : { HOME: root });
     await waitUntilReady(bridge);
@@ -215,6 +216,7 @@ for (const { sandbox, networkAccess, approvalPolicy, defaultModel } of nativeCas
     assert.equal(status.result.sandbox, sandbox);
     assert.equal(status.result.approvalPolicy, approvalPolicy ?? 'on-request');
     assert.equal(status.result.defaultModel, defaultModel ?? null);
+    assert.equal(status.result.defaultReasoningEffort, defaultReasoningEffort ?? null);
     assert.deepEqual(status.result.workspaceWrite, workspaceWrite);
     t.diagnostic(status.result.version);
     const expectedEpoch = status.epoch;
@@ -234,12 +236,13 @@ for (const { sandbox, networkAccess, approvalPolicy, defaultModel } of nativeCas
         await probe.initialize(15000);
         const nativeStart = await probe.request('thread/start', {
           cwd, ephemeral: false, sandbox, approvalPolicy: approvalPolicy ?? 'on-request', approvalsReviewer: 'user',
-          model: defaultModel, config: { 'sandbox_workspace_write.network_access': networkAccess }
+          model: defaultModel, config: { 'sandbox_workspace_write.network_access': networkAccess,
+            model_reasoning_effort: defaultReasoningEffort }
         }).promise;
         const { result, error } = nativeStart;
         t.diagnostic(JSON.stringify({ error, threadCwd: result?.thread?.cwd, status: result?.thread?.status,
           cwd: result?.cwd, sandbox: result?.sandbox, approvalPolicy: result?.approvalPolicy,
-          approvalsReviewer: result?.approvalsReviewer, model: result?.model }));
+          approvalsReviewer: result?.approvalsReviewer, model: result?.model, reasoningEffort: result?.reasoningEffort }));
       } finally {
         probe.close();
         await stopped;
@@ -251,6 +254,7 @@ for (const { sandbox, networkAccess, approvalPolicy, defaultModel } of nativeCas
     assert.equal(started.result.approvalPolicy, approvalPolicy ?? 'on-request');
     if (workspaceWrite) assert.equal(started.result.sandbox.networkAccess, networkAccess);
     if (defaultModel) assert.equal(started.result.model, defaultModel);
+    if (defaultReasoningEffort) assert.equal(started.result.reasoningEffort, defaultReasoningEffort);
     const threadId = started.result.thread.id;
     assert.equal(typeof threadId, 'string');
     const after = await call('codex_query', { method: 'thread/loaded/list', expectedEpoch });

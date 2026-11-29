@@ -1,9 +1,69 @@
 #Requires -Version 7.2
 [CmdletBinding()]
-param()
+param([switch]$Configure, [switch]$Help)
 
 $ErrorActionPreference = 'Stop'
 if (-not $IsWindows) { throw 'Run this launcher on Windows in PowerShell 7.2 or later.' }
+
+function Write-LocalState([string]$Path, [string]$Content, [switch]$Replace) {
+    $directory = Split-Path -Parent $Path
+    New-Item -ItemType Directory -Path $directory -Force | Out-Null
+    $temporary = Join-Path $directory ([IO.Path]::GetRandomFileName())
+    try {
+        [IO.File]::WriteAllText($temporary, $Content)
+        [IO.File]::Move($temporary, $Path, $Replace.IsPresent)
+    } finally {
+        [IO.File]::Delete($temporary)
+    }
+}
+
+function Get-TunnelCredentials([string]$Directory, [string]$TunnelId, [string]$SuppliedKey, [switch]$Configure) {
+    $path = Join-Path $Directory 'tunnel.local.json'
+    if ($Configure) { $TunnelId = $null; $SuppliedKey = $null }
+    $fromEnvironment = $TunnelId -or $SuppliedKey
+    if (!$Configure -and !$fromEnvironment -and (Test-Path -LiteralPath $path)) {
+        try {
+            $saved = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
+            if ($saved.tunnelId -isnot [string] -or $saved.tunnelId -cnotmatch '^tunnel_([a-z0-9]{4}_)?[a-z0-9]{32}$') { throw 'Invalid Tunnel ID.' }
+            $key = ConvertTo-SecureString -String $saved.runtimeKeyDpapi
+            if (!$key.Length) { throw 'Empty Tunnel Runtime Key.' }
+            return [PSCredential]::new($saved.tunnelId, $key)
+        } catch { throw 'Cannot load saved Tunnel credentials. Run npm run start -- --configure.' }
+    }
+
+    if (!$TunnelId) { $TunnelId = Read-Host 'Existing ChatGPT Tunnel ID' }
+    if ($TunnelId -cnotmatch '^tunnel_([a-z0-9]{4}_)?[a-z0-9]{32}$') { throw 'Invalid Tunnel ID.' }
+    $key = if ($SuppliedKey) { ConvertTo-SecureString -String $SuppliedKey -AsPlainText }
+        else { Read-Host 'Existing ChatGPT Tunnel Runtime Key' -AsSecureString }
+    $credential = [PSCredential]::new($TunnelId, $key)
+    if ([string]::IsNullOrWhiteSpace($credential.GetNetworkCredential().Password)) { throw 'Tunnel Runtime Key is required.' }
+    if (!$fromEnvironment) {
+        $state = @{ tunnelId = $TunnelId; runtimeKeyDpapi = (ConvertFrom-SecureString -SecureString $key) }
+        Write-LocalState -Path $path -Content ($state | ConvertTo-Json -Compress) -Replace
+        Write-Host 'Saved Tunnel credentials for this Windows user.'
+    }
+    return $credential
+}
+
+function Get-LoopbackToken([string]$Directory, [string]$Project, [int]$Port) {
+    $scope = [Text.Encoding]::UTF8.GetBytes("$($Project.ToUpperInvariant())|$Port")
+    $digest = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($scope))
+    $path = Join-Path $Directory "bridge-token-$digest"
+    if (!(Test-Path -LiteralPath $path)) {
+        $token = [Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
+        $token = $token.TrimEnd('=').Replace('+', '-').Replace('/', '_')
+        $protected = ConvertFrom-SecureString -SecureString (ConvertTo-SecureString -String $token -AsPlainText)
+        try { Write-LocalState -Path $path -Content $protected }
+        catch [IO.IOException] { if (!(Test-Path -LiteralPath $path)) { throw } }
+    }
+    try {
+        $secret = ConvertTo-SecureString -String (Get-Content -LiteralPath $path -Raw)
+        $entry = [PSCredential]::new('bridge', $secret)
+        $token = $entry.GetNetworkCredential().Password
+        if ($token -cnotmatch '^[A-Za-z0-9_-]{32,128}$') { throw 'Invalid loopback token.' }
+        return $token
+    } catch { throw "Cannot read the saved loopback token. Stop the Bridge before removing this file: $path" }
+}
 
 function Install-TunnelRuntime {
     $version = '0.0.21'
@@ -68,9 +128,17 @@ function Get-BridgeStatus($Endpoint, $Token) {
     }
 }
 
+if ($MyInvocation.InvocationName -eq '.') { return }
+if ($Help) {
+    Write-Output 'Usage: npm run start [-- --configure]'
+    return
+}
+
 $project = Split-Path $PSScriptRoot -Parent
+$stateDirectory = Join-Path $env:LOCALAPPDATA 'CodexBridge'
+$suppliedTunnelId = $env:CONTROL_PLANE_TUNNEL_ID
 $suppliedKey = $env:CONTROL_PLANE_API_KEY
-Remove-Item Env:CONTROL_PLANE_API_KEY -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath Env:CONTROL_PLANE_API_KEY, Env:CONTROL_PLANE_TUNNEL_ID -ErrorAction SilentlyContinue
 Push-Location $project
 try {
     $node = (Get-Command node.exe -CommandType Application -ErrorAction Stop).Source
@@ -86,6 +154,7 @@ try {
             throw 'The local Bridge port must be an integer from 1 to 65535.'
         }
     }
+    $credentials = Get-TunnelCredentials $stateDirectory $suppliedTunnelId $suppliedKey -Configure:$Configure
     $stamp = 'node_modules/.codex-bridge-lock'
     $lockHash = (Get-FileHash -Algorithm SHA256 -LiteralPath 'package-lock.json').Hash
     if (!(Test-Path -LiteralPath $stamp -PathType Leaf) -or
@@ -100,8 +169,7 @@ try {
     $runtime = Install-TunnelRuntime
     $endpoint = "http://127.0.0.1:$port/mcp"
     if (!$env:CODEX_BRIDGE_TOKEN) {
-        $env:CODEX_BRIDGE_TOKEN = & $node -e "process.stdout.write(require('node:crypto').randomBytes(32).toString('base64url'))"
-        if ($LASTEXITCODE -ne 0) { throw 'Could not generate the local Bridge token.' }
+        $env:CODEX_BRIDGE_TOKEN = Get-LoopbackToken $stateDirectory $project $port
     }
     $status = Get-BridgeStatus $endpoint $env:CODEX_BRIDGE_TOKEN
     if (!$status) {
@@ -119,15 +187,8 @@ try {
     }
     Write-Host "Bridge ready ($($status.version)). The Bridge window stays open when the Tunnel stops."
 
-    $tunnelId = $env:CONTROL_PLANE_TUNNEL_ID
-    if (!$tunnelId) { $tunnelId = Read-Host 'Existing ChatGPT Tunnel ID' }
-    if ($tunnelId -cnotmatch '^tunnel_([a-z0-9]{4}_)?[a-z0-9]{32}$') { throw 'Invalid Tunnel ID.' }
-    $runtimeKey = $suppliedKey
-    if (!$runtimeKey) { $runtimeKey = Read-Host -MaskInput 'Existing ChatGPT Tunnel Runtime Key' }
-    if ([string]::IsNullOrWhiteSpace($runtimeKey)) { throw 'Tunnel Runtime Key is required.' }
-
-    $env:CONTROL_PLANE_API_KEY = $runtimeKey
-    $env:CONTROL_PLANE_TUNNEL_ID = $tunnelId
+    $env:CONTROL_PLANE_API_KEY = $credentials.GetNetworkCredential().Password
+    $env:CONTROL_PLANE_TUNNEL_ID = $credentials.UserName
     Write-Host 'Keep this window open and refresh the existing private ChatGPT connector when the Runtime is ready.'
     $runtimeArgs = @(
         'run'
@@ -143,5 +204,7 @@ try {
 } finally {
     if ($null -ne $suppliedKey) { $env:CONTROL_PLANE_API_KEY = $suppliedKey }
     else { Remove-Item Env:CONTROL_PLANE_API_KEY -ErrorAction SilentlyContinue }
+    if ($null -ne $suppliedTunnelId) { $env:CONTROL_PLANE_TUNNEL_ID = $suppliedTunnelId }
+    else { Remove-Item Env:CONTROL_PLANE_TUNNEL_ID -ErrorAction SilentlyContinue }
     Pop-Location
 }

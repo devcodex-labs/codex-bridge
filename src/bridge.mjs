@@ -112,6 +112,10 @@ export class Bridge {
     const sandbox = result.sandbox;
     if (!sandbox || sandbox.type !== sandboxType || (sandbox.networkAccess === true) !== networkAccess || (sandbox.writableRoots ?? []).length) throw new Error('Native sandbox mismatch');
     if (method === 'thread/start' && params.model !== undefined && result.model !== params.model) throw new Error('Native model mismatch');
+    const reasoningEffort = params.config?.model_reasoning_effort;
+    if (method === 'thread/start' && reasoningEffort !== undefined && result.reasoningEffort !== reasoningEffort) {
+      throw new Error('Native reasoning effort mismatch');
+    }
     if (thread.status?.type !== 'idle' && thread.status?.type !== 'notLoaded') throw new Error('Native Thread is not idle');
     if (this.#threads.has(id)) throw new Error('Thread already admitted');
     this.events.admit(id); this.#threads.set(id, { cwd, active: null, starting: false, completedDuringStart: null, uncertain: false });
@@ -164,10 +168,10 @@ export class Bridge {
     if (args.method === 'bridge/status') {
       if (args.expectedEpoch !== undefined && args.expectedEpoch !== this.epoch) throw new Error('Stale epoch');
       if (args.params && Object.keys(args.params).length) throw new Error('Status takes no params');
-      const { sandbox, approvalPolicy, networkAccess, defaultModel, methods } = this.boundary;
+      const { sandbox, approvalPolicy, networkAccess, defaultModel, defaultReasoningEffort, methods } = this.boundary;
       return { epoch: this.epoch, state: 'ok', result: {
         ready: this.connection.state === 'ready', version: this.version, methods, approvals: this.protocol.approvals,
-        sandbox, approvalPolicy, defaultModel: defaultModel ?? null,
+        sandbox, approvalPolicy, defaultModel: defaultModel ?? null, defaultReasoningEffort: defaultReasoningEffort ?? null,
         ...(sandbox === 'workspace-write' ? { workspaceWrite: { networkAccess } } : {})
       } };
     }

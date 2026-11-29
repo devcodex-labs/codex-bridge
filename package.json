@@ -7,7 +7,7 @@
     "node": ">=22.13.0"
   },
   "scripts": {
-    "start": "node src/index.mjs",
+    "start": "node scripts/start.mjs",
     "poc:g01": "node poc/g01/server.mjs",
     "test": "node --test poc/g01/markers.test.mjs",
     "test:mcp": "node --test poc/g01/mcp.test.mjs",

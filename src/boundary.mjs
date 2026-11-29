@@ -68,7 +68,7 @@ async function canonicalDirectory(value) {
 // nativeFields is derived from the installed version's generated schema by the caller.
 // The boundary never grants capabilities merely because an upstream method exists.
 export async function createBoundary({ allowedRoots, nativeFields, sandbox = 'read-only', approvalPolicy = 'on-request',
-  networkAccess = false, defaultModel }) {
+  networkAccess = false, defaultModel, defaultReasoningEffort }) {
   const sandboxType = nativeSandboxTypes.get(sandbox);
   if (!sandboxType) fail('Invalid local sandbox policy');
   if (!Array.isArray(allowedRoots) || !allowedRoots.length || allowedRoots.length > 32) fail('Configure 1–32 explicit project directories');
@@ -78,6 +78,9 @@ export async function createBoundary({ allowedRoots, nativeFields, sandbox = 're
   }
   if (defaultModel !== undefined && !nativeFields.get('thread/start')?.has('model')) {
     fail('Installed protocol does not support defaultModel');
+  }
+  if (defaultReasoningEffort !== undefined && !nativeFields.get('thread/start')?.has('config')) {
+    fail('Installed protocol does not support defaultReasoningEffort');
   }
   const roots = new Set(await Promise.all(allowedRoots.map(canonicalDirectory)));
   async function directory(value) {
@@ -137,8 +140,12 @@ export async function createBoundary({ allowedRoots, nativeFields, sandbox = 're
     if (Object.hasOwn(p, 'turnId')) text(p.turnId);
     if (method === 'thread/start') {
       if (Object.hasOwn(p, 'ephemeral') && p.ephemeral !== false) fail('Persistent threads only');
-      return native(method, { cwd: await directory(p.cwd), ephemeral: false, ...policy(method),
-        ...(defaultModel === undefined ? {} : { model: defaultModel }) });
+      const settings = policy(method);
+      if (defaultModel !== undefined) settings.model = defaultModel;
+      if (defaultReasoningEffort !== undefined) {
+        settings.config = { ...settings.config, model_reasoning_effort: defaultReasoningEffort };
+      }
+      return native(method, { cwd: await directory(p.cwd), ephemeral: false, ...settings });
     }
     if (method === 'thread/list') {
       // Refuse versions which cannot constrain history to the current account and cwd.
@@ -181,5 +188,5 @@ export async function createBoundary({ allowedRoots, nativeFields, sandbox = 're
     return result;
   }
   return { directory, scope, prepare, filterResult, roots: Object.freeze([...roots]), sandbox, sandboxType,
-    approvalPolicy, networkAccess, defaultModel, methods };
+    approvalPolicy, networkAccess, defaultModel, defaultReasoningEffort, methods };
 }
