@@ -1,0 +1,93 @@
+import { readFile, stat } from 'node:fs/promises';
+import { join } from 'node:path';
+import { queryMethods, callMethods } from './boundary.mjs';
+
+export const approvalFiles = Object.freeze({
+  'item/commandExecution/requestApproval': 'CommandExecutionRequestApprovalResponse.json',
+  'item/fileChange/requestApproval': 'FileChangeRequestApprovalResponse.json',
+  'item/permissions/requestApproval': 'PermissionsRequestApprovalResponse.json',
+  'mcpServer/elicitation/request': 'McpServerElicitationRequestResponse.json'
+});
+export const notificationMethods = new Set(['thread/started', 'thread/status/changed', 'thread/name/updated', 'thread/tokenUsage/updated', 'turn/started', 'turn/completed', 'turn/diff/updated', 'turn/plan/updated', 'item/started', 'item/completed', 'item/agentMessage/delta', 'item/plan/delta', 'item/commandExecution/outputDelta', 'item/commandExecution/terminalInteraction', 'item/fileChange/outputDelta', 'item/fileChange/patchUpdated', 'item/mcpToolCall/progress', 'item/reasoning/summaryTextDelta', 'item/reasoning/summaryPartAdded', 'serverRequest/resolved', 'error']);
+const responseFiles = Object.freeze({
+  'thread/start': 'ThreadStartResponse.json', 'thread/resume': 'ThreadResumeResponse.json',
+  'thread/read': 'ThreadReadResponse.json', 'thread/list': 'ThreadListResponse.json',
+  'thread/loaded/list': 'ThreadLoadedListResponse.json', 'model/list': 'ModelListResponse.json',
+  'thread/turns/list': 'ThreadTurnsListResponse.json', 'thread/items/list': 'ThreadItemsListResponse.json',
+  'turn/start': 'TurnStartResponse.json', 'turn/steer': 'TurnSteerResponse.json', 'turn/interrupt': 'TurnInterruptResponse.json'
+});
+async function load(dir, file, optional = false) {
+  const name = join(dir, file);
+  try {
+    const s = await stat(name);
+    if (!s.isFile() || s.size > 32 * 1024 * 1024) throw new Error('Invalid schema file');
+    return JSON.parse(await readFile(name, 'utf8'));
+  } catch (e) {
+    if (optional && e.code === 'ENOENT') return null;
+    throw new Error('Cannot load generated protocol schema: ' + file);
+  }
+}
+function methodOf(variant) {
+  const method = variant?.properties?.method;
+  return method?.const ?? (method?.enum?.length === 1 ? method.enum[0] : undefined);
+}
+function resolve(schema, value) {
+  if (!value?.$ref) return value;
+  const match = /^#\/definitions\/([A-Za-z0-9_]+)$/.exec(value.$ref);
+  if (!match || !schema.definitions?.[match[1]]) throw new Error('Unsupported protocol schema reference');
+  return schema.definitions[match[1]];
+}
+function compilePart(compile, root, part) {
+  return compile({ $schema: root.$schema ?? 'http://json-schema.org/draft-07/schema#', definitions: root.definitions ?? {}, ...part });
+}
+function validate(fn, data) {
+  // Raw integer tokens remain unchanged in transport. Validation sees numeric values;
+  // request ID range/precision is checked independently by idKey.
+  const plain = JSON.parse(JSON.stringify(data));
+  return !!fn(plain);
+}
+export async function loadProtocol(dir, { compile } = {}) {
+  // Production always uses Ajv; injected compiler is only for internal test fixtures.
+  if (!compile) {
+    const { default: Ajv } = await import('ajv');
+    const ajv = new Ajv({ strict: false, validateFormats: false, allErrors: false, ownProperties: true });
+    compile = s => ajv.compile(s);
+  }
+  const client = await load(dir, 'ClientRequest.json');
+  const server = await load(dir, 'ServerRequest.json');
+  const notifications = await load(dir, 'ServerNotification.json');
+  const fields = new Map(), params = new Map(), results = new Map(), requests = new Map(), replies = new Map(), events = new Map();
+  const clientVariants = client.oneOf ?? client.anyOf ?? [];
+  for (const m of [...queryMethods, ...callMethods]) {
+    const variant = clientVariants.find(v => methodOf(v) === m);
+    const part = variant?.properties?.params;
+    const resolved = resolve(client, part);
+    if (!resolved?.properties) continue;
+    const result = await load(dir, 'v2/' + responseFiles[m], true);
+    if (!result) continue;
+    fields.set(m, new Set(Object.keys(resolved.properties)));
+    params.set(m, compilePart(compile, client, part));
+    results.set(m, compile(result));
+  }
+  for (const [m, file] of Object.entries(approvalFiles)) {
+    const variant = (server.oneOf ?? server.anyOf ?? []).find(v => methodOf(v) === m);
+    if (!variant?.properties?.params) continue;
+    const response = await load(dir, file, true);
+    if (!response) continue;
+    requests.set(m, compilePart(compile, server, variant.properties.params));
+    replies.set(m, compile(response));
+  }
+  for (const variant of notifications.oneOf ?? notifications.anyOf ?? []) {
+    const m = methodOf(variant);
+    if (notificationMethods.has(m) && variant.properties?.params) events.set(m, compilePart(compile, notifications, variant.properties.params));
+  }
+  if (!fields.has('thread/read')) throw new Error('Installed protocol lacks thread/read');
+  return {
+    fields, methods: [...fields.keys()], approvals: [...requests.keys()], events: [...events.keys()],
+    params: (m, p) => params.has(m) && validate(params.get(m), p),
+    result: (m, r) => results.has(m) && validate(results.get(m), r),
+    notification: (m, p) => events.has(m) && validate(events.get(m), p),
+    request: (m, p) => requests.has(m) && validate(requests.get(m), p),
+    reply: (m, r) => replies.has(m) && validate(replies.get(m), r)
+  };
+}

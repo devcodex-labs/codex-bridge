@@ -1,0 +1,225 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { createBoundary } from '../src/boundary.mjs';
+import { PendingRequests, approvalReply } from '../src/approvals.mjs';
+import { Bridge, createSanitizer } from '../src/bridge.mjs';
+import { loadProtocol } from '../src/protocol.mjs';
+
+const command = 'item/commandExecution/requestApproval';
+const file = 'item/fileChange/requestApproval';
+const permission = 'item/permissions/requestApproval';
+const elicitation = 'mcpServer/elicitation/request';
+const protocolFields = new Map(Object.entries({
+  'thread/start': ['cwd', 'ephemeral', 'sandbox', 'approvalPolicy', 'approvalsReviewer'],
+  'thread/resume': ['threadId', 'cwd', 'sandbox', 'approvalPolicy', 'approvalsReviewer'],
+  'thread/read': ['threadId', 'includeTurns'],
+  'thread/list': ['cwd', 'cursor', 'limit', 'currentAccountOnly', 'includedThreadIds'],
+  'thread/loaded/list': ['cursor', 'limit'], 'model/list': ['cursor', 'limit'],
+  'turn/start': ['threadId', 'input', 'cwd', 'sandboxPolicy', 'approvalPolicy', 'approvalsReviewer'],
+  'turn/steer': ['threadId', 'expectedTurnId', 'input'], 'turn/interrupt': ['threadId', 'turnId']
+}).map(([m, f]) => [m, new Set(f)]));
+const protocol = { fields: protocolFields, methods: [...protocolFields.keys()], approvals: [command, file, permission, elicitation],
+  events: ['thread/started', 'turn/started', 'turn/completed', 'serverRequest/resolved', 'item/completed'],
+  params: (m, p) => protocolFields.has(m) && Object.keys(p).every(k => protocolFields.get(m).has(k)),
+  result: (m, r) => r && typeof r === 'object', request: m => [command, file, permission, elicitation].includes(m),
+  reply: () => true, notification: m => protocol.events.includes(m) };
+const idKey = id => JSON.isRawJSON(id) ? 'i:' + id.rawJSON : typeof id + ':' + id;
+const nativeRequest = (id, threadId = 'a', turnId = 't', method = command) => ({ id, method, params: { threadId, turnId, command: 'echo test' } });
+const turnInput = [{ type: 'text', text: 'test' }];
+
+function pendingFixture(t, options = {}) {
+  const sent = []; const admitted = new Set(['a', 'b']);
+  const p = new PendingRequests({ epoch: 'e', protocol, idKey, admitted: id => admitted.has(id), send: async (id, payload) => sent.push({ id, payload }), ...options });
+  t.after(() => p.disconnect());
+  return { p, sent, admitted };
+}
+function replyArgs(requestHandle, decision = 'decline', threadId = 'a') { return { epoch: 'e', threadId, requestHandle, result: { decision } }; }
+
+test('native approval replies restrict decisions and deny persistent/elevated grants', () => {
+  assert.equal(approvalReply(command, { result: { decision: 'accept' } }).confirm, true);
+  assert.equal(approvalReply(file, { result: { decision: 'cancel' } }).confirm, false);
+  assert.deepEqual(approvalReply(permission, { result: { permissions: {} } }).payload, { result: { permissions: {}, scope: 'turn' } });
+  assert.throws(() => approvalReply(permission, { result: { permissions: { network: { enabled: true } }, scope: 'session' } }));
+  assert.throws(() => approvalReply(command, { result: { decision: 'acceptForSession' } }));
+  assert.throws(() => approvalReply(elicitation, { result: { action: 'decline', content: { token: 'x' } } }));
+  assert.throws(() => approvalReply(command, { result: { decision: 'accept', approvedByUser: true } }));
+});
+
+test('approval handles are scoped, non-consuming and preserve native int64 ID', async t => {
+  const { p, sent } = pendingFixture(t); const id = JSON.rawJSON('9223372036854775807');
+  await p.ingest(nativeRequest(id));
+  const [r] = p.list('a'); assert.equal(p.list('b').length, 0); assert.deepEqual(p.list('a'), [r]);
+  assert.equal((await p.respond(replyArgs(r.requestHandle, 'decline', 'b'))).state, 'stale');
+  assert.equal((await p.respond({ ...replyArgs(r.requestHandle), epoch: 'old' })).state, 'stale');
+  assert.equal((await p.respond(replyArgs(r.requestHandle, 'accept'))).state, 'error'); assert.equal(sent.length, 0);
+  assert.equal((await p.respond(replyArgs(r.requestHandle))).state, 'forwarded');
+  assert.equal(JSON.stringify(sent[0]), '{"id":9223372036854775807,"payload":{"result":{"decision":"decline"}}}');
+  assert.equal((await p.respond(replyArgs(r.requestHandle))).state, 'alreadyResponded'); assert.equal(sent.length, 1);
+});
+
+test('positive approval requires local callback, simultaneous response does not send twice', async t => {
+  let resolve; const { p, sent } = pendingFixture(t, { confirmLocal: () => new Promise(r => { resolve = r; }) });
+  await p.ingest(nativeRequest('id')); const h = p.list('a')[0].requestHandle;
+  const pending = p.respond(replyArgs(h, 'accept')); assert.equal((await p.respond(replyArgs(h, 'accept'))).state, 'pending');
+  resolve(true); assert.equal((await pending).state, 'forwarded'); assert.equal(sent.length, 1);
+});
+
+test('native resolved/turn completed while local approval pending prevents late send', async t => {
+  let resolve; const { p, sent } = pendingFixture(t, { confirmLocal: () => new Promise(r => { resolve = r; }) });
+  await p.ingest(nativeRequest(1)); const h = p.list('a')[0].requestHandle;
+  const response = p.respond(replyArgs(h, 'accept')); p.resolved('b', 1); assert.equal(p.list('a').length, 1);
+  p.resolved('a', 1); resolve(true); assert.equal((await response).state, 'stale'); assert.equal(sent.length, 0);
+  await p.ingest(nativeRequest(2)); const h2 = p.list('a')[0].requestHandle; p.completed('a', 't');
+  assert.equal((await p.respond(replyArgs(h2))).state, 'stale');
+});
+
+test('unknown methods, capacity and expiration fail closed without approval', async t => {
+  const { p, sent } = pendingFixture(t, { capacity: 1, ttlMs: 30 });
+  assert.equal(await p.ingest(nativeRequest(1, 'a', 't', 'account/chatgptAuthTokens/refresh')), false);
+  await p.ingest(nativeRequest(2)); const h = p.list('a')[0].requestHandle;
+  assert.equal(await p.ingest(nativeRequest(3)), false);
+  await new Promise(r => setTimeout(r, 45)); assert.equal(p.list('a').length, 0);
+  assert.equal((await p.respond(replyArgs(h))).state, 'stale'); assert.equal(sent.length, 3); assert.ok(sent.every(s => s.payload.error));
+});
+
+test('reply transport failure yields unknown and never retries', async t => {
+  let count = 0, failed = false; const { p } = pendingFixture(t, { send: async () => { count++; throw new Error('pipe'); } });
+  p.onFailure = () => { failed = true; }; await p.ingest(nativeRequest(1)); const h = p.list('a')[0].requestHandle;
+  assert.equal((await p.respond(replyArgs(h))).state, 'unknown'); assert.equal((await p.respond(replyArgs(h))).state, 'unknown');
+  assert.equal(count, 1); assert.equal(failed, true);
+});
+
+class FixtureConnection extends EventEmitter {
+  epoch = 'e'; state = 'ready'; history = []; threads = new Map(); sent = []; next = 0; finishEarly = false; malformedTurn = false;
+  request(method, p) {
+    this.history.push({ method, p });
+    const promise = Promise.resolve().then(() => {
+      if (method === 'thread/start' || method === 'thread/resume') {
+        const id = p.threadId ?? 'thread-' + ++this.next; const thread = { id, cwd: p.cwd, ephemeral: false, status: { type: 'idle' } };
+        this.threads.set(id, thread); this.emit('notification', { method: 'thread/started', params: { thread } });
+        return { result: { thread, cwd: p.cwd, sandbox: { type: p.sandbox === 'read-only' ? 'readOnly' : 'workspaceWrite' }, approvalPolicy: 'on-request', approvalsReviewer: 'user' } };
+      }
+      if (method === 'thread/read') {
+        const thread = this.threads.get(p.threadId); return thread ? { result: { thread: structuredClone(thread) } } : { error: { code: -32602, message: 'not found' } };
+      }
+      if (method === 'thread/list') return { result: { data: [...this.threads.values()].filter(x => x.cwd === p.cwd && !x.otherAccount && (!p.includedThreadIds || p.includedThreadIds.includes(x.id))), nextCursor: null } };
+      if (method === 'thread/loaded/list') return { result: { data: [...this.threads.keys()], nextCursor: null } };
+      if (method === 'turn/start') {
+        const thread = this.threads.get(p.threadId), turn = { id: 'turn-' + ++this.next, status: 'inProgress' };
+        thread.status = { type: 'active' }; this.emit('notification', { method: 'turn/started', params: { threadId: thread.id, turn } });
+        if (this.finishEarly) this.complete(thread.id, turn.id, 'failed');
+        if (this.malformedTurn) return { result: {} };
+        return { result: { turn } };
+      }
+      if (method === 'turn/steer') return { result: { turnId: p.expectedTurnId } };
+      if (method === 'turn/interrupt') { this.complete(p.threadId, p.turnId, 'interrupted'); return { result: {} }; }
+      if (method === 'model/list') return { result: { data: [{ apiKey: 'hidden', preview: 'private-test-secret' }] } };
+      throw new Error('Unexpected fixture method');
+    });
+    return { id: String(this.history.length), promise };
+  }
+  complete(threadId, turnId, status = 'completed') {
+    this.threads.get(threadId).status = { type: 'idle' };
+    this.emit('notification', { method: 'turn/completed', params: { threadId, turn: { id: turnId, status } } });
+  }
+  async respond(id, payload) { this.sent.push({ id, payload }); }
+  close() { if (this.state !== 'closed') { this.state = 'closed'; this.emit('disconnected'); } }
+}
+async function fixture(t, options = {}) {
+  const root = await mkdtemp(join(tmpdir(), 'bridge-integrated-')); const a = join(root, 'a'), b = join(root, 'b'), outside = join(root, 'outside');
+  await Promise.all([a,b,outside].map(p => mkdir(p))); const boundary = await createBoundary({ allowedRoots: [a,b], nativeFields: protocolFields });
+  const connection = new FixtureConnection(); const bridge = new Bridge({ connection, boundary, protocol, idKey, sanitize: createSanitizer(['private-test-secret']), ...options });
+  t.after(async () => { connection.close(); await rm(root, { recursive: true, force: true }); });
+  let next = 0; const call = (method, params, requestKey = 'k' + ++next) => bridge.call({ expectedEpoch: 'e', method, params, requestKey });
+  const start = async cwd => (await call('thread/start', { cwd })).result.thread.id;
+  return { bridge, connection, a, b, outside, call, start };
+}
+
+test('four-tool controller handles isolated concurrent Threads, early events and read-only query', async t => {
+  const { bridge, connection, a, b, start, call } = await fixture(t);
+  const [x,y] = await Promise.all([start(a), start(b)]); assert.notEqual(x,y);
+  const [rx,ry] = await Promise.all([call('turn/start', { threadId:x, input:turnInput }),call('turn/start', { threadId:y, input:turnInput })]);
+  assert.equal(rx.state,'ok'); assert.equal(ry.state,'ok');
+  const count = connection.history.filter(x=>x.method==='turn/start').length;
+  const ev = await bridge.receive({ epoch:'e', threadId:x, waitMs:0 }); assert.ok(ev.messages.every(e=>[x,undefined].includes(e.message?.params?.threadId))); assert.ok(ev.messages.some(e=>e.message?.method==='thread/started'));
+  await assert.rejects(bridge.receive({ epoch:'e',threadId:y,cursor:ev.nextCursor,waitMs:0 }));
+  assert.equal(connection.history.filter(x=>x.method==='turn/start').length,count);
+  const models = await bridge.query({ expectedEpoch:'e',method:'model/list' }); assert.equal(models.result.data[0].apiKey,'[REDACTED]'); assert.equal(models.result.data[0].preview,'[REDACTED]');
+});
+
+test('concurrent duplicate submission sends one native Turn and mismatched steer is rejected', async t => {
+  const { connection, a, start, call } = await fixture(t); const x = await start(a);
+  const [r,s] = await Promise.all([call('turn/start',{threadId:x,input:turnInput},'once'),call('turn/start',{threadId:x,input:turnInput},'once')]);
+  assert.equal(r.rpcId,s.rpcId); assert.equal(connection.history.filter(x=>x.method==='turn/start').length,1);
+  assert.equal((await call('turn/start',{threadId:x,input:turnInput})).state,'error');
+  assert.equal((await call('turn/steer',{threadId:x,expectedTurnId:'wrong',input:turnInput})).state,'error');
+  assert.equal((await call('turn/steer',{threadId:x,expectedTurnId:r.result.turn.id,input:turnInput})).state,'ok');
+  assert.equal((await call('turn/interrupt',{threadId:x,turnId:r.result.turn.id})).state,'ok');
+  assert.equal((await call('turn/start',{threadId:x,input:turnInput})).state,'ok');
+});
+
+test('scope preflight rejects other-account and out-of-root history, only idle resume allowed', async t => {
+  const { bridge, connection, a, outside, call } = await fixture(t);
+  connection.threads.set('foreign',{id:'foreign',cwd:a,otherAccount:true,status:{type:'idle'}});
+  connection.threads.set('outside',{id:'outside',cwd:outside,status:{type:'idle'}});
+  connection.threads.set('active',{id:'active',cwd:a,status:{type:'active'}});
+  connection.threads.set('saved',{id:'saved',cwd:a,status:{type:'notLoaded'}});
+  for(const id of ['foreign','outside']) assert.equal((await bridge.query({expectedEpoch:'e',method:'thread/read',params:{threadId:id,includeTurns:true}})).state,'error');
+  assert.equal((await call('thread/resume',{threadId:'active'})).state,'error');
+  assert.equal((await call('thread/resume',{threadId:'saved'})).state,'ok');
+  assert.equal((await call('turn/start',{threadId:'saved',input:turnInput})).state,'ok');
+});
+
+test('early completed and invalid native Turn response do not permit unsafe replay', async t => {
+  const { bridge, connection, a, start, call } = await fixture(t); const x = await start(a); connection.finishEarly=true;
+  assert.equal((await call('turn/start',{threadId:x,input:turnInput})).state,'ok');
+  assert.ok((await bridge.receive({epoch:'e',threadId:x,waitMs:0})).messages.some(e=>e.message?.params?.turn?.status==='failed'));
+  connection.malformedTurn=true; connection.finishEarly=false;
+  assert.equal((await call('turn/start',{threadId:x,input:turnInput})).state,'unknown');
+  assert.equal((await call('turn/start',{threadId:x,input:turnInput})).state,'error');
+});
+
+test('approval exposed only for owned active Turn and reply rejected after completion', async t => {
+  const { bridge, connection, a,b,start,call } = await fixture(t,{confirmLocal:async()=>true}); const x=await start(a), y=await start(b);
+  const turn=(await call('turn/start',{threadId:x,input:turnInput})).result.turn.id;
+  connection.emit('request',nativeRequest(1,x,'wrong')); connection.emit('request',nativeRequest(2,x,turn));
+  await new Promise(r=>setImmediate(r)); const ev=await bridge.receive({epoch:'e',threadId:x,waitMs:0}); assert.equal(ev.pendingRequests.length,1);
+  assert.equal((await bridge.respond({epoch:'e',threadId:y,requestHandle:ev.pendingRequests[0].requestHandle,result:{decision:'accept'}})).state,'stale');
+  assert.equal((await bridge.respond({epoch:'e',threadId:x,requestHandle:ev.pendingRequests[0].requestHandle,result:{decision:'accept'}})).state,'forwarded'); assert.equal(connection.sent.length,1);
+  connection.emit('request',nativeRequest(3,x,turn)); await new Promise(r=>setImmediate(r)); const pending=(await bridge.receive({epoch:'e',threadId:x,waitMs:0})).pendingRequests[0];
+  connection.complete(x,turn); assert.equal((await bridge.respond({epoch:'e',threadId:x,requestHandle:pending.requestHandle,result:{decision:'decline'}})).state,'stale');
+});
+
+test('disconnect invalidates event and write scope; status does not start native calls', async t => {
+  const {bridge,connection,a,start,call}=await fixture(t); const x=await start(a); connection.close(); const n=connection.history.length;
+  assert.equal((await bridge.query({method:'bridge/status'})).result.ready,false); assert.equal(connection.history.length,n);
+  await assert.rejects(call('turn/start',{threadId:x,input:turnInput})); await assert.rejects(bridge.receive({epoch:'e',threadId:x,waitMs:0}));
+  await assert.rejects(bridge.query({method:'bridge/status',expectedEpoch:'old'}));
+});
+
+test('schema loader selects only declared methods with result schemas (fixture compiler, not Ajv)', async t => {
+  const root=await mkdtemp(join(tmpdir(),'bridge-schema-')); t.after(()=>rm(root,{recursive:true,force:true})); await mkdir(join(root,'v2'));
+  const put=(f,v)=>writeFile(join(root,f),JSON.stringify(v));
+  const variant=(m,p)=>({properties:{method:{enum:[m]},params:p}});
+  const readParams={type:'object',properties:{threadId:{type:'string'}},required:['threadId']};
+  await put('ClientRequest.json',{definitions:{Read:readParams},oneOf:[variant('thread/read',{$ref:'#/definitions/Read'}),variant('turn/start',readParams),variant('fs/readFile',readParams)]});
+  await put('ServerRequest.json',{oneOf:[variant(command,readParams)]}); await put('ServerNotification.json',{oneOf:[variant('turn/completed',readParams)]});
+  await put('v2/ThreadReadResponse.json',{type:'object',properties:{thread:{type:'object'}}}); await put('CommandExecutionRequestApprovalResponse.json',{type:'object',properties:{decision:{type:'string'}}});
+  const compiler=s=>{ const resolved=s.$ref?s.definitions[s.$ref.split('/').at(-1)]:s; return v=>!!v&&(resolved.required??[]).every(k=>Object.hasOwn(v,k))&&Object.entries(resolved.properties??{}).every(([k,p])=>!Object.hasOwn(v,k)||typeof v[k]===p.type); };
+  const loaded=await loadProtocol(root,{compile:compiler}); assert.deepEqual(loaded.methods,['thread/read']); assert.deepEqual(loaded.approvals,[command]);
+  assert.equal(loaded.params('thread/read',{threadId:'x'}),true); assert.equal(loaded.params('thread/read',{threadId:1}),false); assert.equal(loaded.params('turn/start',{}),false); assert.equal(loaded.notification('turn/completed',{threadId:'x'}),true);
+});
+
+test('permission request without a native turnId binds only to observed owned Turn', async t => {
+  const {bridge,connection,a,start,call}=await fixture(t); const x=await start(a);
+  const turn=(await call('turn/start',{threadId:x,input:turnInput})).result.turn.id;
+  connection.emit('request',{id:44,method:permission,params:{threadId:x,permissions:{network:{enabled:true}}}});
+  await new Promise(r=>setImmediate(r)); const [p]=(await bridge.receive({epoch:'e',threadId:x,waitMs:0})).pendingRequests;
+  assert.ok(p); await assert.rejects(bridge.respond({epoch:'e',threadId:x,requestHandle:p.requestHandle,result:{permissions:{network:{enabled:true}}}}));
+  assert.equal((await bridge.respond({epoch:'e',threadId:x,requestHandle:p.requestHandle,result:{permissions:{}}})).state,'forwarded');
+  connection.complete(x,turn);
+});

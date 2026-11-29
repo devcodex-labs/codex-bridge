@@ -1,0 +1,195 @@
+import { RpcLedger, ThreadEvents, eventThread } from './messages.mjs';
+import { PendingRequests } from './approvals.mjs';
+import { queryMethods, callMethods } from './boundary.mjs';
+
+const object = v => v !== null && typeof v === 'object' && !Array.isArray(v);
+const error = message => ({ state: 'error', error: { message } });
+function fields(value, allowed) {
+  if (!object(value) || Object.keys(value).some(k => !allowed.includes(k))) throw new Error('Unsupported Bridge parameter');
+}
+function identifier(v) {
+  if (typeof v !== 'string' || !v || v.length > 512) throw new Error('Invalid identifier');
+  return v;
+}
+// Best-effort secret filtering; this cannot recognize every arbitrary secret printed by an agent.
+export function createSanitizer(secrets = []) {
+  const known = [...new Set(secrets.filter(s => typeof s === 'string' && s.length >= 8))].sort((a, b) => b.length - a.length);
+  const secretKey = /^(?:authorization|cookie|set-cookie|password|credentials?|secret|api[-_]?key|access[-_]?token|refresh[-_]?token|id[-_]?token|auth[-_]?token|control_plane_api_key|openai_api_key|g01_poc_token|codex_bridge_token)$/i;
+  const string = v => {
+    for (const s of known) v = v.replaceAll(s, '[REDACTED]');
+    return v.replace(/\bBearer\s+[A-Za-z0-9._~+\/=-]{8,}/gi, 'Bearer [REDACTED]')
+      .replace(/\bsk-[A-Za-z0-9_-]{16,}/g, '[REDACTED]');
+  };
+  function sanitize(v, depth = 0) {
+    if (depth > 64) return '[TRUNCATED]';
+    if (typeof v === 'string') return string(v);
+    if (JSON.isRawJSON(v)) return v.rawJSON;
+    if (Array.isArray(v)) return v.map(x => sanitize(x, depth + 1));
+    if (object(v)) return Object.fromEntries(Object.entries(v).map(([k, x]) => [string(k), secretKey.test(k) ? '[REDACTED]' : sanitize(x, depth + 1)]));
+    return v;
+  }
+  return sanitize;
+}
+const nativeError = (r, sanitize) => ({ state: 'error', error: sanitize(r.error) });
+
+export class Bridge {
+  #threads = new Map(); #starts = 0; #resuming = new Set();
+  constructor({ connection, protocol, boundary, idKey, confirmLocal, sanitize = createSanitizer(), version = 'unknown', waitMs = 15000 }) {
+    Object.assign(this, { connection, protocol, boundary, sanitize, version, waitMs, epoch: connection.epoch });
+    this.ledger = new RpcLedger(this.epoch);
+    this.events = new ThreadEvents(this.epoch);
+    this.pending = new PendingRequests({ epoch: this.epoch, send: (id, payload) => connection.respond(id, payload), idKey,
+      protocol, admitted: id => this.#threads.has(id), canRespond: (id, turnId) => { const t = this.#threads.get(id); return !!t?.active && !t.uncertain && t.active === turnId; }, confirmLocal, sanitize });
+    this.pending.onFailure = () => connection.close();
+    connection.on('request', m => {
+      const t = this.#threads.get(m.params?.threadId);
+      void this.pending.ingest(m, t && !t.uncertain ? t.active : undefined).then(accepted => {
+        if (accepted) this.events.append({ source: 'bridge', method: 'bridge/pendingRequest', params: { threadId: m.params.threadId } });
+      }).catch(() => connection.close());
+    });
+    connection.on('notification', m => {
+      try { this.#notification(m); } catch { connection.close(); }
+    });
+    connection.on('disconnected', () => { this.pending.disconnect(); this.ledger.disconnect(); this.events.disconnect(); this.#threads.clear(); });
+  }
+  #check(epoch) {
+    if (epoch !== this.epoch) throw new Error('Stale epoch');
+    if (this.connection.state !== 'ready') throw new Error('Native connection not ready');
+  }
+  #notification(m) {
+    if (!this.protocol.notification(m.method, m.params)) {
+      if (this.protocol.events.includes(m.method)) throw new Error('Invalid native notification');
+      return;
+    }
+    const id = eventThread(m); if (!id) return;
+    const t = this.#threads.get(id), p = m.params;
+    if (m.method === 'serverRequest/resolved') this.pending.resolved(id, p.requestId);
+    if (m.method === 'turn/completed') {
+      this.pending.completed(id, p.turn?.id);
+      if (t && t.active === p.turn?.id) t.active = null;
+      if (t?.starting) t.completedDuringStart = p.turn?.id;
+    }
+    if (t && m.method === 'turn/started') {
+      if (t.starting) t.active = identifier(p.turn?.id);
+      else if (t.active !== p.turn?.id) t.uncertain = true;
+    }
+    this.events.append(this.sanitize(m));
+  }
+  async #rpc(method, params) {
+    if (!this.protocol.params(method, params)) throw new Error('Native parameter schema mismatch');
+    const { promise } = this.connection.request(method, params);
+    const r = await promise;
+    if (!Object.hasOwn(r, 'error') && !this.protocol.result(method, r.result)) throw new Error('Native result schema mismatch');
+    return r;
+  }
+  async #metadata(id) {
+    identifier(id);
+    const r = await this.#rpc('thread/read', { threadId: id, includeTurns: false });
+    if (Object.hasOwn(r, 'error')) throw new Error('Thread unavailable');
+    const t = r.result.thread, cwd = await this.boundary.scope(t, id);
+    const known = this.#threads.get(id);
+    if (known) {
+      if (known.cwd !== cwd) throw new Error('Thread directory changed');
+    } else {
+      // Direct native ID reads bypass account discovery. Require a scoped native list match before returning history or resuming.
+      const f = this.protocol.fields.get('thread/list');
+      if (!f?.has('currentAccountOnly') || !f.has('includedThreadIds')) throw new Error('Installed version cannot verify unknown Thread account scope');
+      const list = await this.#rpc('thread/list', { cwd, currentAccountOnly: true, includedThreadIds: [id], limit: 1 });
+      if (Object.hasOwn(list, 'error') || !list.result.data.some(x => x.id === id && x.cwd === t.cwd)) throw new Error('Thread not in authorized account scope');
+    }
+    return t;
+  }
+  async #admit(method, params, result) {
+    const thread = result.thread, id = identifier(thread.id), cwd = await this.boundary.scope(thread, id);
+    if (cwd !== params.cwd || await this.boundary.directory(result.cwd) !== cwd || result.approvalPolicy !== 'on-request' || (result.approvalsReviewer !== undefined && result.approvalsReviewer !== 'user')) throw new Error('Native policy mismatch');
+    const sandbox = result.sandbox;
+    if (!sandbox || sandbox.type !== (this.boundary.sandbox === 'read-only' ? 'readOnly' : 'workspaceWrite') || sandbox.networkAccess === true || (sandbox.writableRoots ?? []).length) throw new Error('Native sandbox mismatch');
+    if (thread.status?.type !== 'idle' && thread.status?.type !== 'notLoaded') throw new Error('Native Thread is not idle');
+    if (this.#threads.has(id)) throw new Error('Thread already admitted');
+    this.events.admit(id); this.#threads.set(id, { cwd, active: null, starting: false, completedDuringStart: null, uncertain: false });
+  }
+  async #run(kind, method, params) {
+    let prepared, t, meta, resumeId, reserved = false, start = false, dispatched = false;
+    try {
+      prepared = await this.boundary.prepare(kind, method, params, async id => (meta = await this.#metadata(id)));
+      if (method === 'thread/start' || method === 'thread/resume') {
+        if (this.#threads.size + this.#starts >= 32) return error('Thread communication capacity exhausted');
+        if (method === 'thread/resume') {
+          if (this.#threads.has(prepared.threadId) || this.#resuming.has(prepared.threadId)) return error('Thread already admitted or resuming');
+          if (!['idle', 'notLoaded'].includes(meta.status?.type)) return error('Only idle saved Threads may resume');
+          resumeId = prepared.threadId; this.#resuming.add(resumeId);
+        }
+        this.#starts++; reserved = true;
+      }
+      if (method.startsWith('turn/')) {
+        t = this.#threads.get(prepared.threadId);
+        if (!t || t.uncertain) return error('Start or resume a verified idle Thread; uncertain native state requires local reconciliation');
+        if (method === 'turn/start') {
+          if (t.starting || t.active || meta.status?.type !== 'idle') return error('Thread is not idle');
+          t.starting = true; t.completedDuringStart = null; start = true;
+        } else if (meta.status?.type !== 'active' || t.active !== (prepared.expectedTurnId ?? prepared.turnId)) return error('Turn is not active on this connection');
+      }
+      if (!this.protocol.params(method, prepared)) return error('Native parameter schema mismatch');
+      dispatched = true;
+      const r = await this.#rpc(method, prepared);
+      if (Object.hasOwn(r, 'error')) return nativeError(r, this.sanitize);
+      const result = await this.boundary.filterResult(method, prepared, r.result, id => this.#threads.has(id));
+      if (reserved) await this.#admit(method, prepared, result);
+      if (start) {
+        const turn = result.turn, id = identifier(turn?.id);
+        if (turn.status === 'inProgress' && t.completedDuringStart !== id) t.active = id;
+        else if (t.active === id) t.active = null;
+      }
+      return { state: 'ok', result: this.sanitize(result) };
+    } catch {
+      if (dispatched && t && kind === 'call') t.uncertain = true;
+      return dispatched && kind === 'call' ? { state: 'unknown', error: { message: 'Native result or scope could not be verified; do not replay' } }
+        : error('Request rejected by local scope or installed protocol');
+    } finally {
+      if (reserved) this.#starts--;
+      if (resumeId) this.#resuming.delete(resumeId);
+      if (start) t.starting = false;
+    }
+  }
+  async query(args) {
+    fields(args, ['method', 'params', 'expectedEpoch']);
+    if (args.method === 'bridge/status') {
+      if (args.expectedEpoch !== undefined && args.expectedEpoch !== this.epoch) throw new Error('Stale epoch');
+      if (args.params && Object.keys(args.params).length) throw new Error('Status takes no params');
+      return { epoch: this.epoch, state: 'ok', result: { ready: this.connection.state === 'ready', version: this.version, methods: this.protocol.methods, approvals: this.protocol.approvals, sandbox: this.boundary.sandbox } };
+    }
+    this.#check(args.expectedEpoch);
+    if (!queryMethods.includes(args.method)) throw new Error('Method not allowed');
+    const params = args.params ?? {};
+    const id = this.ledger.submit({ epoch: this.epoch, method: args.method, params }, () => this.#run('query', args.method, params));
+    return this.ledger.receive({ epoch: this.epoch, rpcId: id, waitMs: this.waitMs });
+  }
+  async call(args) {
+    fields(args, ['method', 'params', 'expectedEpoch', 'requestKey']); this.#check(args.expectedEpoch);
+    identifier(args.requestKey);
+    if (!callMethods.includes(args.method)) throw new Error('Method not allowed');
+    const id = this.ledger.submit({ epoch: this.epoch, requestKey: args.requestKey, method: args.method, params: args.params }, () => this.#run('call', args.method, args.params));
+    return this.ledger.receive({ epoch: this.epoch, rpcId: id, waitMs: this.waitMs });
+  }
+  async receive(args) {
+    fields(args, ['epoch', 'threadId', 'rpcId', 'cursor', 'waitMs', 'limit', 'detail']);
+    if (args.epoch !== this.epoch) throw new Error('Stale epoch');
+    if ((args.threadId === undefined) === (args.rpcId === undefined)) throw new Error('Choose one scope');
+    if (args.rpcId !== undefined) {
+      fields(args, ['epoch', 'rpcId', 'waitMs']); identifier(args.rpcId);
+      return this.ledger.receive(args);
+    }
+    this.#check(args.epoch); const t = this.#threads.get(identifier(args.threadId));
+    if (!t || await this.boundary.directory(t.cwd) !== t.cwd) throw new Error('Thread not admitted');
+    const r = await this.events.receive({ ...args, maxBytes: 24 * 1024, ...(this.pending.list(args.threadId).length ? { waitMs: 0 } : {}) });
+    this.#check(args.epoch);
+    if (await this.boundary.directory(t.cwd) !== t.cwd) throw new Error('Thread not admitted');
+    return { ...r, pendingRequests: this.pending.list(args.threadId) };
+  }
+  async respond(args) {
+    fields(args, ['epoch', 'threadId', 'requestHandle', 'result', 'error']); this.#check(args.epoch);
+    const t = this.#threads.get(identifier(args.threadId)); identifier(args.requestHandle);
+    if (!t || await this.boundary.directory(t.cwd) !== t.cwd) return { state: 'stale' };
+    return this.pending.respond(args);
+  }
+}
