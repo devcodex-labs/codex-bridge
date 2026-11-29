@@ -185,7 +185,7 @@ App Server 发出的服务端主动 Request 以普通 MCP 工具结果返回，�
 不是自研权限系统，但对远程通信入口仍需建立最小安全边界：
 
 1. 本机只配置已授权工作目录（静态列表，不做管理后台），Windows 路径检查实际解析路径、大小写、盘符/UNC、junction/symlink/reparse point 等，不仅做字符串前缀比较。无法确认的目标拒绝。Thread 恢复、输入中可能改变 cwd、环境、额外可写根、模型 provider、配置和 Sandbox 的字段同样按本机约束检查。不能只验证 `thread/start` 然后让 `turn/start` 任意改写 cwd。静态入口限制不是替代 OS/Codex 沙箱，也不保证阻止 Codex 原生获准的所有外部读取。
-2. 默认采用原生最小权限配置：`read-only` 或按已授权任务使用 `workspace-write`，审批交给 native `on-request` 等本机已确认策略。模型不能通过远程参数将沙箱升级为 `danger-full-access` 或关闭审批。
+2. 默认使用原生 `read-only`，本机可选择 `workspace-write`。私有连接的本机操作者也可以显式选择原生 `danger-full-access`，让任务以启动 App Server 的操作系统用户权限访问文件和网络。`allowedRoots` 始终用于校验会话工作目录和历史范围。保持原生 `on-request` 审批策略。模型不能通过远程参数改变沙箱或审批策略。全访问的验收应使用两个独立的本机测试目录，确认任务可在会话工作目录之外读写测试文件，同时验证该外部目录作为未列出的会话工作目录会被拒绝。
 3. 默认不开放 `thread/shellCommand`、`process/*`、`command/exec`、`fs/*`、账户登录/登出/令牌、配置写入、删除 Thread、注入任意模型历史等与正常对话无关或可绕过约束的 RPC；原生 Codex 在 Turn 内按其规则使用命令、文件、Skills、MCP 等。明确写工具（`codex_call`、`codex_respond`）不能宣称 readOnly。
 4. 禁止将 Tunnel key、Codex auth token、环境秘密、凭据文件或不相关本机数据作为工具结果传出。仅授权本人使用，不转成公共连接器；普通 Chat 多会话逻辑路由不是用户身份隔离。
 5. 无需新建 GitHub 操作工具；代码修改、测试、Commit、Push、PR、Merge 在 Codex 原生执行环境中依据用户授权处理。Chat 默认负责静态复审、提出最终建议；Codex 按需补充实际复证。未经用户授权不合并、不发布、不强推、不变更生产资源。

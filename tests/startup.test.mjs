@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -66,6 +66,10 @@ test('CLI rejects invalid host, missing token and non-native executable before l
   const writeScope = await launch(config).closed;
   assert.equal(writeScope.code, 1);
   assert.match(writeScope.stderr, /explicit authorized project directories for workspace-write/);
+  await writeFile(config, JSON.stringify({ sandbox: 'danger-full-access' }));
+  const fullAccessScope = await launch(config).closed;
+  assert.equal(fullAccessScope.code, 1);
+  assert.match(fullAccessScope.stderr, /explicit authorized project directories for danger-full-access/);
 });
 
 // Real CLI/SDK HTTP and OS pipes, with an App Server fixture executable.
@@ -142,8 +146,8 @@ reader.on('line', line => {
 });
 
 const nativeExecutable = process.env.BRIDGE_TEST_CODEX_EXECUTABLE;
-test('installed native executable handles stdio and Bridge calls without starting a model Turn',
-  { skip: !nativeExecutable, timeout: 90000 }, async t => {
+for (const sandbox of ['read-only', 'danger-full-access']) {
+  test(`installed native executable checks ${sandbox} without starting a model Turn`, { skip: !nativeExecutable, timeout: 90000 }, async t => {
     const root = await mkdtemp(join(tmpdir(), 'bridge-native-smoke-'));
     assert.equal((await resolveCodexExecutable()).toLowerCase(), (await resolveCodexExecutable(nativeExecutable)).toLowerCase());
     let bridge, client;
@@ -171,7 +175,10 @@ test('installed native executable handles stdio and Bridge calls without startin
 
     const config = join(root, 'config.json');
     const port = await freePort();
-    await writeFile(config, JSON.stringify({ port }));
+    const data = process.platform === 'win32' ? root : join(root, '.local', 'share');
+    const cwd = join(data, 'CodexBridge', 'workspace');
+    if (sandbox === 'danger-full-access') await mkdir(cwd, { recursive: true });
+    await writeFile(config, JSON.stringify(sandbox === 'read-only' ? { port } : { port, sandbox, allowedRoots: [cwd] }));
     bridge = launch(config, process.platform === 'win32' ? { LOCALAPPDATA: root } : { HOME: root });
     await waitUntilReady(bridge);
     client = new Client({ name: 'bridge-native-smoke', version: '1.0.0' });
@@ -180,6 +187,7 @@ test('installed native executable handles stdio and Bridge calls without startin
     const call = async (name, args) => (await client.callTool({ name, arguments: args })).structuredContent;
     const status = await call('codex_query', { method: 'bridge/status' });
     assert.equal(status.result.ready, true);
+    assert.equal(status.result.sandbox, sandbox);
     t.diagnostic(status.result.version);
     const expectedEpoch = status.epoch;
     const loaded = await call('codex_query', { method: 'thread/loaded/list', expectedEpoch });
@@ -190,13 +198,13 @@ test('installed native executable handles stdio and Bridge calls without startin
     assert.match(rejected.error.message, /Method not allowed/);
     const forbidden = await call('codex_call', { method: 'thread/start', expectedEpoch, requestKey: 'outside-workspace', params: { cwd: root } });
     assert.equal(forbidden.state, 'error');
-    const data = process.platform === 'win32' ? root : join(root, '.local', 'share');
-    const cwd = join(data, 'CodexBridge', 'workspace');
     const started = await call('codex_call', { method: 'thread/start', expectedEpoch, requestKey: 'native-smoke', params: { cwd } });
     assert.equal(started.state, 'ok', JSON.stringify(started));
+    assert.equal(started.result.sandbox.type, sandbox === 'read-only' ? 'readOnly' : 'dangerFullAccess');
     const threadId = started.result.thread.id;
     assert.equal(typeof threadId, 'string');
     const after = await call('codex_query', { method: 'thread/loaded/list', expectedEpoch });
     assert.equal(after.state, 'ok', JSON.stringify(after));
     assert.ok(after.result.data.includes(threadId));
   });
+}

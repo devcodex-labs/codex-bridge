@@ -18,6 +18,12 @@ const callFields = {
 };
 export const queryMethods = Object.freeze(Object.keys(queryFields));
 export const callMethods = Object.freeze(Object.keys(callFields));
+const nativeSandboxTypes = new Map([
+  ['read-only', 'readOnly'],
+  ['workspace-write', 'workspaceWrite'],
+  ['danger-full-access', 'dangerFullAccess']
+]);
+export const isSandboxMode = mode => nativeSandboxTypes.has(mode);
 const fail = message => { throw new Error(message); };
 function object(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value) &&
@@ -62,7 +68,8 @@ async function canonicalDirectory(value) {
 // nativeFields is derived from the installed version's generated schema by the caller.
 // The boundary never grants capabilities merely because an upstream method exists.
 export async function createBoundary({ allowedRoots, nativeFields, sandbox = 'read-only' }) {
-  if (!['read-only', 'workspace-write'].includes(sandbox)) fail('Invalid local sandbox policy');
+  const sandboxType = nativeSandboxTypes.get(sandbox);
+  if (!sandboxType) fail('Invalid local sandbox policy');
   if (!Array.isArray(allowedRoots) || !allowedRoots.length || allowedRoots.length > 32) fail('Configure 1–32 explicit project directories');
   if (!(nativeFields instanceof Map)) fail('Installed protocol capabilities required');
   const roots = new Set(await Promise.all(allowedRoots.map(canonicalDirectory)));
@@ -100,8 +107,11 @@ export async function createBoundary({ allowedRoots, nativeFields, sandbox = 're
   }).map(([method]) => method));
   const policy = method => ({ sandbox, approvalPolicy: 'on-request',
     ...(nativeFields.get(method)?.has('approvalsReviewer') ? { approvalsReviewer: 'user' } : {}) });
-  const turnPolicy = () => sandbox === 'read-only' ? { type: 'readOnly', networkAccess: false }
-    : { type: 'workspaceWrite', writableRoots: [], networkAccess: false, excludeTmpdirEnvVar: true, excludeSlashTmp: true };
+  function turnPolicy() {
+    if (sandbox === 'danger-full-access') return { type: sandboxType };
+    if (sandbox === 'read-only') return { type: sandboxType, networkAccess: false };
+    return { type: sandboxType, writableRoots: [], networkAccess: false, excludeTmpdirEnvVar: true, excludeSlashTmp: true };
+  }
   async function prepare(kind, method, params = {}, resolveThread) {
     const fields = kind === 'query' ? queryFields : kind === 'call' ? callFields : null;
     if (!fields || !Object.hasOwn(fields, method) || !nativeFields.has(method)) fail('Method not allowed');
@@ -157,5 +167,5 @@ export async function createBoundary({ allowedRoots, nativeFields, sandbox = 're
     }
     return result;
   }
-  return { directory, scope, prepare, filterResult, roots: Object.freeze([...roots]), sandbox, methods };
+  return { directory, scope, prepare, filterResult, roots: Object.freeze([...roots]), sandbox, sandboxType, methods };
 }

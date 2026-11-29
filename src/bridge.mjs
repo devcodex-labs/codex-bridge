@@ -109,7 +109,7 @@ export class Bridge {
     const thread = result.thread, id = identifier(thread.id), cwd = await this.boundary.scope(thread, id);
     if (cwd !== params.cwd || await this.boundary.directory(result.cwd) !== cwd || result.approvalPolicy !== 'on-request' || (result.approvalsReviewer !== undefined && result.approvalsReviewer !== 'user')) throw new Error('Native policy mismatch');
     const sandbox = result.sandbox;
-    if (!sandbox || sandbox.type !== (this.boundary.sandbox === 'read-only' ? 'readOnly' : 'workspaceWrite') || sandbox.networkAccess === true || (sandbox.writableRoots ?? []).length) throw new Error('Native sandbox mismatch');
+    if (!sandbox || sandbox.type !== this.boundary.sandboxType || sandbox.networkAccess === true || (sandbox.writableRoots ?? []).length) throw new Error('Native sandbox mismatch');
     if (thread.status?.type !== 'idle' && thread.status?.type !== 'notLoaded') throw new Error('Native Thread is not idle');
     if (this.#threads.has(id)) throw new Error('Thread already admitted');
     this.events.admit(id); this.#threads.set(id, { cwd, active: null, starting: false, completedDuringStart: null, uncertain: false });

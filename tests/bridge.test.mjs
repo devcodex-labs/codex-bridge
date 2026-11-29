@@ -13,6 +13,7 @@ const command = 'item/commandExecution/requestApproval';
 const file = 'item/fileChange/requestApproval';
 const permission = 'item/permissions/requestApproval';
 const elicitation = 'mcpServer/elicitation/request';
+const sandboxTypes = { 'read-only': 'readOnly', 'workspace-write': 'workspaceWrite', 'danger-full-access': 'dangerFullAccess' };
 const protocolFields = new Map(Object.entries({
   'thread/start': ['cwd', 'ephemeral', 'sandbox', 'approvalPolicy', 'approvalsReviewer'],
   'thread/resume': ['threadId', 'cwd', 'sandbox', 'approvalPolicy', 'approvalsReviewer'],
@@ -99,13 +100,14 @@ test('reply transport failure yields unknown and never retries', async t => {
 
 class FixtureConnection extends EventEmitter {
   epoch = 'e'; state = 'ready'; history = []; threads = new Map(); sent = []; next = 0; finishEarly = false; malformedTurn = false;
+  sandboxOverride;
   request(method, p) {
     this.history.push({ method, p });
     const promise = Promise.resolve().then(() => {
       if (method === 'thread/start' || method === 'thread/resume') {
         const id = p.threadId ?? 'thread-' + ++this.next; const thread = { id, cwd: p.cwd, ephemeral: false, status: { type: 'idle' } };
         this.threads.set(id, thread); this.emit('notification', { method: 'thread/started', params: { thread } });
-        return { result: { thread, cwd: p.cwd, sandbox: { type: p.sandbox === 'read-only' ? 'readOnly' : 'workspaceWrite' }, approvalPolicy: 'on-request', approvalsReviewer: 'user' } };
+        return { result: { thread, cwd: p.cwd, sandbox: { type: this.sandboxOverride ?? sandboxTypes[p.sandbox] }, approvalPolicy: 'on-request', approvalsReviewer: 'user' } };
       }
       if (method === 'thread/read') {
         const thread = this.threads.get(p.threadId); return thread ? { result: { thread: structuredClone(thread) } } : { error: { code: -32602, message: 'not found' } };
@@ -133,15 +135,43 @@ class FixtureConnection extends EventEmitter {
   async respond(id, payload) { this.sent.push({ id, payload }); }
   close() { if (this.state !== 'closed') { this.state = 'closed'; this.emit('disconnected'); } }
 }
-async function fixture(t, options = {}) {
+async function fixture(t, { sandbox, ...options } = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'bridge-integrated-'))); const a = join(root, 'a'), b = join(root, 'b'), outside = join(root, 'outside');
-  await Promise.all([a,b,outside].map(p => mkdir(p))); const boundary = await createBoundary({ allowedRoots: [a,b], nativeFields: protocolFields });
+  await Promise.all([a,b,outside].map(p => mkdir(p))); const boundary = await createBoundary({ allowedRoots: [a,b], nativeFields: protocolFields, sandbox });
   const connection = new FixtureConnection(); const bridge = new Bridge({ connection, boundary, protocol, idKey, sanitize: createSanitizer(['private-test-secret']), ...options });
   t.after(async () => { connection.close(); await rm(root, { recursive: true, force: true }); });
   let next = 0; const call = (method, params, requestKey = 'k' + ++next) => bridge.call({ expectedEpoch: 'e', method, params, requestKey });
   const start = async cwd => (await call('thread/start', { cwd })).result.thread.id;
   return { bridge, connection, a, b, outside, call, start };
 }
+
+test('local full access delegates sandbox policy to native Codex within scoped sessions', async t => {
+  const { bridge, connection, a, outside, start, call } = await fixture(t, { sandbox: 'danger-full-access' });
+  assert.equal((await bridge.query({ method: 'bridge/status' })).result.sandbox, 'danger-full-access');
+  assert.equal((await call('thread/start', { cwd: outside })).state, 'error');
+  assert.equal((await call('thread/start', { cwd: a, approvalPolicy: 'never' })).state, 'error');
+  assert.equal(connection.history.length, 0);
+
+  const threadId = await start(a);
+  connection.threads.set('saved', { id: 'saved', cwd: a, status: { type: 'idle' } });
+  assert.equal((await call('thread/resume', { threadId: 'saved' })).state, 'ok');
+  for (const method of ['thread/start', 'thread/resume']) {
+    const entry = connection.history.find(entry => entry.method === method);
+    assert.equal(entry.p.cwd, a);
+    assert.equal(entry.p.sandbox, 'danger-full-access');
+    assert.equal(entry.p.approvalPolicy, 'on-request');
+  }
+  assert.equal((await call('turn/start', { threadId, input: turnInput })).state, 'ok');
+  const { p } = connection.history.find(entry => entry.method === 'turn/start');
+  assert.equal(p.cwd, a);
+  assert.equal(p.approvalPolicy, 'on-request');
+  assert.deepEqual(p.sandboxPolicy, { type: 'dangerFullAccess' });
+
+  connection.sandboxOverride = 'workspaceWrite';
+  assert.equal((await call('thread/start', { cwd: a })).state, 'unknown');
+  const loaded = await bridge.query({ method: 'thread/loaded/list', expectedEpoch: 'e' });
+  assert.deepEqual(loaded.result.data, [threadId, 'saved']);
+});
 
 test('four-tool controller handles isolated concurrent Threads, early events and read-only query', async t => {
   const { bridge, connection, a, b, start, call } = await fixture(t);

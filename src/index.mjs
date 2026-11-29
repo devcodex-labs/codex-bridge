@@ -6,7 +6,7 @@ import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { filteredEnvironment, idKey, spawnAppServer } from './app-server.mjs';
-import { createBoundary } from './boundary.mjs';
+import { createBoundary, isSandboxMode } from './boundary.mjs';
 import { Bridge, createSanitizer } from './bridge.mjs';
 import { resolveCodexExecutable } from './codex-executable.mjs';
 import { startMcp } from './mcp.mjs';
@@ -38,9 +38,9 @@ async function readConfig(file, optional) {
       !allowedRoots.every(root => typeof root === 'string' && path.isAbsolute(root)))) {
     throw new Error('Configure 1–32 absolute authorized project directories');
   }
-  if (!['read-only', 'workspace-write'].includes(sandbox)) throw new Error('Invalid local sandbox policy');
+  if (!isSandboxMode(sandbox)) throw new Error('Invalid local sandbox policy');
   if (allowedRoots === undefined && sandbox !== 'read-only') {
-    throw new Error('Configure explicit authorized project directories for workspace-write');
+    throw new Error(`Configure explicit authorized project directories for ${sandbox}`);
   }
   return { port, allowedRoots, codexExecutable, sandbox };
 }

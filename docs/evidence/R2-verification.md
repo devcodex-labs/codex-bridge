@@ -25,6 +25,10 @@ On 2026-11-29 the private ChatGPT connector reached the owner's Windows Bridge r
 
 ## Acceptance gates
 
+The owner requested a local full-access option with `D:\Worker` as a separate session working directory. Regression on Linux passed 34 core, 5 integration and 3 marker tests. The core fixture verifies that the Bridge supplies the selected mode on thread start, resume and turn start, keeps the authorized session directory check, rejects a remote approval-policy override, and rejects a native sandbox mismatch. The generated Linux Codex 0.172.0-alpha.2 schemas accept all three emitted request shapes. The official Codex 0.169.1 protocol types also define the mode and policy discriminator used here.
+
+The Linux native smoke tests were run separately with an isolated Codex profile and SQLite directory. Both modes completed genuine App Server initialization and returned their configured mode through the MCP status query. Both were blocked during `thread/start` by the same host restriction, `bwrap: loopback: Failed to create NETLINK_ROUTE socket: Operation not permitted`. Windows native acceptance still needs a complete Turn that writes and reads a disposable marker outside the session working directory, plus denial of the same directory as an unlisted session working directory.
+
 | Gate | Status and evidence | Missing target evidence |
 |---|---|---|
 | G01 | Functional pass on the current private connection. Actual remote write, independent Windows disk read in the [cumulative G01 record](G01-G02.md), and a subsequent live read matched marker `7cc0e356-008e-4e8f-b704-95e6b61e50d8` at `2026-11-29 00:44:34.545 +08:00`. | Exact deployed POC revision and host-side tool annotation snapshot. The original G01 probe was a feasibility test. |

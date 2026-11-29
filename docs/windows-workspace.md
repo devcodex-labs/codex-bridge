@@ -23,6 +23,7 @@
 | --- | --- | --- |
 | `read-only` | 查询授权目录对应的 Codex 历史、运行只读任务、验证连接 | 默认模式。可以新建 Thread、启动 Turn 和读取事件，任务中的项目文件写入受沙箱限制。 |
 | `workspace-write` | 在已授权的项目中修改代码并运行测试 | 必须显式列出 `allowedRoots`。当前 Bridge 实例中的项目共用这一模式，任务仍受 Codex 原生沙箱和审批策略约束。 |
+| `danger-full-access` | 从指定工作目录发起任务，访问 Windows 当前用户有权读写的其他目录及工具 | 仅通过 Windows 本机 `config.local.json` 显式启用，仍需列出会话工作目录。仅用于本人控制的私有连接。 |
 
 要单独验证一个项目的写入，可以先只授权该项目目录。
 
@@ -32,6 +33,17 @@
   "sandbox": "workspace-write"
 }
 ```
+
+如果 `D:\Worker` 是会话的工作目录，并且任务需要访问当前 Windows 用户权限范围内的其他目录，使用以下配置。
+
+```json
+{
+  "allowedRoots": ["D:/Worker"],
+  "sandbox": "danger-full-access"
+}
+```
+
+在 ChatGPT 发起会话时继续使用 `cwd: "D:/Worker"`。此模式由原生 Codex 按当前 Windows 用户的权限运行，包含网络访问。Windows 自身的权限限制和 Codex 的 `on-request` 审批策略仍适用。
 
 ## 生效和验证
 
