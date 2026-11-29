@@ -227,6 +227,24 @@ for (const { sandbox, networkAccess, approvalPolicy, defaultModel } of nativeCas
     const forbidden = await call('codex_call', { method: 'thread/start', expectedEpoch, requestKey: 'outside-workspace', params: { cwd: root } });
     assert.equal(forbidden.state, 'error');
     const started = await call('codex_call', { method: 'thread/start', expectedEpoch, requestKey: 'native-smoke', params: { cwd } });
+    if (started.state !== 'ok' && workspaceWrite) {
+      const probe = await spawnAppServer({ executable: nativeExecutable, cwd });
+      const stopped = once(probe.child, 'close');
+      try {
+        await probe.initialize(15000);
+        const nativeStart = await probe.request('thread/start', {
+          cwd, ephemeral: false, sandbox, approvalPolicy: approvalPolicy ?? 'on-request', approvalsReviewer: 'user',
+          model: defaultModel, config: { 'sandbox_workspace_write.network_access': networkAccess }
+        }).promise;
+        const { result, error } = nativeStart;
+        t.diagnostic(JSON.stringify({ error, threadCwd: result?.thread?.cwd, status: result?.thread?.status,
+          cwd: result?.cwd, sandbox: result?.sandbox, approvalPolicy: result?.approvalPolicy,
+          approvalsReviewer: result?.approvalsReviewer, model: result?.model }));
+      } finally {
+        probe.close();
+        await stopped;
+      }
+    }
     assert.equal(started.state, 'ok', JSON.stringify(started));
     const sandboxType = { 'read-only': 'readOnly', 'workspace-write': 'workspaceWrite', 'danger-full-access': 'dangerFullAccess' }[sandbox];
     assert.equal(started.result.sandbox.type, sandboxType);
