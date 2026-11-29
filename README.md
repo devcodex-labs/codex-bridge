@@ -4,66 +4,22 @@ Lightweight MCP ↔ Codex App Server communication adapter. [R2](docs/Codex-Brid
 
 ## Start the Bridge on Windows 11
 
-Use PowerShell 7 and a supported Node.js LTS version (minimum 22.13). Locate the installed, trusted native `codex.exe` and confirm its existing local login. If `Get-Command codex` finds a `.cmd` shim, locate the actual executable from that installation.
+Use PowerShell 7.2 or later, Node.js 22.13 or later, and a locally installed Codex CLI with your existing login. If the previous G01 probe and Tunnel are still running, stop them in their own windows before reusing that Tunnel.
+
+From the checked-out repository, run this command.
 
 ```powershell
-node --version
-npm --version
-Copy-Item config.example.json config.local.json
-npm ci --ignore-scripts --no-audit --no-fund
-npm test
-npm run test:core
-npm run test:integration
+.\scripts\start-windows.ps1
 ```
 
-Edit `config.local.json` with the native executable and exact authorized project directories. The listener uses `127.0.0.1` and defaults to port `8765`. The default sandbox is `read-only`. Choose `workspace-write` for authorized modifications. Keep credentials out of the local config. The Bridge uses native `on-request` approval and rejects remote policy overrides.
+The launcher installs the locked npm dependencies when needed, verifies and caches official Tunnel Runtime-only v0.0.21, generates a private loopback token, and opens a separate console for the Bridge. The Bridge finds the installed native Codex from PATH or the Windows npm installation, generates schemas from the same executable, and starts its own stdio App Server.
 
-Create one loopback token and open two private PowerShell windows so they inherit it without printing it.
+- **Connect:** enter the existing **ChatGPT Tunnel ID** and **Tunnel Runtime Key**. The key entry is masked. The launcher also reads these from `CONTROL_PLANE_TUNNEL_ID` and `CONTROL_PLANE_API_KEY` when present. The key is used only for the Runtime process.
+- **Default workspace:** no configuration file is needed. The Bridge creates and prints `%LOCALAPPDATA%\CodexBridge\workspace` and authorizes it in `read-only` mode. It listens on `127.0.0.1:8765`.
+- **Your own repositories:** create `config.local.json` from [config.example.json](config.example.json) and edit `allowedRoots` once with the exact directories you authorize. Choose `workspace-write` only for authorized edits. Set `codexExecutable` to a full path only if your Codex installation cannot be discovered. Restart the Bridge after changing this file.
+- **Tunnel restart:** press Ctrl+C in the launcher window and rerun the same command from that PowerShell session. The launcher can reuse the live Bridge and its loopback token. To stop the Bridge itself, press Ctrl+C in its separate window. Keep that window available for native approvals. A positive approval requires typing the displayed confirmation within 20 seconds.
 
-```powershell
-$env:CODEX_BRIDGE_TOKEN = node -e "process.stdout.write(require('node:crypto').randomBytes(32).toString('base64url'))"
-$bridgeShell = (Get-Process -Id $PID).Path
-Start-Process -FilePath $bridgeShell -ArgumentList '-NoProfile' -WorkingDirectory (Get-Location).Path
-Start-Process -FilePath $bridgeShell -ArgumentList '-NoProfile' -WorkingDirectory (Get-Location).Path
-Remove-Item Env:CODEX_BRIDGE_TOKEN
-```
-
-Run the following commands in the first window to start the Bridge in the foreground.
-
-```powershell
-$native = (Get-Content .\config.local.json -Raw | ConvertFrom-Json).codexExecutable
-& $native --version
-node src/index.mjs .\config.local.json
-```
-
-The Bridge generates stable schemas from that executable in a private temporary directory, validates native initialization, then listens. Keep this terminal open for approvals. A positive response requires typing the displayed confirmation text after inspecting the native request. The prompt lasts at most 20 seconds. Headless, expired, or mismatched confirmation fails closed.
-
-### Bind the private Tunnel
-
-Install the official Windows Runtime-only archive for your architecture from [v0.0.21](https://github.com/openai/tunnel-client/releases/tag/v0.0.21). Compare the ZIP's `Get-FileHash -Algorithm SHA256` output with the matching entry in `SHA256SUMS.txt` before extracting it. Stop the previous G01 client in its own terminal before reusing the Tunnel. Use the existing owner-only connector. Run these commands in the second PowerShell window.
-
-```powershell
-$runtime = 'C:\path\to\tunnel-client-runtime.exe'
-& $runtime --version
-$env:CONTROL_PLANE_TUNNEL_ID = Read-Host 'Existing private Tunnel ID'
-$env:CONTROL_PLANE_API_KEY = Read-Host -MaskInput 'Existing restricted Tunnel Runtime key'
-$bridgePort = (Get-Content .\config.local.json -Raw | ConvertFrom-Json).port
-if (-not $bridgePort) { $bridgePort = 8765 }
-$runtimeHealth = Join-Path $env:TEMP ('codex-bridge-health-' + [Guid]::NewGuid() + '.url')
-try {
-  & $runtime run `
-    --mcp.server-url "channel=main,url=http://127.0.0.1:$bridgePort/mcp" `
-    --mcp.extra-headers 'X-Codex-Bridge-Token: env:CODEX_BRIDGE_TOKEN' `
-    --mcp.discovery-extra-headers 'X-Codex-Bridge-Token: env:CODEX_BRIDGE_TOKEN' `
-    --mcp.oauth-discovery=disabled `
-    --health.listen-addr '127.0.0.1:0' `
-    --health.url-file $runtimeHealth
-} finally {
-  Remove-Item Env:CONTROL_PLANE_API_KEY -ErrorAction SilentlyContinue
-}
-```
-
-Check the Runtime's reported loopback `/readyz` and refresh the private ChatGPT connector. Its tools are `codex_query`, `codex_call`, `codex_receive`, and `codex_respond`. The loopback token authenticates the Runtime to the Bridge. The private connector controls remote access.
+When the Runtime is ready, refresh the existing private ChatGPT connector. Its tools are `codex_query`, `codex_call`, `codex_receive`, and `codex_respond`. The loopback token authenticates the Runtime to the Bridge. The private connector controls remote access. For manual operation, use `node src/index.mjs [local-configuration.json]` with a local `CODEX_BRIDGE_TOKEN`, and run the [official Runtime-only binary](https://github.com/openai/tunnel-client/releases/tag/v0.0.21) separately.
 
 ### Call and observe
 

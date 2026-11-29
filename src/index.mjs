@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
-import { mkdtemp, readFile, realpath, rm, stat } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
+import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
@@ -8,6 +8,7 @@ import { promisify } from 'node:util';
 import { filteredEnvironment, idKey, spawnAppServer } from './app-server.mjs';
 import { createBoundary } from './boundary.mjs';
 import { Bridge, createSanitizer } from './bridge.mjs';
+import { resolveCodexExecutable } from './codex-executable.mjs';
 import { startMcp } from './mcp.mjs';
 import { loadProtocol } from './protocol.mjs';
 
@@ -15,12 +16,13 @@ const exec = promisify(execFile);
 const configFields = new Set(['host', 'port', 'allowedRoots', 'codexExecutable', 'sandbox']);
 const tokenPattern = /^[A-Za-z0-9_-]{32,128}$/;
 
-async function readConfig(file) {
+async function readConfig(file, optional) {
   let config;
   try {
     config = JSON.parse(await readFile(file, 'utf8'));
-  } catch {
-    throw new Error('Cannot read the local Bridge JSON configuration');
+  } catch (error) {
+    if (!optional || error.code !== 'ENOENT') throw new Error('Cannot read the local Bridge JSON configuration');
+    config = {};
   }
   if (!config || typeof config !== 'object' || Array.isArray(config) || Object.keys(config).some(key => !configFields.has(key))) {
     throw new Error('Invalid local Bridge configuration fields');
@@ -29,15 +31,35 @@ async function readConfig(file) {
   if (host !== '127.0.0.1' || !Number.isInteger(port) || port < 1 || port > 65535) {
     throw new Error('Bridge requires the IPv4 loopback address and a valid port');
   }
-  if (typeof codexExecutable !== 'string' || !path.isAbsolute(codexExecutable)) {
+  if (codexExecutable !== undefined && (typeof codexExecutable !== 'string' || !path.isAbsolute(codexExecutable))) {
     throw new Error('Configure an absolute path to the local native Codex executable');
   }
-  if (!Array.isArray(allowedRoots) || allowedRoots.length < 1 || allowedRoots.length > 32 ||
-      !allowedRoots.every(root => typeof root === 'string' && path.isAbsolute(root))) {
+  if (allowedRoots !== undefined && (!Array.isArray(allowedRoots) || allowedRoots.length < 1 || allowedRoots.length > 32 ||
+      !allowedRoots.every(root => typeof root === 'string' && path.isAbsolute(root)))) {
     throw new Error('Configure 1–32 absolute authorized project directories');
   }
   if (!['read-only', 'workspace-write'].includes(sandbox)) throw new Error('Invalid local sandbox policy');
+  if (allowedRoots === undefined && sandbox !== 'read-only') {
+    throw new Error('Configure explicit authorized project directories for workspace-write');
+  }
   return { port, allowedRoots, codexExecutable, sandbox };
+}
+
+async function defaultWorkspace() {
+  const data = process.platform === 'win32' ? process.env.LOCALAPPDATA || path.join(homedir(), 'AppData', 'Local')
+    : path.join(homedir(), '.local', 'share');
+  const subdirectory = path.join('CodexBridge', 'workspace');
+  const directory = path.join(data, subdirectory);
+  try {
+    if (!path.isAbsolute(directory)) throw new Error();
+    await mkdir(directory, { recursive: true });
+    const resolved = await realpath(directory);
+    const relative = path.relative(await realpath(data), resolved);
+    if (relative !== subdirectory && !(process.platform === 'win32' && relative.toLowerCase() === subdirectory.toLowerCase())) throw new Error();
+    return resolved;
+  } catch {
+    throw new Error('Could not prepare the default read-only Bridge workspace');
+  }
 }
 
 async function nativeProtocol(executable, cwd) {
@@ -96,21 +118,16 @@ function localConfirmation(sanitize) {
 }
 
 async function main() {
-  if (process.argv.length !== 3) throw new Error('Usage: node src/index.mjs <local-configuration.json>');
-  const configPath = path.resolve(process.argv[2]);
+  if (process.argv.length > 3) throw new Error('Usage: node src/index.mjs [local-configuration.json]');
+  const configPath = path.resolve(process.argv[2] ?? 'config.local.json');
   const token = process.env.CODEX_BRIDGE_TOKEN;
   if (!tokenPattern.test(token ?? '')) throw new Error('Set CODEX_BRIDGE_TOKEN to an independent random base64url token');
-  const config = await readConfig(configPath);
-  let executable;
-  try {
-    executable = await realpath(config.codexExecutable);
-    if (!(await stat(executable)).isFile() || (process.platform === 'win32' && path.extname(executable).toLowerCase() !== '.exe')) throw new Error();
-  } catch {
-    throw new Error('The configured Codex path must resolve to the native executable');
-  }
-  const cwd = await realpath(config.allowedRoots[0]);
+  const config = await readConfig(configPath, process.argv[2] === undefined);
+  const executable = await resolveCodexExecutable(config.codexExecutable);
+  const allowedRoots = config.allowedRoots ?? [await defaultWorkspace()];
+  const cwd = await realpath(allowedRoots[0]);
   const { version, protocol } = await nativeProtocol(executable, cwd);
-  const boundary = await createBoundary({ allowedRoots: config.allowedRoots, nativeFields: protocol.fields, sandbox: config.sandbox });
+  const boundary = await createBoundary({ allowedRoots, nativeFields: protocol.fields, sandbox: config.sandbox });
   const sanitize = createSanitizer([token, process.env.CONTROL_PLANE_API_KEY, process.env.OPENAI_API_KEY, process.env.OPENAI_ADMIN_KEY]);
   const connection = await spawnAppServer({ executable, cwd: boundary.roots[0] });
   let http;
@@ -143,6 +160,7 @@ async function main() {
     });
     if (connection.state !== 'ready') throw new Error('Native App Server closed during startup');
     process.stdout.write(`Codex Bridge ready at http://127.0.0.1:${config.port}/mcp (${version})\n`);
+    process.stdout.write(`Authorized directories (${boundary.sandbox}): ${JSON.stringify(boundary.roots)}\n`);
   } catch (error) {
     stop();
     throw error;

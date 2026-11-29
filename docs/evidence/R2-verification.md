@@ -19,6 +19,8 @@ The source review covered loopback binding, Host and Origin checks, the token bo
 
 The first [GitHub Actions regression](https://github.com/devcodex-labs/codex-bridge/actions/runs/46226137702) passed on Linux and found a Windows-only failure in the saved-Thread resume fixture. The follow-up canonicalizes the Windows fixture root and confirms saved-Thread identity with canonical directory comparisons on both native results. CI also runs the exact Codex CLI 0.172.0 Windows executable through the production startup and real SDK without starting a model Turn. Its logs record the native result.
 
+The [Windows launcher](../../scripts/start-windows.ps1) adds no-config read-only startup, native Codex detection, and checksum-verified Runtime-only installation. The x64 and ARM64 ZIPs both matched the official v0.0.21 checksum list, and the launcher pins the executable digests from those ZIPs. The Windows CI native test locates the installed executable through the official npm shim and checks the new default workspace. The private connector rebind and the launcher run with real Tunnel credentials remain owner-environment checks.
+
 ## Acceptance gates
 
 | Gate | Status and evidence | Missing target evidence |

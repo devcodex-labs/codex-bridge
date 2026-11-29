@@ -32,10 +32,17 @@ jobs:
         shell: pwsh
         run: |
           $nativeRoot = Join-Path $env:RUNNER_TEMP 'bridge-codex'
-          npm install --prefix $nativeRoot --ignore-scripts --no-audit --no-fund @openai/codex@0.172.0
+          npm install --global --prefix $nativeRoot --ignore-scripts --no-audit --no-fund @openai/codex@0.172.0
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $executables = @(Get-ChildItem -LiteralPath $nativeRoot -Recurse -File -Filter codex.exe)
           if ($executables.Count -ne 1) { throw 'Expected exactly one verified native codex.exe from the pinned package' }
+          if (-not (Test-Path (Join-Path $nativeRoot 'codex.cmd'))) { throw 'Expected the official npm Windows shim' }
+          $env:Path = "$nativeRoot;$env:Path"
           $env:BRIDGE_TEST_CODEX_EXECUTABLE = $executables[0].FullName
+          $tokens = $null
+          $parseErrors = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile(
+              (Join-Path $PWD 'scripts/start-windows.ps1'), [ref]$tokens, [ref]$parseErrors)
+          if ($parseErrors.Count) { throw ($parseErrors -join [Environment]::NewLine) }
           node --test --test-name-pattern 'installed native executable' tests/startup.test.mjs
           exit $LASTEXITCODE

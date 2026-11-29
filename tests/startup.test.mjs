@@ -5,12 +5,13 @@ import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { createServer } from 'node:net';
 import { spawnAppServer } from '../src/app-server.mjs';
+import { resolveCodexExecutable } from '../src/codex-executable.mjs';
 
 const entry = fileURLToPath(new URL('../src/index.mjs', import.meta.url));
 const token = randomBytes(32).toString('base64url');
@@ -61,13 +62,17 @@ test('CLI rejects invalid host, missing token and non-native executable before l
   assert.match(executable.stderr, /must resolve to the native executable/);
   assert.equal(executable.stdout, '');
   assert.doesNotMatch(executable.stderr, new RegExp(token));
+  await writeFile(config, JSON.stringify({ sandbox: 'workspace-write' }));
+  const writeScope = await launch(config).closed;
+  assert.equal(writeScope.code, 1);
+  assert.match(writeScope.stderr, /explicit authorized project directories for workspace-write/);
 });
 
 // Real CLI/SDK HTTP and OS pipes, with an App Server fixture executable.
 test('CLI owns one child across multiple MCP exchanges and shuts down only that child', { skip: process.platform === 'win32', timeout: 15000 }, async t => {
   const root = await mkdtemp(join(tmpdir(), 'bridge-startup-'));
   const config = join(root, 'config.json');
-  const executable = join(root, 'codex-fixture');
+  const executable = join(root, 'codex');
   const port = await freePort();
   await writeFile(executable, `#!${process.execPath}
 const fs = require('node:fs');
@@ -95,8 +100,8 @@ reader.on('line', line => {
   if (message.method === 'initialize') console.log(JSON.stringify({ id: message.id, result: { userAgent: 'fixture' } }));
 });
 `, { mode: 0o700 });
-  await writeFile(config, JSON.stringify({ codexExecutable: executable, allowedRoots: [root], port }));
-  const { child, closed, output } = launch(config);
+  await writeFile(config, JSON.stringify({ port }));
+  const { child, closed, output } = launch(config, { HOME: root, PATH: root + delimiter + process.env.PATH });
   t.after(async () => {
     child.kill('SIGTERM');
     await closed;
@@ -104,6 +109,14 @@ reader.on('line', line => {
   });
   await waitUntilReady({ child, closed, output });
   const url = new URL(`http://127.0.0.1:${port}/mcp`);
+  const probe = await fetch(url, {
+    method: 'POST',
+    headers: { 'x-codex-bridge-token': token, 'mcp-protocol-version': '2025-06-18',
+      accept: 'application/json, text/event-stream', 'content-type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call',
+      params: { name: 'codex_query', arguments: { method: 'bridge/status' } } })
+  });
+  assert.equal((await probe.json()).result.structuredContent.result.ready, true);
   const clients = [];
   t.after(() => Promise.all(clients.map(client => client.close())));
   const epochs = [];
@@ -120,7 +133,7 @@ reader.on('line', line => {
     await client.close();
   }
   assert.equal(epochs[0], epochs[1]);
-  const starts = (await readFile(join(root, 'fixture-starts'), 'utf8')).trim().split('\n');
+  const starts = (await readFile(join(root, '.local', 'share', 'CodexBridge', 'workspace', 'fixture-starts'), 'utf8')).trim().split('\n');
   assert.equal(starts.length, 1);
   assert.doesNotThrow(() => process.kill(Number(starts[0]), 0));
   child.kill('SIGTERM');
@@ -132,6 +145,7 @@ const nativeExecutable = process.env.BRIDGE_TEST_CODEX_EXECUTABLE;
 test('installed native executable handles stdio and Bridge calls without starting a model Turn',
   { skip: !nativeExecutable, timeout: 90000 }, async t => {
     const root = await mkdtemp(join(tmpdir(), 'bridge-native-smoke-'));
+    assert.equal((await resolveCodexExecutable()).toLowerCase(), (await resolveCodexExecutable(nativeExecutable)).toLowerCase());
     let bridge, client;
     t.after(async () => {
       await client?.close();
@@ -157,8 +171,8 @@ test('installed native executable handles stdio and Bridge calls without startin
 
     const config = join(root, 'config.json');
     const port = await freePort();
-    await writeFile(config, JSON.stringify({ codexExecutable: nativeExecutable, allowedRoots: [root], port }));
-    bridge = launch(config);
+    await writeFile(config, JSON.stringify({ port }));
+    bridge = launch(config, process.platform === 'win32' ? { LOCALAPPDATA: root } : { HOME: root });
     await waitUntilReady(bridge);
     client = new Client({ name: 'bridge-native-smoke', version: '1.0.0' });
     const url = new URL(`http://127.0.0.1:${port}/mcp`);
@@ -174,7 +188,11 @@ test('installed native executable handles stdio and Bridge calls without startin
     const rejected = await call('codex_query', { method: 'fs/readFile', expectedEpoch });
     assert.equal(rejected.state, 'error');
     assert.match(rejected.error.message, /Method not allowed/);
-    const started = await call('codex_call', { method: 'thread/start', expectedEpoch, requestKey: 'native-smoke', params: { cwd: root } });
+    const forbidden = await call('codex_call', { method: 'thread/start', expectedEpoch, requestKey: 'outside-workspace', params: { cwd: root } });
+    assert.equal(forbidden.state, 'error');
+    const data = process.platform === 'win32' ? root : join(root, '.local', 'share');
+    const cwd = join(data, 'CodexBridge', 'workspace');
+    const started = await call('codex_call', { method: 'thread/start', expectedEpoch, requestKey: 'native-smoke', params: { cwd } });
     assert.equal(started.state, 'ok', JSON.stringify(started));
     const threadId = started.result.thread.id;
     assert.equal(typeof threadId, 'string');
