@@ -87,6 +87,25 @@ export class Bridge {
     if (!Object.hasOwn(r, 'error') && !this.protocol.result(method, r.result)) throw new Error('Native result schema mismatch');
     return r;
   }
+  async #verifyAccountScope(cwd, id) {
+    // Direct native ID reads bypass account discovery. Prove membership using only scoped native lists.
+    const fields = this.protocol.fields.get('thread/list');
+    if (!fields?.has('currentAccountOnly')) throw new Error('Installed version cannot verify unknown Thread account scope');
+    const byId = fields.has('includedThreadIds');
+    const filters = { cwd, currentAccountOnly: true, ...(byId ? { includedThreadIds: [id], limit: 1 } : { limit: 100 }) };
+    const maxPages = byId ? 1 : 10;
+    let cursor;
+    for (let page = 0; page < maxPages; page++) {
+      const list = await this.#rpc('thread/list', cursor ? { ...filters, cursor } : filters);
+      if (Object.hasOwn(list, 'error')) break;
+      const match = list.result.data.find(entry => entry.id === id);
+      if (match && await this.boundary.scope(match, id) === cwd) return;
+      const nextCursor = list.result.nextCursor;
+      if (!fields.has('cursor') || !nextCursor || nextCursor === cursor) break;
+      cursor = nextCursor;
+    }
+    throw new Error('Thread not in authorized account scope');
+  }
   async #metadata(id) {
     identifier(id);
     const r = await this.#rpc('thread/read', { threadId: id, includeTurns: false });
@@ -96,12 +115,7 @@ export class Bridge {
     if (known) {
       if (known.cwd !== cwd) throw new Error('Thread directory changed');
     } else {
-      // Direct native ID reads bypass account discovery. Require a scoped native list match before returning history or resuming.
-      const f = this.protocol.fields.get('thread/list');
-      if (!f?.has('currentAccountOnly') || !f.has('includedThreadIds')) throw new Error('Installed version cannot verify unknown Thread account scope');
-      const list = await this.#rpc('thread/list', { cwd, currentAccountOnly: true, includedThreadIds: [id], limit: 1 });
-      const match = !Object.hasOwn(list, 'error') && list.result.data.find(entry => entry.id === id);
-      if (!match || await this.boundary.scope(match, id) !== cwd) throw new Error('Thread not in authorized account scope');
+      await this.#verifyAccountScope(cwd, id);
     }
     return t;
   }

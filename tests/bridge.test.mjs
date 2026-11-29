@@ -145,13 +145,15 @@ class FixtureConnection extends EventEmitter {
   async respond(id, payload) { this.sent.push({ id, payload }); }
   close() { if (this.state !== 'closed') { this.state = 'closed'; this.emit('disconnected'); } }
 }
-async function fixture(t, { sandbox, approvalPolicy, networkAccess, defaultModel, defaultReasoningEffort, ...options } = {}) {
+async function fixture(t, { sandbox, approvalPolicy, networkAccess, defaultModel, defaultReasoningEffort,
+  nativeProtocol = protocol, ...options } = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'bridge-integrated-'))); const a = join(root, 'a'), b = join(root, 'b'), outside = join(root, 'outside');
   await Promise.all([a,b,outside].map(p => mkdir(p)));
   const boundary = await createBoundary({
-    allowedRoots: [a,b], nativeFields: protocolFields, sandbox, approvalPolicy, networkAccess, defaultModel, defaultReasoningEffort
+    allowedRoots: [a,b], nativeFields: nativeProtocol.fields, sandbox, approvalPolicy, networkAccess, defaultModel, defaultReasoningEffort
   });
-  const connection = new FixtureConnection(); const bridge = new Bridge({ connection, boundary, protocol, idKey, sanitize: createSanitizer(['private-test-secret']), ...options });
+  const connection = new FixtureConnection();
+  const bridge = new Bridge({ connection, boundary, protocol: nativeProtocol, idKey, sanitize: createSanitizer(['private-test-secret']), ...options });
   t.after(async () => { connection.close(); await rm(root, { recursive: true, force: true }); });
   let next = 0; const call = (method, params, requestKey = 'k' + ++next) => bridge.call({ expectedEpoch: 'e', method, params, requestKey });
   const start = async cwd => (await call('thread/start', { cwd })).result.thread.id;
@@ -265,6 +267,32 @@ test('scope preflight rejects other-account and out-of-root history, only idle r
   assert.equal((await call('thread/resume',{threadId:'active'})).state,'error');
   assert.equal((await call('thread/resume',{threadId:'saved'})).state,'ok');
   assert.equal((await call('turn/start',{threadId:'saved',input:turnInput})).state,'ok');
+});
+
+test('saved Thread history and resume use account-scoped pagination without an installed ID filter', async t => {
+  const fields = new Map(protocolFields);
+  fields.set('thread/list', new Set(['cwd', 'cursor', 'limit', 'currentAccountOnly']));
+  const nativeProtocol = { ...protocol, fields, params: (method, params) =>
+    fields.has(method) && Object.keys(params).every(key => fields.get(method).has(key)) };
+  const { bridge, connection, a, call } = await fixture(t, { nativeProtocol });
+  const saved = { id: 'saved', cwd: a, status: { type: 'notLoaded' } };
+  connection.threads.set(saved.id, saved);
+  connection.threads.set('foreign', { ...saved, id: 'foreign', otherAccount: true });
+
+  const request = connection.request.bind(connection);
+  const listings = [];
+  connection.request = (method, params) => {
+    if (method !== 'thread/list') return request(method, params);
+    listings.push(params);
+    const result = params.cursor ? { data: [saved], nextCursor: null } : { data: [], nextCursor: 'second' };
+    return { promise: Promise.resolve({ result }) };
+  };
+  const read = threadId => bridge.query({ expectedEpoch: 'e', method: 'thread/read', params: { threadId, includeTurns: true } });
+  assert.equal((await read(saved.id)).result?.thread.id, saved.id);
+  assert.equal((await call('thread/resume', { threadId: saved.id })).state, 'ok');
+  assert.equal((await read('foreign')).state, 'error');
+  const scope = { cwd: a, currentAccountOnly: true, limit: 100 };
+  assert.deepEqual(listings, Array.from({ length: 3 }, () => [scope, { ...scope, cursor: 'second' }]).flat());
 });
 
 test('early completed and invalid native Turn response do not permit unsafe replay', async t => {
