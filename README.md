@@ -21,6 +21,8 @@ The launcher installs the locked npm dependencies when needed, verifies and cach
 
 When the Runtime is ready, refresh the existing private ChatGPT connector. Its tools are `codex_query`, `codex_call`, `codex_receive`, and `codex_respond`. The loopback token authenticates the Runtime to the Bridge. The private connector controls remote access. For manual operation, use `node src/index.mjs [local-configuration.json]` with a local `CODEX_BRIDGE_TOKEN`, and run the [official Runtime-only binary](https://github.com/openai/tunnel-client/releases/tag/v0.0.21) separately.
 
+Run `npm run doctor` in a second Windows terminal to check the installed Codex CLI, the running Bridge, and local Tunnel Runtime readiness. The Bridge check shows the loaded default model and reasoning effort. Doctor exits with 0 when all three checks pass and 1 when a check fails. The end-to-end connection is verified by calling `bridge/status` from ChatGPT.
+
 ### Call and observe
 
 1. Call `codex_query` with `{"method":"bridge/status"}` and record readiness, Codex version, epoch, and methods. Discovery and status do not create a Thread.

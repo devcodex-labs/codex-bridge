@@ -8,6 +8,12 @@
 
 首次从旧启动方式升级时，先结束旧 Tunnel 和 Bridge 的两个窗口，再执行 npm 命令。
 
+## 启动诊断
+
+在仓库根目录的另一个 Windows 终端运行 `npm run doctor`。它依次检查原生 Codex CLI 版本、Bridge 的本机认证和 App Server 状态，以及 Tunnel Runtime 本机 `/readyz`。运行中的 Bridge 会显示已加载的沙箱、默认模型和推理等级。三项就绪时退出码为 `0`，任一失败时为 `1`。
+
+旧启动器可能尚未记录 Tunnel 的本机健康地址。用新版 `npm run start` 启动 Tunnel 后可查看此项。若本机检查通过但 ChatGPT 工具调用失败，用 ChatGPT 的 `bridge/status` 验证连接。诊断命令只执行本机版本查询和健康探测，无需输入凭据。
+
 在 Codex Bridge 仓库根目录创建或编辑 `config.local.json`，就能指定 Codex 可以操作的项目目录。目录授权由 Windows 本机配置。远程对话用 `cwd` 选择已授权的目录。
 
 ## 选择工作目录

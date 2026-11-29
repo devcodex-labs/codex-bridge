@@ -71,6 +71,7 @@ flowchart TD
 - Node.js 采用一个经过实际测试的受支持 LTS 版本；记录精确 Node、npm、Codex、MCP SDK、Tunnel 版本，锁定依赖，不默认升级。
 - 从本机 `codex --version` 及 `codex app-server generate-json-schema --out <dir>` 获得协议基线。确保生成 Schema 与 Bridge 实际启动的 Codex 可执行文件属于同一版本，不以网上 main 分支或另一个 PATH 入口的 Schema 替代。以实际版本 Schema 判定字段、能力和稳定 API。若该版本不支持某方法，不假造接口。
 - Codex 沿用本机已授权的正常登录与原生权限配置。Windows 用 `npm run start` 启动。首次使用时输入一次 Tunnel ID 和 Runtime Key，后续从当前用户的 `%LOCALAPPDATA%\CodexBridge\tunnel.local.json` 读取。Runtime Key 使用 Windows DPAPI 加密保存，并通过环境引用交给 Tunnel Runtime。用 `npm run start:configure` 更新保存的凭据。
+- Windows 的 `npm run doctor` 只读检查原生 Codex 版本、本机 Bridge 的认证和就绪状态，以及 Tunnel Runtime 的本机 `/readyz`。默认模型和推理等级来自运行中的 Bridge。三项就绪返回退出码 `0`，任一失败返回 `1` 并指出故障组件。ChatGPT 到本机的端到端访问单独调用 `bridge/status` 验证。
 - 通过现有 ChatGPT 支持的自定义 MCP 授权建立远程访问。仅可信本人可使用；本机 HTTP 独立令牌只保护 loopback 接口，不证明远端调用者身份。若现有私有连接不能提供可信访问控制，先补足宿主支持的认证授权，否则禁止启用写操作。
 - 保持本机同一 OS 用户的边界认知：进程隔离与清理环境变量不等同于隔离同一用户可访问的所有文件。
 

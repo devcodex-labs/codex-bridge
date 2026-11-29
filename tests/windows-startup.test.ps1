@@ -4,6 +4,7 @@ $ErrorActionPreference = 'Stop'
 
 $root = Join-Path ([IO.Path]::GetTempPath()) ("bridge-launcher-test-" + [Guid]::NewGuid())
 $script:prompts = 0
+$listener = $null
 $script:tunnelId = 'tunnel_' + ('a' * 32)
 $script:fixtureKey = 'fixture-runtime-key-first'
 function Read-Host([string]$Prompt, [switch]$AsSecureString) {
@@ -48,6 +49,76 @@ try {
         if ((Get-Content -LiteralPath $file.FullName -Raw).Contains($token)) { throw 'Loopback token was stored unencrypted.' }
     }
     Write-Output 'Windows launcher credential persistence, rotation and loopback identity passed.'
+
+    $unused = Join-Path $root 'unused'
+    if ((Get-LoopbackToken $unused $PSScriptRoot 8765 -ReadOnly) -or (Test-Path -LiteralPath $unused)) {
+        throw 'A diagnostic probe must not generate a loopback token.'
+    }
+    if ((Get-LoopbackToken $root $PSScriptRoot 8765 -ReadOnly) -cne $token) {
+        throw 'A diagnostic probe must use the saved loopback token.'
+    }
+
+    $healthFile = Join-Path $root 'health-url'
+    if ((Get-TunnelReadiness $healthFile).ready) { throw 'There should be no readiness signal before startup.' }
+    $script:probeCount = 0
+    $script:healthCode = 503
+    function Invoke-WebRequest([string]$Uri, [switch]$NoProxy, [int]$MaximumRedirection, [int]$TimeoutSec, [switch]$SkipHttpErrorCheck) {
+        $script:probeCount++
+        if ($Uri -cne 'http://127.0.0.1:8123/readyz' -or !$NoProxy -or $MaximumRedirection -ne 0) {
+            throw 'Doctor must probe the exact local endpoint without proxy or redirects.'
+        }
+        return @{ StatusCode = $script:healthCode }
+    }
+    foreach ($invalid in @('https://127.0.0.1:8123', 'http://example.com:8123', 'http://127.0.0.1:8123/other', 'http://127.0.0.1:65536')) {
+        Set-Content -LiteralPath $healthFile -Value $invalid
+        if ((Get-TunnelReadiness $healthFile).ready -or $script:probeCount -ne 0) {
+            throw 'Invalid health address reached the probe.'
+        }
+    }
+    Set-Content -LiteralPath $healthFile -Value 'http://127.0.0.1:8123/'
+    $unready = Get-TunnelReadiness $healthFile
+    if ($unready.ready -or $unready.detail -notmatch 'HTTP 503') { throw 'HTTP 503 must remain unready.' }
+    $script:healthCode = 200
+    if (!(Get-TunnelReadiness $healthFile).ready -or $script:probeCount -ne 2) {
+        throw 'HTTP 200 must report local Tunnel readiness.'
+    }
+    Write-Output 'Windows doctor read-only state and Tunnel readiness probes passed.'
+
+    Remove-Item Function:\Invoke-WebRequest
+    @'
+const { createServer } = require('node:http');
+const { renameSync, writeFileSync } = require('node:fs');
+const server = createServer((req, res) => {
+  if (req.url === '/readyz' && req.method === 'GET') return res.end('ready');
+  if (req.url !== '/mcp' || req.headers['x-codex-bridge-token'] !== 'b'.repeat(43)) {
+    res.writeHead(401, { 'content-type': 'application/json' }).end('{}');
+    return;
+  }
+  req.resume().on('end', () => res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+    result: { structuredContent: { result: { ready: true, defaultModel: 'fixture-model', defaultReasoningEffort: 'high' } } }
+  })));
+});
+server.listen(0, '127.0.0.1', () => {
+  writeFileSync('port.tmp', String(server.address().port));
+  renameSync('port.tmp', 'port');
+});
+'@ | Set-Content -LiteralPath (Join-Path $root 'http-fixture.cjs')
+    $node = (Get-Command node.exe -CommandType Application).Source
+    $listener = Start-Process -FilePath $node -ArgumentList 'http-fixture.cjs' -WorkingDirectory $root -NoNewWindow -PassThru
+    $portFile = Join-Path $root 'port'
+    for ($attempt = 0; $attempt -lt 100 -and !(Test-Path -LiteralPath $portFile); $attempt++) {
+        Start-Sleep -Milliseconds 50
+    }
+    $address = 'http://127.0.0.1:' + (Get-Content -LiteralPath $portFile -Raw)
+    $probe = Get-BridgeProbe "$address/mcp" ('b' * 43)
+    if ($probe.http -ne 200 -or !$probe.status.ready -or $probe.status.defaultModel -cne 'fixture-model' -or
+        $probe.status.defaultReasoningEffort -cne 'high') { throw 'Bridge HTTP probe lost its status or loaded model settings.' }
+    $denied = Get-BridgeProbe "$address/mcp" ('c' * 43)
+    if ($denied.http -ne 401 -or $denied.status) { throw 'Bridge HTTP probe did not retain the authentication failure.' }
+    Set-Content -LiteralPath $healthFile -Value $address
+    if (!(Get-TunnelReadiness $healthFile).ready) { throw 'The loopback HTTP readiness probe failed.' }
+    Write-Output 'Windows doctor authenticated Bridge and local readiness HTTP probes passed.'
 } finally {
+    if ($listener -and !$listener.HasExited) { $listener.Kill(); $null = $listener.WaitForExit(5000) }
     if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force }
 }

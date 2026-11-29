@@ -9,6 +9,7 @@
   "scripts": {
     "start": "node scripts/start.mjs",
     "start:configure": "node scripts/start.mjs --configure",
+    "doctor": "node scripts/start.mjs --doctor",
     "poc:g01": "node poc/g01/server.mjs",
     "test": "node --test poc/g01/markers.test.mjs",
     "test:mcp": "node --test poc/g01/mcp.test.mjs",
