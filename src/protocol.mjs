@@ -101,6 +101,13 @@ export async function loadProtocol(dir, { compile } = {}) {
     params: (m, p) => params.has(m) && validate(params.get(m), p),
     result: (m, r) => results.has(m) && validate(results.get(m), r),
     notification: (m, p) => events.has(m) && validate(events.get(m), p),
+    notificationError: m => {
+      const error = events.get(m)?.errors?.[0];
+      return error && {
+        schemaKeyword: error.keyword,
+        schemaField: error.keyword === 'required' ? error.params?.missingProperty : error.instancePath?.split('/').at(-1)
+      };
+    },
     request: (m, p) => requests.has(m) && validate(requests.get(m), p),
     reply: (m, r) => replies.has(m) && validate(replies.get(m), r)
   };

@@ -202,6 +202,9 @@ async function main() {
   };
   process.once('SIGINT', stop);
   process.once('SIGTERM', stop);
+  connection.on('disconnected', (reason, diagnostic) => {
+    if (!stopping) process.stderr.write(`Native App Server disconnected (${reason}) ${JSON.stringify(diagnostic)}\n`);
+  });
   try {
     const bridge = new Bridge({ connection, protocol, boundary, idKey, confirmLocal: localConfirmation(sanitize),
       verifyBrowserApproval: browserApproval?.verify, sanitize, version });
@@ -214,9 +217,6 @@ async function main() {
       process.stderr.write('Bridge loopback listener failed\n');
       process.exitCode = 1;
       stop();
-    });
-    connection.on('disconnected', reason => {
-      if (!stopping) process.stderr.write(`Native App Server disconnected (${reason}). Restart the Bridge after checking native state.\n`);
     });
     if (connection.state !== 'ready') throw new Error('Native App Server closed during startup');
     process.stdout.write(`Codex Bridge ready at http://127.0.0.1:${config.port}/mcp (${version})\n`);

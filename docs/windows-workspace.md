@@ -14,6 +14,10 @@
 
 旧启动器可能尚未记录 Tunnel 的本机健康地址。用新版 `npm run start` 启动 Tunnel 后可查看此项。若本机检查通过但 ChatGPT 工具调用失败，用 ChatGPT 的 `bridge/status` 验证连接。诊断命令只执行本机版本查询和健康探测，无需输入凭据。
 
+`bridge/status` 在原生连接关闭后仍可读取同一 `epoch` 的状态。正常运行时 `nativeState` 为 `ready`，`disconnect` 为 `null`。原生连接关闭时，`nativeState` 为 `closed`，`disconnect` 记录首个固定原因码 `reason`、UTC 时间 `at` 和触发阶段 `stage`。
+
+原因码区分 EOF、截断、非法帧、帧超限、进程关闭、读写错误、通知 schema 不匹配、通知处理异常、原生请求处理和审批回包失败。诊断在可用时包含白名单内的方法和 schema 关键字或字段名、收到的帧字节数和上限、退出码或信号。超限发生在帧收齐前时，字节数为已收到部分的大小。EOF 可能先于进程退出信息。Bridge 终端也会输出同一固定诊断对象，其中无原始帧、原生 stderr、请求参数或凭据。
+
 在 Codex Bridge 仓库根目录创建或编辑 `config.local.json`，就能指定 Codex 可以操作的项目目录。目录授权由 Windows 本机配置。远程对话用 `cwd` 选择已授权的目录。
 
 ## 选择工作目录

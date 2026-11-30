@@ -101,16 +101,16 @@ export class Bridge {
       protocol, admitted: id => this.#threads.has(id), canRespond: (id, turnId) => { const t = this.#threads.get(id); return !!t?.active && !t.uncertain && t.active === turnId; },
       confirmLocal, sanitize, allowNetworkApproval: boundary.sandbox === 'danger-full-access' ||
         (boundary.sandbox === 'workspace-write' && boundary.networkAccess === true) });
-    this.pending.onFailure = () => connection.close();
+    this.pending.onFailure = (reason, method) => connection.close(reason, { method });
     connection.on('request', m => {
       const t = this.#threads.get(m.params?.threadId);
       void this.pending.ingest(m, t && !t.uncertain ? t.active : undefined,
         t?.starting && !t.uncertain && !t.active).then(accepted => {
         if (accepted) this.events.append({ source: 'bridge', method: 'bridge/pendingRequest', params: { threadId: m.params.threadId } });
-      }).catch(() => connection.close());
+      }).catch(() => connection.close('native-request-ingest-failed', { method: m.method }));
     });
     connection.on('notification', m => {
-      try { this.#notification(m); } catch { connection.close(); }
+      try { this.#notification(m); } catch { connection.close('native-notification-handler-failed', { method: m.method }); }
     });
     connection.on('disconnected', () => { this.pending.disconnect(); this.ledger.disconnect(); this.events.disconnect(); this.#threads.clear(); });
   }
@@ -120,7 +120,11 @@ export class Bridge {
   }
   #notification(m) {
     if (!this.protocol.notification(m.method, m.params)) {
-      if (this.protocol.events.includes(m.method)) throw new Error('Invalid native notification');
+      if (this.protocol.events.includes(m.method)) {
+        this.connection.close('native-notification-schema-mismatch', {
+          method: m.method, ...this.protocol.notificationError?.(m.method)
+        });
+      }
       return;
     }
     const id = eventThread(m); if (!id) return;
@@ -258,7 +262,8 @@ export class Bridge {
       if (args.params && Object.keys(args.params).length) throw new Error('Status takes no params');
       const { sandbox, approvalPolicy, approvalsReviewer, networkAccess, defaultModel, defaultReasoningEffort, tempArtifactsDir, methods } = this.boundary;
       return { epoch: this.epoch, state: 'ok', result: {
-        ready: this.connection.state === 'ready', version: this.version, methods, approvals: this.protocol.approvals,
+        ready: this.connection.state === 'ready', nativeState: this.connection.state,
+        disconnect: this.connection.diagnostic ?? null, version: this.version, methods, approvals: this.protocol.approvals,
         sandbox, approvalPolicy, approvalsReviewer, browserApprovals: !!this.verifyBrowserApproval,
         defaultModel: defaultModel ?? null, defaultReasoningEffort: defaultReasoningEffort ?? null,
         tempArtifactsDir: this.sanitize(tempArtifactsDir ?? null),

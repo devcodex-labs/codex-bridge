@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
+import { nativeFault } from './diagnostics.mjs';
 
 const own = Object.hasOwn;
 const integer = /^-?(?:0|[1-9]\d*)$/;
@@ -43,6 +44,13 @@ export function messageKind(message) {
   return 'response';
 }
 
+class NativeFrameError extends Error {
+  constructor(reason, message, frameBytes, frameLimitBytes) {
+    super(message);
+    Object.assign(this, { reason, frameBytes, frameLimitBytes });
+  }
+}
+
 // A single bounded UTF-8 JSONL reader; never split a decoded multibyte character.
 export class JsonlReader {
   #chunks = [];
@@ -61,20 +69,26 @@ export class JsonlReader {
       const end = lf < 0 ? bytes.length : lf;
       const part = bytes.subarray(start, end);
       this.#size += part.length;
-      if (this.#size > this.max) throw new Error('Native frame too large');
+      if (this.#size > this.max) throw new NativeFrameError('native-frame-too-large', 'Native frame too large', this.#size, this.max);
       if (part.length) this.#chunks.push(part);
       if (lf < 0) break;
       let line = Buffer.concat(this.#chunks, this.#size);
       this.#chunks = []; this.#size = 0;
       if (line.at(-1) === 13) line = line.subarray(0, -1);
-      const message = parseNative(new TextDecoder('utf-8', { fatal: true }).decode(line));
-      this.onMessage(message, messageKind(message));
+      let message, kind;
+      try {
+        message = parseNative(new TextDecoder('utf-8', { fatal: true }).decode(line));
+        kind = messageKind(message);
+      } catch {
+        throw new NativeFrameError('invalid-native-frame', 'Invalid native frame', line.length, this.max);
+      }
+      this.onMessage(message, kind);
       start = lf + 1;
     }
   }
   end() {
     this.#ended = true;
-    if (this.#size) throw new Error('Truncated native frame at EOF');
+    if (this.#size) throw new NativeFrameError('truncated-native-frame', 'Truncated native frame at EOF', this.#size, this.max);
   }
 }
 
@@ -83,7 +97,7 @@ export class NativeConnection extends EventEmitter {
   #tail = Promise.resolve();
   #queuedBytes = 0;
   #state = 'new';
-  #reason = null;
+  #diagnostic = null;
   #openaiFormElicitation;
   constructor(child, { maxFrameBytes = 4 * 1024 * 1024, maxQueuedBytes = 8 * 1024 * 1024, maxPending = 256, openaiFormElicitation = false } = {}) {
     super();
@@ -97,22 +111,26 @@ export class NativeConnection extends EventEmitter {
     const reader = new JsonlReader((message, kind) => this.#receive(message, kind), maxFrameBytes);
     child.stdout.on('data', bytes => {
       if (this.#state === 'closed') return;
-      try { reader.push(bytes); } catch { this.#fail('invalid-native-frame'); }
+      try { reader.push(bytes); } catch (error) {
+        if (error instanceof NativeFrameError) this.#fail(error.reason, error);
+        else this.#fail('invalid-native-frame');
+      }
     });
     child.stdout.on('end', () => {
-      try { reader.end(); } catch { this.#fail('truncated-native-frame'); }
+      try { reader.end(); } catch (error) { this.#fail('truncated-native-frame', error); return; }
       this.#fail('native-eof');
     });
     child.stdout.on('error', () => this.#fail('native-stdout-error'));
     child.stdin.on('error', () => this.#fail('native-stdin-error'));
     child.on('error', () => this.#fail('native-process-error'));
-    child.on('close', () => this.#fail('native-process-closed'));
+    child.on('close', (exitCode, signal) => this.#fail('native-process-closed', { exitCode, signal }));
     // Drain diagnostics without leaking prompts, credentials or other stderr contents.
     child.stderr?.on('error', () => {});
     child.stderr?.resume();
   }
   get state() { return this.#state; }
-  get reason() { return this.#reason; }
+  get reason() { return this.#diagnostic?.reason ?? null; }
+  get diagnostic() { return this.#diagnostic; }
   get pendingCount() { return this.#pending.size; }
   async initialize(timeoutMs = 15000) {
     if (this.#state !== 'new') throw new Error('Native initialization must happen exactly once');
@@ -196,7 +214,13 @@ export class NativeConnection extends EventEmitter {
     this.#queuedBytes += frame.length;
     const write = this.#tail.then(() => new Promise((resolve, reject) => {
       if (this.#state === 'closed') { reject(new Error('Native connection closed')); return; }
-      if (beforeWrite && !beforeWrite()) { resolve(false); return; }
+      if (beforeWrite) {
+        try { if (!beforeWrite()) { resolve(false); return; } } catch (error) {
+          this.#fail('native-write-guard-failed');
+          reject(error);
+          return;
+        }
+      }
       this.child.stdin.write(frame, error => error ? reject(error) : resolve(true));
     })).catch(error => {
       this.#fail('native-write-failed');
@@ -205,18 +229,19 @@ export class NativeConnection extends EventEmitter {
     this.#tail = write.catch(() => {});
     return write;
   }
-  #fail(reason) {
+  #fail(reason, details) {
     if (this.#state === 'closed') return;
-    this.#state = 'closed'; this.#reason = reason;
-    for (const key of this.#pending.keys()) this.#reject(key, new Error(`Native outcome unknown: ${reason}`));
+    this.#state = 'closed';
+    this.#diagnostic = nativeFault(reason, { exitCode: this.child.exitCode, signal: this.child.signalCode, ...details });
+    for (const key of this.#pending.keys()) this.#reject(key, new Error(`Native outcome unknown: ${this.reason}`));
     // Only terminate the owned child; no process-name or process-tree kill.
     this.child.stdin.destroy();
     this.child.stdout.destroy();
     this.child.stderr?.destroy();
     try { if (this.child.exitCode === null && this.child.signalCode === null) this.child.kill(); } catch { /* already disconnected */ }
-    this.emit('disconnected', reason);
+    this.emit('disconnected', this.reason, this.#diagnostic);
   }
-  close() { this.#fail('bridge-closed'); }
+  close(reason = 'bridge-closed', details) { this.#fail(reason, details); }
 }
 
 const envNames = new Set('path pathext home userprofile appdata localappdata systemroot windir systemdrive comspec temp tmp tmpdir lang lc_all lc_ctype term shell user username logname homedrive homepath programfiles programfiles(x86) programw6432 codex_home codex_sqlite_home'.split(' '));

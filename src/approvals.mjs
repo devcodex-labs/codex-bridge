@@ -102,7 +102,9 @@ export class PendingRequests {
       if (params.mode === 'url') r.url = elicitationUrl(params.url);
     }
     this.#active.set(handle, r); this.#byId.set(key, r);
-    r.timer = setTimeout(() => { this.#expire(r).catch(() => this.onFailure?.()); }, this.ttlMs);
+    r.timer = setTimeout(() => {
+      this.#expire(r).catch(() => this.onFailure?.('native-approval-expiry-reply-failed', r.method));
+    }, this.ttlMs);
     r.timer.unref?.();
     return true;
   }
@@ -312,7 +314,7 @@ export class PendingRequests {
       } catch {
         this.#finish(r, 'unknown');
         this.#remember(r, 'unknown');
-        this.onFailure?.();
+        this.onFailure?.('native-approval-reply-failed', r.method);
         return { state: 'unknown' };
       }
       this.#remember(r, 'forwarded', decision);

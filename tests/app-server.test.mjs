@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { NativeConnection, JsonlReader, parseNative, idKey, messageKind, filteredEnvironment } from '../src/app-server.mjs';
+import { Bridge } from '../src/bridge.mjs';
 
 const childScript = String.raw`
 const readline = require('node:readline');
@@ -29,6 +30,9 @@ rl.on('line', line => {
   } else if (m.method === 'test/error') {
     out({id:m.id,error:{code:-32602,message:'fixture rejected'}});
   } else if (m.method === 'test/exit') process.exit(0);
+  else if (m.method === 'test/oversize') out({method:'fixture/unrecognized',params:{text:'x'.repeat(400)}});
+  else if (m.method === 'test/truncated') process.stdout.write('{"method":', () => process.exit(7));
+  else if (m.method === 'test/emit') out(m.params);
   else if (m.method === 'test/bad') process.stdout.write('not json\n');
   else if (m.method === 'test/hold') { /* intentionally unresolved */ }
   else if (!m.method && /"id":9223372036854775807[,}]/.test(line)) {
@@ -113,6 +117,69 @@ test('protocol corruption closes owned native connection', async t => {
   const c = fixture(t); await c.initialize();
   await assert.rejects(c.request('test/bad').promise, /invalid-native-frame/);
   assert.equal(c.state, 'closed');
+});
+
+test('transport diagnostics distinguish oversized, truncated and plain EOF frames', async t => {
+  for (const [method, reason] of [
+    ['test/oversize', 'native-frame-too-large'],
+    ['test/truncated', 'truncated-native-frame'],
+    ['test/exit', 'native-eof']
+  ]) {
+    const connection = fixture(t, { maxFrameBytes: 256 });
+    await connection.initialize();
+    const disconnected = once(connection, 'disconnected');
+    await assert.rejects(connection.request(method).promise, { message: `Native outcome unknown: ${reason}` });
+    const [code, diagnostic] = await disconnected;
+    assert.equal(code, reason);
+    assert.equal(diagnostic, connection.diagnostic);
+    assert.equal(diagnostic.stage, 'transport-read');
+    assert.equal(new Date(diagnostic.at).toISOString(), diagnostic.at);
+    if (method === 'test/oversize') assert.ok(diagnostic.frameBytes > diagnostic.frameLimitBytes);
+    if (method === 'test/truncated') assert.equal(diagnostic.frameBytes, 10);
+    if (method === 'test/exit') assert.equal(diagnostic.frameBytes, undefined);
+    assert.doesNotMatch(JSON.stringify(diagnostic), /fixture\/unrecognized|"text"/);
+    connection.close('native-approval-reply-failed', { method: 'fixture/unrecognized' });
+    assert.equal(connection.diagnostic, diagnostic);
+  }
+});
+
+test('status after a notification failure shows only allowlisted diagnostics', async t => {
+  for (const [kind, method, expected] of [
+    ['schema', 'item/completed', { reason: 'native-notification-schema-mismatch', schemaKeyword: 'required', schemaField: 'completedAtMs' }],
+    ['schema', 'turn/completed', { reason: 'native-notification-schema-mismatch', schemaKeyword: 'required' }],
+    ['throw', 'fixture/private-method', { reason: 'native-notification-handler-failed' }]
+  ]) {
+    const connection = fixture(t);
+    const protocol = {
+      events: [method], approvals: [],
+      notification: () => {
+        if (kind === 'throw') throw new Error('fixture-private-message');
+        return false;
+      },
+      notificationError: () => ({
+        schemaKeyword: 'required',
+        schemaField: method === 'item/completed' ? 'completedAtMs' : 'fixture-private-field'
+      })
+    };
+    const bridge = new Bridge({ connection, protocol, boundary: { methods: [] }, idKey });
+    await connection.initialize();
+    const ready = await bridge.query({ method: 'bridge/status' });
+    assert.equal(ready.result.nativeState, 'ready');
+    assert.equal(ready.result.disconnect, null);
+    await assert.rejects(connection.request('test/emit', {
+      method, params: { text: 'fixture-private-payload' }
+    }).promise, /Native outcome unknown/);
+    const status = await bridge.query({ method: 'bridge/status' });
+    assert.equal(status.epoch, ready.epoch);
+    assert.equal(status.result.ready, false);
+    assert.equal(status.result.nativeState, 'closed');
+    const { at, ...diagnostic } = status.result.disconnect;
+    assert.equal(new Date(at).toISOString(), at);
+    assert.deepEqual(diagnostic, {
+      ...expected, stage: 'notification', method: kind === 'throw' ? 'unknown' : method
+    });
+    assert.doesNotMatch(JSON.stringify(status), /fixture.private/);
+  }
 });
 
 test('child environment excludes tunnel and model API secrets', () => {
