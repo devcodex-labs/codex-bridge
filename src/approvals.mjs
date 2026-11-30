@@ -333,17 +333,19 @@ export class PendingRequests {
     if (r.method === commandApproval && result && !nativeDecisions(r.params.availableDecisions).includes(result.decision)) {
       return approvalError('invalidDecision', 'This request does not allow that decision');
     }
-    // The fallback still requires local human confirmation and uses the same
-    // display and policy restrictions as the card for native command/file accepts.
     const acceptsFile = result?.decision === 'accept' && r.method === fileApproval;
-    if (!browser && result?.decision === 'accept' && decisionMethods.has(r.method)) {
-      card = this.#preview(r);
-      if (!card.decisions.includes('accept')) return approvalError('invalidDecision', 'This request cannot be approved under the local policy or with the available preview');
-    }
     if (r.method === elicitation && result?.action === 'accept') {
-      const valid = r.params.mode === 'url' ? !!r.url && result.content === null
+      const isUrl = r.params.mode === 'url';
+      if (!browser && isUrl) {
+        return approvalError('invalidDecision', 'URL approval requires a paired browser card; decline or cancel instead');
+      }
+      const valid = isUrl ? !!r.url && result.content === null
         : !!r.form && result.content !== null && r.form.validate(result.content);
       if (!valid) return approvalError('invalidContent', 'Content does not match the original elicitation request');
+    }
+    if (!browser && confirm) {
+      card = this.#preview(r);
+      if (!card.decisions.includes('accept')) return approvalError('invalidDecision', 'This request cannot be approved under the local policy or with the available preview');
     }
     const decision = result?.decision ?? result?.action ?? (r.method === permissions && result ? 'decline' : undefined);
     r.responding = true;
@@ -351,10 +353,7 @@ export class PendingRequests {
       if (confirm && !browser) {
         // The Bridge supplies a trusted confirmation mechanism outside the tool payload.
         r.confirmation = new AbortController();
-        // Terminal diagnostics must not print the OAuth URL or associated
-        // metadata. The card is the entry point to open the actual page.
-        const params = r.method === elicitation && r.params.mode === 'url' ? this.#publicParams(r)
-          : acceptsFile ? { ...r.params, changes: card.changes } : r.params;
+        const params = acceptsFile ? { ...r.params, changes: card.changes } : r.params;
         const allowed = this.confirmLocal && await this.confirmLocal({
           requestHandle: r.handle, method: r.method, params, result, expiresAt: r.expiresAt, signal: r.confirmation.signal
         });

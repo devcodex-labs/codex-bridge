@@ -543,7 +543,7 @@ test('file card requires the exact native item and sends an accept only for the 
   const first = [patchChange('@@ -1 +1 @@\n-before\n+after\n')];
   const nativeId = JSON.rawJSON('9223372036854775807');
   const scope = await f.request(nativeId, file, { itemId: 'target' });
-  updated('target', first, { threadId: f.otherThreadId });
+  updated('target', first, { threadId: f.otherThreadId, turnId: 'other-thread-turn' });
   updated('target', first, { turnId: 'old-turn' });
   updated('other-item', first);
   turnDiff(first[0].diff);
@@ -870,9 +870,8 @@ test('unsupported schemas keep only explicit refusal paths and oversized request
     assert.equal(card.fields, null);
     assert.deepEqual(card.decisions, ['decline', 'cancel']);
     assert.equal((await send(scope, 'accept', {})).error.code, 'invalidDecision');
-    if (!requestedSchema?.properties?.sanitized) {
-      assert.equal((await bridge.respond({ ...scope, result: { action: 'accept', content: {} } })).error.code, 'invalidContent');
-    }
+    const expectedTerminalCode = requestedSchema?.properties?.sanitized ? 'invalidDecision' : 'invalidContent';
+    assert.equal((await bridge.respond({ ...scope, result: { action: 'accept', content: {} } })).error.code, expectedTerminalCode);
     assert.equal(connection.sent.length, id);
     assert.equal((await send(scope, 'decline')).state, 'forwarded');
     assert.deepEqual(connection.sent.at(-1).payload.result, { action: 'decline', content: null });
@@ -904,6 +903,91 @@ test('URL elicitation permits safe HTTPS only and sends null on approval', async
     assert.equal((await send(next, 'accept')).error.code, 'invalidDecision');
     assert.equal((await send(next, 'cancel')).state, 'forwarded');
     assert.deepEqual(connection.sent.at(-1).payload.result, { action: 'cancel', content: null });
+  }
+});
+
+test('CB-01 URL accept requires a paired card with an intact preview', async t => {
+  let confirmations = 0;
+  const { bridge, connection, request, send, detail } = await elicitationFixture(t, {
+    confirmLocal: async () => { confirmations++; return true; }
+  });
+  const urlParams = url => ({ serverName: 'mcp', mode: 'url', message: 'Authorize', url, elicitationId: 'fixture' });
+  const hidden = await request('hidden-url', urlParams('https://auth.example.invalid/private-test-secret'));
+  const preview = await detail(hidden);
+  assert.equal(preview.url, null);
+  assert.deepEqual(preview.decisions, ['decline', 'cancel']);
+  const terminal = (scope, action) => bridge.respond({ ...scope, result: { action, content: null } });
+  assert.equal((await terminal(hidden, 'accept')).error?.code, 'invalidDecision');
+  assert.equal((await send(hidden, 'accept', null)).error?.code, 'invalidDecision');
+  const safe = await request('safe-url', urlParams('https://auth.example.invalid/sign-in'));
+  assert.equal((await terminal(safe, 'accept')).error?.code, 'invalidDecision');
+  assert.equal(confirmations, 0);
+  assert.deepEqual(connection.sent, []);
+  assert.equal((await terminal(hidden, 'cancel')).state, 'forwarded');
+  assert.equal((await terminal(hidden, 'cancel')).state, 'alreadyResponded');
+  assert.equal((await send(safe, 'accept', null)).state, 'forwarded');
+  assert.equal((await send(safe, 'accept', null)).state, 'alreadyResponded');
+  assert.deepEqual(connection.sent, [
+    { id: 'hidden-url', payload: { result: { action: 'cancel', content: null } } },
+    { id: 'safe-url', payload: { result: { action: 'accept', content: null } } }
+  ]);
+});
+
+test('CB-01 form accept uses the same safe preview gate on both confirmation surfaces', async t => {
+  let confirmations = 0;
+  const { bridge, connection, request, send, detail } = await elicitationFixture(t, {
+    confirmLocal: async () => { confirmations++; return true; }
+  });
+  const hidden = await request('hidden-form', elicitationForm({ choice: { type: 'string', description: 'private-test-secret' } }));
+  const card = await detail(hidden);
+  assert.equal(card.fields, null);
+  assert.deepEqual(card.decisions, ['decline', 'cancel']);
+  const terminal = (scope, action, content) => bridge.respond({ ...scope, result: { action, content } });
+  assert.equal((await terminal(hidden, 'accept', {})).error?.code, 'invalidDecision');
+  assert.equal((await send(hidden, 'accept', {})).error?.code, 'invalidDecision');
+  assert.equal(confirmations, 0);
+  assert.deepEqual(connection.sent, []);
+  assert.equal((await terminal(hidden, 'decline', null)).state, 'forwarded');
+  const safe = await request('safe-form', elicitationForm());
+  assert.equal((await terminal(safe, 'accept', {})).state, 'forwarded');
+  assert.equal((await terminal(safe, 'accept', {})).state, 'alreadyResponded');
+  assert.equal(confirmations, 1);
+  assert.deepEqual(connection.sent, [
+    { id: 'hidden-form', payload: { result: { action: 'decline', content: null } } },
+    { id: 'safe-form', payload: { result: { action: 'accept', content: {} } } }
+  ]);
+});
+
+test('CB-03 known cross-Thread Turn conflicts close before notification dispatch', async t => {
+  const native = approvalSchemaExecutable ? (await installedApprovalProtocol(t)).native : protocol;
+  for (const method of ['item/completed', 'turn/completed']) {
+    const { bridge, connection, a, b, start, call } = await fixture(t);
+    const threadA = await start(a), threadB = await start(b);
+    await call('turn/start', { threadId: threadA, input: turnInput });
+    const { result: { turn: previousB } } = await call('turn/start', { threadId: threadB, input: turnInput });
+    connection.complete(threadB, previousB.id);
+    const { result: { turn: activeB } } = await call('turn/start', { threadId: threadB, input: turnInput });
+    const itemFor = (threadId, turnId, id) => ({ method: 'item/completed', params: {
+      threadId, turnId, completedAtMs: 42, item: { type: 'agentMessage', id, text: 'fixture' }
+    } });
+    connection.emit('notification', itemFor(threadB, activeB.id, 'valid'));
+    connection.emit('notification', itemFor(threadB, previousB.id, 'late'));
+    const receive = threadId => bridge.receive({ epoch: 'e', threadId, waitMs: 0 });
+    const eventsA = await receive(threadA), eventsB = await receive(threadB);
+    assert.equal(eventsA.messages.some(entry => entry.message.method === 'item/completed'), false);
+    assert.deepEqual(eventsB.messages.filter(entry => entry.message.method === 'item/completed')
+      .map(entry => entry.message.params.item.id), ['valid', 'late']);
+    assert.equal(eventsB.gap, false);
+    assert.equal(eventsB.threadFault, null);
+    const append = t.mock.method(bridge.events, 'append');
+    const complete = t.mock.method(bridge.pending, 'completed');
+    const conflict = method === 'item/completed' ? itemFor(threadA, activeB.id, 'wrong') :
+      { method, params: { threadId: threadA, turn: { ...previousB, status: 'completed', items: [], error: null } } };
+    assert.equal(native.notification(conflict.method, conflict.params), true);
+    connection.emit('notification', conflict);
+    assert.equal(connection.state, 'closed');
+    assert.equal(append.mock.callCount(), 0);
+    assert.equal(complete.mock.callCount(), 0);
   }
 });
 
@@ -963,9 +1047,8 @@ test('MCP approval summaries hide native payloads, and detail requires pairing e
     assert.equal(rejected._meta.approvalCard.url, undefined);
   }
   const rejected = await bridge.respond({ ...urlScope, result: { action: 'accept', content: null } });
-  assert.equal(rejected.state, 'error');
-  assert.equal(confirmations.length, 1);
-  for (const secret of secrets) assert.ok(!JSON.stringify(confirmations).includes(secret));
+  assert.equal(rejected.error.code, 'invalidDecision');
+  assert.deepEqual(confirmations, []);
   assert.equal((await send(urlScope, 'accept', null)).state, 'forwarded');
   assert.deepEqual(connection.sent[0], { id: 'oauth-request', payload: { result: { action: 'accept', content: null } } });
   assert.equal((await readDetail(urlScope))._meta.approvalCard.state, 'alreadyResponded');

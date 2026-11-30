@@ -58,9 +58,7 @@ export class RpcLedger {
     }
     if (this.#records.size >= this.capacity) fail('RPC association capacity exhausted; do not replay');
     const id = randomUUID();
-    let wake;
-    const done = new Promise(resolve => { wake = resolve; });
-    const r = { id, key: requestKey, fingerprint, done, wake, finishedAt: null, value: { state: 'pending' } };
+    const r = { id, key: requestKey, fingerprint, waiters: new Set(), finishedAt: null, value: { state: 'pending' } };
     this.#records.set(id, r);
     if (requestKey !== undefined) this.#keys.set(requestKey, id);
     Promise.resolve().then(() => {
@@ -74,7 +72,8 @@ export class RpcLedger {
     if (!['ok', 'error', 'unknown'].includes(value?.state)) value = { state: 'unknown', error: { message: 'Invalid RPC completion' } };
     r.value = size(value) <= this.maxResultBytes ? value : { state: value.state, ...boundedResult(value, this.maxResultBytes) };
     r.finishedAt = Date.now();
-    r.wake();
+    for (const wake of r.waiters) wake();
+    r.waiters.clear();
   }
   async receive({ epoch, rpcId, waitMs = 15000 }) {
     this.#check(epoch); this.#prune(); bound(waitMs, 0, 30000);
@@ -83,9 +82,18 @@ export class RpcLedger {
     if (r.finishedAt === null && waitMs) {
       if (this.#waiters >= 64) fail('RPC wait capacity exhausted');
       this.#waiters++;
-      let timer;
-      try { await Promise.race([r.done, new Promise(resolve => { timer = setTimeout(resolve, waitMs); })]); }
-      finally { clearTimeout(timer); this.#waiters--; }
+      let timer, wake;
+      try {
+        await new Promise(resolve => {
+          wake = resolve;
+          r.waiters.add(wake);
+          timer = setTimeout(() => { r.waiters.delete(wake); resolve(); }, waitMs);
+        });
+      } finally {
+        clearTimeout(timer);
+        r.waiters.delete(wake);
+        this.#waiters--;
+      }
     }
     return { epoch, rpcId, ...r.value, retentionMs: this.retentionMs };
   }

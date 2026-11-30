@@ -197,3 +197,21 @@ The remote static review confirmed one commit and only the two intended files. [
 | G09 | Passed on the live Windows Bridge. The `agent-runtime` change passed local checks, remote static review and the Draft PR CI. See the G09 evidence above. | — |
 
 The merge gate remains open until the Windows and private ChatGPT evidence can be reviewed. GitHub Actions jobs, where available, run dependency and fixture regressions. Their success cannot establish a live Windows owner/Tunnel or ChatGPT session.
+
+## P0/P1 evidence index and current acceptance scope
+
+The fixed full-review baseline was commit `522fc01e78b0fb770b83e6f5d55d8bcf9de4e0e6`, tree `3b7a9f0b59263035d2eafda1154d01962c398646`, with base `1c2a5ed9592eb2f399b6bee514329286c3da8702`. The independent review covered 40 of 40 review points. Five targeted regressions passed and three additional in-memory probes reproduced CB-01 through CB-03. Baseline CI passed on Ubuntu (104 passed, 5 skipped) and Windows (107 passed, 6 skipped), including the Windows launcher and four native smoke cases. [Draft PR #1](https://github.com/devcodex-labs/codex-bridge/pull/1) · [Baseline CI](https://github.com/devcodex-labs/codex-bridge/actions/runs/46386300036)
+
+The records below were collected with isolated Windows Codex CLI 0.169.1 and the fixed baseline. The filenames and digests identify the local redacted records. Public evidence consists of the summarized observations, source, and CI above. Private records, credentials, process identifiers, live epochs, and account data are omitted.
+
+| Local redacted record | SHA-256 | Verified scope |
+|---|---|---|
+| `p1-native-recovery-evidence.json` | `5fbdf04b617c44755ef573cedd1f1ba26a342bdeba0f4da33415ac6d4b099148` | Owned native close before replacement, same HTTP listener, new epoch, and one unconfirmed write retained as `unknown` without replay. The initial isolated run had no signed-in account, so it did not verify marker Turns or saved history. |
+| `p1-native-history-evidence.json` | `8a2651117c81c663c87706edd10d633b204ff14dd5ad81fda3484cdc4aa430da` | Signed-in isolated follow-up. History was readable after recovery, the saved Thread went from `notLoaded` to `idle` after explicit resume, and the two distinct markers appeared once each with zero extra executions. |
+| `p1-native-approval-g07-evidence.json` | `268583cce48c7a9574c0ec616c16945c87d88f2eb52f77873a7c3d8f6755f0a0` | Genuine native requests in two scoped Threads, authenticated loopback card resource and scope checks, one native refusal round trip, duplicate handling, and stale approvals after recovery and same-Thread readmission. The other Thread still had its pending request when the first refusal was forwarded. |
+
+The isolated recovery exercised the P0 unknown-outcome and no-replay guarantees together with P1 same-listener replacement. The earlier isolated crash evidence above records that the formal Bridge, native App Server, and Tunnel process identities and epoch stayed unchanged.
+
+The owner deferred real ChatGPT host approval acceptance and the associated live G05, G07, and G08 checks. This leaves cross-Chat pending approval isolation over the private Tunnel, one-time positive approval in the real host, and a pending approval surviving a live Tunnel-only restart unaccepted. The isolated native refusal and stale-handle evidence remain valid for their measured scope.
+
+The original G01 live write and independent disk readback remain verified. The original deployed SHA and Chat-side tool snapshot are unavailable. Actual outbound network behavior with the `workspace-write` switch on versus off, configuration equivalence when resuming a genuinely saved Thread, and formal control-plane key rotation still lack measured evidence.

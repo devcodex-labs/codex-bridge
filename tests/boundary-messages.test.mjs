@@ -159,6 +159,55 @@ test('RPC disconnection wakes waits, rejects stale writes, ignores late results'
   await assert.rejects(l.receive({ epoch: 'other', rpcId: id }), /Stale/);
 });
 
+test('CB-02 RPC timeout detaches the waiter and releases wait capacity', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const ledger = new RpcLedger('e'), run = Promise.withResolvers();
+  let dispatched = 0;
+  const rpcId = ledger.submit(request, () => { dispatched++; return run.promise; });
+  const receive = waitMs => ledger.receive({ epoch: 'e', rpcId, waitMs });
+  const then = Promise.prototype.then;
+  const add = Set.prototype.add;
+  const subscriptions = new Map();
+  let track = false, waiters;
+  const spy = t.mock.method(Promise.prototype, 'then', function (...args) {
+    if (track) subscriptions.set(this, (subscriptions.get(this) ?? 0) + 1);
+    return Reflect.apply(then, this, args);
+  });
+  const waitersSpy = t.mock.method(Set.prototype, 'add', function (value) {
+    if (track && typeof value === 'function') waiters = this;
+    return Reflect.apply(add, this, [value]);
+  });
+  for (let i = 0; i < 12; i++) {
+    track = true;
+    const waiting = receive(1);
+    track = false;
+    t.mock.timers.tick(1);
+    assert.equal((await waiting).state, 'pending');
+    if (waiters) assert.equal(waiters.size, 0);
+  }
+  spy.mock.restore();
+  waitersSpy.mock.restore();
+  assert.equal([...subscriptions.values()].some(count => count > 1), false,
+    'Sequential timeouts must not subscribe repeatedly to the same unsettled promise');
+  const full = Array.from({ length: 64 }, () => receive(1));
+  await assert.rejects(receive(1), /wait capacity/);
+  t.mock.timers.tick(1);
+  assert.ok((await Promise.all(full)).every(result => result.state === 'pending'));
+  const waitsForResult = receive(100);
+  run.resolve(ok('once'));
+  assert.deepEqual(await waitsForResult, { epoch: 'e', rpcId, state: 'ok', result: 'once', retentionMs: ledger.retentionMs });
+  assert.equal(ledger.submit(request, () => { dispatched++; }), rpcId);
+  assert.equal(dispatched, 1);
+
+  const other = ledger.submit({ ...request, requestKey: 'disconnect' }, () => new Promise(() => {}));
+  const duringTimeout = ledger.receive({ epoch: 'e', rpcId: other, waitMs: 1 });
+  const active = ledger.receive({ epoch: 'e', rpcId: other, waitMs: 100 });
+  t.mock.timers.tick(1);
+  ledger.disconnect();
+  assert.equal((await duringTimeout).state, 'unknown');
+  assert.equal((await active).state, 'unknown');
+});
+
 test('RPC oversized results explicitly report truncation', async () => {
   const l = new RpcLedger('e', { maxResultBytes: 256 });
   const id = l.submit(request, () => ok('x'.repeat(2000)));

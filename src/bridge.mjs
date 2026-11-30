@@ -153,16 +153,21 @@ export class Bridge {
     }
     this.connection.close(reason, details);
   }
+  #turnScopeConflict(threadId, { method, params }) {
+    const turnId = method === 'turn/started' || method === 'turn/completed' ? params?.turn?.id : params?.turnId;
+    if (typeof turnId !== 'string' || !turnId) return false;
+    for (const [otherId, other] of this.#threads) {
+      if (otherId !== threadId &&
+          (other.active === turnId || other.completedTurn === turnId || other.completedDuringStart === turnId)) return true;
+    }
+    return false;
+  }
   #isolateNotification(m, reason, details) {
     const threadId = eventThread(m), t = this.#threads.get(threadId);
-    if (!t || reason === 'native-notification-unknown') return false;
+    if (!t || reason === 'native-notification-unknown' || this.#turnScopeConflict(threadId, m)) return false;
     const boundTurn = (m.method === 'turn/started' || m.method === 'turn/completed') &&
       !!t.active && t.active === m.params?.turn?.id;
     if (!threadLocalNotifications.has(m.method) && !boundTurn) return false;
-    const turnId = m.params?.turnId;
-    if (typeof turnId === 'string' && turnId !== t.active) {
-      for (const other of this.#threads.values()) if (other.active === turnId) return false;
-    }
     if (t.isolation) return true;
     t.uncertain = true;
     t.isolation = nativeFault(reason, details);
@@ -176,6 +181,7 @@ export class Bridge {
   #notification(m) {
     const id = eventThread(m);
     if (!id) throw new Error('Invalid native notification scope');
+    if (this.#turnScopeConflict(id, m)) throw new Error('Conflicting native notification scope');
     const t = this.#threads.get(id), p = m.params;
     if (m.method === 'serverRequest/resolved') this.pending.resolved(id, p.requestId);
     if (m.method === 'turn/completed') {
