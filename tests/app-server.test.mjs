@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { once } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { NativeConnection, JsonlReader, parseNative, idKey, messageKind, filteredEnvironment } from '../src/app-server.mjs';
 import { Bridge } from '../src/bridge.mjs';
 
@@ -42,9 +42,56 @@ rl.on('line', line => {
 function fixture(t, options) {
   const child = spawn(process.execPath, ['-e', childScript], { stdio: ['pipe', 'pipe', 'pipe'] });
   const connection = new NativeConnection(child, options);
-  t.after(async () => { const done = child.exitCode !== null || child.signalCode !== null ? Promise.resolve() : once(child, 'close'); connection.close(); await done; });
+  t.after(async () => { connection.close(); await connection.childClosed; });
   return connection;
 }
+
+function ownedChild() {
+  const child = new EventEmitter();
+  child.stdin = Object.assign(new EventEmitter(), { destroy() {} });
+  child.stdout = Object.assign(new EventEmitter(), { destroy() {} });
+  child.exitCode = child.signalCode = null;
+  child.kill = () => true;
+  return child;
+}
+
+test('owned child close is separate from EOF, kill success and a late exit event', async () => {
+  const child = ownedChild(), connection = new NativeConnection(child);
+  child.stdout.emit('end');
+  const first = connection.diagnostic;
+  assert.equal(first.reason, 'native-eof');
+  assert.equal(connection.childExit, null);
+  child.exitCode = 23;
+  child.emit('exit', 23, null);
+  const observed = await Promise.race([connection.childClosed, Promise.resolve('waiting for close')]);
+  assert.equal(observed, 'waiting for close');
+  child.emit('close', 23, null);
+  assert.equal((await connection.childClosed).exitCode, 23);
+  assert.equal(connection.diagnostic, first);
+  assert.equal(first.exitCode, undefined);
+  child.emit('close', 99, 'fixture-private-value');
+  assert.equal(connection.childExit.exitCode, 23);
+});
+
+test('the initialization deadline includes the initialized write callback', async () => {
+  const child = ownedChild(), connection = new NativeConnection(child);
+  const writeStarted = Promise.withResolvers();
+  child.stdin.write = (line, callback) => {
+    const request = JSON.parse(line);
+    if (request.method === 'initialized') { writeStarted.resolve(callback); return true; }
+    child.stdout.emit('data', Buffer.from(JSON.stringify({ id: request.id, result: { userAgent: 'fixture' } }) + '\n'));
+    callback();
+    return true;
+  };
+  const handshake = assert.rejects(connection.initialize(30), /initialization timed out/);
+  const lateCallback = await writeStarted.promise;
+  await handshake;
+  lateCallback();
+  assert.equal(connection.state, 'closed');
+  assert.equal(connection.reason, 'native-initialize-failed');
+  child.emit('close', null, 'SIGTERM');
+  assert.equal((await connection.childClosed).signal, 'SIGTERM');
+});
 
 test('JSONL handles UTF-8 split, CRLF, multiple messages, and exact int64 IDs', () => {
   const messages = [];

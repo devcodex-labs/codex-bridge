@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
-import { nativeFault } from './diagnostics.mjs';
+import { nativeExit, nativeFault } from './diagnostics.mjs';
 
 const own = Object.hasOwn;
 const integer = /^-?(?:0|[1-9]\d*)$/;
@@ -103,6 +103,8 @@ export class NativeConnection extends EventEmitter {
   #stopWrite;
   #state = 'new';
   #diagnostic = null;
+  #childExit = null;
+  #childClosed = Promise.withResolvers();
   #openaiFormElicitation;
   constructor(child, { maxFrameBytes = 4 * 1024 * 1024, maxQueuedBytes = 8 * 1024 * 1024, maxPending = 256, openaiFormElicitation = false } = {}) {
     super();
@@ -113,6 +115,11 @@ export class NativeConnection extends EventEmitter {
     this.maxFrameBytes = maxFrameBytes;
     this.maxQueuedBytes = maxQueuedBytes;
     this.maxPending = maxPending;
+    child.once('close', (exitCode, signal) => {
+      this.#childExit = nativeExit(exitCode, signal);
+      this.#childClosed.resolve(this.#childExit);
+      this.#fail('native-process-closed', this.#childExit);
+    });
     const reader = new JsonlReader((message, kind) => this.#receive(message, kind), maxFrameBytes);
     child.stdout.on('data', bytes => {
       if (this.#state === 'closed') return;
@@ -128,7 +135,6 @@ export class NativeConnection extends EventEmitter {
     child.stdout.on('error', () => this.#fail('native-stdout-error'));
     child.stdin.on('error', () => this.#fail('native-stdin-error'));
     child.on('error', () => this.#fail('native-process-error'));
-    child.on('close', (exitCode, signal) => this.#fail('native-process-closed', { exitCode, signal }));
     // Drain diagnostics without leaking prompts, credentials or other stderr contents.
     child.stderr?.on('error', () => {});
     child.stderr?.resume();
@@ -136,14 +142,16 @@ export class NativeConnection extends EventEmitter {
   get state() { return this.#state; }
   get reason() { return this.#diagnostic?.reason ?? null; }
   get diagnostic() { return this.#diagnostic; }
+  get childExit() { return this.#childExit; }
+  get childClosed() { return this.#childClosed.promise; }
   get pendingCount() { return this.#pending.size; }
   async initialize(timeoutMs = 15000) {
     if (this.#state !== 'new') throw new Error('Native initialization must happen exactly once');
     if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 30000) throw new Error('Invalid initialize timeout');
     this.#state = 'initializing';
     let timer;
-    try {
-      const request = this.#request('initialize', {
+    const handshake = async () => {
+      const { promise } = this.#request('initialize', {
         clientInfo: { name: 'codex-bridge', version: '0.1.0', title: 'Codex Bridge' },
         capabilities: {
           experimentalApi: false,
@@ -151,14 +159,18 @@ export class NativeConnection extends EventEmitter {
           ...(this.#openaiFormElicitation === true && { mcpServerOpenaiFormElicitation: true })
         }
       });
-      const response = await Promise.race([request.promise, new Promise((_, reject) => {
-        timer = setTimeout(() => reject(new Error('Native initialization timed out')), timeoutMs);
-      })]);
+      const response = await promise;
       if (own(response, 'error') || !response.result || typeof response.result !== 'object') throw new Error('Native initialization rejected');
       await this.#write({ method: 'initialized' });
+      return response.result;
+    };
+    try {
+      const result = await Promise.race([handshake(), new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Native initialization timed out')), timeoutMs);
+      })]);
       if (this.#state !== 'initializing') throw new Error('Native connection closed during initialization');
       this.#state = 'ready';
-      return response.result;
+      return result;
     } catch (error) {
       this.#fail('native-initialize-failed');
       throw error;
@@ -273,11 +285,13 @@ export function filteredEnvironment(source = process.env) {
   return Object.fromEntries(Object.entries(source).filter(([key, value]) => envNames.has(key.toLowerCase()) && typeof value === 'string'));
 }
 // This function takes trusted local configuration, never remote executable or shell arguments.
-export async function spawnAppServer({ executable, cwd, openaiFormElicitation }) {
+export async function spawnAppServer({ executable, cwd, openaiFormElicitation, signal }) {
+  signal?.throwIfAborted();
   if (!path.isAbsolute(executable) || !path.isAbsolute(cwd)) throw new Error('Absolute local executable and cwd required');
   const file = await realpath(executable), directory = await realpath(cwd);
   if (!(await stat(file)).isFile() || !(await stat(directory)).isDirectory()) throw new Error('Invalid local executable or cwd');
   if (process.platform === 'win32' && path.extname(file).toLowerCase() !== '.exe') throw new Error('Use the verified native Codex executable, not a shell shim');
+  signal?.throwIfAborted();
   const child = spawn(file, ['app-server'], {
     cwd: directory, env: filteredEnvironment(), shell: false,
     windowsHide: true, stdio: ['pipe', 'pipe', 'pipe']

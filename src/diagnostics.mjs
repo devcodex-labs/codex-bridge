@@ -29,6 +29,17 @@ const signals = new Set(['SIGHUP', 'SIGINT', 'SIGQUIT', 'SIGILL', 'SIGTRAP', 'SI
   'SIGFPE', 'SIGKILL', 'SIGSEGV', 'SIGPIPE', 'SIGALRM', 'SIGTERM', 'SIGBREAK', 'SIGUSR1', 'SIGUSR2']);
 const unsigned = value => Number.isSafeInteger(value) && value >= 0;
 
+function exitFields(exitCode, signal) {
+  return {
+    ...(Number.isInteger(exitCode) && exitCode >= -0x80000000 && exitCode <= 0xffffffff && { exitCode }),
+    ...(signals.has(signal) && { signal })
+  };
+}
+
+export function nativeExit(exitCode, signal) {
+  return Object.freeze({ at: new Date().toISOString(), ...exitFields(exitCode, signal) });
+}
+
 export function nativeFault(reason, { method, schemaKeyword, schemaField, frameBytes, frameLimitBytes, exitCode, signal } = {}) {
   if (!Object.hasOwn(stages, reason)) reason = 'bridge-closed';
   const stage = stages[reason];
@@ -45,7 +56,5 @@ export function nativeFault(reason, { method, schemaKeyword, schemaField, frameB
     if (unsigned(frameBytes)) fault.frameBytes = frameBytes;
     if (unsigned(frameLimitBytes)) fault.frameLimitBytes = frameLimitBytes;
   }
-  if (unsigned(exitCode) && exitCode <= 0xffffffff) fault.exitCode = exitCode;
-  if (signals.has(signal)) fault.signal = signal;
-  return Object.freeze(fault);
+  return Object.freeze(Object.assign(fault, exitFields(exitCode, signal)));
 }
