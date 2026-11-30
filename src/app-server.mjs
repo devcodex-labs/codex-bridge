@@ -92,6 +92,10 @@ export class JsonlReader {
   }
 }
 
+export class NativeWriteSkipped extends Error {
+  constructor() { super('Native write cancelled before dispatch'); }
+}
+
 export class NativeConnection extends EventEmitter {
   #pending = new Map();
   #tail = Promise.resolve();
@@ -159,12 +163,12 @@ export class NativeConnection extends EventEmitter {
       throw error;
     } finally { clearTimeout(timer); }
   }
-  request(method, params = {}) {
+  request(method, params = {}, beforeWrite) {
     if (this.#state !== 'ready') throw new Error('Native connection not ready');
     if (method === 'initialize' || method === 'initialized' || typeof method !== 'string' || !method) throw new Error('Invalid native request method');
-    return this.#request(method, params);
+    return this.#request(method, params, beforeWrite);
   }
-  #request(method, params) {
+  #request(method, params, beforeWrite) {
     if (this.#pending.size >= this.maxPending) throw new Error('Native request capacity exhausted');
     const id = randomUUID();
     const key = idKey(id);
@@ -174,7 +178,9 @@ export class NativeConnection extends EventEmitter {
     promise.catch(() => {});
     this.#pending.set(key, { resolve, reject });
     try {
-      this.#write({ id, method, params }).catch(error => this.#reject(key, error));
+      this.#write({ id, method, params }, beforeWrite).then(written => {
+        if (!written) this.#reject(key, new NativeWriteSkipped());
+      }, error => this.#reject(key, error));
     } catch (error) { this.#reject(key, error); }
     return { id, promise };
   }

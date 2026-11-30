@@ -2,10 +2,25 @@ import { RpcLedger, ThreadEvents, eventThread } from './messages.mjs';
 import { PendingRequests } from './approvals.mjs';
 import { queryMethods, callMethods } from './boundary.mjs';
 import { validApprovalContent } from './elicitation.mjs';
+import { NativeWriteSkipped } from './app-server.mjs';
+import { nativeFault } from './diagnostics.mjs';
 
 const object = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const error = message => ({ state: 'error', error: { message } });
 const invalidProof = () => ({ state: 'error', error: { code: 'invalidProof', message: 'Browser approval pairing code is wrong or expired' } });
+const isolatedThread = () => ({ state: 'error', error: {
+  code: 'threadUncertain', message: 'Thread is read-only for this epoch; reconcile native history'
+} });
+const isolatedTurnOutcome = () => ({ state: 'unknown', error: {
+  code: 'threadUncertain', message: 'Thread became uncertain after dispatch; inspect native history before any new action'
+} });
+const threadLocalNotifications = new Set([
+  'thread/name/updated', 'thread/tokenUsage/updated', 'turn/diff/updated', 'turn/plan/updated',
+  'item/started', 'item/completed', 'item/agentMessage/delta', 'item/plan/delta',
+  'item/commandExecution/outputDelta', 'item/commandExecution/terminalInteraction',
+  'item/fileChange/outputDelta', 'item/fileChange/patchUpdated', 'item/mcpToolCall/progress',
+  'item/reasoning/summaryTextDelta', 'item/reasoning/summaryPartAdded'
+]);
 function fields(value, allowed) {
   if (!object(value) || Object.keys(value).some(k => !allowed.includes(k))) throw new Error('Unsupported Bridge parameter');
 }
@@ -99,6 +114,7 @@ export class Bridge {
     this.events = new ThreadEvents(this.epoch);
     this.pending = new PendingRequests({ epoch: this.epoch, send: (id, payload, beforeWrite) => connection.respond(id, payload, beforeWrite), idKey,
       protocol, admitted: id => this.#threads.has(id), canRespond: (id, turnId) => { const t = this.#threads.get(id); return !!t?.active && !t.uncertain && t.active === turnId; },
+      isolated: id => !!this.#threads.get(id)?.isolation,
       confirmLocal, sanitize, allowNetworkApproval: boundary.sandbox === 'danger-full-access' ||
         (boundary.sandbox === 'workspace-write' && boundary.networkAccess === true) });
     this.pending.onFailure = (reason, method) => connection.close(reason, { method });
@@ -109,26 +125,58 @@ export class Bridge {
         if (accepted) this.events.append({ source: 'bridge', method: 'bridge/pendingRequest', params: { threadId: m.params.threadId } });
       }).catch(() => connection.close('native-request-ingest-failed', { method: m.method }));
     });
-    connection.on('notification', m => {
-      try { this.#notification(m); } catch { connection.close('native-notification-handler-failed', { method: m.method }); }
-    });
+    connection.on('notification', m => this.#receiveNotification(m));
     connection.on('disconnected', () => { this.pending.disconnect(); this.ledger.disconnect(); this.events.disconnect(); this.#threads.clear(); });
   }
   #check(epoch) {
     if (epoch !== this.epoch) throw new Error('Stale epoch');
     if (this.connection.state !== 'ready') throw new Error('Native connection not ready');
   }
-  #notification(m) {
-    if (!this.protocol.notification(m.method, m.params)) {
-      if (this.protocol.events.includes(m.method)) {
-        this.connection.close('native-notification-schema-mismatch', {
-          method: m.method, ...this.protocol.notificationError?.(m.method)
-        });
+  #receiveNotification(m) {
+    const details = { method: m.method };
+    let reason;
+    try {
+      const routed = this.protocol.events.includes(m.method);
+      if (!routed && this.protocol.knowsNotification?.(m.method)) return;
+      if (routed && this.protocol.notification(m.method, m.params)) {
+        this.#notification(m);
+        return;
       }
-      return;
+      reason = routed ? 'native-notification-schema-mismatch' : 'native-notification-unknown';
+      if (reason === 'native-notification-schema-mismatch') Object.assign(details, this.protocol.notificationError?.(m.method));
+    } catch {
+      reason = 'native-notification-handler-failed';
     }
-    const id = eventThread(m); if (!id) return;
+    try {
+      if (this.#isolateNotification(m, reason, details)) return;
+    } catch {
+      reason = 'native-notification-handler-failed';
+    }
+    this.connection.close(reason, details);
+  }
+  #isolateNotification(m, reason, details) {
+    const threadId = eventThread(m), t = this.#threads.get(threadId);
+    if (!t || reason === 'native-notification-unknown') return false;
+    const boundTurn = (m.method === 'turn/started' || m.method === 'turn/completed') &&
+      !!t.active && t.active === m.params?.turn?.id;
+    if (!threadLocalNotifications.has(m.method) && !boundTurn) return false;
+    const turnId = m.params?.turnId;
+    if (typeof turnId === 'string' && turnId !== t.active) {
+      for (const other of this.#threads.values()) if (other.active === turnId) return false;
+    }
+    if (t.isolation) return true;
+    t.uncertain = true;
+    t.isolation = nativeFault(reason, details);
+    this.pending.isolateThread(threadId);
+    return this.events.append({ source: 'bridge', method: 'bridge/threadUncertain', params: {
+      threadId, fault: t.isolation
+    } }, { gap: true });
+  }
+  #notification(m) {
+    const id = eventThread(m);
+    if (!id) throw new Error('Invalid native notification scope');
     const t = this.#threads.get(id), p = m.params;
+    if (t?.isolation) return;
     if (m.method === 'serverRequest/resolved') this.pending.resolved(id, p.requestId);
     if (m.method === 'turn/completed') {
       this.pending.completed(id, p.turn?.id);
@@ -153,9 +201,9 @@ export class Bridge {
     }
     this.events.append(this.sanitize(publicNotification(m)));
   }
-  async #rpc(method, params) {
+  async #rpc(method, params, beforeWrite) {
     if (!this.protocol.params(method, params)) throw new Error('Native parameter schema mismatch');
-    const { promise } = this.connection.request(method, params);
+    const { promise } = this.connection.request(method, params, beforeWrite);
     const r = await promise;
     if (!Object.hasOwn(r, 'error') && !this.protocol.result(method, r.result)) throw new Error('Native result schema mismatch');
     return r;
@@ -213,6 +261,7 @@ export class Bridge {
     let prepared, t, meta, resumeId, reserved = false, start = false, dispatched = false;
     try {
       prepared = await this.boundary.prepare(kind, method, params, async id => (meta = await this.#metadata(id)));
+      if (kind === 'call' && this.#threads.get(prepared.threadId)?.isolation) return isolatedThread();
       if (method === 'thread/start' || method === 'thread/resume') {
         if (this.#threads.size + this.#starts >= 32) return error('Thread communication capacity exhausted');
         if (method === 'thread/resume') {
@@ -232,9 +281,13 @@ export class Bridge {
       }
       if (!this.protocol.params(method, prepared)) return error('Native parameter schema mismatch');
       dispatched = true;
-      const r = await this.#rpc(method, prepared);
+      const beforeWrite = t && (() => this.#threads.get(prepared.threadId) === t && !t.uncertain &&
+        (start ? t.starting && !t.active : t.active === (prepared.expectedTurnId ?? prepared.turnId)));
+      const r = await this.#rpc(method, prepared, beforeWrite);
+      if (t?.isolation) return isolatedTurnOutcome();
       if (Object.hasOwn(r, 'error')) return nativeError(r);
       const result = await this.boundary.filterResult(method, prepared, r.result, id => this.#threads.has(id));
+      if (t?.isolation) return isolatedTurnOutcome();
       if (reserved) await this.#admit(method, prepared, result);
       if (start) {
         const turn = result.turn, id = identifier(turn?.id);
@@ -245,7 +298,9 @@ export class Bridge {
         else if (t.active === id) t.active = null;
       }
       return { state: 'ok', result: this.sanitize(publicResult(method, result)) };
-    } catch {
+    } catch (cause) {
+      if (cause instanceof NativeWriteSkipped) return t?.isolation ? isolatedThread() : error('Thread state changed before native dispatch');
+      if (dispatched && t?.isolation) return isolatedTurnOutcome();
       if (dispatched && t && kind === 'call') t.uncertain = true;
       return dispatched && kind === 'call' ? { state: 'unknown', error: { message: 'Native result or scope could not be verified; do not replay' } }
         : error('Request rejected by local scope or installed protocol');
@@ -296,14 +351,14 @@ export class Bridge {
     const r = await this.events.receive({ ...args, maxBytes: 24 * 1024, ...(this.pending.list(args.threadId).length ? { waitMs: 0 } : {}) });
     this.#check(args.epoch);
     if (await this.boundary.directory(t.cwd) !== t.cwd) throw new Error('Thread not admitted');
-    return { ...r, pendingRequests: this.pending.list(args.threadId) };
+    return { ...r, pendingRequests: this.pending.list(args.threadId), threadFault: t.isolation ?? null };
   }
   async #checkApprovalScope({ epoch, threadId, requestHandle }) {
     this.#check(epoch);
     const t = this.#threads.get(identifier(threadId)); identifier(requestHandle);
-    if (!t || await this.boundary.directory(t.cwd) !== t.cwd) return false;
+    if (!t || t.isolation || await this.boundary.directory(t.cwd) !== t.cwd) return false;
     this.#check(epoch);
-    return true;
+    return !t.isolation;
   }
   async respond(args) {
     fields(args, ['epoch', 'threadId', 'requestHandle', 'result', 'error']);

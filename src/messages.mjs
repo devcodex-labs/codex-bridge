@@ -124,7 +124,7 @@ export class ThreadEvents {
         if (!early) return null;
         this.#threads.delete(early[0]); this.#earlyGap = true;
       }
-      this.#threads.set(id, { admitted: false, sequence: 0, entries: [], bytes: 0, lost: this.#earlyGap, waiters: new Set() });
+      this.#threads.set(id, { admitted: false, sequence: 0, entries: [], bytes: 0, lost: this.#earlyGap, gapAt: 0, waiters: new Set() });
     }
     return this.#threads.get(id);
   }
@@ -135,7 +135,7 @@ export class ThreadEvents {
     t.admitted = true;
   }
   has(id) { return this.#threads.get(id)?.admitted === true; }
-  append(message) {
+  append(message, { gap = false } = {}) {
     if (this.#closed) return false;
     const id = eventThread(message);
     if (!id) return false;
@@ -149,6 +149,7 @@ export class ThreadEvents {
     if (size(entry) > this.maxBytes / 2) entry = { sequence, truncated: true, originalBytes };
     const bytes = size(entry);
     t.entries.push({ entry, bytes }); t.bytes += bytes;
+    if (gap) t.gapAt = sequence;
     while (t.entries.length > this.maxEvents || t.bytes > this.maxBytes) {
       t.bytes -= t.entries.shift().bytes; t.lost = true;
     }
@@ -176,7 +177,7 @@ export class ThreadEvents {
     const first = t.entries[0]?.entry.sequence ?? t.sequence + 1;
     let seq = cursor === undefined ? first - 1 : this.#sequence(threadId, cursor);
     if (seq > t.sequence) fail('Cursor beyond event window');
-    const gap = seq < first - 1 || (cursor === undefined && t.lost);
+    const gap = seq < first - 1 || seq < t.gapAt || (cursor === undefined && t.lost);
     seq = Math.max(seq, first - 1);
     const messages = []; let bytes = 0, skipped = 0;
     for (const { entry } of t.entries) {

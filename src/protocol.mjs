@@ -59,6 +59,7 @@ export async function loadProtocol(dir, { compile } = {}) {
   const initialization = await load(dir, 'v1/InitializeResponse.json', true) ?? await load(dir, 'InitializeResponse.json', true);
   const initialized = initialization && compile(initialization);
   const fields = new Map(), params = new Map(), results = new Map(), requests = new Map(), replies = new Map(), events = new Map();
+  const nativeEvents = new Set();
   const reviewerSchemas = new Map();
   const clientVariants = client.oneOf ?? client.anyOf ?? [];
   for (const m of [...queryMethods, ...callMethods]) {
@@ -83,6 +84,7 @@ export async function loadProtocol(dir, { compile } = {}) {
   }
   for (const variant of notifications.oneOf ?? notifications.anyOf ?? []) {
     const m = methodOf(variant);
+    if (m) nativeEvents.add(m);
     if (notificationMethods.has(m) && variant.properties?.params) events.set(m, compilePart(compile, notifications, variant.properties.params));
   }
   if (!fields.has('thread/read')) throw new Error('Installed protocol lacks thread/read');
@@ -100,6 +102,7 @@ export async function loadProtocol(dir, { compile } = {}) {
     initialization: result => !!initialized && validate(initialized, result),
     params: (m, p) => params.has(m) && validate(params.get(m), p),
     result: (m, r) => results.has(m) && validate(results.get(m), r),
+    knowsNotification: m => nativeEvents.has(m),
     notification: (m, p) => events.has(m) && validate(events.get(m), p),
     notificationError: m => {
       const error = events.get(m)?.errors?.[0];

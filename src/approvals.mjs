@@ -60,12 +60,15 @@ export class PendingRequests {
   #active = new Map(); #history = new Map(); #byId = new Map(); #closed = false;
   #fileTurns = new Map();
   #fileRevision = 0;
-  constructor({ epoch, send, idKey, protocol, admitted, canRespond = admitted, confirmLocal, allowNetworkApproval = false,
+  constructor({ epoch, send, idKey, protocol, admitted, canRespond = admitted, isolated = () => false, confirmLocal, allowNetworkApproval = false,
     sanitize = v => v, now = Date.now, ttlMs = 120000, capacity = 16 }) {
     if (!Number.isInteger(capacity) || capacity < 1 || capacity > 32 || !Number.isInteger(ttlMs) || ttlMs < 1 || ttlMs > 300000) throw new Error('Invalid approval limits');
-    Object.assign(this, { epoch, send, idKey, protocol, admitted, canRespond, confirmLocal, allowNetworkApproval, sanitize, now, ttlMs, capacity });
+    Object.assign(this, { epoch, send, idKey, protocol, admitted, canRespond, isolated, confirmLocal, allowNetworkApproval, sanitize, now, ttlMs, capacity });
   }
-  async #reject(id) { await this.send(id, { error: { code: -32000, message: 'Request unavailable or not authorized by Bridge' } }); }
+  async #reject(id, threadId) {
+    await this.send(id, { error: { code: -32000, message: 'Request unavailable or not authorized by Bridge' } },
+      () => !this.isolated(threadId));
+  }
   #remember(r, status, decision) {
     this.#history.delete(r.handle);
     this.#history.set(r.handle, { threadId: r.threadId, key: r.key, status, decision });
@@ -85,16 +88,18 @@ export class PendingRequests {
       throw new Error('Duplicate native server request ID');
     }
     const threadId = params?.threadId;
+    const replyThreadId = this.protocol.approvals.includes(method) ? threadId : undefined;
+    if (this.isolated(replyThreadId)) return false;
     const turnId = params?.turnId ?? observedTurnId;
     const canBind = typeof turnId === 'string' && turnId.length > 0 && turnId.length <= 512 &&
       (this.canRespond(threadId, turnId) || (starting && typeof params?.turnId === 'string'));
     if (typeof threadId !== 'string' || !threadId || threadId.length > 512 || !this.admitted(threadId) || !canBind ||
         bytes(params) > 6144 || this.#active.size >= this.capacity || !this.protocol.request(method, params) ||
         (method === elicitation && !elicitationFormModes.has(params.mode) && params.mode !== 'url')) {
-      await this.#reject(id); return false;
+      await this.#reject(id, replyThreadId); return false;
     }
     const safeParams = this.sanitize(params);
-    if (bytes(safeParams) > 6144) { await this.#reject(id); return false; }
+    if (bytes(safeParams) > 6144) { await this.#reject(id, replyThreadId); return false; }
     const handle = randomUUID();
     const r = { handle, key, id, method, params, safeParams, threadId, turnId, expiresAt: this.now() + this.ttlMs, responding: false };
     if (method === elicitation) {
@@ -110,7 +115,7 @@ export class PendingRequests {
   }
   async #expire(r) {
     if (!this.#finish(r, 'expired')) return;
-    await this.#reject(r.id);
+    await this.#reject(r.id, r.threadId);
   }
   list(threadId) {
     if (this.#closed || !this.admitted(threadId)) return [];
@@ -249,6 +254,10 @@ export class PendingRequests {
     if (this.#fileTurns.get(threadId)?.turnId === turnId) this.#fileTurns.delete(threadId);
     for (const r of this.#active.values()) if (r.threadId === threadId && r.turnId === turnId) this.#finish(r, 'stale');
   }
+  isolateThread(threadId) {
+    this.#fileTurns.delete(threadId);
+    for (const r of this.#active.values()) if (r.threadId === threadId) this.#finish(r, 'stale');
+  }
   async respond({ epoch, threadId, requestHandle, ...response }, { browser = false } = {}) {
     if (epoch !== this.epoch || this.#closed || !this.admitted(threadId)) return { state: 'stale' };
     const r = this.#active.get(requestHandle);
@@ -315,6 +324,10 @@ export class PendingRequests {
         this.#finish(r, 'unknown');
         this.#remember(r, 'unknown');
         this.onFailure?.('native-approval-reply-failed', r.method);
+        return { state: 'unknown' };
+      }
+      if (this.isolated(threadId)) {
+        this.#remember(r, 'unknown');
         return { state: 'unknown' };
       }
       this.#remember(r, 'forwarded', decision);

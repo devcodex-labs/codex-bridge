@@ -9,6 +9,8 @@ import { tmpdir } from 'node:os';
 import { promisify } from 'node:util';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import Ajv from 'ajv';
+import { NativeConnection, idKey as nativeIdKey } from '../src/app-server.mjs';
 import { createBoundary } from '../src/boundary.mjs';
 import { PendingRequests, approvalReply } from '../src/approvals.mjs';
 import { Bridge, createSanitizer } from '../src/bridge.mjs';
@@ -1198,6 +1200,189 @@ test('installed Codex non-experimental schema validates all four native approval
   assert.equal(native.notification('item/fileChange/patchUpdated', { ...scope, changes }), true);
   assert.equal(native.notification('item/fileChange/patchUpdated', { ...scope, changes: emptyFileChanges }), true);
   assert.equal(native.notification('item/fileChange/patchUpdated', { ...scope, changes: [{ path: 'missing.diff' }] }), false);
+});
+
+test('a bad item completion isolates its admitted Thread and cancels queued writes across the JSONL boundary', {
+  timeout: 30000
+}, async t => {
+  const method = 'item/completed';
+  const validateItem = new Ajv().compile({
+    type: 'object', required: ['threadId', 'turnId', 'item', 'completedAtMs'],
+    properties: {
+      threadId: { type: 'string' }, turnId: { type: 'string' }, completedAtMs: { type: 'integer' },
+      item: { type: 'object', required: ['type', 'id'], properties: { type: { const: 'contextCompaction' }, id: { type: 'string' } } }
+    }
+  });
+  const native = approvalSchemaExecutable ? (await installedApprovalProtocol(t)).native : {
+    ...protocol,
+    knowsNotification: m => m === 'account/updated',
+    notification: (m, p) => m === method ? validateItem(p) : protocol.notification(m, p),
+    notificationError: m => m === method ? {
+      schemaKeyword: validateItem.errors?.[0]?.keyword, schemaField: validateItem.errors?.[0]?.params?.missingProperty
+    } : undefined
+  };
+  const cwd = await realpath(await mkdtemp(join(tmpdir(), 'bridge-notification-isolation-')));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const boundary = await createBoundary({ allowedRoots: [cwd], nativeFields: native.fields });
+  const child = new EventEmitter();
+  child.stdout = Object.assign(new EventEmitter(), { destroy() {} });
+  child.stdin = Object.assign(new EventEmitter(), { destroy() {} });
+  child.exitCode = child.signalCode = null;
+  let killed = 0;
+  child.kill = () => { killed++; };
+  const emit = value => child.stdout.emit('data', Buffer.from(JSON.stringify(value) + '\n'));
+  const notify = (method, params) => emit({ method, params });
+  const threads = new Map(), writes = [];
+  const steerSent = Promise.withResolvers();
+  let holdRead, releaseWrite, sequence = 0;
+  child.stdin.write = (frame, done) => {
+    const rpc = JSON.parse(frame);
+    writes.push(rpc);
+    const p = rpc.params;
+    let result;
+    switch (rpc.method) {
+      case 'initialize': result = { userAgent: 'fixture' }; break;
+      case 'thread/start': {
+        const thread = {
+          id: 'thread-' + ++sequence, cwd, status: { type: 'idle' }, turns: [], createdAt: 1, updatedAt: 1,
+          cliVersion: '0.169.1', ephemeral: false, modelProvider: 'fixture', preview: '', projectId: null,
+          sessionId: 'fixture-session', source: 'appServer'
+        };
+        threads.set(thread.id, thread);
+        notify('thread/started', { thread });
+        result = { thread, cwd, sandbox: { type: 'readOnly' }, approvalPolicy: p.approvalPolicy,
+          approvalsReviewer: 'user', model: 'fixture-model', modelProvider: 'fixture' };
+        break;
+      }
+      case 'thread/read':
+        result = { thread: { ...threads.get(p.threadId), turns: p.includeTurns ? threads.get(p.threadId).turns : [] } };
+        break;
+      case 'turn/start': {
+        const turn = { id: 'turn-' + ++sequence, items: [], status: 'inProgress', error: null };
+        const thread = threads.get(p.threadId);
+        thread.status = { type: 'active', activeFlags: [] };
+        thread.turns.push(turn);
+        notify('turn/started', { threadId: p.threadId, turn });
+        result = { turn };
+        break;
+      }
+      case 'turn/steer': result = { turnId: p.expectedTurnId }; break;
+    }
+    if (rpc.method === 'turn/steer' && !writes.slice(0, -1).some(x => x.method === 'turn/steer')) {
+      steerSent.resolve(() => emit({ id: rpc.id, result }));
+    } else if (result) {
+      queueMicrotask(() => emit({ id: rpc.id, result }));
+    }
+    if (rpc.method === 'thread/read' && p.threadId === holdRead) {
+      holdRead = null;
+      releaseWrite = done;
+    } else {
+      done();
+    }
+    return true;
+  };
+  const connection = new NativeConnection(child);
+  t.after(() => { releaseWrite?.(); connection.close(); });
+  const bridge = new Bridge({ connection, protocol: native, boundary, idKey: nativeIdKey,
+    confirmLocal: async () => true, waitMs: 10000 });
+  await connection.initialize();
+  const epoch = connection.epoch;
+  let requestKey = 0;
+  const call = (method, params) => bridge.call({ method, params, expectedEpoch: epoch, requestKey: String(++requestKey) });
+  const poll = (threadId, cursor) => bridge.receive({ epoch, threadId, cursor, waitMs: 0, detail: 'all' });
+  const status = () => bridge.query({ method: 'bridge/status' });
+  const read = threadId => bridge.query({ method: 'thread/read', expectedEpoch: epoch, params: { threadId, includeTurns: true } });
+  const a = (await call('thread/start', { cwd })).result.thread.id;
+  const b = (await call('thread/start', { cwd })).result.thread.id;
+  const turnA = (await call('turn/start', { threadId: a, input: turnInput })).result.turn.id;
+  const turnB = (await call('turn/start', { threadId: b, input: turnInput })).result.turn.id;
+  const goodItem = (threadId, turnId) => ({
+    threadId, turnId, completedAtMs: 41, item: { type: 'contextCompaction', id: 'fixture-item' }
+  });
+  assert.equal(native.notification(method, goodItem(a, turnA)), true);
+  notify(method, goodItem(a, turnA));
+  notify('account/updated', { authMode: null, planType: null });
+  const fileItem = 'file-fixture';
+  notify('item/started', { threadId: a, turnId: turnA, startedAtMs: 40,
+    item: { type: 'fileChange', id: fileItem, status: 'inProgress', changes: [{ path: join(cwd, 'fixture.txt'), kind: { type: 'add' }, diff: '+fixture\n' }] }
+  });
+  emit({ id: 19, method: file, params: { threadId: a, turnId: turnA, itemId: fileItem, startedAtMs: 40 } });
+  const before = await poll(a);
+  const [pending] = before.pendingRequests;
+  assert.equal(before.threadFault, null);
+  assert.ok(before.messages.some(x => x.message?.method === method));
+  assert.equal(bridge.pending.browserPreview(a, pending.requestHandle).decisions.includes('accept'), true);
+
+  const steerParams = { threadId: a, expectedTurnId: turnA, input: turnInput };
+  const inFlight = call('turn/steer', steerParams);
+  const releaseSteer = await steerSent.promise;
+  const queuedSteer = Promise.withResolvers(), queuedApproval = Promise.withResolvers();
+  const request = connection.request.bind(connection), respond = connection.respond.bind(connection);
+  connection.request = (method, ...args) => {
+    const rpc = request(method, ...args);
+    if (method === 'turn/steer') queuedSteer.resolve();
+    return rpc;
+  };
+  connection.respond = (...args) => {
+    const write = respond(...args);
+    queuedApproval.resolve();
+    return write;
+  };
+  holdRead = a;
+  const steer = call('turn/steer', steerParams);
+  await queuedSteer.promise;
+  const approvalArgs = { epoch, threadId: a, requestHandle: pending.requestHandle, result: { decision: 'accept' } };
+  const approval = bridge.respond(approvalArgs);
+  await queuedApproval.promise;
+
+  const { completedAtMs, ...invalid } = goodItem(a, turnA);
+  invalid.fixturePayload = 'synthetic-private-notification';
+  assert.equal(native.notification(method, invalid), false);
+  notify(method, invalid);
+  const after = await poll(a, before.nextCursor);
+  assert.equal(after.epoch, epoch);
+  assert.equal(after.gap, true);
+  assert.deepEqual(after.pendingRequests, []);
+  assert.equal(after.threadFault.reason, 'native-notification-schema-mismatch');
+  assert.equal(after.threadFault.schemaField, 'completedAtMs');
+  assert.equal(after.messages[0].message.method, 'bridge/threadUncertain');
+  assert.equal(after.messages[0].message.params.fault, after.threadFault);
+  assert.doesNotMatch(JSON.stringify(after), /synthetic-private-notification|fixturePayload/);
+  assert.equal((await status()).result.ready, true);
+  assert.equal(killed, 0);
+  releaseWrite();
+  releaseSteer();
+  assert.equal((await inFlight).state, 'unknown');
+  assert.equal((await steer).error.code, 'threadUncertain');
+  assert.deepEqual(await approval, { state: 'stale' });
+  assert.equal(writes.filter(x => x.method === 'turn/steer').length, 1);
+  assert.ok(writes.every(x => x.id !== 19));
+  assert.equal(bridge.pending.browserPreview(a, pending.requestHandle).state, 'stale');
+  assert.deepEqual(await bridge.respond(approvalArgs), { state: 'stale' });
+  assert.equal((await call('turn/interrupt', { threadId: a, turnId: turnA })).error.code, 'threadUncertain');
+  assert.equal((await call('turn/start', { threadId: a, input: turnInput })).error.code, 'threadUncertain');
+  assert.equal((await call('thread/resume', { threadId: a })).error.code, 'threadUncertain');
+  assert.equal((await read(a)).result.thread.turns[0].status, 'inProgress');
+  notify('turn/completed', { threadId: a, turn: { id: turnA, items: [], status: 'completed', error: null } });
+  assert.deepEqual((await poll(a, after.nextCursor)).messages, []);
+  assert.equal((await poll(a, after.nextCursor)).threadFault.reason, after.threadFault.reason);
+
+  const beforeB = await poll(b);
+  notify(method, goodItem(b, turnB));
+  assert.equal((await call('turn/steer', { threadId: b, expectedTurnId: turnB, input: turnInput })).state, 'ok');
+  assert.equal((await read(b)).result.thread.turns[0].id, turnB);
+  const afterB = await poll(b, beforeB.nextCursor);
+  assert.equal(afterB.gap, false);
+  assert.equal(afterB.threadFault, null);
+  assert.ok(afterB.messages.some(x => x.message?.method === method));
+
+  notify('fixture/private-unknown-method', { threadId: b, data: 'synthetic-private-notification' });
+  const closed = await status();
+  assert.equal(closed.result.ready, false);
+  assert.equal(closed.result.disconnect.reason, 'native-notification-unknown');
+  assert.equal(closed.result.disconnect.method, 'unknown');
+  assert.doesNotMatch(JSON.stringify(closed), /private-unknown-method|synthetic-private-notification/);
+  assert.equal(killed, 1);
 });
 
 test('permission request without a native turnId binds only to observed owned Turn', async t => {
