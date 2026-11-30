@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
-const decisionMethods = new Set(['item/commandExecution/requestApproval', 'item/fileChange/requestApproval']);
+const commandApproval = 'item/commandExecution/requestApproval';
+const decisionMethods = new Set([commandApproval, 'item/fileChange/requestApproval']);
 const permissions = 'item/permissions/requestApproval';
 const elicitation = 'mcpServer/elicitation/request';
 const object = v => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -78,6 +79,21 @@ export class PendingRequests {
     return [...this.#active.values()].filter(r => r.threadId === threadId && r.expiresAt > this.now() && this.canRespond(threadId, r.turnId))
       .map(r => ({ requestHandle: r.handle, method: r.method, params: r.safeParams, expiresAt: r.expiresAt, responding: r.responding }));
   }
+  browserPreview(threadId, requestHandle) {
+    const r = this.#active.get(requestHandle);
+    if (this.#closed || !r || r.threadId !== threadId || !this.canRespond(threadId, r.turnId) || r.expiresAt <= this.now()) {
+      return { state: 'stale' };
+    }
+    const { command, networkApprovalContext, additionalPermissions, availableDecisions } = r.params;
+    if (r.method !== commandApproval || typeof command !== 'string' || !command.trim() ||
+        networkApprovalContext != null || additionalPermissions != null ||
+        (availableDecisions != null && !availableDecisions.includes('accept')) ||
+        JSON.stringify(r.params) !== JSON.stringify(r.safeParams) ||
+        /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\p{Cf}]/u.test(command)) {
+      return { state: 'error', error: { message: 'This request requires terminal confirmation' } };
+    }
+    return { state: 'ready', responding: r.responding, expiresAt: r.expiresAt, params: r.safeParams, method: r.method };
+  }
   resolved(threadId, id) {
     const r = this.#byId.get(this.idKey(id));
     if (r?.threadId === threadId) this.#finish(r, 'stale');
@@ -85,7 +101,7 @@ export class PendingRequests {
   completed(threadId, turnId) {
     for (const r of this.#active.values()) if (r.threadId === threadId && r.turnId === turnId) this.#finish(r, 'stale');
   }
-  async respond({ epoch, threadId, requestHandle, ...response }) {
+  async respond({ epoch, threadId, requestHandle, ...response }, confirmHuman = this.confirmLocal) {
     if (epoch !== this.epoch || this.#closed || !this.admitted(threadId)) return { state: 'stale' };
     const r = this.#active.get(requestHandle);
     if (!r) {
@@ -100,9 +116,9 @@ export class PendingRequests {
     r.responding = true;
     try {
       if (confirm) {
-        // This callback MUST be the local operator's confirmation, never a Chat field.
+        // The Bridge supplies a trusted confirmation mechanism outside the tool payload.
         r.confirmation = new AbortController();
-        const allowed = this.confirmLocal && await this.confirmLocal({ requestHandle: r.handle, method: r.method, params: r.params, result: payload.result, expiresAt: r.expiresAt, signal: r.confirmation.signal });
+        const allowed = confirmHuman && await confirmHuman({ requestHandle: r.handle, method: r.method, params: r.params, result: payload.result, expiresAt: r.expiresAt, signal: r.confirmation.signal });
         if (r.confirmation.signal.aborted) return { state: 'stale' };
         r.confirmation = undefined;
         if (!allowed) return { state: 'error', error: { message: 'Local human confirmation required; decline or cancel instead' } };

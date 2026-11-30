@@ -103,6 +103,16 @@ Bridge 把每个 Codex 会话对应的子目录作为临时报告、预览、截
 
 Windows 上使用 `workspace-write` 时，先在 Codex 原生配置中启用[受支持的 Windows 沙箱](https://learn.chatgpt.com/docs/windows/windows-sandbox)。原生 Codex 如果将会话降级为只读，Bridge 会拒绝把该会话作为可写会话使用。
 
+## 在网页会话里批准命令
+
+1. 关闭现有的启动器和 Bridge 窗口，在仓库根目录运行 `npm run start -- --web-approvals`。本次进程使用 `on-request` 和 `user`，并沿用配置的沙箱、工作目录和模型。下次使用 `npm run start` 时恢复配置文件里的审批模式。
+2. Runtime 就绪后，在 ChatGPT 刷新现有的私有连接，让 ChatGPT 发现 `codex_approval_card` 及其界面。用 `bridge/status` 核对 `browserApprovals: true`。
+3. 启动一项会触发 Codex 原生审批的任务。ChatGPT 调用 `codex_receive` 获取待审批请求，再用对应的 epoch、Thread ID 和句柄调用 `codex_approval_card`。核对卡片展示的完整原生请求。
+4. 首次在卡片里输入 Bridge 终端显示的配对码，再点击「仅批准这一次」。只在卡片的配对码输入框粘贴。浏览器通过 Web Crypto 为该请求签名，发给 Bridge 的工具参数只有签名和请求范围。允许浏览器存储时，卡片在同一个 Bridge 进程启动周期内复用已配对的浏览器密钥。
+5. 卡片显示「批准已转发」后，通过 `codex_receive` 或原生历史查询命令结果。直接在对话里回复「同意」时仍使用原有的终端确认路径。
+
+网页入口适用于可完整展示的普通命令审批。网络审批、附加权限、文件变更和经过脱敏的命令保留终端确认路径。Bridge 重启后生成新配对码，旧请求和签名随旧 epoch 失效。如果网页显示不出卡片，或宿主不支持浏览器签名，使用原有的终端确认。
+
 ## 生效和验证
 
 1. 保存配置。在启动器窗口和 Bridge 窗口分别按 `Ctrl+C`，然后在仓库根目录重新执行 `npm run start`。只重启 Tunnel 会尝试复用仍在运行的 Bridge。

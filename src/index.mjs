@@ -8,6 +8,7 @@ import { promisify } from 'node:util';
 import { filteredEnvironment, idKey, spawnAppServer } from './app-server.mjs';
 import { createBoundary, isSandboxMode, localPath } from './boundary.mjs';
 import { Bridge, createSanitizer } from './bridge.mjs';
+import { createBrowserApproval } from './browser-approval.mjs';
 import { resolveCodexExecutable } from './codex-executable.mjs';
 import { startMcp } from './mcp.mjs';
 import { loadProtocol } from './protocol.mjs';
@@ -156,11 +157,18 @@ function localConfirmation(sanitize) {
 }
 
 async function main() {
-  if (process.argv.length > 3) throw new Error('Usage: node src/index.mjs [local-configuration.json]');
-  const configPath = path.resolve(process.argv[2] ?? 'config.local.json');
+  const browserMode = process.argv[2] === '--web-approvals';
+  if (process.argv.length > (browserMode ? 4 : 3)) throw new Error('Usage: node src/index.mjs [--web-approvals] [local-configuration.json]');
+  const configArgument = process.argv[browserMode ? 3 : 2];
+  const configPath = path.resolve(configArgument ?? 'config.local.json');
   const token = process.env.CODEX_BRIDGE_TOKEN;
   if (!tokenPattern.test(token ?? '')) throw new Error('Set CODEX_BRIDGE_TOKEN to an independent random base64url token');
-  const config = await readConfig(configPath, process.argv[2] === undefined);
+  const config = await readConfig(configPath, configArgument === undefined);
+  const browserApproval = browserMode ? createBrowserApproval() : undefined;
+  if (browserApproval && (!process.stdin.isTTY || !process.stderr.isTTY)) {
+    throw new Error('Configure browser approvals from a local interactive terminal');
+  }
+  if (browserApproval) Object.assign(config, { approvalPolicy: 'on-request', approvalsReviewer: 'user' });
   const executable = await resolveCodexExecutable(config.codexExecutable);
   const allowedRoots = config.allowedRoots ?? [await defaultWorkspace()];
   const cwd = await realpath(allowedRoots[0]);
@@ -173,7 +181,7 @@ async function main() {
   const boundary = await createBoundary({
     allowedRoots, nativeFields: protocol.fields, sandbox, approvalPolicy, approvalsReviewer, networkAccess, defaultModel, defaultReasoningEffort, tempArtifactsDir
   });
-  const sanitize = createSanitizer([token, process.env.CONTROL_PLANE_API_KEY, process.env.OPENAI_API_KEY, process.env.OPENAI_ADMIN_KEY]);
+  const sanitize = createSanitizer([token, browserApproval?.pairingCode, process.env.CONTROL_PLANE_API_KEY, process.env.OPENAI_API_KEY, process.env.OPENAI_ADMIN_KEY]);
   const connection = await spawnAppServer({ executable, cwd: boundary.roots[0] });
   let http;
   let stopping = false;
@@ -189,7 +197,8 @@ async function main() {
   process.once('SIGINT', stop);
   process.once('SIGTERM', stop);
   try {
-    const bridge = new Bridge({ connection, protocol, boundary, idKey, confirmLocal: localConfirmation(sanitize), sanitize, version });
+    const bridge = new Bridge({ connection, protocol, boundary, idKey, confirmLocal: localConfirmation(sanitize),
+      verifyBrowserApproval: browserApproval?.verify, sanitize, version });
     const initialized = await connection.initialize();
     if (stopping) return;
     if (!protocol.initialization(initialized)) throw new Error('Invalid native initialization response or missing installed-version schema');
@@ -206,6 +215,7 @@ async function main() {
     if (connection.state !== 'ready') throw new Error('Native App Server closed during startup');
     process.stdout.write(`Codex Bridge ready at http://127.0.0.1:${config.port}/mcp (${version})\n`);
     process.stdout.write(`Authorized directories (${boundary.sandbox}): ${JSON.stringify(boundary.roots)}\n`);
+    if (browserApproval) process.stderr.write(`Browser approval pairing code for this Bridge process: ${browserApproval.pairingCode}\n`);
   } catch (error) {
     stop();
     throw error;

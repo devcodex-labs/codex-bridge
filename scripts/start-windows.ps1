@@ -1,6 +1,6 @@
 #Requires -Version 7.2
 [CmdletBinding()]
-param([switch]$Configure, [switch]$Doctor, [switch]$Help, [switch]$InitializeFunctionsOnly)
+param([switch]$Configure, [switch]$Doctor, [switch]$Help, [switch]$WebApprovals, [switch]$InitializeFunctionsOnly)
 
 $ErrorActionPreference = 'Stop'
 if (-not $IsWindows) { throw 'Run this launcher on Windows in PowerShell 7.2 or later.' }
@@ -225,7 +225,7 @@ try {
 
 if ($InitializeFunctionsOnly) { return }
 if ($Help) {
-    Write-Output 'Usage: npm run start, npm run start:configure, or npm run doctor'
+    Write-Output 'Usage: npm run start [-- --web-approvals], npm run start:configure, or npm run doctor'
     return
 }
 
@@ -265,7 +265,9 @@ try {
     if (!$status) {
         # A separate console keeps the Bridge and its local approval prompt alive when the Tunnel stops.
         $shell = (Get-Process -Id $PID).Path
-        $bridge = Start-Process -FilePath $shell -ArgumentList '-NoLogo -NoProfile -NoExit -Command node.exe src/index.mjs' -WorkingDirectory $project -PassThru
+        $bridgeArgs = '-NoLogo -NoProfile -NoExit -Command node.exe src/index.mjs'
+        if ($WebApprovals) { $bridgeArgs += ' --web-approvals' }
+        $bridge = Start-Process -FilePath $shell -ArgumentList $bridgeArgs -WorkingDirectory $project -PassThru
         $deadline = [DateTime]::UtcNow.AddSeconds(90)
         do {
             Start-Sleep -Milliseconds 250
@@ -274,6 +276,9 @@ try {
     }
     if (!$status.ready) {
         throw 'Bridge did not become ready. Check the other PowerShell window for the Codex startup error, then close it after reading the error.'
+    }
+    if ([bool]$status.browserApprovals -ne $WebApprovals.IsPresent) {
+        throw 'The running Bridge uses a different approval mode. Stop it in its own window before starting in this mode.'
     }
     Write-Host "Bridge ready ($($status.version)). The Bridge window stays open when the Tunnel stops."
 

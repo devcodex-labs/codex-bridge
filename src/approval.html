@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Codex 命令审批</title>
+<style>
+  :root { color-scheme: light dark; font: 14px/1.55 system-ui, sans-serif; }
+  body { margin: 0; padding: 14px; overflow-wrap: anywhere; }
+  h2 { margin: 0 0 8px; font-size: 1.05rem; }
+  p { margin: 8px 0; }
+  pre { max-height: 13rem; overflow: auto; white-space: pre-wrap; padding: 10px;
+    border: 1px solid GrayText; border-radius: 8px; user-select: text; direction: ltr; }
+  input { box-sizing: border-box; max-width: 100%; margin: 4px 0; padding: 7px; }
+  button { padding: 7px 12px; border: 1px solid GrayText; border-radius: 7px; font: inherit; cursor: pointer; }
+</style>
+<main>
+  <h2>Codex 命令审批</h2>
+  <p id="status" role="status">正在读取待批准的命令。</p>
+  <div id="request" hidden>
+    <pre id="details" aria-label="待批准的命令和范围"></pre>
+    <p>有效期至 <time id="expires"></time></p>
+    <label id="pair" hidden>Bridge 窗口显示的配对码<br>
+      <input id="code" type="password" autocomplete="off" spellcheck="false" maxlength="48" size="34">
+    </label>
+    <button id="approve" type="button" disabled>仅批准这一次</button>
+  </div>
+</main>
+<script type="module">
+  const elements = Object.fromEntries(['status', 'request', 'details', 'expires', 'pair', 'code', 'approve']
+    .map(id => [id, document.getElementById(id)]));
+  const requests = new Map();
+  let sequence = 0;
+  let card;
+  let browserKey;
+  let expirationTimer;
+
+  function send(method, params, id) {
+    window.parent.postMessage({ jsonrpc: '2.0', method, params, ...(id !== undefined && { id }) }, '*');
+  }
+
+  function call(method, params) {
+    return new Promise((resolve, reject) => {
+      const id = ++sequence;
+      const timer = setTimeout(() => {
+        requests.delete(id);
+        reject(new Error('ChatGPT 连接超时。请回到会话查询原生状态。'));
+      }, 25000);
+      requests.set(id, { resolve, reject, timer });
+      send(method, params, id);
+    });
+  }
+
+  async function keyStorage(action, value) {
+    if (!window.indexedDB) return undefined;
+    let database;
+    try {
+      database = await new Promise((resolve, reject) => {
+        const open = indexedDB.open('codex-bridge-approval', 1);
+        open.onupgradeneeded = () => open.result.createObjectStore('keys');
+        open.onsuccess = () => resolve(open.result);
+        open.onerror = () => reject(open.error);
+        open.onblocked = () => reject(new Error('Browser storage unavailable'));
+      });
+      return await new Promise((resolve, reject) => {
+        const transaction = database.transaction('keys', action === 'get' ? 'readonly' : 'readwrite');
+        const store = transaction.objectStore('keys');
+        const request = action === 'get' ? store.get('current') : store.put(value, 'current');
+        transaction.oncomplete = () => resolve(request.result);
+        transaction.onabort = () => reject(transaction.error);
+      });
+    } finally {
+      database?.close();
+    }
+  }
+
+  async function show(result) {
+    const data = result?.structuredContent;
+    if (card || !data) return;
+    if (data.state !== 'ready') {
+      elements.status.textContent = data.error?.message || '这条请求已失效，请在会话里重新查询。';
+      return;
+    }
+    card = data;
+    elements.details.textContent = JSON.stringify(data.params, null, 2);
+    elements.expires.dateTime = new Date(data.expiresAt).toISOString();
+    elements.expires.textContent = new Date(data.expiresAt).toLocaleTimeString();
+    elements.request.hidden = false;
+    if (!window.crypto?.subtle) {
+      elements.status.textContent = '此界面缺少浏览器签名能力，请使用 Bridge 终端批准。';
+      return;
+    }
+    if (data.responding || data.expiresAt <= Date.now()) {
+      elements.status.textContent = '这条请求正在处理或已过期。';
+      return;
+    }
+    const saved = await keyStorage('get').catch(() => undefined);
+    if (saved?.epoch === card.epoch) browserKey = saved.key;
+    const expire = () => {
+      elements.approve.disabled = true;
+      elements.status.textContent = '这条请求已过期，请在会话里重新查询。';
+    };
+    if (data.expiresAt <= Date.now()) return expire();
+    expirationTimer = setTimeout(expire, data.expiresAt - Date.now());
+    elements.status.textContent = '核对命令和目录后，选择是否批准。';
+    elements.pair.hidden = !!browserKey;
+    elements.approve.disabled = false;
+  }
+
+  window.addEventListener('message', event => {
+    if (event.source !== window.parent || event.data?.jsonrpc !== '2.0') return;
+    const { id, result, error, method, params } = event.data;
+    const request = requests.get(id);
+    if (request) {
+      requests.delete(id);
+      clearTimeout(request.timer);
+      if (error) request.reject(new Error(error.message));
+      else request.resolve(result);
+    } else if (method === 'ui/notifications/tool-result') {
+      void show(params).catch(() => { elements.status.textContent = '无法显示审批卡片。'; });
+    } else if (method === 'ui/resource-teardown' && id !== undefined) {
+      window.parent.postMessage({ jsonrpc: '2.0', id, result: {} }, '*');
+    }
+  });
+
+  elements.approve.addEventListener('click', async event => {
+    if (!event.isTrusted || elements.approve.disabled || !card || card.expiresAt <= Date.now()) return;
+    elements.approve.disabled = true;
+    try {
+      if (!browserKey) {
+        const code = elements.code.value.trim().toLowerCase();
+        elements.code.value = '';
+        if (!/^[0-9a-f]{48}$/.test(code)) throw new Error('请输入 Bridge 终端显示的 48 位配对码。');
+        const bytes = Uint8Array.from(code.match(/../g), byte => Number.parseInt(byte, 16));
+        browserKey = await crypto.subtle.importKey('raw', bytes, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+      }
+      const { epoch, threadId, requestHandle } = card;
+      const message = new TextEncoder().encode(JSON.stringify(['codex-bridge/browser-approval/v1', epoch, threadId, requestHandle, 'accept']));
+      const signature = await crypto.subtle.sign('HMAC', browserKey, message);
+      const proof = Array.from(new Uint8Array(signature), byte => byte.toString(16).padStart(2, '0')).join('');
+      const result = await call('tools/call', { name: 'codex_approval_submit', arguments: { epoch, threadId, requestHandle, proof } });
+      const response = result?.structuredContent;
+      if (response?.state !== 'forwarded') {
+        if (response?.state === 'error' && response.error?.message === 'Browser approval pairing code is wrong or expired') {
+          browserKey = undefined;
+          elements.pair.hidden = false;
+          elements.code.focus();
+          throw new Error('配对码无效，请输入本次 Bridge 启动显示的配对码。');
+        }
+        clearTimeout(expirationTimer);
+        elements.status.textContent = response?.error?.message || '请求已处理、过期或结果未知，请在会话中查询。';
+        return;
+      }
+      clearTimeout(expirationTimer);
+      elements.pair.hidden = true;
+      elements.status.textContent = '批准已转发给 Codex。请在会话中查询命令结果。';
+      void keyStorage('put', { epoch, key: browserKey }).catch(() => {});
+    } catch (error) {
+      elements.status.textContent = error.message;
+      if (!browserKey && card.expiresAt > Date.now()) elements.approve.disabled = false;
+    }
+  });
+
+  call('ui/initialize', { appInfo: { name: 'codex-command-approval', version: '1.0.0' }, appCapabilities: {},
+    protocolVersion: '2026-01-26' })
+    .then(() => send('ui/notifications/initialized', {}))
+    .catch(() => { elements.status.textContent = '此会话未建立审批界面连接。'; });
+</script>
+</html>

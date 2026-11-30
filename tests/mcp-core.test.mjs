@@ -47,6 +47,39 @@ test('official MCP HTTP discovery, auth, four tools and reconnect', async t => {
   assert.deepEqual(history.map(x => x.method), ['query', 'receive', 'call', 'respond']);
 });
 
+test('MCP Apps card resource and UI-only submit tool are available in browser mode', async t => {
+  const seen = [];
+  const scope = { epoch: 'fixture', threadId: 'test-thread', requestHandle: 'test-handle' };
+  const bridge = {
+    sanitize: value => value,
+    verifyBrowserApproval: () => false,
+    browserApprovalCard: async args => ({ ...args, state: 'ready', params: { command: 'echo test' } }),
+    browserApprove: async args => { seen.push(args); return { state: 'error' }; }
+  };
+  const token = randomBytes(32).toString('base64url');
+  const http = await startMcp({ bridge, token, port: 0 });
+  const client = new Client({ name: 'browser-approval-integration', version: '1.0.0' });
+  t.after(async () => { await client.close(); await new Promise(resolve => http.close(resolve)); });
+  const endpoint = new URL('http://127.0.0.1:' + http.address().port + '/mcp');
+  await client.connect(new StreamableHTTPClientTransport(endpoint, { requestInit: { headers: { 'x-codex-bridge-token': token } } }));
+  const { tools } = await client.listTools();
+  const card = tools.find(tool => tool.name === 'codex_approval_card');
+  const submit = tools.find(tool => tool.name === 'codex_approval_submit');
+  assert.equal(card.annotations.readOnlyHint, true);
+  assert.equal(submit.annotations.readOnlyHint, false);
+  assert.deepEqual(submit._meta.ui.visibility, ['app']);
+  const resource = await client.readResource({ uri: card._meta.ui.resourceUri });
+  assert.equal(resource.contents[0].mimeType, 'text/html;profile=mcp-app');
+  assert.match(resource.contents[0].text, /codex_approval_submit/);
+  assert.match(resource.contents[0].text, /event\.isTrusted/);
+  assert.equal((await client.callTool({ name: card.name, arguments: scope })).structuredContent.params.command, 'echo test');
+  assert.equal((await client.callTool({ name: submit.name, arguments: scope })).isError, true);
+  assert.deepEqual(seen, []);
+  const args = { ...scope, proof: '0'.repeat(64) };
+  await client.callTool({ name: submit.name, arguments: args });
+  assert.deepEqual(seen, [args]);
+});
+
 test('actual Ajv compiles generated-style schemas and checks native request and response', async t => {
   const root = await mkdtemp(join(tmpdir(), 'bridge-ajv-')); t.after(() => rm(root, { recursive: true, force: true })); await mkdir(join(root, 'v2'));
   const put = (name, data) => writeFile(join(root, name), JSON.stringify(data));

@@ -38,8 +38,8 @@ const nativeError = (r, sanitize) => ({
 
 export class Bridge {
   #threads = new Map(); #starts = 0; #resuming = new Set();
-  constructor({ connection, protocol, boundary, idKey, confirmLocal, sanitize = createSanitizer(), version = 'unknown', waitMs = 15000 }) {
-    Object.assign(this, { connection, protocol, boundary, sanitize, version, waitMs, epoch: connection.epoch });
+  constructor({ connection, protocol, boundary, idKey, confirmLocal, verifyBrowserApproval, sanitize = createSanitizer(), version = 'unknown', waitMs = 15000 }) {
+    Object.assign(this, { connection, protocol, boundary, sanitize, version, waitMs, epoch: connection.epoch, verifyBrowserApproval });
     this.ledger = new RpcLedger(this.epoch);
     this.events = new ThreadEvents(this.epoch);
     this.pending = new PendingRequests({ epoch: this.epoch, send: (id, payload) => connection.respond(id, payload), idKey,
@@ -187,7 +187,8 @@ export class Bridge {
       const { sandbox, approvalPolicy, approvalsReviewer, networkAccess, defaultModel, defaultReasoningEffort, tempArtifactsDir, methods } = this.boundary;
       return { epoch: this.epoch, state: 'ok', result: {
         ready: this.connection.state === 'ready', version: this.version, methods, approvals: this.protocol.approvals,
-        sandbox, approvalPolicy, approvalsReviewer, defaultModel: defaultModel ?? null, defaultReasoningEffort: defaultReasoningEffort ?? null,
+        sandbox, approvalPolicy, approvalsReviewer, browserApprovals: !!this.verifyBrowserApproval,
+        defaultModel: defaultModel ?? null, defaultReasoningEffort: defaultReasoningEffort ?? null,
         tempArtifactsDir: this.sanitize(tempArtifactsDir ?? null),
         ...(sandbox === 'workspace-write' ? { workspaceWrite: { networkAccess } } : {})
       } };
@@ -220,10 +221,30 @@ export class Bridge {
     if (await this.boundary.directory(t.cwd) !== t.cwd) throw new Error('Thread not admitted');
     return { ...r, pendingRequests: this.pending.list(args.threadId) };
   }
+  async #checkApprovalScope({ epoch, threadId, requestHandle }) {
+    this.#check(epoch);
+    const t = this.#threads.get(identifier(threadId)); identifier(requestHandle);
+    if (!t || await this.boundary.directory(t.cwd) !== t.cwd) return false;
+    this.#check(epoch);
+    return true;
+  }
   async respond(args) {
-    fields(args, ['epoch', 'threadId', 'requestHandle', 'result', 'error']); this.#check(args.epoch);
-    const t = this.#threads.get(identifier(args.threadId)); identifier(args.requestHandle);
-    if (!t || await this.boundary.directory(t.cwd) !== t.cwd) return { state: 'stale' };
+    fields(args, ['epoch', 'threadId', 'requestHandle', 'result', 'error']);
+    if (!await this.#checkApprovalScope(args)) return { state: 'stale' };
     return this.pending.respond(args);
+  }
+  async browserApprovalCard(args) {
+    fields(args, ['epoch', 'threadId', 'requestHandle']);
+    if (!this.verifyBrowserApproval) return error('Browser approvals are disabled');
+    if (!await this.#checkApprovalScope(args)) return { state: 'stale' };
+    return { ...this.pending.browserPreview(args.threadId, args.requestHandle), ...args };
+  }
+  async browserApprove({ proof, ...scope }) {
+    fields(scope, ['epoch', 'threadId', 'requestHandle']);
+    if (!this.verifyBrowserApproval) return error('Browser approvals are disabled');
+    if (!await this.#checkApprovalScope(scope)) return { state: 'stale' };
+    if (!this.verifyBrowserApproval(scope, proof)) return error('Browser approval pairing code is wrong or expired');
+    return this.pending.respond({ ...scope, result: { decision: 'accept' } }, async () =>
+      this.pending.browserPreview(scope.threadId, scope.requestHandle).state === 'ready');
   }
 }

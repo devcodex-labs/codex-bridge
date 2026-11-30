@@ -4,13 +4,13 @@ import { fileURLToPath } from 'node:url';
 const input = process.argv.slice(2);
 const windows = process.platform === 'win32';
 const entry = fileURLToPath(new URL(windows ? './start-windows.ps1' : '../src/index.mjs', import.meta.url));
-const switches = new Map([['--configure', '-Configure'], ['--doctor', '-Doctor'], ['--help', '-Help']]);
+const switches = new Map([['--configure', '-Configure'], ['--doctor', '-Doctor'], ['--help', '-Help'], ['--web-approvals', '-WebApprovals']]);
 
 if (!windows && input.length === 1 && ['--configure', '--doctor'].includes(input[0])) {
   process.stderr.write('This command uses the Windows launcher.\n');
   process.exitCode = 1;
 } else if (windows && (input.length > 1 || input.some(argument => !switches.has(argument)))) {
-  process.stderr.write('Usage: npm run start, npm run start:configure, or npm run doctor\n');
+  process.stderr.write('Usage: npm run start [-- --web-approvals], npm run start:configure, or npm run doctor\n');
   process.exitCode = 1;
 } else {
   const executable = windows ? 'pwsh.exe' : process.execPath;

@@ -16,8 +16,8 @@ import { resolveCodexExecutable } from '../src/codex-executable.mjs';
 const entry = fileURLToPath(new URL('../src/index.mjs', import.meta.url));
 const token = randomBytes(32).toString('base64url');
 
-function launch(config, overrides = {}) {
-  const child = spawn(process.execPath, [entry, config], {
+function launch(config, overrides = {}, options = []) {
+  const child = spawn(process.execPath, [entry, ...options, config], {
     env: { ...process.env, CODEX_BRIDGE_TOKEN: token, ...overrides },
     stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true
   });
@@ -62,6 +62,10 @@ test('CLI rejects invalid host, missing token and non-native executable before l
   assert.match(executable.stderr, /must resolve to the native executable/);
   assert.equal(executable.stdout, '');
   assert.doesNotMatch(executable.stderr, new RegExp(token));
+  const browserMode = await launch(config, {}, ['--web-approvals']).closed;
+  assert.equal(browserMode.code, 1);
+  assert.match(browserMode.stderr, /local interactive terminal/);
+  assert.doesNotMatch(browserMode.stderr, /pairing code for this Bridge process/);
   await writeFile(config, JSON.stringify({ sandbox: 'workspace-write' }));
   const writeScope = await launch(config).closed;
   assert.equal(writeScope.code, 1);
