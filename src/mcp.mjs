@@ -16,7 +16,7 @@ const tools = [
   ['codex_receive', 'receive', true, 'Read one Thread event window or one pending RPC. Polling never starts or cancels a Turn.', z.object({ epoch: id, threadId: id.optional(), rpcId: id.optional(), cursor: id.optional(), waitMs: z.number().int().min(0).max(30000).optional(), limit: z.number().int().min(1).max(100).optional(), detail: z.enum(['key', 'all']).optional() }).strict()],
   ['codex_respond', 'respond', false, 'Reply to one pending native approval. Accept requires independent local human confirmation. No persistent or elevated permission grants.', z.object({ epoch: id, threadId: id, requestHandle: id, result: params.optional(), error: params.optional() }).strict()]
 ];
-export function buildMcp(bridge) {
+export function buildMcp(bridge, queryStatus) {
   const mcp = new McpServer({ name: 'codex-bridge', version: '0.1.0' });
   const exposedTools = [...tools];
   if (bridge.verifyBrowserApproval) {
@@ -40,7 +40,8 @@ export function buildMcp(bridge) {
     mcp.registerTool(name, { description, inputSchema, ...(meta && { _meta: meta }),
       annotations: { readOnlyHint, destructiveHint: !readOnlyHint, idempotentHint: readOnlyHint, openWorldHint: !readOnlyHint } }, async args => {
       try {
-        const result = await bridge[method](args);
+        const result = await (queryStatus && method === 'query' && args.method === 'bridge/status'
+          ? queryStatus(args) : bridge[method](args));
         if (method === 'browserApprovalDetail') return { content: [], _meta: { approvalCard: result } };
         return { content: [{ type: 'text', text: JSON.stringify(result) }], structuredContent: result };
       } catch (e) {
@@ -67,7 +68,7 @@ async function body(req) {
   return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks, size)));
 }
 // MCP exchanges own only their SDK transport, never the native connection or Thread.
-export async function startMcp({ bridge, token, port = 8765 }) {
+export async function startMcp({ bridge, capture = () => ({ bridge }), token, port = 8765 }) {
   if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{32,128}$/.test(token)) throw new Error('Independent random loopback token required');
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('Invalid port');
   let active = 0;
@@ -87,9 +88,10 @@ export async function startMcp({ bridge, token, port = 8765 }) {
     let mcp;
     res.once('close', () => { active--; if (mcp) void mcp.close().catch(() => {}); });
     try {
+      const generation = capture();
       const parsed = await body(req);
       if (res.destroyed) return;
-      mcp = buildMcp(bridge);
+      mcp = buildMcp(generation.bridge, generation.queryStatus);
       const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
       await mcp.connect(transport);
       if (res.destroyed) { await mcp.close(); return; }

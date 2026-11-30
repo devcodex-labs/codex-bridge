@@ -14,9 +14,13 @@
 
 旧启动器可能尚未记录 Tunnel 的本机健康地址。用新版 `npm run start` 启动 Tunnel 后可查看此项。若本机检查通过但 ChatGPT 工具调用失败，用 ChatGPT 的 `bridge/status` 验证连接。诊断命令只执行本机版本查询和健康探测，无需输入凭据。
 
-`bridge/status` 在原生连接关闭后仍可读取同一 `epoch` 的状态。正常运行时 `nativeState` 为 `ready`，`disconnect` 为 `null`。原生连接关闭时，`nativeState` 为 `closed`，`disconnect` 记录首个固定原因码 `reason`、UTC 时间 `at` 和触发阶段 `stage`。
+`bridge/status` 在原生连接关闭后仍可经同一 HTTP/Tunnel 读取。正常运行时 `nativeState` 为 `ready`，`disconnect` 为 `null`。原生连接关闭时，`nativeState` 为 `closed`，`disconnect` 记录首个固定原因码 `reason`、UTC 时间 `at` 和触发阶段 `stage`。
 
 原因码区分 EOF、截断、非法帧、帧超限、进程关闭、读写错误、通知 schema 不匹配、通知处理异常、原生请求处理和审批回包失败。诊断在可用时包含白名单内的方法和 schema 关键字或字段名、收到的帧字节数和上限、退出码或信号。超限发生在帧收齐前时，字节数为已收到部分的大小。EOF 可能先于进程退出信息。Bridge 终端也会输出同一固定诊断对象，其中无原始帧、原生 stderr、请求参数或凭据。
+
+原生连接关闭后，`recovery.state` 为 `recovering`，`phase` 显示等待子进程关闭、退避或初始化。只有 Node 收到当前子进程的 `close` 事件才允许启动替代进程。`recovery.exit` 单独记录最终退出信息，保留 `recovery.disconnect` 的首因。5 秒内无法确认关闭，或恢复次数耗尽，状态为 `failed`，需本机操作者检查。恢复最多尝试 3 次，分别退避 0.5、2、5 秒。每次完整握手最多 15 秒，完成后还需通过启动时生成的已安装版本 schema 校验。单次握手成功后，连接须连续就绪 5 分钟，下一次断连时才重置预算，避免快速反复启动。
+
+成功发布后，状态的顶层 `epoch` 更新，`recovery.previousEpoch` 保留旧代。恢复期间新的写入不会派发，旧代的 RPC 和审批只可读取原有安全终态。发布后，新的 HTTP 交换拒绝旧 epoch，先前已接收的交换仍绑定原代。原生连接恢复不重放旧写入、不自动接入或中断线程，也不自动批准请求。先用新 epoch 读取原生历史，只有确认线程为空闲或未加载后，才可显式调用 `thread/resume`。网页配对码在同一 Bridge 进程内继续使用，签名仍按 epoch 校验。
 
 如果异常通知属于已接入的 Thread，且能按通知类型确认归属，Bridge 会在该 Thread 的事件流写入 `bridge/threadUncertain`。该 Thread 的 `codex_receive` 会携带 `threadFault`，跨过异常位置的游标同时得到 `gap: true`。该 Thread 在当前 epoch 仅可读取授权范围内的历史和已记录事件。尚未发往原生连接的写入会取消，已发出且未收到可靠回执的写入会立即返回 `unknown` 并释放本地等待。其他 Thread 可继续使用同一连接。
 

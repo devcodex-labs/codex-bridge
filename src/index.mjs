@@ -12,6 +12,7 @@ import { createBrowserApproval } from './browser-approval.mjs';
 import { resolveCodexExecutable } from './codex-executable.mjs';
 import { startMcp } from './mcp.mjs';
 import { loadProtocol } from './protocol.mjs';
+import { NativeController } from './native-controller.mjs';
 
 const exec = promisify(execFile);
 const configFields = new Set(['host', 'port', 'allowedRoots', 'codexExecutable', 'sandbox', 'approvalPolicy', 'approvalsReviewer', 'workspaceWrite', 'defaultModel', 'defaultReasoningEffort', 'tempArtifactsDir']);
@@ -186,15 +187,22 @@ async function main() {
     allowedRoots, nativeFields: protocol.fields, sandbox, approvalPolicy, approvalsReviewer, networkAccess, defaultModel, defaultReasoningEffort, tempArtifactsDir
   });
   const sanitize = createSanitizer([token, browserApproval?.pairingCode, process.env.CONTROL_PLANE_API_KEY, process.env.OPENAI_API_KEY, process.env.OPENAI_ADMIN_KEY]);
-  const connection = await spawnAppServer({
-    executable, cwd: boundary.roots[0], openaiFormElicitation: protocol.supportsOpenaiFormElicitation
+  const confirmLocal = localConfirmation(sanitize);
+  const controller = new NativeController({
+    spawnConnection: signal => spawnAppServer({
+      executable, cwd: boundary.roots[0], openaiFormElicitation: protocol.supportsOpenaiFormElicitation, signal
+    }),
+    makeBridge: connection => new Bridge({ connection, protocol, boundary, idKey, confirmLocal,
+      verifyBrowserApproval: browserApproval?.verify, sanitize, version }),
+    validateInitialization: protocol.initialization,
+    reportDisconnect: diagnostic => process.stderr.write(`Native App Server disconnected (${diagnostic.reason}) ${JSON.stringify(diagnostic)}\n`)
   });
   let http;
   let stopping = false;
   const stop = () => {
     if (stopping) return;
     stopping = true;
-    connection.close();
+    void controller.stop();
     http?.close();
     http?.closeAllConnections();
     process.removeListener('SIGINT', stop);
@@ -202,23 +210,16 @@ async function main() {
   };
   process.once('SIGINT', stop);
   process.once('SIGTERM', stop);
-  connection.on('disconnected', (reason, diagnostic) => {
-    if (!stopping) process.stderr.write(`Native App Server disconnected (${reason}) ${JSON.stringify(diagnostic)}\n`);
-  });
   try {
-    const bridge = new Bridge({ connection, protocol, boundary, idKey, confirmLocal: localConfirmation(sanitize),
-      verifyBrowserApproval: browserApproval?.verify, sanitize, version });
-    const initialized = await connection.initialize();
+    await controller.start();
     if (stopping) return;
-    if (!protocol.initialization(initialized)) throw new Error('Invalid native initialization response or missing installed-version schema');
-    http = await startMcp({ bridge, token, port: config.port });
+    http = await startMcp({ capture: () => controller.capture(), token, port: config.port });
     if (stopping) { http.close(); http.closeAllConnections(); return; }
     http.on('error', () => {
       process.stderr.write('Bridge loopback listener failed\n');
       process.exitCode = 1;
       stop();
     });
-    if (connection.state !== 'ready') throw new Error('Native App Server closed during startup');
     process.stdout.write(`Codex Bridge ready at http://127.0.0.1:${config.port}/mcp (${version})\n`);
     process.stdout.write(`Authorized directories (${boundary.sandbox}): ${JSON.stringify(boundary.roots)}\n`);
     if (browserApproval) process.stderr.write(`Browser approval pairing code for this Bridge process: ${browserApproval.pairingCode}\n`);

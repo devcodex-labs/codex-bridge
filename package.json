@@ -14,7 +14,7 @@
     "test": "node --test poc/g01/markers.test.mjs",
     "test:mcp": "node --test poc/g01/mcp.test.mjs",
     "test:core": "node --test tests/app-server.test.mjs tests/boundary-messages.test.mjs tests/bridge.test.mjs",
-    "test:integration": "node --test poc/g01/mcp.test.mjs tests/mcp-core.test.mjs tests/startup.test.mjs"
+    "test:integration": "node --test poc/g01/mcp.test.mjs tests/mcp-core.test.mjs tests/native-controller.test.mjs tests/startup.test.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",

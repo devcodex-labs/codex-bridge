@@ -33,7 +33,7 @@ Run `npm run doctor` in a second Windows terminal to check the installed Codex C
 3. Read `codex_receive` with the epoch, explicit Thread ID, and its cursor. For a pending RPC, supply its `rpcId` instead. Check the actual native terminal event and status. For long Turns, use the same Thread ID and cursor in a later Chat turn. Each receive waits at most 30 seconds.
 4. On a gap, truncation, or unknown outcome, use scoped native history to reconcile. The request-key retention applies to one epoch. Avoid replaying a write after its RPC record expires or the Bridge restarts. Previously unseen Threads require installed native account-scoping fields for history and resume.
 5. For an active Turn, `turn/steer` requires its expected ID and `turn/interrupt` requires its explicit ID. `codex_respond` takes a pending Thread-bound handle and a native decision. Check the native event or final Turn state after the reply.
-6. Stop the Runtime and the Bridge with Ctrl+C in their respective terminals. If the native connection closes, `bridge/status` reports `ready: false`. A manual Bridge restart gives a new epoch. Query native history before resuming. Record PIDs and epochs for restart acceptance.
+6. In an isolated acceptance run, confirm that an owned native disconnect temporarily reports `ready: false` and then publishes a fresh epoch on the same listener. Query native history before explicitly resuming an idle Thread. Record the old and new epochs, close confirmation, and recovery status.
 
 The Bridge uses one native process across multiple Threads and retains bounded communication records. See the [acceptance record](docs/evidence/R2-verification.md) for the Windows, concurrency, approval, and restart evidence.
 
