@@ -58,55 +58,102 @@ export function approvalReply(method, response) {
 // Only a bounded native request correlation table. No remote authorization flags.
 export class PendingRequests {
   #active = new Map(); #history = new Map(); #byId = new Map(); #closed = false;
+  #settledIds = new Set();
   #fileTurns = new Map();
   #fileRevision = 0;
   constructor({ epoch, send, idKey, protocol, admitted, canRespond = admitted, isolated = () => false, confirmLocal, allowNetworkApproval = false,
-    sanitize = v => v, now = Date.now, ttlMs = 120000, capacity = 16 }) {
+    sanitize = v => v, now = Date.now, ttlMs = 120000, capacity = 16, outstandingCapacity = 128 }) {
     if (!Number.isInteger(capacity) || capacity < 1 || capacity > 32 || !Number.isInteger(ttlMs) || ttlMs < 1 || ttlMs > 300000) throw new Error('Invalid approval limits');
-    Object.assign(this, { epoch, send, idKey, protocol, admitted, canRespond, isolated, confirmLocal, allowNetworkApproval, sanitize, now, ttlMs, capacity });
+    if (!Number.isInteger(outstandingCapacity) || outstandingCapacity < capacity || outstandingCapacity > 256) throw new Error('Invalid request tracking capacity');
+    Object.assign(this, { epoch, send, idKey, protocol, admitted, canRespond, isolated, confirmLocal, allowNetworkApproval, sanitize, now, ttlMs, capacity, outstandingCapacity });
   }
-  async #reject(id, threadId) {
-    await this.send(id, { error: { code: -32000, message: 'Request unavailable or not authorized by Bridge' } },
-      () => !this.isolated(threadId));
+  #open(r) {
+    return !this.#closed && this.#byId.get(r.key) === r && !r.nativeDone && r.reply === 'open';
   }
-  #remember(r, status, decision) {
-    this.#history.delete(r.handle);
-    this.#history.set(r.handle, { threadId: r.threadId, key: r.key, status, decision });
-    while (this.#history.size > 128) this.#history.delete(this.#history.keys().next().value);
-  }
-  #finish(r, status) {
-    if (this.#active.get(r.handle) !== r) return false;
-    clearTimeout(r.timer); this.#active.delete(r.handle); this.#byId.delete(r.key);
-    r.confirmation?.abort();
-    this.#remember(r, status);
+  #reserve(r) {
+    if (!this.#open(r)) return false;
+    r.reply = 'writing';
     return true;
   }
-  async ingest(message, observedTurnId, starting = false) {
+  async #deny(r, status = 'stale') {
+    if (!this.#open(r) || r.denialQueued) return;
+    r.denialQueued = true;
+    this.#hide(r, status);
+    const written = await this.send(r.id, { error: { code: -32000, message: 'Request unavailable or not authorized by Bridge' } },
+      () => this.#reserve(r));
+    if (written !== false) this.#written(r);
+  }
+  #written(r) {
+    r.reply = 'written';
+    if (r.nativeDone) this.#retire(r);
+  }
+  #retire(r) {
+    if (this.#byId.get(r.key) !== r) return;
+    this.#byId.delete(r.key);
+    this.#settledIds.add(r.key);
+    if (this.#settledIds.size > 128) this.#settledIds.delete(this.#settledIds.values().next().value);
+  }
+  #nativeDone(r) {
+    r.nativeDone = true;
+    this.#hide(r, 'stale');
+    if (r.reply !== 'writing') this.#retire(r);
+  }
+  #interruptReply(r) {
+    if (!r.interruptReply) return;
+    this.#remember(r, 'unknown');
+    r.interruptReply();
+    r.interruptReply = undefined;
+  }
+  #remember(r, status, decision) {
+    if (!r.handle) return;
+    this.#history.delete(r.handle);
+    this.#history.set(r.handle, { threadId: r.threadId, status, decision });
+    while (this.#history.size > 128) this.#history.delete(this.#history.keys().next().value);
+  }
+  #hide(r, status) {
+    if (this.#active.get(r.handle) !== r) return false;
+    clearTimeout(r.timer);
+    this.#active.delete(r.handle);
+    this.#remember(r, status);
+    r.confirmation?.abort();
+    return true;
+  }
+  async ingest(message, observedTurnId, starting = false, completedTurnId) {
     if (this.#closed) throw new Error('Connection closed');
-    const { id, method, params } = message, key = this.idKey(id);
-    if (this.#byId.has(key) || [...this.#history.values()].some(record => record.key === key)) {
+    const { id: nativeId, method, params } = message, key = this.idKey(nativeId);
+    if (this.#byId.has(key) || this.#settledIds.has(key)) {
       throw new Error('Duplicate native server request ID');
     }
-    const threadId = params?.threadId;
-    const replyThreadId = this.protocol.approvals.includes(method) ? threadId : undefined;
-    if (this.isolated(replyThreadId)) return false;
-    const turnId = params?.turnId ?? observedTurnId;
-    const canBind = typeof turnId === 'string' && turnId.length > 0 && turnId.length <= 512 &&
-      (this.canRespond(threadId, turnId) || (starting && typeof params?.turnId === 'string'));
-    if (typeof threadId !== 'string' || !threadId || threadId.length > 512 || !this.admitted(threadId) || !canBind ||
+    const supported = this.protocol.approvals.includes(method);
+    if (!supported && !this.protocol.knowsRequest?.(method)) throw new Error('Unknown native server request');
+    const threadId = params?.threadId == null && !supported ? undefined : params?.threadId;
+    const turnId = params?.turnId ?? observedTurnId ?? undefined;
+    if ((supported || threadId !== undefined) && !id(threadId)) throw new Error('Invalid native request scope');
+    if (turnId !== undefined && !id(turnId)) throw new Error('Invalid native request turn');
+    if (this.#byId.size >= this.outstandingCapacity) throw new Error('Native server request tracking capacity exhausted');
+    const quarantined = this.isolated(threadId);
+    if (quarantined && (!supported || !this.protocol.request(method, params) ||
+        (!turnId || (turnId !== observedTurnId && turnId !== completedTurnId && !starting)))) {
+      throw new Error('Unverified native request on isolated thread');
+    }
+    const r = { key, id: nativeId, method, threadId, turnId, reply: 'open' };
+    this.#byId.set(key, r);
+    if (turnId !== undefined && turnId === completedTurnId) { this.#nativeDone(r); return false; }
+    const canBind = turnId !== undefined && (this.canRespond(threadId, turnId) || (starting && params?.turnId === turnId));
+    if (quarantined || !supported || !this.admitted(threadId) || !canBind ||
         bytes(params) > 6144 || this.#active.size >= this.capacity || !this.protocol.request(method, params) ||
         (method === elicitation && !elicitationFormModes.has(params.mode) && params.mode !== 'url')) {
-      await this.#reject(id, replyThreadId); return false;
+      await this.#deny(r); return false;
     }
     const safeParams = this.sanitize(params);
-    if (bytes(safeParams) > 6144) { await this.#reject(id, replyThreadId); return false; }
+    if (bytes(safeParams) > 6144) { await this.#deny(r); return false; }
     const handle = randomUUID();
-    const r = { handle, key, id, method, params, safeParams, threadId, turnId, expiresAt: this.now() + this.ttlMs, responding: false };
+    Object.assign(r, { handle, params, safeParams, expiresAt: this.now() + this.ttlMs, responding: false });
     if (method === elicitation) {
       if (elicitationFormModes.has(params.mode)) r.form = compileElicitationForm(params.requestedSchema);
       if (params.mode === 'url') r.url = elicitationUrl(params.url);
     }
-    this.#active.set(handle, r); this.#byId.set(key, r);
+    this.#active.set(handle, r);
     r.timer = setTimeout(() => {
       this.#expire(r).catch(() => this.onFailure?.('native-approval-expiry-reply-failed', r.method));
     }, this.ttlMs);
@@ -114,8 +161,7 @@ export class PendingRequests {
     return true;
   }
   async #expire(r) {
-    if (!this.#finish(r, 'expired')) return;
-    await this.#reject(r.id, r.threadId);
+    if (this.#active.get(r.handle) === r) await this.#deny(r, 'expired');
   }
   list(threadId) {
     if (this.#closed || !this.admitted(threadId)) return [];
@@ -135,9 +181,9 @@ export class PendingRequests {
   }
   browserPreview(threadId, requestHandle) {
     const r = this.#active.get(requestHandle);
-    if (this.#closed || !this.admitted(threadId)) return { state: 'stale' };
+    if (!this.admitted(threadId)) return { state: 'stale' };
     if (!r) return this.#past(threadId, requestHandle);
-    if (r.threadId !== threadId || !this.canRespond(threadId, r.turnId)) return { state: 'stale' };
+    if (this.#closed || this.isolated(threadId) || r.threadId !== threadId || !this.canRespond(threadId, r.turnId)) return { state: 'stale' };
     if (r.expiresAt <= this.now()) return { state: 'stale', reason: 'expired' };
     if (r.responding) return { state: 'pending' };
     return this.#preview(r);
@@ -248,21 +294,25 @@ export class PendingRequests {
   }
   resolved(threadId, id) {
     const r = this.#byId.get(this.idKey(id));
-    if (r?.threadId === threadId) this.#finish(r, 'stale');
+    if (r && r.threadId === threadId) this.#nativeDone(r);
   }
   completed(threadId, turnId) {
     if (this.#fileTurns.get(threadId)?.turnId === turnId) this.#fileTurns.delete(threadId);
-    for (const r of this.#active.values()) if (r.threadId === threadId && r.turnId === turnId) this.#finish(r, 'stale');
+    for (const r of this.#byId.values()) if (r.threadId === threadId && r.turnId === turnId) this.#nativeDone(r);
   }
   isolateThread(threadId) {
     this.#fileTurns.delete(threadId);
-    for (const r of this.#active.values()) if (r.threadId === threadId) this.#finish(r, 'stale');
+    for (const r of this.#byId.values()) {
+      if (r.threadId !== threadId) continue;
+      this.#interruptReply(r);
+      void this.#deny(r).catch(() => this.onFailure?.('native-approval-reply-failed', r.method));
+    }
   }
   async respond({ epoch, threadId, requestHandle, ...response }, { browser = false } = {}) {
-    if (epoch !== this.epoch || this.#closed || !this.admitted(threadId)) return { state: 'stale' };
+    if (epoch !== this.epoch || !this.admitted(threadId)) return { state: 'stale' };
     const r = this.#active.get(requestHandle);
     if (!r) return this.#past(threadId, requestHandle);
-    if (r.threadId !== threadId || !this.canRespond(threadId, r.turnId)) return { state: 'stale' };
+    if (this.#closed || this.isolated(threadId) || r.threadId !== threadId || !this.canRespond(threadId, r.turnId)) return { state: 'stale' };
     if (r.expiresAt <= this.now()) { await this.#expire(r); return { state: 'stale', reason: 'expired' }; }
     if (r.responding) return { state: 'pending' };
     let card;
@@ -312,31 +362,49 @@ export class PendingRequests {
         r.confirmation = undefined;
         if (!allowed) return { state: 'error', error: { message: 'Local human confirmation required; decline or cancel instead' } };
       }
-      const current = () => this.#active.get(r.handle) === r && !this.#closed && r.expiresAt > this.now() && this.canRespond(threadId, r.turnId);
+      const current = () => this.#active.get(r.handle) === r && this.#open(r) && !this.isolated(threadId) &&
+        r.expiresAt > this.now() && this.canRespond(threadId, r.turnId);
       const changed = () => acceptsFile && this.#preview(r).previewDigest !== card.previewDigest;
       if (!current()) return { state: 'stale' };
       if (changed()) return approvalError('previewChanged', 'Approval preview changed. Reload the card.');
-      // Recheck after the transport queue and reserve immediately before writing.
+      const interrupted = Promise.withResolvers();
+      const unknown = { state: 'unknown' };
       try {
-        const written = await this.send(r.id, payload, () => current() && !changed() && this.#finish(r, 'forwarding'));
+        const write = Promise.resolve(this.send(r.id, payload, () => {
+          if (!current() || changed() || !this.#reserve(r)) return false;
+          r.interruptReply = () => interrupted.resolve(unknown);
+          return this.#hide(r, 'forwarding');
+        })).then(written => {
+          if (written !== false) this.#written(r);
+          return written;
+        }, () => this.#replyFailed(r));
+        const written = await Promise.race([write, interrupted.promise]);
+        if (written?.state === 'unknown') return written;
         if (written === false) return current() ? approvalError('previewChanged', 'Approval preview changed. Reload the card.') : { state: 'stale' };
       } catch {
-        this.#finish(r, 'unknown');
-        this.#remember(r, 'unknown');
-        this.onFailure?.('native-approval-reply-failed', r.method);
-        return { state: 'unknown' };
+        return this.#replyFailed(r);
       }
-      if (this.isolated(threadId)) {
+      if (this.#closed || this.isolated(threadId)) {
         this.#remember(r, 'unknown');
-        return { state: 'unknown' };
+        return unknown;
       }
       this.#remember(r, 'forwarded', decision);
       return { state: 'forwarded', decision };
-    } finally { r.confirmation = undefined; r.responding = false; }
+    } finally { r.interruptReply = undefined; r.confirmation = undefined; r.responding = false; }
+  }
+  #replyFailed(r) {
+    this.#hide(r, 'unknown');
+    this.#remember(r, 'unknown');
+    this.onFailure?.('native-approval-reply-failed', r.method);
+    return { state: 'unknown' };
   }
   disconnect() {
     this.#closed = true;
     this.#fileTurns.clear();
-    for (const r of this.#active.values()) this.#finish(r, 'stale');
+    for (const r of this.#byId.values()) {
+      this.#interruptReply(r);
+      this.#hide(r, 'stale');
+    }
+    this.#byId.clear();
   }
 }

@@ -60,6 +60,7 @@ export async function loadProtocol(dir, { compile } = {}) {
   const initialized = initialization && compile(initialization);
   const fields = new Map(), params = new Map(), results = new Map(), requests = new Map(), replies = new Map(), events = new Map();
   const nativeEvents = new Set();
+  const serverVariants = new Map((server.oneOf ?? server.anyOf ?? []).map(variant => [methodOf(variant), variant]));
   const reviewerSchemas = new Map();
   const clientVariants = client.oneOf ?? client.anyOf ?? [];
   for (const m of [...queryMethods, ...callMethods]) {
@@ -75,7 +76,7 @@ export async function loadProtocol(dir, { compile } = {}) {
     results.set(m, compile(result));
   }
   for (const [m, file] of Object.entries(approvalFiles)) {
-    const variant = (server.oneOf ?? server.anyOf ?? []).find(v => methodOf(v) === m);
+    const variant = serverVariants.get(m);
     if (!variant?.properties?.params) continue;
     const response = await load(dir, file, true);
     if (!response) continue;
@@ -111,6 +112,7 @@ export async function loadProtocol(dir, { compile } = {}) {
         schemaField: error.keyword === 'required' ? error.params?.missingProperty : error.instancePath?.split('/').at(-1)
       };
     },
+    knowsRequest: m => serverVariants.has(m),
     request: (m, p) => requests.has(m) && validate(requests.get(m), p),
     reply: (m, r) => replies.has(m) && validate(replies.get(m), r)
   };

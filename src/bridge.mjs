@@ -120,13 +120,12 @@ export class Bridge {
     this.pending.onFailure = (reason, method) => connection.close(reason, { method });
     connection.on('request', m => {
       const t = this.#threads.get(m.params?.threadId);
-      void this.pending.ingest(m, t && !t.uncertain ? t.active : undefined,
-        t?.starting && !t.uncertain && !t.active).then(accepted => {
-        if (accepted) this.events.append({ source: 'bridge', method: 'bridge/pendingRequest', params: { threadId: m.params.threadId } });
+      void this.pending.ingest(m, t?.active, t?.starting && !t.uncertain && !t.active, t?.completedTurn).then(accepted => {
+        if (accepted && !t?.isolation) this.events.append({ source: 'bridge', method: 'bridge/pendingRequest', params: { threadId: m.params.threadId } });
       }).catch(() => connection.close('native-request-ingest-failed', { method: m.method }));
     });
     connection.on('notification', m => this.#receiveNotification(m));
-    connection.on('disconnected', () => { this.pending.disconnect(); this.ledger.disconnect(); this.events.disconnect(); this.#threads.clear(); });
+    connection.on('disconnected', () => { this.pending.disconnect(); this.ledger.disconnect(); this.events.disconnect(); });
   }
   #check(epoch) {
     if (epoch !== this.epoch) throw new Error('Stale epoch');
@@ -176,13 +175,16 @@ export class Bridge {
     const id = eventThread(m);
     if (!id) throw new Error('Invalid native notification scope');
     const t = this.#threads.get(id), p = m.params;
-    if (t?.isolation) return;
     if (m.method === 'serverRequest/resolved') this.pending.resolved(id, p.requestId);
     if (m.method === 'turn/completed') {
       this.pending.completed(id, p.turn?.id);
-      if (t && t.active === p.turn?.id) t.active = null;
-      if (t?.starting) t.completedDuringStart = p.turn?.id;
+      if (t && t.active === p.turn.id) {
+        t.active = null;
+        t.completedTurn = p.turn.id;
+      }
+      if (t?.starting && !t.isolation) t.completedDuringStart = p.turn.id;
     }
+    if (t?.isolation) return;
     if (t && m.method === 'turn/started') {
       if (t.starting) t.active = identifier(p.turn?.id);
       else if (t.active !== p.turn?.id) t.uncertain = true;
@@ -354,11 +356,9 @@ export class Bridge {
     return { ...r, pendingRequests: this.pending.list(args.threadId), threadFault: t.isolation ?? null };
   }
   async #checkApprovalScope({ epoch, threadId, requestHandle }) {
-    this.#check(epoch);
+    if (epoch !== this.epoch) return false;
     const t = this.#threads.get(identifier(threadId)); identifier(requestHandle);
-    if (!t || t.isolation || await this.boundary.directory(t.cwd) !== t.cwd) return false;
-    this.#check(epoch);
-    return !t.isolation;
+    return !!t && await this.boundary.directory(t.cwd) === t.cwd;
   }
   async respond(args) {
     fields(args, ['epoch', 'threadId', 'requestHandle', 'result', 'error']);
@@ -374,21 +374,19 @@ export class Bridge {
   async #approvalPreview(args) {
     fields(args, ['epoch', 'threadId', 'requestHandle']);
     if (!this.verifyBrowserApproval) return error('Browser approvals are disabled');
-    if (args.epoch !== this.epoch || this.connection.state !== 'ready') return { state: 'stale' };
     if (!await this.#checkApprovalScope(args)) return { state: 'stale' };
     return { ...this.pending.browserPreview(args.threadId, args.requestHandle), ...args };
   }
   async browserApprovalDetail({ proof, ...scope }) {
     fields(scope, ['epoch', 'threadId', 'requestHandle']);
     if (!this.verifyBrowserApproval) return error('Browser approvals are disabled');
-    if (scope.epoch !== this.epoch || this.connection.state !== 'ready') return { state: 'stale' };
+    if (scope.epoch !== this.epoch) return { state: 'stale' };
     if (!this.verifyBrowserApproval({ action: 'detail', ...scope }, proof)) return invalidProof();
     return this.#approvalPreview(scope);
   }
   async browserRespond({ proof, previewDigest, decision, content = null, ...scope }) {
     fields(scope, ['epoch', 'threadId', 'requestHandle']);
     if (!this.verifyBrowserApproval) return error('Browser approvals are disabled');
-    if (scope.epoch !== this.epoch || this.connection.state !== 'ready') return { state: 'stale' };
     if (!await this.#checkApprovalScope(scope)) return { state: 'stale' };
     if (!['accept', 'decline', 'cancel'].includes(decision)) return error('Unsupported browser decision');
     if (typeof previewDigest !== 'string' || !/^[a-f0-9]{64}$/.test(previewDigest)) return invalidProof();
