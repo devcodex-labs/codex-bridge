@@ -2,8 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { execFile } from 'node:child_process';
-import { webcrypto } from 'node:crypto';
-import { mkdtemp, mkdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { createHash, webcrypto } from 'node:crypto';
+import { access, mkdtemp, mkdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { promisify } from 'node:util';
@@ -157,7 +157,9 @@ class FixtureConnection extends EventEmitter {
       }
       if (method === 'thread/read') {
         if (p.includeTurns && this.historyError) return { error: this.historyError };
-        const thread = this.threads.get(p.threadId); return thread ? { result: { thread: structuredClone(thread) } } : { error: { code: -32602, message: 'not found' } };
+        const thread = this.threads.get(p.threadId);
+        if (!thread) return { error: { code: -32602, message: 'not found' } };
+        return { result: { thread: { ...structuredClone(thread), ...(p.includeTurns && this.historyCwd && { cwd: this.historyCwd }) } } };
       }
       if (method === 'thread/turns/list') return { result: { data: this.threads.get(p.threadId).turns, nextCursor: null } };
       if (method === 'thread/items/list') {
@@ -193,19 +195,104 @@ class FixtureConnection extends EventEmitter {
   close() { if (this.state !== 'closed') { this.state = 'closed'; this.emit('disconnected'); } }
 }
 async function fixture(t, { sandbox, approvalPolicy, approvalsReviewer, networkAccess, defaultModel, defaultReasoningEffort,
-  nativeProtocol = protocol, ...options } = {}) {
+  artifactRootName, nativeProtocol = protocol, ...options } = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'bridge-integrated-'))); const a = join(root, 'a'), b = join(root, 'b'), outside = join(root, 'outside');
   await Promise.all([a,b,outside].map(p => mkdir(p)));
+  const tempArtifactsDir = artifactRootName === undefined ? undefined : join(root, artifactRootName);
   const boundary = await createBoundary({
-    allowedRoots: [a,b], nativeFields: nativeProtocol.fields, sandbox, approvalPolicy, approvalsReviewer, networkAccess, defaultModel, defaultReasoningEffort
+    allowedRoots: [a,b], nativeFields: nativeProtocol.fields, sandbox, approvalPolicy, approvalsReviewer, networkAccess,
+    defaultModel, defaultReasoningEffort, tempArtifactsDir
   });
   const connection = new FixtureConnection();
   const bridge = new Bridge({ connection, boundary, protocol: nativeProtocol, idKey, sanitize: createSanitizer(['private-test-secret']), ...options });
   t.after(async () => { connection.close(); await rm(root, { recursive: true, force: true }); });
   let next = 0; const call = (method, params, requestKey = 'k' + ++next) => bridge.call({ expectedEpoch: 'e', method, params, requestKey });
   const start = async cwd => (await call('thread/start', { cwd })).result.thread.id;
-  return { bridge, connection, a, b, outside, call, start };
+  return { bridge, connection, a, b, outside, call, start, tempArtifactsDir };
 }
+
+test('artifactDirectory is stable Bridge metadata across start, read, RPC lookup and resume', async t => {
+  const { bridge, connection, a, call, tempArtifactsDir } = await fixture(t, { artifactRootName: 'temporary artifacts' });
+  const expectedPath = id => join(tempArtifactsDir, `thread-${createHash('sha256').update(id).digest('hex').slice(0, 24)}`);
+  assert.equal((await bridge.query({ method: 'bridge/status' })).result.tempArtifactsDir, tempArtifactsDir);
+
+  const started = await call('thread/start', { cwd: a });
+  const { id } = started.result.thread;
+  const other = await call('thread/start', { cwd: a });
+  assert.equal(started.artifactDirectory, expectedPath(id));
+  assert.equal(other.artifactDirectory, expectedPath(other.result.thread.id));
+  assert.notEqual(other.artifactDirectory, started.artifactDirectory);
+  assert.equal(Object.hasOwn(started.result, 'artifactDirectory'), false);
+  assert.equal(Object.hasOwn(started.result.thread, 'artifactDirectory'), false);
+  assert.deepEqual(await bridge.receive({ epoch: 'e', rpcId: started.rpcId }), started);
+
+  const afterStart = connection.history.length;
+  const read = await bridge.query({ method: 'thread/read', expectedEpoch: 'e', params: { threadId: id, includeTurns: false } });
+  assert.equal(read.state, 'ok');
+  assert.deepEqual(read.result, { thread: started.result.thread });
+  assert.equal(read.artifactDirectory, started.artifactDirectory);
+  assert.ok(connection.history.slice(afterStart).every(({ method, p }) => method === 'thread/read' && p.includeTurns === false));
+
+  const reopenedConnection = new FixtureConnection();
+  t.after(() => reopenedConnection.close());
+  reopenedConnection.threads.set(id, structuredClone(connection.threads.get(id)));
+  const reopened = new Bridge({ connection: reopenedConnection, protocol, boundary: bridge.boundary, idKey });
+  const resumed = await reopened.call({ method: 'thread/resume', params: { threadId: id }, expectedEpoch: 'e', requestKey: 'resume' });
+  assert.equal(resumed.state, 'ok');
+  assert.deepEqual(resumed.result.thread, started.result.thread);
+  assert.equal(resumed.artifactDirectory, started.artifactDirectory);
+  await assert.rejects(access(tempArtifactsDir), { code: 'ENOENT' });
+});
+
+test('artifactDirectory is absent outside successful scoped Thread responses', async t => {
+  const unconfigured = await fixture(t);
+  const started = await unconfigured.call('thread/start', { cwd: unconfigured.a });
+  const read = (bridge, params) => bridge.query({ method: 'thread/read', expectedEpoch: 'e', params });
+  const unconfiguredRead = await read(unconfigured.bridge, { threadId: started.result.thread.id, includeTurns: false });
+  unconfigured.connection.threads.set('saved', { id: 'saved', cwd: unconfigured.a, status: { type: 'idle' } });
+  const unconfiguredResume = await unconfigured.call('thread/resume', { threadId: 'saved' });
+  for (const response of [started, unconfiguredRead, unconfiguredResume]) {
+    assert.equal(response.state, 'ok');
+    assert.equal(Object.hasOwn(response, 'artifactDirectory'), false);
+  }
+  const { bridge, connection, a, b, outside, call } = await fixture(t, { artifactRootName: 'private-test-secret' });
+  const safe = await call('thread/start', { cwd: a });
+  const { id } = safe.result.thread;
+  assert.match(safe.artifactDirectory, /\[REDACTED\]/);
+  assert.doesNotMatch(safe.artifactDirectory, /private-test-secret/);
+  connection.threads.set('foreign', { id: 'foreign', cwd: a, otherAccount: true, status: { type: 'idle' } });
+  connection.threads.set('outside', { id: 'outside', cwd: outside, status: { type: 'idle' } });
+  for (const threadId of ['foreign', 'outside', 'missing']) {
+    for (const response of [await read(bridge, { threadId }), await call('thread/resume', { threadId })]) {
+      assert.equal(response.state, 'error');
+      assert.equal(Object.hasOwn(response, 'artifactDirectory'), false);
+    }
+  }
+  for (const response of [
+    await call('thread/start', { cwd: a, artifactDirectory: outside }),
+    await call('thread/resume', { threadId: id, artifactDirectory: outside }),
+    await read(bridge, { threadId: id, artifactDirectory: outside })
+  ]) {
+    assert.equal(response.state, 'error');
+    assert.equal(Object.hasOwn(response, 'artifactDirectory'), false);
+  }
+  connection.historyCwd = b;
+  const wrongCwd = await read(bridge, { threadId: id, includeTurns: true });
+  assert.equal(wrongCwd.state, 'error');
+  assert.equal(Object.hasOwn(wrongCwd, 'artifactDirectory'), false);
+  connection.historyError = { code: -32600, message: 'fixture native error' };
+  const failed = await read(bridge, { threadId: id, includeTurns: true });
+  assert.equal(failed.state, 'error');
+  assert.equal(failed.error.code, -32600);
+  assert.equal(Object.hasOwn(failed, 'artifactDirectory'), false);
+  connection.sandboxOverride = 'workspaceWrite';
+  const rejected = await call('thread/start', { cwd: a });
+  assert.equal(rejected.state, 'unknown');
+  assert.equal(Object.hasOwn(rejected, 'artifactDirectory'), false);
+  const listed = await bridge.query({ method: 'thread/loaded/list', expectedEpoch: 'e' });
+  assert.equal(listed.state, 'ok');
+  assert.equal(Object.hasOwn(listed, 'artifactDirectory'), false);
+});
 
 test('local full access delegates sandbox policy to native Codex within scoped sessions', async t => {
   const { bridge, connection, a, outside, start, call } = await fixture(t, { sandbox: 'danger-full-access' });

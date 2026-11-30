@@ -77,28 +77,34 @@ test('resume and turn start pin local cwd/policy and reject foreign IDs and file
   assert.equal((await boundary.prepare('call', 'turn/interrupt', { threadId: 'a', turnId: 't' }, metadata)).turnId, 't');
 });
 
-test('temporary artifact guidance uses a stable per-Thread path without granting extra writes', async t => {
-  const { boundary, a, b, outside, metadata } = await fixture(t, {
-    sandbox: 'workspace-write', tempArtifactsDir: join(tmpdir(), 'temporary outputs')
-  });
-  const first = await boundary.prepare('call', 'turn/start', { threadId: 'a', input: prompt }, metadata);
-  const next = await boundary.prepare('call', 'turn/start', { threadId: 'a', input: prompt }, metadata);
-  const second = await boundary.prepare('call', 'turn/start', { threadId: 'b', input: prompt }, metadata);
-  const [guidance, ...forwarded] = first.input;
-  assert.deepEqual(forwarded, prompt);
-  assert.deepEqual(next.input, first.input);
-  assert.notEqual(second.input[0].text, guidance.text);
-  assert.equal(guidance.type, 'text');
-  const expectedPrefix = JSON.stringify(join(boundary.tempArtifactsDir, 'thread-')).slice(0, -1);
-  assert.ok(guidance.text.includes(expectedPrefix));
-  assert.match(guidance.text, /thread-[0-9a-f]{24}"/);
-  assert.match(guidance.text, /unless the task specifies another path/);
-  assert.deepEqual(first.sandboxPolicy.writableRoots, []);
-  assert.equal(first.cwd, a);
-  assert.equal(second.cwd, b);
-  await assert.rejects(boundary.prepare('call', 'turn/start', {
-    threadId: 'a', input: prompt, tempArtifactsDir: outside
-  }, metadata), /Unsupported parameter/);
+test('temporary artifact configuration preserves every turn input item without granting extra writes', async t => {
+  const { a, b, outside, root, metadata } = await fixture(t);
+  const explicit = [
+    { type: 'text', text: '  生成临时报告\n保留原文。  ' },
+    { type: 'text', text: `将报告写入 ${join(root, 'explicit destination', 'report.txt')}` }
+  ];
+  const maxItems = Array.from({ length: 32 }, (_, index) => ({ type: 'text', text: `Item ${index + 1}` }));
+  for (const tempArtifactsDir of [undefined, join(root, 'temporary outputs')]) {
+    const boundary = await createBoundary({
+      allowedRoots: [a, b], nativeFields: capabilities(), sandbox: 'workspace-write', tempArtifactsDir
+    });
+    for (const [threadId, cwd, input] of [['a', a, explicit], ['a', a, maxItems], ['b', b, prompt]]) {
+      const prepared = await boundary.prepare('call', 'turn/start', { threadId, input }, metadata);
+      assert.deepEqual(prepared.input, input);
+      assert.deepEqual(prepared.sandboxPolicy.writableRoots, []);
+      assert.equal(prepared.cwd, cwd);
+    }
+    const steer = await boundary.prepare('call', 'turn/steer', {
+      threadId: 'a', expectedTurnId: 'active', input: explicit
+    }, metadata);
+    assert.deepEqual(steer.input, explicit);
+    await assert.rejects(boundary.prepare('call', 'turn/start', {
+      threadId: 'a', input: [...maxItems, ...prompt]
+    }, metadata), /Invalid turn input/);
+    await assert.rejects(boundary.prepare('call', 'turn/start', {
+      threadId: 'a', input: prompt, tempArtifactsDir: outside
+    }, metadata), /Unsupported parameter/);
+  }
 });
 
 test('installed method/field capability gate and postfilter native scoped lists', async t => {
@@ -109,7 +115,7 @@ test('installed method/field capability gate and postfilter native scoped lists'
   await assert.rejects(boundary.prepare('query', 'thread/turns/list', { threadId: 'a' }, metadata), /not allowed/);
   const result = await boundary.filterResult('thread/list', { cwd: a }, { data: [metadata('a'), metadata('b'), metadata('outside')], nextCursor: 'native-cursor', readStates: { outside: {} } });
   assert.deepEqual(result, { data: [metadata('a')], nextCursor: 'native-cursor' });
-  assert.deepEqual(await boundary.filterResult('thread/loaded/list', {}, { data: ['a', 'outside'], nextCursor: null }, id => id === 'a'), { data: ['a'], nextCursor: null });
+  assert.deepEqual(await boundary.filterResult('thread/loaded/list', {}, { data: ['a', 'outside'], nextCursor: null }, { isAdmitted: id => id === 'a' }), { data: ['a'], nextCursor: null });
   await assert.rejects(boundary.filterResult('thread/resume', { threadId: 'a', cwd: a }, { thread: metadata('b') }));
 });
 

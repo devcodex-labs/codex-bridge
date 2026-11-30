@@ -49,7 +49,7 @@
 
 ## 指定任务产物的位置
 
-在现有 `config.local.json` 内加入可选的 `tempArtifactsDir`，使用本机绝对目录：
+在现有 `config.local.json` 中一次性设置可选的 `tempArtifactsDir`，使用本机绝对目录。
 
 ```json
 {
@@ -57,7 +57,19 @@
 }
 ```
 
-Bridge 把每个 Codex 会话对应的子目录作为临时报告、预览、截图和日志的默认目的地。一个任务跨多轮时复用同一会话，不同任务可开独立会话。Codex 在任务需要产物时创建目录，检查文件已生成后回传绝对路径。单次任务明确指定路径时优先用该路径。写入仍取决于当前沙箱和审批策略，例如 `workspace-write` 下应选择该策略允许写入的路径。[Windows 真机写入和独立回读证据](evidence/R2-verification.md#windows-temporary-artifact-handoff)
+`bridge/status.result.tempArtifactsDir` 显示全局根目录，未配置时为 `null`。配置后，通过授权校验的 `thread/start`、`thread/read` 和 `thread/resume` 成功响应会在 `result` 同级返回只读字段 `artifactDirectory`。同一原生 Thread 跨轮次和恢复复用该子目录，路径使用 Thread ID 的 SHA-256 前 24 位。获取元数据只计算路径。
+
+已加载的 Thread 可用 `codex_query` 读取，以下为工具入参示例。
+
+```json
+{
+  "method": "thread/read",
+  "expectedEpoch": "<当前 epoch>",
+  "params": { "threadId": "<原生 Thread ID>", "includeTurns": false }
+}
+```
+
+任务确实需要临时报告、预览、截图或日志时，在实际任务文本里写明保存位置。用户明确指定的路径优先。否则可使用返回的 `artifactDirectory`，例如「请将报告保存到 `D:\CodexBridge\temp-artifacts\thread-0123456789abcdef01234567\report.md`，完成后核对文件并回传绝对路径。」`turn/start` 和 `turn/steer` 的输入按原文透传。按需建目录和写入仍受当前沙箱与审批策略约束。[Windows 真机写入和独立回读证据](evidence/R2-verification.md#windows-temporary-artifact-handoff)
 
 项目代码和需要随仓库交付的文件使用会话的 `cwd`。相对路径以该工作目录为起点，项目可以在 `AGENTS.md` 约定自己的交付路径。`CODEX_HOME` 用于 Codex 自己的配置和会话历史。[Codex 本机配置与历史](https://learn.chatgpt.com/docs/config-file/config-advanced)
 

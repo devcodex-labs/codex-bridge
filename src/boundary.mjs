@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { realpath, stat } from 'node:fs/promises';
 
@@ -158,23 +157,14 @@ export async function createBoundary({ allowedRoots, nativeFields, sandbox = 're
     const cwd = await scope(await resolveThread(p.threadId), p.threadId);
     if (method === 'thread/resume') return native(method, { threadId: p.threadId, cwd, ...policy(method) });
     if (method === 'turn/start') {
-      const items = input(p.input);
-      if (tempArtifactsDir !== undefined) {
-        const hash = createHash('sha256').update(p.threadId).digest('hex').slice(0, 24);
-        const destination = path.join(tempArtifactsDir, `thread-${hash}`);
-        items.unshift({ type: 'text', text:
-          `Bridge default for temporary deliverables: ${JSON.stringify(destination)}. ` +
-          'If this task requests a temporary report, preview, screenshot or log, use this directory unless the task specifies another path. ' +
-          'Create it only when needed and permitted by the sandbox. Verify each file exists before reporting its absolute path. Report any write failure.' });
-      }
-      return native(method, { threadId: p.threadId, input: items, cwd, sandboxPolicy: turnPolicy(), approvalPolicy, ...reviewer(method) });
+      return native(method, { threadId: p.threadId, input: input(p.input), cwd, sandboxPolicy: turnPolicy(), approvalPolicy, ...reviewer(method) });
     }
     if (method === 'turn/steer') return native(method, { threadId: p.threadId, expectedTurnId: text(p.expectedTurnId), input: input(p.input) });
     if (method === 'turn/interrupt') text(p.turnId);
     return native(method, p);
   }
   // Only call on native responses, never use remote-supplied metadata to admit a Thread.
-  async function filterResult(method, params, result, isAdmitted = () => false) {
+  async function filterResult(method, params, result, { isAdmitted = () => false, expectedCwd = params.cwd } = {}) {
     if (method === 'thread/list' || method === 'thread/loaded/list') {
       if (!object(result) || !Array.isArray(result.data)) fail('Invalid native list result');
       const data = [];
@@ -194,7 +184,7 @@ export async function createBoundary({ allowedRoots, nativeFields, sandbox = 're
     if (['thread/start', 'thread/resume', 'thread/read'].includes(method)) {
       const expected = method === 'thread/start' ? text(result?.thread?.id) : params.threadId;
       const cwd = await scope(result?.thread, expected);
-      if (params.cwd !== undefined && cwd !== params.cwd) fail('Native Thread scope mismatch');
+      if (expectedCwd !== undefined && cwd !== expectedCwd) fail('Native Thread scope mismatch');
     }
     return result;
   }
