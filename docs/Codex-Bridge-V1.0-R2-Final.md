@@ -70,7 +70,8 @@ flowchart TD
 
 - Node.js 采用一个经过实际测试的受支持 LTS 版本；记录精确 Node、npm、Codex、MCP SDK、Tunnel 版本，锁定依赖，不默认升级。
 - 从本机 `codex --version` 及 `codex app-server generate-json-schema --out <dir>` 获得协议基线。确保生成 Schema 与 Bridge 实际启动的 Codex 可执行文件属于同一版本，不以网上 main 分支或另一个 PATH 入口的 Schema 替代。以实际版本 Schema 判定字段、能力和稳定 API。若该版本不支持某方法，不假造接口。
-- Codex 沿用本机已授权的正常登录与原生权限配置；Tunnel Runtime Key 仅用于 Tunnel 控制面，不当作模型 API Key，不交给 Bridge 或 Codex。采用受保护的本地密钥引用，不打印密钥、不提交配置中的实际密钥。
+- Codex 沿用本机已授权的正常登录与原生权限配置。Windows 用 `npm run start` 启动。首次使用时输入一次 Tunnel ID 和 Runtime Key，后续从当前用户的 `%LOCALAPPDATA%\CodexBridge\tunnel.local.json` 读取。Runtime Key 使用 Windows DPAPI 加密保存，并通过环境引用交给 Tunnel Runtime。用 `npm run start:configure` 更新保存的凭据。
+- Windows 的 `npm run doctor` 只读检查原生 Codex 版本、本机 Bridge 的认证和就绪状态，以及 Tunnel Runtime 的本机 `/readyz`。默认模型和推理等级来自运行中的 Bridge。三项就绪返回退出码 `0`，任一失败返回 `1` 并指出故障组件。ChatGPT 到本机的端到端访问单独调用 `bridge/status` 验证。
 - 通过现有 ChatGPT 支持的自定义 MCP 授权建立远程访问。仅可信本人可使用；本机 HTTP 独立令牌只保护 loopback 接口，不证明远端调用者身份。若现有私有连接不能提供可信访问控制，先补足宿主支持的认证授权，否则禁止启用写操作。
 - 保持本机同一 OS 用户的边界认知：进程隔离与清理环境变量不等同于隔离同一用户可访问的所有文件。
 
@@ -172,6 +173,10 @@ App Server 发出的服务端主动 Request 以普通 MCP 工具结果返回，�
 
 审批流程：从 `codex_receive` 返回实际申请内容（命令、路径、原因、权限范围等），Chat 展示给人，用户明确决策后再调用 `codex_respond`。不能把模型自行判断或参数中的布尔值当成人类授权证据。若宿主没有可验证的确认机制，涉及升级权限、沙箱外操作等须由本机操作者明确确认，或者按原生方式拒绝/取消；不开发独立审批平台。默认不自动接受长期授权、不自动改变 Codex 策略。拒绝过期、错误 Thread、错误 epoch、重复或已 resolved 的回复。实际批准、拒绝和取消均需验收。普通审批请求的 `requestHandle` 只防止错配，绝不是访问凭据或授权证明。
 
+本机操作者可以选择 Codex 原生 `auto_review`，由 App Server 在内部处理符合条件的审批。发给 Bridge 的人工审批请求仍走上述流程。远端工具无权选择审批人。
+
+本机交互式启动时默认提供网页命令审批，保持本机配置的审批策略和审批人。`approvalPolicy: never` 时关闭网页审批。配对码只在本机 Bridge 终端显示，由操作者输入会话内卡片。浏览器用配对码为当前 epoch、Thread、请求句柄和选定的决定计算签名。Bridge 验证签名、作用域、请求类型和有效期后，沿用原有 `codex_respond` 的原生回复和去重逻辑。网页卡片覆盖能完整展示命令及工作目录、无需额外授权范围的请求，并支持原生允许的拒绝或取消。终端仍支持其他人工批准。配对码和签名的有效性限于本次 Bridge 进程。
+
 ## 6. 通信实现与最小安全边界
 
 内部只需少量职责（不强制每项拆成一个文件或类）：
@@ -185,7 +190,7 @@ App Server 发出的服务端主动 Request 以普通 MCP 工具结果返回，�
 不是自研权限系统，但对远程通信入口仍需建立最小安全边界：
 
 1. 本机只配置已授权工作目录（静态列表，不做管理后台），Windows 路径检查实际解析路径、大小写、盘符/UNC、junction/symlink/reparse point 等，不仅做字符串前缀比较。无法确认的目标拒绝。Thread 恢复、输入中可能改变 cwd、环境、额外可写根、模型 provider、配置和 Sandbox 的字段同样按本机约束检查。不能只验证 `thread/start` 然后让 `turn/start` 任意改写 cwd。静态入口限制不是替代 OS/Codex 沙箱，也不保证阻止 Codex 原生获准的所有外部读取。
-2. 默认采用原生最小权限配置：`read-only` 或按已授权任务使用 `workspace-write`，审批交给 native `on-request` 等本机已确认策略。模型不能通过远程参数将沙箱升级为 `danger-full-access` 或关闭审批。
+2. 默认使用原生 `read-only`，本机可选择 `workspace-write`。私有连接的本机操作者也可以显式选择原生 `danger-full-access`，让任务以启动 App Server 的操作系统用户权限访问文件和网络。`allowedRoots` 用于校验会话工作目录和历史范围。`approvalPolicy` 默认 `on-request`，`approvalsReviewer` 默认 `user`。本机可显式选择 `never` 关闭审批提示，或在 `on-request` 时选择原生 `auto_review`。选择 `workspace-write` 时，本机可用 `workspaceWrite.networkAccess` 启用联网，默认为关闭。远端输入只允许使用本机选定的权限。全访问验收应验证工作目录之外的文件读写，以及未列出目录作为会话工作目录时的拒绝结果。
 3. 默认不开放 `thread/shellCommand`、`process/*`、`command/exec`、`fs/*`、账户登录/登出/令牌、配置写入、删除 Thread、注入任意模型历史等与正常对话无关或可绕过约束的 RPC；原生 Codex 在 Turn 内按其规则使用命令、文件、Skills、MCP 等。明确写工具（`codex_call`、`codex_respond`）不能宣称 readOnly。
 4. 禁止将 Tunnel key、Codex auth token、环境秘密、凭据文件或不相关本机数据作为工具结果传出。仅授权本人使用，不转成公共连接器；普通 Chat 多会话逻辑路由不是用户身份隔离。
 5. 无需新建 GitHub 操作工具；代码修改、测试、Commit、Push、PR、Merge 在 Codex 原生执行环境中依据用户授权处理。Chat 默认负责静态复审、提出最终建议；Codex 按需补充实际复证。未经用户授权不合并、不发布、不强推、不变更生产资源。
@@ -250,16 +255,37 @@ codex-bridge/
 
 文件组织仅为建议；可进一步合并，不强制增加类、包或目录。依赖官方 MCP SDK、Node 标准库、Codex CLI；必要时使用经过验证的无损 JSON/schema 校验库，避免重写通用协议库。不要引入 Web 框架、数据库、队列或工作流框架作为前置依赖。
 
-最小配置示意（字段名称为建议，不是既有 CLI 契约；实际密钥通过本机环境/安全配置注入，不提交本文件中的真实凭据）：
+本机运行配置位于仓库根目录的 `config.local.json`。仓库跟踪的 `config.example.json` 提供示例字段。Git 忽略 `config.local.json`，已有本机配置可按需加入新字段。下例在指定工作区内修改文件，允许命令联网，并为新会话选用本机 Codex 账号可用的模型和推理等级。
 
 ```json
 {
-  "host": "127.0.0.1",
-  "port": 8765,
-  "allowedRoots": ["D:/workspace/flowkit", "D:/workspace/knowkit", "D:/workspace/devcodex"],
-  "codexExecutable": "<本机已验证的 Codex 可执行文件路径>"
+  "allowedRoots": ["D:/Worker"],
+  "sandbox": "workspace-write",
+  "approvalPolicy": "on-request",
+  "approvalsReviewer": "user",
+  "workspaceWrite": { "networkAccess": true },
+  "defaultModel": "gpt-6.2-sol",
+  "defaultReasoningEffort": "high"
 }
 ```
+
+| 配置 | 类型与取值 | 缺省行为与作用 |
+| --- | --- | --- |
+| `allowedRoots` | 1–32 个已存在的绝对目录 | 在默认只读模式下可省略，使用 Bridge 的本机临时工作区。写入模式需要显式配置。 |
+| `sandbox` | `read-only`、`workspace-write`、`danger-full-access` | 默认 `read-only`。选择原生文件和网络权限。 |
+| `approvalPolicy` | `on-request` 或 `never` | 默认 `on-request`。按本机配置应用到会话新建、恢复和任务执行。显式设置 `never` 关闭原生审批提示。沙箱规则和 ChatGPT 宿主的工具审查各自生效。 |
+| `approvalsReviewer` | `user` 或 `auto_review` | 默认 `user`。`auto_review` 要求 `on-request` 和已安装 App Server 的协议支持，由 Codex 自带的审查代理处理适用请求。 |
+| `workspaceWrite.networkAccess` | 布尔值，仅用于 `workspace-write` | 默认 `false`。设置于会话新建、恢复和任务执行。该设置控制沙箱内命令联网。 |
+| `defaultModel` | 1–256 个字符，无空白和控制字符，使用 `model/list` 返回的 `model` 值 | 省略时由 Codex 选择。只用于新建会话。恢复会话和后续 Turn 沿用原生选择。 |
+| `defaultReasoningEffort` | 1–64 个字符，以小写英文字母开头，使用所选模型在 `model/list` 中的推理等级 | 省略时由 Codex 选择。新会话通过原生 `model_reasoning_effort` 应用。恢复会话和后续 Turn 沿用原生选择。 |
+| `tempArtifactsDir` | 本机绝对目录路径，可省略 | 为任务请求的临时文件提供默认保存位置。Bridge 在每个 `turn/start` 中提供当前会话的稳定子目录，任务可指定其他保存位置。写入和按需建目录由 Codex 在现有权限下执行。 |
+| `port` | 1–65535 的整数 | 默认为 `8765`，用于解决本机端口冲突。 |
+| `codexExecutable` | 本机 Codex 原生可执行文件的绝对路径 | 省略时自动发现。 |
+| `host` | `127.0.0.1` | 保留兼容。默认监听该地址。 |
+
+改动后重启 Bridge。无效字段和值会导致启动失败，提示指出对应字段。已安装原生协议缺少显式模型、推理等级、联网设置或原生自动审查所需的能力时，启动失败并说明缺少的能力。`bridge/status` 返回当前配置的 `sandbox`、`approvalPolicy`、`approvalsReviewer`、`defaultModel`、`defaultReasoningEffort`、`tempArtifactsDir`，以及 `workspace-write` 模式下的 `workspaceWrite.networkAccess`。未设定的模型、推理等级和临时产物根目录返回 `null`。Bridge 核验原生会话响应中的模型、推理等级和权限，匹配后允许执行任务。
+
+配置专项验收覆盖默认配置、两种审批策略、工作区联网开启与关闭、新会话模型和推理等级、恢复时无默认覆盖、非法本机配置与远端策略覆盖。原生协议验证记录新建和恢复的实际响应。命令联网验收使用真实 Windows 主机和可控的无敏感数据地址，分别核对两种联网设置。供应商、MCP、Skills 和登录由 Codex 原生配置决定。Windows 启动验收覆盖 npm 入口、首次保存、后续免输入和凭据轮换。
 
 本机 `spawn` 通信示意（不是完整可执行 POC；实际环境、错误处理和初始化按 G02 复核）：
 

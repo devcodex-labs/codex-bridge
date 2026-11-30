@@ -1,0 +1,654 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Codex Bridge 授权请求</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    font: 14px/1.55 system-ui, sans-serif;
+    color: CanvasText;
+    --border: color-mix(in srgb, CanvasText 19%, Canvas);
+    --panel: color-mix(in srgb, CanvasText 5%, Canvas);
+  }
+  body { margin: 0; padding: 10px; overflow-wrap: anywhere; }
+  main { max-width: 42rem; margin: 0 auto; padding: clamp(12px, 4vw, 20px); border: 1px solid var(--border);
+    border-radius: 14px; background: var(--panel); }
+  h2 { margin: 0; font-size: 1.15rem; }
+  #status { margin: 6px 0 0; line-height: 1.65; }
+  dl { margin: 14px 0 8px; border-top: 1px solid var(--border); }
+  dl div:not([hidden]) { display: grid; grid-template-columns: minmax(5.25rem, 1fr) minmax(0, 2fr); gap: 10px;
+    padding: 7px 0; border-bottom: 1px solid var(--border); }
+  dt { font-weight: 600; }
+  dd, #message { margin: 0; white-space: pre-wrap; unicode-bidi: plaintext; }
+  details { margin: 12px 0; }
+  summary { cursor: pointer; font-weight: 600; }
+  #changes summary { white-space: pre-wrap; unicode-bidi: plaintext; }
+  pre { margin: 6px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; padding: 8px 10px; background: Canvas;
+    border: 1px solid var(--border); border-radius: 6px; user-select: text; direction: ltr; }
+  #pair, #fields { margin: 12px 0; }
+  fieldset { min-width: 0; padding: 0; border: 0; }
+  .field { padding: 8px 0; border-bottom: 1px solid var(--border); }
+  .field legend { padding: 0; font-weight: 600; unicode-bidi: plaintext; }
+  .field p { margin: 0 0 4px; unicode-bidi: plaintext; }
+  .choice { display: flex; gap: 8px; align-items: baseline; min-height: 28px; }
+  input:not([type=checkbox]), select, textarea { box-sizing: border-box; width: 100%; margin-top: 4px; padding: 8px;
+    font: inherit; font-size: max(16px, 1em); color: CanvasText; background: Canvas; }
+  textarea { resize: vertical; }
+  #url-row, #refresh { margin-top: 12px; }
+  #unlock { margin-top: 8px; }
+  #open-url { display: inline-block; padding: 8px 0; }
+  #actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+  button { flex: 1 1 5rem; min-height: 44px; padding: 6px 10px; border: 1px solid var(--border);
+    border-radius: 8px; font: inherit; cursor: pointer; background: Canvas; color: CanvasText; }
+  #accept:enabled { background: CanvasText; color: Canvas; font-weight: 600; }
+  button:disabled { opacity: 0.55; cursor: default; }
+  @media (max-width: 420px) {
+    #unlock, #refresh { width: 100%; }
+  }
+</style>
+<main>
+  <h2>Codex Bridge 授权请求</h2>
+  <p id="status" role="status">正在读取待确认的操作。</p>
+  <div id="request" hidden>
+    <dl>
+      <div><dt>请求来源</dt><dd>本机 Codex</dd></div>
+      <div><dt>操作</dt><dd id="operation"></dd></div>
+      <div id="server-row" hidden><dt>MCP 服务</dt><dd id="server"></dd></div>
+      <div id="reason-row" hidden><dt>请求原因</dt><dd id="reason"></dd></div>
+      <div><dt>授权范围</dt><dd id="grant-scope"></dd></div>
+      <div><dt>有效期至</dt><dd><time id="expires"></time></dd></div>
+    </dl>
+    <details id="command-details" open hidden>
+      <summary id="context-label">命令和工作目录</summary>
+      <pre id="command" aria-label="完整命令"></pre>
+      <pre id="cwd" aria-label="工作目录"></pre>
+    </details>
+    <details id="network-details" open hidden>
+      <summary>网络目标</summary>
+      <pre id="network"></pre>
+    </details>
+    <details id="permission-details" open hidden>
+      <summary>请求的权限</summary>
+      <pre id="permission-profile"></pre>
+    </details>
+    <div id="changes" hidden></div>
+    <p id="message" hidden></p>
+    <fieldset id="fields" aria-label="授权表单" hidden></fieldset>
+    <div id="url-row" hidden>
+      <div>授权域名 <bdi id="url-host"></bdi></div>
+      <a id="open-url" target="_blank" rel="noopener noreferrer">打开授权页面</a>
+      <p>完成外部授权后，返回此卡片并点「批准」。</p>
+    </div>
+    <p id="restriction" hidden></p>
+    <div id="actions">
+      <button id="decline" type="button" hidden disabled>拒绝</button>
+      <button id="cancel" type="button" hidden disabled>取消</button>
+      <button id="accept" type="button" disabled>批准一次</button>
+    </div>
+  </div>
+  <div id="pair" hidden>
+    <label for="code">Bridge 窗口显示的配对码</label>
+    <input id="code" type="password" autocomplete="off" spellcheck="false" maxlength="48">
+    <button id="unlock" type="button">查看审批详情</button>
+  </div>
+  <button id="refresh" type="button" hidden>重新查询状态</button>
+</main>
+<script type="module">
+  const elements = Object.fromEntries(['status', 'request', 'operation', 'reason-row', 'reason', 'command-details',
+    'context-label', 'command', 'cwd', 'network-details', 'network', 'permission-details', 'permission-profile', 'changes',
+    'server-row', 'server', 'message', 'fields', 'url-row', 'url-host', 'open-url', 'restriction',
+    'grant-scope', 'expires', 'pair', 'code', 'unlock', 'actions', 'accept', 'decline', 'cancel', 'refresh']
+    .map(id => [id, document.getElementById(id)]));
+  const requests = new Map();
+  const hostWindow = window.parent;
+  const protocolVersion = '2026-01-26';
+  let hostOrigin;
+  let initialized = false;
+  let sequence = 0;
+  let card;
+  let scope;
+  let browserKey;
+  let expirationTimer;
+  let actionsEnabled = false;
+  let submitUnconfirmed = false;
+  let urlOpened = false;
+  let tornDown = false;
+  const fieldReaders = [];
+  const decisions = ['accept', 'decline', 'cancel'];
+  const outcomes = { accept: '已批准', decline: '已拒绝', cancel: '已取消' };
+  const restrictions = {
+    missingPatch: '尚无可完整核对的文件补丁。可重新查询、拒绝或取消。',
+    closedPatch: '原生文件变更已结束。此卡片无法批准。',
+    fileGrantRoot: '原生请求包含会话级写入范围。本机策略禁止授予。',
+    redacted: '请求包含已隐藏的内容。此卡片无法批准。',
+    permissionPolicy: '本机 V1 策略禁止额外授权。可以拒绝此请求。',
+    networkPolicy: '本机策略未开放此网络审批。可以拒绝或取消。',
+    unsafeCommand: '无法完整核对原生命令、工作目录或网络目标。此卡片无法批准。',
+    stdinUnavailable: '原生协议未提供可核验的完整终端输入。此卡片无法批准。',
+    humanApprovalCapability: '当前 Bridge 未启用此人工确认所需的原生能力。',
+    unknownKind: '当前 Bridge 无法确认此原生审批类型。',
+    unknownEnvironment: '当前 Bridge 无法确认原生执行环境属于本机策略范围。',
+    nativeDecisions: '原生请求未提供本机策略允许的批准决定。'
+  };
+
+  function post(message) {
+    // Opaque sandbox origins cannot be used as postMessage targets.
+    hostWindow.postMessage({ jsonrpc: '2.0', ...message }, !hostOrigin || hostOrigin === 'null' ? '*' : hostOrigin);
+  }
+
+  function send(method, params, id) {
+    post({ method, params, ...(id !== undefined && { id }) });
+  }
+
+  function call(method, params, onSent) {
+    return new Promise((resolve, reject) => {
+      if (tornDown || hostWindow === window || (!initialized && method !== 'ui/initialize')) {
+        reject(new Error('Approval host is unavailable'));
+        return;
+      }
+      const id = ++sequence;
+      const timer = setTimeout(() => {
+        requests.delete(id);
+        reject(new Error('ChatGPT 连接超时。请回到会话查询原生状态。'));
+      }, 25000);
+      requests.set(id, { method, resolve, reject, timer });
+      try {
+        send(method, params, id);
+      } catch (error) {
+        clearTimeout(timer);
+        requests.delete(id);
+        reject(error);
+        return;
+      }
+      onSent?.();
+    });
+  }
+
+  function setActions(enabled) {
+    actionsEnabled = enabled && !submitUnconfirmed;
+    elements.fields.disabled = !actionsEnabled;
+    for (const decision of decisions) elements[decision].disabled = !actionsEnabled || !card.decisions.includes(decision) ||
+      (decision === 'accept' && card.mode === 'url' && !urlOpened);
+  }
+
+  function element(tag, text) {
+    const node = document.createElement(tag);
+    if (text !== undefined) node.textContent = text;
+    return node;
+  }
+
+  function checkbox(label, checked, parent) {
+    const input = element('input');
+    input.type = 'checkbox';
+    input.checked = checked;
+    const wrapper = element('label');
+    wrapper.className = 'choice';
+    wrapper.append(input, element('bdi', label));
+    parent.append(wrapper);
+    return input;
+  }
+
+  function renderField(field) {
+    const label = field.title || field.name;
+    const group = element('fieldset');
+    group.className = 'field';
+    group.append(element('legend', label + (field.required ? '（必填）' : '')));
+    if (field.description) group.append(element('p', field.description));
+    const hasDefault = Object.hasOwn(field, 'default');
+    const include = field.required ? null : checkbox('填写此项', hasDefault, group);
+    const controls = element('fieldset');
+    controls.disabled = !!include && !include.checked;
+    include?.addEventListener('change', () => { controls.disabled = !include.checked; });
+    group.append(controls);
+    elements.fields.append(group);
+
+    let read;
+    if (field.type === 'array') {
+      const defaults = field.default ?? [];
+      const ordered = [...defaults.map(value => field.options.find(option => option.value === value)),
+        ...field.options.filter(option => !defaults.includes(option.value))];
+      const choices = ordered.map(option => ({ value: option.value,
+        input: checkbox(option.label, defaults.includes(option.value), controls) }));
+      read = () => {
+        const values = choices.filter(choice => choice.input.checked).map(choice => choice.value);
+        if (values.length < (field.minItems ?? 0) || values.length > (field.maxItems ?? Infinity)) {
+          throw new Error(label + '的选项数量超出允许范围。');
+        }
+        return values;
+      };
+    } else if (field.options || field.type === 'boolean') {
+      const select = element('select');
+      select.setAttribute('aria-label', label);
+      const options = field.options ?? [{ value: true, label: '是' }, { value: false, label: '否' }];
+      select.append(element('option', '请选择'));
+      for (const option of options) select.append(element('option', option.label));
+      select.selectedIndex = hasDefault ? options.findIndex(option => option.value === field.default) + 1 : 0;
+      controls.append(select);
+      read = () => {
+        if (select.selectedIndex < 1) throw new Error('请选择' + label + '。');
+        return options[select.selectedIndex - 1].value;
+      };
+    } else {
+      const numeric = field.type === 'number' || field.type === 'integer';
+      const input = element(numeric ? 'input' : 'textarea');
+      if (numeric) {
+        input.type = 'number';
+        input.step = field.type === 'integer' ? '1' : 'any';
+      } else {
+        input.rows = 2;
+        if (field.format) input.placeholder = field.format;
+      }
+      input.setAttribute('aria-label', label);
+      if (hasDefault) input.value = String(field.default);
+      controls.append(input);
+      read = () => {
+        if (numeric) {
+          const value = input.valueAsNumber;
+          if (!Number.isFinite(value) || (field.type === 'integer' && !Number.isSafeInteger(value)) ||
+              value < field.minimum || value > field.maximum) throw new Error(label + '需要符合要求的数字。');
+          return value;
+        }
+        const value = input.value;
+        const length = [...value].length;
+        if (length < field.minLength || length > field.maxLength) throw new Error(label + '的长度超出允许范围。');
+        return value;
+      };
+    }
+    fieldReaders.push({ name: field.name, include, read });
+  }
+
+  function formContent() {
+    return Object.fromEntries(fieldReaders.filter(field => !field.include || field.include.checked)
+      .map(field => [field.name, field.read()]));
+  }
+
+  function restriction(text) {
+    elements.restriction.textContent = text;
+    elements.restriction.hidden = false;
+  }
+
+  function renderUrl(detail) {
+    if (!detail) return false;
+    const url = new URL(detail.href);
+    if (url.protocol !== 'https:' || url.username || url.password || !url.hostname) return false;
+    elements['url-host'].textContent = url.host;
+    elements['open-url'].href = url.href;
+    elements['url-row'].hidden = false;
+    return true;
+  }
+
+  function renderCard(data) {
+    for (const decision of decisions) elements[decision].hidden = !data.decisions.includes(decision);
+    elements.actions.append(...data.decisions.map(decision => elements[decision]));
+    elements.accept.textContent = '批准一次';
+    for (const id of ['command-details', 'network-details', 'permission-details', 'changes', 'server-row',
+      'message', 'fields', 'url-row', 'restriction']) elements[id].hidden = true;
+    elements.fields.replaceChildren();
+    elements.changes.replaceChildren();
+    elements['open-url'].removeAttribute('href');
+    fieldReaders.length = 0;
+    urlOpened = false;
+    elements['grant-scope'].textContent = data.scope === 'turn' ? '当前轮次' : '仅本次';
+    elements.reason.textContent = data.reason ?? '';
+    elements['reason-row'].hidden = !elements.reason.textContent;
+    elements.expires.dateTime = new Date(data.expiresAt).toISOString();
+    elements.expires.textContent = new Date(data.expiresAt).toLocaleTimeString();
+    if (Object.hasOwn(restrictions, data.restriction)) restriction(restrictions[data.restriction]);
+    if (data.command != null || data.cwd != null) {
+      elements['context-label'].textContent = data.commandKind === 'command' ? '命令和工作目录' : '原生请求上下文';
+      elements.command.textContent = data.command ?? '';
+      elements.command.hidden = data.command == null;
+      elements.cwd.textContent = data.cwd ?? '';
+      elements.cwd.hidden = data.cwd == null;
+      elements['command-details'].hidden = false;
+    }
+    if (data.network != null) {
+      elements.network.textContent = JSON.stringify(data.network, null, 2);
+      elements['network-details'].hidden = false;
+    }
+    if (data.permissionProfile != null) {
+      elements['permission-profile'].textContent = JSON.stringify(data.permissionProfile, null, 2);
+      elements['permission-details'].hidden = false;
+    }
+    if (data.kind === 'command') {
+      const labels = { command: data.network ? '访问网络' : '执行本机命令', writeStdin: '向终端写入输入', humanCommand: '人工确认命令' };
+      elements.operation.textContent = Object.hasOwn(labels, data.commandKind) ? labels[data.commandKind] : '原生命令审批';
+      return;
+    }
+    if (data.kind === 'permissions') {
+      elements.operation.textContent = '申请额外权限';
+      return;
+    }
+    if (data.kind === 'fileChange') {
+      elements.operation.textContent = '变更文件';
+      for (const { path, kind, diff } of data.changes ?? []) {
+        const section = element('details');
+        section.open = true;
+        const changeKind = element('pre', JSON.stringify(kind));
+        changeKind.setAttribute('aria-label', '变更类型');
+        const patch = diff === '' ? element('p', '空文件，无内容变更。') : element('pre', diff);
+        patch.setAttribute('aria-label', '完整补丁');
+        section.append(element('summary', path), changeKind, patch);
+        elements.changes.append(section);
+      }
+      elements.changes.hidden = !data.changes?.length;
+      return;
+    }
+    elements.server.textContent = data.serverName;
+    elements['server-row'].hidden = false;
+    elements.message.textContent = data.message ?? '';
+    elements.message.hidden = !elements.message.textContent;
+    if (data.mode === 'url') {
+      elements.operation.textContent = '外部授权';
+      elements.accept.textContent = '批准';
+      if (!renderUrl(data.url)) restriction('此授权链接不符合安全要求。请选择拒绝或取消。');
+    } else if (data.mode === 'form') {
+      elements.operation.textContent = '确认 MCP 请求';
+      if (!data.fields) restriction('此表单超出支持范围。可以拒绝或取消。');
+      else {
+        for (const field of data.fields) renderField(field);
+        elements.fields.hidden = data.fields.length === 0;
+      }
+    } else throw new Error('Unsupported approval mode');
+  }
+
+  async function keyStorage(action, value) {
+    if (!window.indexedDB) return undefined;
+    let database;
+    try {
+      database = await new Promise((resolve, reject) => {
+        const open = indexedDB.open('codex-bridge-approval', 1);
+        open.onupgradeneeded = () => open.result.createObjectStore('keys');
+        open.onsuccess = () => resolve(open.result);
+        open.onerror = () => reject(open.error);
+        open.onblocked = () => reject(new Error('Browser storage unavailable'));
+      });
+      return await new Promise((resolve, reject) => {
+        const transaction = database.transaction('keys', action === 'get' ? 'readonly' : 'readwrite');
+        const store = transaction.objectStore('keys');
+        const request = action === 'get' ? store.get('current') : store.put(value, 'current');
+        transaction.oncomplete = () => resolve(request.result);
+        transaction.onabort = () => reject(transaction.error);
+      });
+    } finally {
+      database?.close();
+    }
+  }
+
+  function showStatus(message, canRead = false) {
+    clearTimeout(expirationTimer);
+    setActions(false);
+    elements.status.textContent = message;
+    elements.pair.hidden = !(canRead && scope && !browserKey);
+    elements.refresh.hidden = !(canRead && scope && browserKey);
+  }
+
+  function detailUnavailable(prefix = '') {
+    elements.request.hidden = true;
+    const message = submitUnconfirmed
+      ? '未能查询提交状态。未确认是否写入，禁止重复提交。检查 ChatGPT 连接后重新查询。'
+      : '未加载审批详情，本次尚未提交批准或拒绝。检查 ChatGPT 连接后重新查询。';
+    showStatus(prefix + message, true);
+  }
+
+  function submitUnknown() {
+    submitUnconfirmed = true;
+    showStatus('提交结果未知。未确认是否写入，禁止重复提交。请重新查询状态，或回到会话查询原生状态。', true);
+  }
+
+  function report(response, unavailable = detailUnavailable) {
+    const { state, decision, reason } = response ?? {};
+    switch (state) {
+      case 'forwarded':
+      case 'alreadyResponded':
+        return showStatus(Object.hasOwn(outcomes, decision)
+          ? '此请求已处理（' + outcomes[decision] + '）。回复已转发给 Codex。'
+          : '此请求已处理。请在会话里查询原生状态。');
+      case 'pending':
+        return showStatus(submitUnconfirmed
+          ? '请求正在处理。未确认是否写入，禁止重复提交。请重新查询状态。'
+          : '请求正在处理。请重新查询状态。', true);
+      case 'stale':
+        return showStatus(reason === 'expired' ? '已过期。请在会话里重新查询。' : '此请求已失效。请在会话里重新查询。');
+      case 'unknown':
+        return submitUnknown();
+      default:
+        return unavailable();
+    }
+  }
+
+  function resumeActions(message) {
+    if (tornDown) return;
+    clearTimeout(expirationTimer);
+    const expire = () => report({ state: 'stale', reason: 'expired' });
+    if (card.expiresAt <= Date.now()) return expire();
+    expirationTimer = setTimeout(expire, card.expiresAt - Date.now());
+    elements.status.textContent = message;
+    elements.pair.hidden = true;
+    elements.refresh.hidden = card.kind !== 'fileChange';
+    setActions(true);
+  }
+
+  async function readDetail() {
+    const proof = await sign('detail');
+    const result = await call('tools/call', { name: 'codex_approval_detail', arguments: { ...scope, proof } });
+    if (!record(result) || result.isError || !record(result._meta) ||
+        !record(result._meta.approvalCard) || typeof result._meta.approvalCard.state !== 'string') {
+      throw new Error('Invalid approval detail response');
+    }
+    return result._meta.approvalCard;
+  }
+
+  async function loadDetail() {
+    try {
+      await show(await readDetail());
+    } catch {
+      if (!tornDown) detailUnavailable();
+    }
+  }
+
+  async function openCard(summary) {
+    if (scope || !summary || tornDown) return;
+    const { epoch, threadId, requestHandle } = summary;
+    if (epoch && threadId && requestHandle) scope = { epoch, threadId, requestHandle };
+    if (!scope || summary.state !== 'ready') return report(summary);
+    if (!window.crypto?.subtle) {
+      elements.status.textContent = '此界面缺少浏览器签名能力，请使用 Bridge 终端处理。';
+      return;
+    }
+    const saved = await keyStorage('get').catch(() => undefined);
+    if (saved?.epoch === scope.epoch) browserKey = saved.key;
+    if (browserKey) await loadDetail();
+    else promptPairing('请输入当前 Bridge 窗口显示的配对码以查看请求。');
+  }
+
+  function promptPairing(message) {
+    if (tornDown) return;
+    elements.request.hidden = true;
+    showStatus(message, true);
+    elements.code.focus();
+  }
+
+  async function show(data) {
+    if (tornDown) return;
+    if (data?.error?.code === 'invalidProof') {
+      browserKey = undefined;
+      return promptPairing('配对码无效，请输入本次 Bridge 启动显示的配对码。');
+    }
+    if (data?.state !== 'ready') return report(data);
+    const { epoch, threadId, requestHandle, previewVersion, previewDigest, ...view } = data;
+    if (epoch !== scope.epoch || threadId !== scope.threadId || requestHandle !== scope.requestHandle ||
+        typeof previewVersion !== 'string' || !/^[0-9a-f]{64}$/.test(previewVersion) ||
+        typeof previewDigest !== 'string' || !/^[0-9a-f]{64}$/.test(previewDigest) ||
+        !Number.isFinite(view.expiresAt) || !['command', 'permissions', 'fileChange', 'elicitation'].includes(view.kind) ||
+        !Array.isArray(view.decisions) ||
+        !view.decisions.every(decision => decisions.includes(decision))) return detailUnavailable();
+    const hash = hex(await crypto.subtle.digest('SHA-256', encode([previewVersion, view])));
+    if (tornDown) return;
+    if (hash !== previewDigest) return detailUnavailable('审批详情校验失败。');
+    card = { ...view, previewDigest: hash };
+    renderCard(card);
+    elements.request.hidden = false;
+    if (submitUnconfirmed) submitUnknown();
+    else resumeActions('等待确认。请核对请求内容。');
+    void keyStorage('put', { epoch, key: browserKey }).catch(() => {});
+  }
+
+  const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+  function validInitialization(result) {
+    return record(result) && result.protocolVersion === protocolVersion && record(result.hostInfo) &&
+      typeof result.hostInfo.name === 'string' && typeof result.hostInfo.version === 'string' &&
+      record(result.hostCapabilities) && record(result.hostContext);
+  }
+
+  window.addEventListener('message', event => {
+    if (tornDown || hostWindow === window || event.source !== hostWindow || event.data?.jsonrpc !== '2.0' ||
+        (hostOrigin !== undefined && event.origin !== hostOrigin)) return;
+    const { id, result, error, method, params } = event.data;
+    const request = method === undefined && requests.get(id);
+    if (request) {
+      if (Object.hasOwn(event.data, 'result') === Object.hasOwn(event.data, 'error')) return;
+      requests.delete(id);
+      clearTimeout(request.timer);
+      if (Object.hasOwn(event.data, 'error')) {
+        request.reject(new Error(error?.message));
+        return;
+      }
+      if (request.method === 'ui/initialize') {
+        if (!validInitialization(result) || typeof event.origin !== 'string' || !event.origin || event.origin === '*') {
+          request.reject(new Error('Unsupported approval host initialization'));
+          return;
+        }
+        hostOrigin = event.origin;
+      }
+      request.resolve(result);
+      return;
+    }
+    if (!initialized) return;
+    if (method === 'ui/notifications/tool-result') {
+      void openCard(params?.structuredContent).catch(() => { if (!tornDown) detailUnavailable(); });
+    } else if (method === 'ui/resource-teardown' && id !== undefined) {
+      tornDown = true;
+      clearTimeout(expirationTimer);
+      if (card) setActions(false);
+      post({ id, result: {} });
+    }
+  });
+
+  // Keep this encoder in sync with browser-approval.mjs.
+  function canonicalJson(value) {
+    if (Array.isArray(value)) return '[' + value.map(canonicalJson).join(',') + ']';
+    if (value !== null && typeof value === 'object') {
+      return '{' + Object.keys(value).sort().map(key => JSON.stringify(key) + ':' + canonicalJson(value[key])).join(',') + '}';
+    }
+    return JSON.stringify(value);
+  }
+  const encode = value => new TextEncoder().encode(canonicalJson(value));
+  const hex = bytes => Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, '0')).join('');
+  async function sign(action, ...values) {
+    const { epoch, threadId, requestHandle } = scope;
+    return hex(await crypto.subtle.sign('HMAC', browserKey,
+      encode(['codex-bridge/browser-approval/v3', action, epoch, threadId, requestHandle, ...values])));
+  }
+
+  elements.unlock.addEventListener('click', async event => {
+    if (!event.isTrusted || elements.pair.hidden || elements.unlock.disabled || !scope || tornDown) return;
+    const code = elements.code.value.trim().toLowerCase();
+    elements.code.value = '';
+    if (!/^[0-9a-f]{48}$/.test(code)) return promptPairing('请输入 Bridge 窗口显示的 48 位配对码。');
+    elements.unlock.disabled = true;
+    try {
+      const bytes = Uint8Array.from(code.match(/../g), byte => Number.parseInt(byte, 16));
+      browserKey = await crypto.subtle.importKey('raw', bytes, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+      await loadDetail();
+    } catch {
+      if (!tornDown) detailUnavailable();
+    } finally {
+      elements.unlock.disabled = false;
+    }
+  });
+
+  async function decide(event, decision) {
+    if (!event.isTrusted || !actionsEnabled || event.currentTarget.disabled) return;
+    if (card.expiresAt <= Date.now()) return report({ state: 'stale', reason: 'expired' });
+    let content = null;
+    try {
+      if (decision === 'accept' && card.mode === 'form') content = formContent();
+    } catch (error) {
+      elements.status.textContent = error.message;
+      return;
+    }
+    clearTimeout(expirationTimer);
+    setActions(false);
+    elements.refresh.hidden = true;
+    let sent = false;
+    try {
+      const { previewDigest } = card;
+      const proof = await sign('submit', previewDigest, decision, content);
+      if (tornDown) return;
+      if (card.expiresAt <= Date.now()) return report({ state: 'stale', reason: 'expired' });
+      elements.status.textContent = '正在提交回复。';
+      const result = await call('tools/call', { name: 'codex_approval_submit', arguments: { ...scope, previewDigest, decision, content, proof } },
+        () => { sent = true; });
+      if (tornDown) return;
+      const response = result?.isError ? undefined : result?.structuredContent;
+      if (response?.error?.code === 'invalidProof') {
+        browserKey = undefined;
+        return promptPairing('配对码无效，请输入本次 Bridge 启动显示的配对码。');
+      }
+      if (response?.error?.code === 'invalidContent') return resumeActions('表单内容不符合要求或超出大小限制，请修改后再提交。');
+      if (response?.error?.code === 'previewChanged') {
+        resumeActions('文件变更已更新。重新查询并核对最新补丁后才能批准。');
+        elements.accept.disabled = true;
+        return;
+      }
+      if (response?.error?.code === 'invalidDecision') {
+        elements.status.textContent = '原生请求不允许此操作。请在会话里重新查询。';
+        return;
+      }
+      report(response, submitUnknown);
+    } catch {
+      if (tornDown) return;
+      if (sent) submitUnknown();
+      else showStatus('本次批准或拒绝未提交。检查 ChatGPT 连接后重新查询。', true);
+    }
+  }
+
+  for (const decision of decisions) elements[decision].addEventListener('click', event => void decide(event, decision));
+  elements['open-url'].addEventListener('click', event => {
+    if (!event.isTrusted || !actionsEnabled || card.expiresAt <= Date.now()) {
+      event.preventDefault();
+      return;
+    }
+    urlOpened = true;
+    setActions(true);
+  });
+  elements.refresh.addEventListener('click', async event => {
+    if (!event.isTrusted || tornDown || !scope || !browserKey || elements.refresh.hidden || elements.refresh.disabled) return;
+    if (card) setActions(false);
+    elements.refresh.disabled = true;
+    try {
+      await loadDetail();
+    } finally {
+      elements.refresh.disabled = false;
+    }
+  });
+
+  call('ui/initialize', { appInfo: { name: 'codex-approval', version: '3.0.0' }, appCapabilities: {},
+    protocolVersion })
+    .then(() => {
+      send('ui/notifications/initialized', {});
+      initialized = true;
+      if (!window.ResizeObserver) return;
+      let height;
+      new ResizeObserver(() => {
+        const measured = Math.ceil(document.body.getBoundingClientRect().height);
+        if (measured === height) return;
+        height = measured;
+        send('ui/notifications/size-changed', { height });
+      }).observe(document.body, { box: 'border-box' });
+    })
+    .catch(() => { elements.status.textContent = '此会话未建立审批界面连接。'; });
+</script>
+</html>

@@ -1,0 +1,191 @@
+# Windows 工作目录与沙箱配置
+
+## 启动与 Tunnel 凭据
+
+在仓库根目录执行 `npm run start`。首次启动输入一次现有的 ChatGPT Tunnel ID 和 Runtime Key，之后自动复用。凭据保存在当前 Windows 用户的 `%LOCALAPPDATA%\CodexBridge\tunnel.local.json`。ID 为普通文本，Runtime Key 由 Windows DPAPI 加密。
+
+需要换 Tunnel 或轮换 Key 时，执行 `npm run start:configure`。通过 `CONTROL_PLANE_TUNNEL_ID`、`CONTROL_PLANE_API_KEY` 提供的凭据优先用于本次启动。只提供一个环境变量时，会提示补齐另一个。Bridge 的本机通信令牌由启动器自动生成并加密保存。
+
+首次从旧启动方式升级时，先结束旧 Tunnel 和 Bridge 的两个窗口，再执行 npm 命令。
+
+## 启动诊断
+
+在仓库根目录的另一个 Windows 终端运行 `npm run doctor`。它依次检查原生 Codex CLI 版本、Bridge 的本机认证和 App Server 状态，以及 Tunnel Runtime 本机 `/readyz`。运行中的 Bridge 会显示已加载的沙箱、默认模型和推理等级。三项就绪时退出码为 `0`，任一失败时为 `1`。
+
+旧启动器可能尚未记录 Tunnel 的本机健康地址。用新版 `npm run start` 启动 Tunnel 后可查看此项。若本机检查通过但 ChatGPT 工具调用失败，用 ChatGPT 的 `bridge/status` 验证连接。诊断命令只执行本机版本查询和健康探测，无需输入凭据。
+
+`bridge/status` 在原生连接关闭后仍可经同一 HTTP/Tunnel 读取。正常运行时 `nativeState` 为 `ready`，`disconnect` 为 `null`。原生连接关闭时，`nativeState` 为 `closed`，`disconnect` 记录首个固定原因码 `reason`、UTC 时间 `at` 和触发阶段 `stage`。
+
+原因码区分 EOF、截断、非法帧、帧超限、进程关闭、读写错误、通知 schema 不匹配、通知处理异常、原生请求处理和审批回包失败。诊断在可用时包含白名单内的方法和 schema 关键字或字段名、收到的帧字节数和上限、退出码或信号。超限发生在帧收齐前时，字节数为已收到部分的大小。EOF 可能先于进程退出信息。Bridge 终端也会输出同一固定诊断对象，其中无原始帧、原生 stderr、请求参数或凭据。
+
+原生连接关闭后，`recovery.state` 为 `recovering`，`phase` 显示等待子进程关闭、退避或初始化。只有 Node 收到当前子进程的 `close` 事件才允许启动替代进程。`recovery.exit` 单独记录最终退出信息，保留 `recovery.disconnect` 的首因。5 秒内无法确认关闭，或恢复次数耗尽，状态为 `failed`，需本机操作者检查。恢复最多尝试 3 次，分别退避 0.5、2、5 秒。每次完整握手最多 15 秒，完成后还需通过启动时生成的已安装版本 schema 校验。单次握手成功后，连接须连续就绪 5 分钟，下一次断连时才重置预算，避免快速反复启动。
+
+原生子进程发出 `exit` 时会立即关闭旧连接的写入口，恢复仍等待 `close` 确认。停止 Bridge 时立即取消恢复，并在 5 秒内等待正在启动的子进程交回及确认关闭。只有收到所有已持有子进程的 `close` 才报告停止成功。超时会报告停机失败并以非零状态退出，Bridge 仅尝试对尚未退出的自有子进程完成清理。
+
+成功发布后，状态的顶层 `epoch` 更新，`recovery.previousEpoch` 保留旧代。恢复期间新的写入不会派发，旧代的 RPC 和审批只可读取原有安全终态。发布后，新的 HTTP 交换拒绝旧 epoch，先前已接收的交换仍绑定原代。原生连接恢复不重放旧写入、不自动接入或中断线程，也不自动批准请求。先用新 epoch 读取原生历史，只有确认线程为空闲或未加载后，才可显式调用 `thread/resume`。网页配对码在同一 Bridge 进程内继续使用，签名仍按 epoch 校验。
+
+如果异常通知属于已接入的 Thread，且能按通知类型确认归属，Bridge 会在该 Thread 的事件流写入 `bridge/threadUncertain`。该 Thread 的 `codex_receive` 会携带 `threadFault`，跨过异常位置的游标同时得到 `gap: true`。该 Thread 在当前 epoch 仅可读取授权范围内的历史和已记录事件。尚未发往原生连接的写入会取消，已发出且未收到可靠回执的写入会立即返回 `unknown` 并释放本地等待。其他 Thread 可继续使用同一连接。
+
+隔离会使待审批和文件预览失效。已确认归属且仍待回复的原生审批只收到固定的拒绝回包。原生请求已经结束、已发送过回包或结果不明时，不再发送第二次。原 epoch 的授权查询可以读取已保留的审批终态。原生请求关联达到容量时连接会关闭，仍待结束的 ID 不会被驱逐。
+
+未登记的通知方法、归属不明或冲突的异常、异常的全局状态或原生请求结束通知，以及 JSONL 或进程连接错误会关闭原生连接。安装 schema 已登记但 Bridge 不消费的通知可继续通过。发现 Thread 隔离或连接关闭时，保留 epoch 和固定诊断，读取原生历史核实状态。旧游标、未知写入和审批只适用于原 epoch，不可重放。
+
+在 Codex Bridge 仓库根目录创建或编辑 `config.local.json`，就能指定 Codex 可以操作的项目目录。目录授权由 Windows 本机配置。远程对话用 `cwd` 选择已授权的目录。
+
+## 选择工作目录
+
+首次使用 [Windows 启动脚本](../README.md#start-the-bridge-on-windows-11)时，可以省略配置文件。Bridge 会创建 `%LOCALAPPDATA%\CodexBridge\workspace` 作为测试目录，并以 `read-only` 启动。Bridge 窗口的 `Authorized directories (read-only)` 一行会显示实际路径。
+
+使用真实项目时，把 `allowedRoots` 设为 1 到 32 个已存在的绝对目录。下面的两个路径是示例，请按本机情况替换。每次调用 `thread/start` 或 `thread/list` 时，通过 `params.cwd` 传入要使用的项目目录。授权匹配使用解析后的目录，父目录的授权不会自动允许把任意子目录作为独立的 `cwd`。
+
+```json
+{
+  "allowedRoots": ["D:/workspace/project-a", "D:/workspace/project-b"],
+  "sandbox": "read-only"
+}
+```
+
+第一次配置可以把 `config.example.json` 复制为 `config.local.json`，再把示例目录改为本机路径。已有 `config.local.json` 时，在原文件中加入需要的字段。仓库更新会同步模板，`config.local.json` 通过 Git 忽略以保留本机配置。示例模型和推理等级可替换，也可省略以沿用 Codex 的选择。启动器会自动查找 Codex 可执行文件。[配置模板](../config.example.json)
+
+## 指定任务产物的位置
+
+在现有 `config.local.json` 内加入可选的 `tempArtifactsDir`，使用本机绝对目录：
+
+```json
+{
+  "tempArtifactsDir": "D:/CodexBridge/temp-artifacts"
+}
+```
+
+Bridge 把每个 Codex 会话对应的子目录作为临时报告、预览、截图和日志的默认目的地。一个任务跨多轮时复用同一会话，不同任务可开独立会话。Codex 在任务需要产物时创建目录，检查文件已生成后回传绝对路径。单次任务明确指定路径时优先用该路径。写入仍取决于当前沙箱和审批策略，例如 `workspace-write` 下应选择该策略允许写入的路径。[Windows 真机写入和独立回读证据](evidence/R2-verification.md#windows-temporary-artifact-handoff)
+
+项目代码和需要随仓库交付的文件使用会话的 `cwd`。相对路径以该工作目录为起点，项目可以在 `AGENTS.md` 约定自己的交付路径。`CODEX_HOME` 用于 Codex 自己的配置和会话历史。[Codex 本机配置与历史](https://learn.chatgpt.com/docs/config-file/config-advanced)
+
+## 选择沙箱模式
+
+| 模式 | 适用场景 | 使用条件 |
+| --- | --- | --- |
+| `read-only` | 查询授权目录对应的 Codex 历史、运行只读任务、验证连接 | 默认模式。可以新建 Thread、启动 Turn 和读取事件，任务中的项目文件写入受沙箱限制。 |
+| `workspace-write` | 在已授权的项目中修改代码并运行测试 | 必须显式列出 `allowedRoots`。当前 Bridge 实例中的项目共用这一模式，任务仍受 Codex 原生沙箱和审批策略约束。 |
+| `danger-full-access` | 从指定工作目录发起任务，访问 Windows 当前用户有权读写的其他目录及工具 | 仅通过 Windows 本机 `config.local.json` 显式启用，仍需列出会话工作目录。仅用于本人控制的私有连接。 |
+
+要单独验证一个项目的写入，可以先只授权该项目目录。
+
+```json
+{
+  "allowedRoots": ["D:/workspace/project-a"],
+  "sandbox": "workspace-write"
+}
+```
+
+如果 `D:\Worker` 是会话的工作目录，并且任务需要访问当前 Windows 用户权限范围内的其他目录，使用以下配置。
+
+```json
+{
+  "allowedRoots": ["D:/Worker"],
+  "sandbox": "danger-full-access"
+}
+```
+
+在 ChatGPT 发起会话时使用 `cwd: "D:/Worker"`。此模式由原生 Codex 按当前 Windows 用户的权限运行，包含网络访问。
+
+## 配置审批、联网和新会话模型
+
+| 字段 | 设置 |
+| --- | --- |
+| `approvalPolicy` | 默认 `on-request`，Codex 按需请求审批。显式设置 `never` 会关闭原生提示，需要审批的操作可能被拒绝。 |
+| `approvalsReviewer` | 默认 `user`，由本机操作者确认。设为 `auto_review` 后，符合条件的请求由 Codex 原生审查代理处理，要求 `approvalPolicy` 为 `on-request`。 |
+| `workspaceWrite.networkAccess` | 仅用于 `workspace-write`，默认 `false`。需要从工作区运行联网命令时显式设为 `true`。 |
+| `defaultModel` | 可选，只用于新建会话。使用 `model/list` 返回的 `model` 值。省略时由原生 Codex 选择。 |
+| `defaultReasoningEffort` | 可选，只用于新建会话。选择对应模型在 `model/list` 中的 `supportedReasoningEfforts[].reasoningEffort`。省略时由 Codex 选择。 |
+
+以下示例启用原生自动审查，允许工作区任务联网，并指定新会话模型和推理等级。
+
+```json
+{
+  "allowedRoots": ["D:/Worker"],
+  "sandbox": "workspace-write",
+  "approvalPolicy": "on-request",
+  "approvalsReviewer": "auto_review",
+  "workspaceWrite": { "networkAccess": true },
+  "defaultModel": "gpt-6.2-sol",
+  "defaultReasoningEffort": "high"
+}
+```
+
+已有 `config.local.json` 时，直接修改其中的审批字段。显式填写的 `approvalPolicy` 优先于新版默认值。原生自动审查可能批准或拒绝操作，ChatGPT 对 MCP 写工具的确认独立生效。[Codex 官方自动审查说明](https://learn.chatgpt.com/docs/sandboxing/auto-review)
+
+模型供应商由 Codex 原生配置决定。运行在 `danger-full-access` 下时，配置中省略 `workspaceWrite`。在创建会话的返回结果中查看 `result.model` 和 `result.reasoningEffort`，可确认实际选用的值。
+
+Windows 上使用 `workspace-write` 时，先在 Codex 原生配置中启用[受支持的 Windows 沙箱](https://learn.chatgpt.com/docs/windows/windows-sandbox)。原生 Codex 如果将会话降级为只读，Bridge 会拒绝把该会话作为可写会话使用。
+
+## 在 ChatGPT 会话里处理审批
+
+1. 关闭现有的启动器和 Bridge 窗口，在仓库根目录运行 `npm run start`。交互式启动默认提供网页审批，沿用本机配置的沙箱和审批人。`auto_review` 继续自动处理符合条件的请求，剩余的人工请求仍可用网页审批。`approvalPolicy: never` 时关闭网页审批。旧参数 `--web-approvals` 暂时兼容，仍会将本次进程切换为 `on-request` 和 `user`。
+2. Runtime 就绪后，在 ChatGPT 刷新现有的私有连接，让 ChatGPT 发现 `codex_approval_card` 及其界面。用 `bridge/status` 核对 `browserApprovals: true`。
+3. 启动一项会触发原生审批的任务。ChatGPT 调用 `codex_receive` 获取待审批请求，再用对应的 epoch、Thread ID 和句柄调用 `codex_approval_card`。
+4. 填入 Bridge 终端显示的配对码，点击「查看审批详情」。卡片使用 Web Crypto 签名读取详情，核对内容后再提交决定。卡片对展示内容计算摘要，提交签名绑定该摘要、请求作用域、决定及表单内容。Bridge 校验本次原生请求和最新预览。浏览器允许存储时，同一 Bridge 进程内可复用该密钥。
+5. 如果卡片未加载审批详情，检查 ChatGPT 连接后点「重新查询状态」。这一步只读取详情。卡片显示「已过期」或「已处理」时，审批按钮不可用。看到「已批准」「已拒绝」或「已取消」表示对应回复已转发给 Codex，可用 `codex_receive` 或原生历史确认后续执行结果。
+6. 如果卡片显示「提交结果未知」，点「重新查询状态」或回到会话查看原生历史。即使查询时请求仍待处理，卡片也会禁用再次提交。
+
+Bridge 使用已安装 Codex 的非实验 schema 校验原生请求、通知及回包。四类请求复用同一张卡。卡片在 MCP Apps `2026-01-26` 握手完成后才处理请求，绑定宿主父窗口及握手来源。opaque origin 仍校验父窗口及 `"null"` 来源，发送目标使用浏览器支持的通配值。Bridge 重启后生成新配对码，旧请求和签名随旧 epoch 失效。
+
+| 原生请求 | 卡片与回复 |
+| --- | --- |
+| `item/commandExecution/requestApproval` | 展示完整命令和工作目录，网络请求另展示原生主机及协议。按原生可用决定与本机策略提供单次批准、拒绝或取消。网络单次批准要求本机已允许联网。附加权限、不可核验的环境或内容仅提供原生可用的拒绝选项。 |
+| `item/fileChange/requestApproval` | 按同一 epoch、Thread、Turn 和 item 关联原生 `item/started.item.changes` 或 `item/fileChange/patchUpdated.changes`，展示精确的 `path`、`kind`、`diff`。原生新增或删除请求明确包含空字符串 `diff` 时，卡片显示空文件及变更类型。缺少完整补丁、超过预览限制、脱敏、item 已结束或请求含 `grantRoot` 时仅可拒绝或取消。补丁更新后，必须刷新卡片并核对最新版本才能批准。Bridge 在写入原生管道前再检查一次。 |
+| `item/permissions/requestApproval` | 展示原生 `permissions` 细项和 `turn` 范围。V1 禁止额外授予权限，所以当前只提供拒绝，由 Bridge 构造 `{permissions:{},scope:"turn"}`。原生 schema 还定义 `session`。 |
+| `mcpServer/elicitation/request` | 按下表展示服务名、请求消息及表单或授权链接。批准、拒绝或取消通过 `action` 回复。 |
+
+`writeStdin` 与 `humanCommand` 分别显示为终端输入审批和人工命令确认。0.169.1 的 `writeStdin` 请求没有可核验的完整输入字段。`terminalInteraction` 的 `stdin` 通知没有可绑定该审批回调的 `approvalId`。`humanCommand` 需要 Bridge 当前未协商的 `requiredHumanApproval`。这两种请求仅提供原生可用的拒绝选项。
+
+Elicitation 模式如下。四类回包均使用 Codex 原始 JSON-RPC ID。
+
+| 模式 | 卡片与回复 |
+| --- | --- |
+| `form`、`openai/form`、`openaiForm` | 支持顶层对象及字符串、数字、整数、布尔、单选枚举和多选枚举。原生 schema 允许为 `null` 的可选字段按缺省处理，保留原始请求和非空约束。批准返回 `{action:"accept",content:{...}}`。空表单仍需人工点击，返回 `content:{}`。超出表单子集时可拒绝或取消。 |
+| `url` | 卡片显示 HTTPS 域名和「打开授权页面」。手动打开链接并完成外部授权后，返回卡片手动批准，返回 `{action:"accept",content:null}`。非 HTTPS 或带用户名、密码的链接只能拒绝或取消。 |
+
+模型从 `codex_receive` 和 `codex_approval_card` 获取审批摘要。命令、补丁和权限请求细项、授权链接的主机名、路径、查询参数和片段，以及表单字段，通过 `codex_approval_detail` 的 `_meta` 提供。详情和提交工具面向 App，Bridge 同时校验配对签名，签名按工具用途区分。文件事件、轮次总补丁和历史中的结构化审批详情也从模型可见结果移除。URL 请求只有在配对卡片能完整展示安全预览时才可批准，终端路径仅支持拒绝或取消。表单批准在卡片和终端使用相同的安全预览门禁。卡片仅在用户点击链接时导航。
+
+原生历史无法可靠地将 MCP 工具项与某次 URL 授权关联。模型可见的 MCP 工具项仅包含类型、关联 ID、状态和时间，工具进度仅包含关联 ID。参数、结果、进度正文和原生错误明细均从公开事件、查询及重读结果省略。有效待办的签名详情仍可读取完整授权链接。
+
+当原生 schema 声明布尔能力 `mcpServerOpenaiFormElicitation` 并具备 elicitation 请求和回包时，Bridge 通过该 legacy opt-in 声明 `openai/form`，保持 `experimentalApi:false`。两类 MCP 卡片的拒绝和取消均返回 `content:null`。
+
+V1 禁止额外权限、会话级批准和持久策略修改。实验性 `openai/userVerification` 需要 App Server 的原生设备证明。Bridge 拒绝该模式及未知模式。`item/tool/requestUserInput` 属于交互请求，旧版 `applyPatchApproval` 和 `execCommandApproval` 留在当前四类审批范围之外。
+
+### 本机验证与真实客户端验收
+
+Windows 上使用本机 Codex CLI 0.169.1 生成非实验 schema。JSONL fixture 核对实际发送的初始化字段，模拟 MCP Apps 宿主覆盖错误版本、握手前消息、来源隔离及配对签名。独立的 `unelevated` 临时配置通过四种原生启动检查，测试止于初始化和 Thread RPC，没有启动模型 Turn 或实际批准操作。
+
+| 检查 | 通过 / 失败 / 跳过 | 退出码 |
+| --- | --- | --- |
+| `node --check`（含卡片内联脚本） | 12 / 0 / 0 | 0 |
+| `git diff --check` | 1 / 0 / 0 | 0 |
+| `npm test` | 3 / 0 / 0 | 0 |
+| `npm run test:mcp` | 1 / 0 / 0 | 0 |
+| `npm run test:core`（含本机 schema） | 58 / 0 / 0 | 0 |
+| `npm run test:integration`（默认） | 7 / 0 / 5 | 0 |
+| integration（隔离 Windows 原生启动） | 11 / 0 / 1 | 0 |
+
+待验收项目如下。
+
+- 在 ChatGPT Web、iOS、Android 分别核对工具发现、宿主握手、配对、窄屏、IndexedDB 密钥复用及详情传输，逐类验证实际原生请求和 `serverRequest/resolved`。权限按 V1 验证拒绝回包。
+- 用真实文件请求验证通知次序、同一 item 的补丁更新、旧卡批准拦截及实际文件结果。用本机已允许联网的环境验证原生网络单次决定。
+- 用实际 HTTPS elicitation 验证链接打开、回到卡片继续批准，以及模型侧摘要隐藏链接信息。用实际原生投递验证标准表单及 OpenAI 表单的两种模式，包括空表单和有字段表单。
+- 若未来允许额外权限、协商 `requiredHumanApproval` 或支持设备验证，需要先确认相应原生安全契约。设备验证必须使用原生设备证明。
+
+## 生效和验证
+
+1. 保存配置。在启动器窗口和 Bridge 窗口分别按 `Ctrl+C`，然后在仓库根目录重新执行 `npm run start`。只重启 Tunnel 会尝试复用仍在运行的 Bridge。
+2. 检查 Bridge 窗口中的 `Authorized directories`，确认目录和括号内显示的沙箱模式。
+3. 在 ChatGPT 中用 `codex_query` 调用 `bridge/status`，确认 `ready: true` 和已配置的字段。`tempArtifactsDir` 显示临时产物根目录，省略时为 `null`。`workspace-write` 还会显示 `workspaceWrite.networkAccess`。后续请求使用新的 `epoch`。
+4. 用 `codex_query` 调用 `thread/list`，在 `params.cwd` 中传入该目录，核对返回的历史会话。空的 `result.data` 表示该目录下没有可见的匹配记录。
+
+```json
+{
+  "method": "thread/list",
+  "expectedEpoch": "<bridge/status 返回的 epoch>",
+  "params": { "cwd": "D:/workspace/project-a", "limit": 10 }
+}
+```

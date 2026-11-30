@@ -1,0 +1,203 @@
+import { createHash } from 'node:crypto';
+import path from 'node:path';
+import { realpath, stat } from 'node:fs/promises';
+
+const queryFields = {
+  'thread/list': ['cwd', 'cursor', 'limit'],
+  'thread/read': ['threadId', 'includeTurns'],
+  'thread/loaded/list': ['cursor', 'limit'],
+  'model/list': ['cursor', 'limit'],
+  'thread/turns/list': ['threadId', 'cursor', 'limit', 'sortDirection'],
+  'thread/items/list': ['threadId', 'turnId', 'cursor', 'limit', 'sortDirection']
+};
+const callFields = {
+  'thread/start': ['cwd', 'ephemeral'],
+  'thread/resume': ['threadId'],
+  'turn/start': ['threadId', 'input'],
+  'turn/steer': ['threadId', 'expectedTurnId', 'input'],
+  'turn/interrupt': ['threadId', 'turnId']
+};
+export const queryMethods = Object.freeze(Object.keys(queryFields));
+export const callMethods = Object.freeze(Object.keys(callFields));
+const nativeSandboxTypes = new Map([
+  ['read-only', 'readOnly'],
+  ['workspace-write', 'workspaceWrite'],
+  ['danger-full-access', 'dangerFullAccess']
+]);
+export const isSandboxMode = mode => nativeSandboxTypes.has(mode);
+const fail = message => { throw new Error(message); };
+function object(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value) &&
+    (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null);
+}
+function only(value, fields) {
+  if (!object(value) || Object.keys(value).some(key => !fields.includes(key))) fail('Unsupported parameter');
+}
+function text(value, maximum = 512) {
+  if (typeof value !== 'string' || !value.length || value.length > maximum || value.includes('\0')) fail('Invalid string parameter');
+  return value;
+}
+function input(value) {
+  if (!Array.isArray(value) || value.length < 1 || value.length > 32) fail('Invalid turn input');
+  let bytes = 0;
+  return value.map(item => {
+    only(item, ['type', 'text']);
+    if (item.type !== 'text') fail('Only native text input is enabled');
+    const content = text(item.text, 65536);
+    bytes += Buffer.byteLength(content);
+    if (bytes > 128 * 1024) fail('Turn input too large');
+    return { type: 'text', text: content };
+  });
+}
+// Deliberately authorize exact existing project/worktree directories, never path prefixes.
+// Windows device/UNC/drive-relative/ADS paths are not accepted in V1.
+export function localPath(value, platform = process.platform) {
+  text(value, 4096);
+  if (platform === 'win32') {
+    if (!/^[A-Za-z]:[\\/](?![\\/])/.test(value) || /[:<>"|?*]/.test(value.slice(2))) fail('Expected a local absolute Windows directory');
+    if (value.slice(3).split(/[\\/]/).some(s => s !== '.' && s !== '..' && /[. ]$/.test(s))) fail('Ambiguous Windows path');
+  } else if (!path.posix.isAbsolute(value)) fail('Expected an absolute directory');
+  return value;
+}
+async function canonicalDirectory(value) {
+  const resolved = await realpath(localPath(value));
+  localPath(resolved);
+  if (!(await stat(resolved)).isDirectory()) fail('Expected an existing directory');
+  return resolved;
+}
+
+// nativeFields is derived from the installed version's generated schema by the caller.
+// The boundary never grants capabilities merely because an upstream method exists.
+export async function createBoundary({ allowedRoots, nativeFields, sandbox = 'read-only', approvalPolicy = 'on-request',
+  approvalsReviewer = 'user', networkAccess = false, defaultModel, defaultReasoningEffort, tempArtifactsDir }) {
+  const sandboxType = nativeSandboxTypes.get(sandbox);
+  if (!sandboxType) fail('Invalid local sandbox policy');
+  if (!Array.isArray(allowedRoots) || !allowedRoots.length || allowedRoots.length > 32) fail('Configure 1–32 explicit project directories');
+  if (!(nativeFields instanceof Map)) fail('Installed protocol capabilities required');
+  if (networkAccess && !['thread/start', 'thread/resume'].every(method => nativeFields.get(method)?.has('config'))) {
+    fail('Installed protocol does not support workspaceWrite.networkAccess');
+  }
+  if (defaultModel !== undefined && !nativeFields.get('thread/start')?.has('model')) {
+    fail('Installed protocol does not support defaultModel');
+  }
+  if (defaultReasoningEffort !== undefined && !nativeFields.get('thread/start')?.has('config')) {
+    fail('Installed protocol does not support defaultReasoningEffort');
+  }
+  const roots = new Set(await Promise.all(allowedRoots.map(canonicalDirectory)));
+  async function directory(value) {
+    let canonical;
+    try { canonical = await canonicalDirectory(value); } catch { fail('Directory not authorized'); }
+    if (!roots.has(canonical)) fail('Directory not authorized');
+    return canonical;
+  }
+  async function scope(thread, expectedId) {
+    if (!object(thread) || thread.id !== expectedId || thread.ephemeral === true) fail('Thread not authorized');
+    return directory(thread.cwd);
+  }
+  const native = (method, params) => {
+    const fields = nativeFields.get(method);
+    if (!(fields instanceof Set) || Object.keys(params).some(key => !fields.has(key))) fail('Method or field unsupported by installed protocol');
+    return params;
+  };
+  const methodFields = {
+    'thread/list': ['cwd', 'currentAccountOnly'],
+    'thread/read': ['threadId', 'includeTurns'],
+    'thread/loaded/list': [],
+    'model/list': [],
+    'thread/turns/list': ['threadId'],
+    'thread/items/list': ['threadId', 'turnId'],
+    'thread/start': ['cwd', 'ephemeral', 'sandbox', 'approvalPolicy'],
+    'thread/resume': ['threadId', 'cwd', 'sandbox', 'approvalPolicy'],
+    'turn/start': ['threadId', 'input', 'cwd', 'sandboxPolicy', 'approvalPolicy'],
+    'turn/steer': ['threadId', 'expectedTurnId', 'input'],
+    'turn/interrupt': ['threadId', 'turnId']
+  };
+  const methods = Object.freeze(Object.entries(methodFields).filter(([method, required]) => {
+    const fields = nativeFields.get(method);
+    return fields instanceof Set && required.every(key => fields.has(key));
+  }).map(([method]) => method));
+  const reviewer = method => nativeFields.get(method)?.has('approvalsReviewer') ? { approvalsReviewer } : {};
+  function policy(method) {
+    const settings = { sandbox, approvalPolicy, ...reviewer(method) };
+    if (sandbox === 'workspace-write' && nativeFields.get(method)?.has('config')) {
+      settings.config = { 'sandbox_workspace_write.network_access': networkAccess };
+    }
+    return settings;
+  }
+  function turnPolicy() {
+    if (sandbox === 'danger-full-access') return { type: sandboxType };
+    if (sandbox === 'read-only') return { type: sandboxType, networkAccess: false };
+    return { type: sandboxType, writableRoots: [], networkAccess, excludeTmpdirEnvVar: true, excludeSlashTmp: true };
+  }
+  async function prepare(kind, method, params = {}, resolveThread) {
+    const fields = kind === 'query' ? queryFields : kind === 'call' ? callFields : null;
+    if (!fields || !Object.hasOwn(fields, method) || !nativeFields.has(method)) fail('Method not allowed');
+    only(params, fields[method]);
+    const p = { ...params };
+    if (Object.hasOwn(p, 'cursor')) text(p.cursor, 4096);
+    if (Object.hasOwn(p, 'limit') && (!Number.isInteger(p.limit) || p.limit < 1 || p.limit > 100)) fail('Invalid limit');
+    if (Object.hasOwn(p, 'sortDirection') && !['ascending', 'descending'].includes(p.sortDirection)) fail('Invalid sort direction');
+    if (Object.hasOwn(p, 'includeTurns') && typeof p.includeTurns !== 'boolean') fail('Invalid includeTurns');
+    if (Object.hasOwn(p, 'turnId')) text(p.turnId);
+    if (method === 'thread/start') {
+      if (Object.hasOwn(p, 'ephemeral') && p.ephemeral !== false) fail('Persistent threads only');
+      const settings = policy(method);
+      if (defaultModel !== undefined) settings.model = defaultModel;
+      if (defaultReasoningEffort !== undefined) {
+        settings.config = { ...settings.config, model_reasoning_effort: defaultReasoningEffort };
+      }
+      return native(method, { cwd: await directory(p.cwd), ephemeral: false, ...settings });
+    }
+    if (method === 'thread/list') {
+      // Refuse versions which cannot constrain history to the current account and cwd.
+      return native(method, { ...p, cwd: await directory(p.cwd), currentAccountOnly: true });
+    }
+    if (method === 'thread/loaded/list' || method === 'model/list') return native(method, p);
+    text(p.threadId);
+    if (typeof resolveThread !== 'function') fail('Scoped thread metadata required');
+    const cwd = await scope(await resolveThread(p.threadId), p.threadId);
+    if (method === 'thread/resume') return native(method, { threadId: p.threadId, cwd, ...policy(method) });
+    if (method === 'turn/start') {
+      const items = input(p.input);
+      if (tempArtifactsDir !== undefined) {
+        const hash = createHash('sha256').update(p.threadId).digest('hex').slice(0, 24);
+        const destination = path.join(tempArtifactsDir, `thread-${hash}`);
+        items.unshift({ type: 'text', text:
+          `Bridge default for temporary deliverables: ${JSON.stringify(destination)}. ` +
+          'If this task requests a temporary report, preview, screenshot or log, use this directory unless the task specifies another path. ' +
+          'Create it only when needed and permitted by the sandbox. Verify each file exists before reporting its absolute path. Report any write failure.' });
+      }
+      return native(method, { threadId: p.threadId, input: items, cwd, sandboxPolicy: turnPolicy(), approvalPolicy, ...reviewer(method) });
+    }
+    if (method === 'turn/steer') return native(method, { threadId: p.threadId, expectedTurnId: text(p.expectedTurnId), input: input(p.input) });
+    if (method === 'turn/interrupt') text(p.turnId);
+    return native(method, p);
+  }
+  // Only call on native responses, never use remote-supplied metadata to admit a Thread.
+  async function filterResult(method, params, result, isAdmitted = () => false) {
+    if (method === 'thread/list' || method === 'thread/loaded/list') {
+      if (!object(result) || !Array.isArray(result.data)) fail('Invalid native list result');
+      const data = [];
+      for (const entry of result.data) {
+        if (method === 'thread/loaded/list') {
+          if (typeof entry === 'string' && isAdmitted(entry)) data.push(entry);
+        } else {
+          try {
+            if (await scope(entry, text(entry.id)) === params.cwd) data.push(entry);
+          } catch { /* out-of-scope metadata must not leave Bridge */ }
+        }
+      }
+      // Do not copy arbitrary ancillary maps that could include excluded Thread IDs.
+      return { data, ...Object.fromEntries(['nextCursor', 'backwardsCursor']
+        .filter(key => Object.hasOwn(result, key)).map(key => [key, result[key]])) };
+    }
+    if (['thread/start', 'thread/resume', 'thread/read'].includes(method)) {
+      const expected = method === 'thread/start' ? text(result?.thread?.id) : params.threadId;
+      const cwd = await scope(result?.thread, expected);
+      if (params.cwd !== undefined && cwd !== params.cwd) fail('Native Thread scope mismatch');
+    }
+    return result;
+  }
+  return { directory, scope, prepare, filterResult, roots: Object.freeze([...roots]), sandbox, sandboxType,
+    approvalPolicy, approvalsReviewer, networkAccess, defaultModel, defaultReasoningEffort, tempArtifactsDir, methods };
+}

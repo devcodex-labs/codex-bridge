@@ -1,0 +1,418 @@
+import { RpcLedger, ThreadEvents, eventThread } from './messages.mjs';
+import { PendingRequests } from './approvals.mjs';
+import { queryMethods, callMethods } from './boundary.mjs';
+import { validApprovalContent } from './elicitation.mjs';
+import { NativeWriteSkipped } from './app-server.mjs';
+import { nativeFault } from './diagnostics.mjs';
+
+const object = v => v !== null && typeof v === 'object' && !Array.isArray(v);
+const error = message => ({ state: 'error', error: { message } });
+const invalidProof = () => ({ state: 'error', error: { code: 'invalidProof', message: 'Browser approval pairing code is wrong or expired' } });
+const isolatedThread = () => ({ state: 'error', error: {
+  code: 'threadUncertain', message: 'Thread is read-only for this epoch; reconcile native history'
+} });
+const isolatedTurnOutcome = () => ({ state: 'unknown', error: {
+  code: 'threadUncertain', message: 'Thread became uncertain after dispatch; inspect native history before any new action'
+} });
+const threadLocalNotifications = new Set([
+  'thread/name/updated', 'thread/tokenUsage/updated', 'turn/diff/updated', 'turn/plan/updated',
+  'item/started', 'item/completed', 'item/agentMessage/delta', 'item/plan/delta',
+  'item/commandExecution/outputDelta', 'item/commandExecution/terminalInteraction',
+  'item/fileChange/outputDelta', 'item/fileChange/patchUpdated', 'item/mcpToolCall/progress',
+  'item/reasoning/summaryTextDelta', 'item/reasoning/summaryPartAdded'
+]);
+function fields(value, allowed) {
+  if (!object(value) || Object.keys(value).some(k => !allowed.includes(k))) throw new Error('Unsupported Bridge parameter');
+}
+function identifier(v) {
+  if (typeof v !== 'string' || !v || v.length > 512) throw new Error('Invalid identifier');
+  return v;
+}
+// Best-effort secret filtering; this cannot recognize every arbitrary secret printed by an agent.
+export function createSanitizer(secrets = []) {
+  const known = [...new Set(secrets.filter(s => typeof s === 'string' && s.length >= 8))].sort((a, b) => b.length - a.length);
+  const secretKey = /^(?:authorization|cookie|set-cookie|password|credentials?|secret|api[-_]?key|access[-_]?token|refresh[-_]?token|id[-_]?token|auth[-_]?token|control_plane_api_key|openai_api_key|openai_admin_key|g01_poc_token|(?:x-)?codex[-_]bridge[-_]token)$/i;
+  const string = v => {
+    for (const s of known) v = v.replaceAll(s, '[REDACTED]');
+    return v.replace(/\bBearer\s+[A-Za-z0-9._~+\/=-]{8,}/gi, 'Bearer [REDACTED]')
+      .replace(/\bsk-[A-Za-z0-9_-]{16,}/g, '[REDACTED]');
+  };
+  function sanitize(v, depth = 0) {
+    if (depth > 64) return '[TRUNCATED]';
+    if (typeof v === 'string') return string(v);
+    if (JSON.isRawJSON(v)) return v.rawJSON;
+    if (Array.isArray(v)) return v.map(x => sanitize(x, depth + 1));
+    if (object(v)) return Object.fromEntries(Object.entries(v).map(([k, x]) => [string(k), secretKey.test(k) ? '[REDACTED]' : sanitize(x, depth + 1)]));
+    return v;
+  }
+  return sanitize;
+}
+const nativeError = r => ({
+  state: 'error',
+  error: { code: r.error.code, message: 'Native request failed' }
+});
+const turnError = { message: 'Native turn error' };
+const pick = (source, keys) => Object.fromEntries(keys.filter(key => Object.hasOwn(source, key)).map(key => [key, source[key]]));
+
+function publicItem(item) {
+  if (item?.type === 'mcpToolCall') {
+    // Native history cannot reliably link an MCP item to an elicitation, including
+    // after resolution or across process epochs. Expose only its status and timing.
+    return pick(item, ['id', 'type', 'status', 'startedAtMs', 'completedAtMs', 'durationMs']);
+  }
+  if (item?.type === 'fileChange') {
+    const { id, type, status } = item;
+    return { id, type, status };
+  }
+  if (item?.type === 'commandExecution') {
+    const { id, type, status, aggregatedOutput, exitCode, durationMs } = item;
+    return { id, type, status, aggregatedOutput, exitCode, durationMs };
+  }
+  return item;
+}
+const publicTurn = turn => turn && {
+  ...turn,
+  ...(Array.isArray(turn.items) && { items: turn.items.map(publicItem) }),
+  ...(turn.error != null && { error: turnError })
+};
+const publicThread = thread => Array.isArray(thread?.turns) ? { ...thread, turns: thread.turns.map(publicTurn) } : thread;
+function publicResult(method, result) {
+  if (method === 'thread/read') return { thread: publicThread(result.thread) };
+  if (method === 'thread/start' || method === 'thread/resume') return { ...result, thread: publicThread(result.thread) };
+  if (method === 'turn/start') return { ...result, turn: publicTurn(result.turn) };
+  if (method === 'thread/list') return { ...result, data: result.data.map(publicThread) };
+  if (method === 'thread/turns/list' || method === 'thread/items/list') {
+    const map = method === 'thread/turns/list' ? publicTurn : entry => ({
+      ...pick(entry, ['turnId', 'startedAtMs', 'completedAtMs']), item: publicItem(entry.item)
+    });
+    return { ...pick(result, ['nextCursor', 'backwardsCursor']), data: result.data.map(map) };
+  }
+  return result;
+}
+function publicNotification({ method, params: p }) {
+  if (method === 'item/started' || method === 'item/completed') {
+    return { method, params: { ...pick(p, ['threadId', 'turnId', 'startedAtMs', 'completedAtMs', 'contentTokenCount']),
+      item: publicItem(p.item) } };
+  }
+  if (method === 'item/mcpToolCall/progress') return { method, params: pick(p, ['threadId', 'turnId', 'itemId']) };
+  if (method === 'error') return { method, params: { ...pick(p, ['threadId', 'turnId', 'willRetry']), error: turnError } };
+  if (method === 'turn/started' || method === 'turn/completed') return { method, params: { ...p, turn: publicTurn(p.turn) } };
+  if (method === 'thread/started') return { method, params: { ...p, thread: publicThread(p.thread) } };
+  if (['item/fileChange/patchUpdated', 'item/fileChange/outputDelta', 'turn/diff/updated',
+    'item/commandExecution/terminalInteraction'].includes(method)) {
+    const { threadId, turnId, itemId } = p;
+    return { method, params: { threadId, turnId, ...(itemId !== undefined && { itemId }) } };
+  }
+  return { method, params: p };
+}
+
+export class Bridge {
+  #threads = new Map(); #starts = 0; #resuming = new Set();
+  constructor({ connection, protocol, boundary, idKey, confirmLocal, verifyBrowserApproval, sanitize = createSanitizer(), version = 'unknown', waitMs = 15000 }) {
+    Object.assign(this, { connection, protocol, boundary, sanitize, version, waitMs, epoch: connection.epoch, verifyBrowserApproval });
+    this.ledger = new RpcLedger(this.epoch);
+    this.events = new ThreadEvents(this.epoch);
+    this.pending = new PendingRequests({ epoch: this.epoch, send: (id, payload, beforeWrite) => connection.respond(id, payload, beforeWrite), idKey,
+      protocol, admitted: id => this.#threads.has(id), canRespond: (id, turnId) => { const t = this.#threads.get(id); return !!t?.active && !t.uncertain && t.active === turnId; },
+      isolated: id => !!this.#threads.get(id)?.isolation,
+      confirmLocal, sanitize, allowNetworkApproval: boundary.sandbox === 'danger-full-access' ||
+        (boundary.sandbox === 'workspace-write' && boundary.networkAccess === true) });
+    this.pending.onFailure = (reason, method) => connection.close(reason, { method });
+    connection.on('request', m => {
+      const t = this.#threads.get(m.params?.threadId);
+      void this.pending.ingest(m, t?.active, t?.starting && !t.uncertain && !t.active, t?.completedTurn).then(accepted => {
+        if (accepted && !t?.isolation) this.events.append({ source: 'bridge', method: 'bridge/pendingRequest', params: { threadId: m.params.threadId } });
+      }).catch(() => connection.close('native-request-ingest-failed', { method: m.method }));
+    });
+    connection.on('notification', m => this.#receiveNotification(m));
+    connection.on('disconnected', () => { this.pending.disconnect(); this.ledger.disconnect(); this.events.disconnect(); });
+  }
+  #check(epoch) {
+    if (epoch !== this.epoch) throw new Error('Stale epoch');
+    if (this.connection.state !== 'ready') throw new Error('Native connection not ready');
+  }
+  #receiveNotification(m) {
+    const details = { method: m.method };
+    let reason;
+    try {
+      const routed = this.protocol.events.includes(m.method);
+      if (!routed && this.protocol.knowsNotification?.(m.method)) return;
+      if (routed && this.protocol.notification(m.method, m.params)) {
+        this.#notification(m);
+        return;
+      }
+      reason = routed ? 'native-notification-schema-mismatch' : 'native-notification-unknown';
+      if (reason === 'native-notification-schema-mismatch') Object.assign(details, this.protocol.notificationError?.(m.method));
+    } catch {
+      reason = 'native-notification-handler-failed';
+    }
+    try {
+      if (this.#isolateNotification(m, reason, details)) return;
+    } catch {
+      reason = 'native-notification-handler-failed';
+    }
+    this.connection.close(reason, details);
+  }
+  #turnScopeConflict(threadId, { method, params }) {
+    const turnId = method === 'turn/started' || method === 'turn/completed' ? params?.turn?.id : params?.turnId;
+    if (typeof turnId !== 'string' || !turnId) return false;
+    for (const [otherId, other] of this.#threads) {
+      if (otherId !== threadId &&
+          (other.active === turnId || other.completedTurn === turnId || other.completedDuringStart === turnId)) return true;
+    }
+    return false;
+  }
+  #isolateNotification(m, reason, details) {
+    const threadId = eventThread(m), t = this.#threads.get(threadId);
+    if (!t || reason === 'native-notification-unknown' || this.#turnScopeConflict(threadId, m)) return false;
+    const boundTurn = (m.method === 'turn/started' || m.method === 'turn/completed') &&
+      !!t.active && t.active === m.params?.turn?.id;
+    if (!threadLocalNotifications.has(m.method) && !boundTurn) return false;
+    if (t.isolation) return true;
+    t.uncertain = true;
+    t.isolation = nativeFault(reason, details);
+    for (const cancelWait of t.writeWaits) cancelWait();
+    t.writeWaits.clear();
+    this.pending.isolateThread(threadId);
+    return this.events.append({ source: 'bridge', method: 'bridge/threadUncertain', params: {
+      threadId, fault: t.isolation
+    } }, { gap: true });
+  }
+  #notification(m) {
+    const id = eventThread(m);
+    if (!id) throw new Error('Invalid native notification scope');
+    if (this.#turnScopeConflict(id, m)) throw new Error('Conflicting native notification scope');
+    const t = this.#threads.get(id), p = m.params;
+    if (m.method === 'serverRequest/resolved') this.pending.resolved(id, p.requestId);
+    if (m.method === 'turn/completed') {
+      this.pending.completed(id, p.turn?.id);
+      if (t && t.active === p.turn.id) {
+        t.active = null;
+        t.completedTurn = p.turn.id;
+      }
+      if (t?.starting && !t.isolation) t.completedDuringStart = p.turn.id;
+    }
+    if (t?.isolation) return;
+    if (t && m.method === 'turn/started') {
+      if (t.starting) t.active = identifier(p.turn?.id);
+      else if (t.active !== p.turn?.id) t.uncertain = true;
+      if (!t.uncertain) this.pending.fileTurnStarted(id, t.active);
+    }
+    if (t && !t.uncertain && (t.active === p.turnId || (t.starting && !t.active && !t.completedDuringStart))) {
+      if (m.method === 'item/fileChange/patchUpdated') {
+        const { threadId, turnId, itemId, changes } = p;
+        this.pending.fileChanged({ threadId, turnId, itemId, changes, fromUpdate: true });
+      }
+      if ((m.method === 'item/started' || m.method === 'item/completed') && p.item?.type === 'fileChange') {
+        const { id: itemId, changes } = p.item;
+        this.pending.fileChanged({ threadId: id, turnId: p.turnId, itemId, changes,
+          closed: m.method === 'item/completed' || p.item.status !== 'inProgress' });
+      }
+    }
+    this.events.append(this.sanitize(publicNotification(m)));
+  }
+  async #rpc(method, params, beforeWrite, writeThread) {
+    if (writeThread?.isolation) throw new NativeWriteSkipped();
+    if (!this.protocol.params(method, params)) throw new Error('Native parameter schema mismatch');
+    const { promise, cancelWait } = this.connection.request(method, params, beforeWrite);
+    if (cancelWait) writeThread?.writeWaits.add(cancelWait);
+    try {
+      const r = await promise;
+      if (!Object.hasOwn(r, 'error') && !this.protocol.result(method, r.result)) throw new Error('Native result schema mismatch');
+      return r;
+    } finally {
+      if (cancelWait) writeThread?.writeWaits.delete(cancelWait);
+    }
+  }
+  async #verifyAccountScope(cwd, id) {
+    // Direct native ID reads bypass account discovery. Prove membership using only scoped native lists.
+    const fields = this.protocol.fields.get('thread/list');
+    if (!fields?.has('currentAccountOnly')) throw new Error('Installed version cannot verify unknown Thread account scope');
+    const byId = fields.has('includedThreadIds');
+    const filters = { cwd, currentAccountOnly: true, ...(byId ? { includedThreadIds: [id], limit: 1 } : { limit: 100 }) };
+    const maxPages = byId ? 1 : 10;
+    let cursor;
+    for (let page = 0; page < maxPages; page++) {
+      const list = await this.#rpc('thread/list', cursor ? { ...filters, cursor } : filters);
+      if (Object.hasOwn(list, 'error')) break;
+      const match = list.result.data.find(entry => entry.id === id);
+      if (match && await this.boundary.scope(match, id) === cwd) return;
+      const nextCursor = list.result.nextCursor;
+      if (!fields.has('cursor') || !nextCursor || nextCursor === cursor) break;
+      cursor = nextCursor;
+    }
+    throw new Error('Thread not in authorized account scope');
+  }
+  async #metadata(id, writeThread) {
+    identifier(id);
+    const r = await this.#rpc('thread/read', { threadId: id, includeTurns: false }, undefined, writeThread);
+    if (Object.hasOwn(r, 'error')) throw new Error('Thread unavailable');
+    const t = r.result.thread, cwd = await this.boundary.scope(t, id);
+    const known = this.#threads.get(id);
+    if (known) {
+      if (known.cwd !== cwd) throw new Error('Thread directory changed');
+    } else {
+      await this.#verifyAccountScope(cwd, id);
+    }
+    return t;
+  }
+  async #admit(method, params, result) {
+    const thread = result.thread, id = identifier(thread.id), cwd = await this.boundary.scope(thread, id);
+    const { approvalPolicy, approvalsReviewer, sandboxType, networkAccess } = this.boundary;
+    const { approvalsReviewer: nativeReviewer = 'user' } = result;
+    if (cwd !== params.cwd || await this.boundary.directory(result.cwd) !== cwd ||
+        result.approvalPolicy !== approvalPolicy || nativeReviewer !== approvalsReviewer) throw new Error('Native policy mismatch');
+    const sandbox = result.sandbox;
+    if (!sandbox || sandbox.type !== sandboxType || (sandbox.networkAccess === true) !== networkAccess || (sandbox.writableRoots ?? []).length) throw new Error('Native sandbox mismatch');
+    if (method === 'thread/start' && params.model !== undefined && result.model !== params.model) throw new Error('Native model mismatch');
+    const reasoningEffort = params.config?.model_reasoning_effort;
+    if (method === 'thread/start' && reasoningEffort !== undefined && result.reasoningEffort !== reasoningEffort) {
+      throw new Error('Native reasoning effort mismatch');
+    }
+    if (thread.status?.type !== 'idle' && thread.status?.type !== 'notLoaded') throw new Error('Native Thread is not idle');
+    if (this.#threads.has(id)) throw new Error('Thread already admitted');
+    this.events.admit(id);
+    this.#threads.set(id, { cwd, active: null, starting: false, completedDuringStart: null, uncertain: false, writeWaits: new Set() });
+  }
+  async #run(kind, method, params) {
+    let prepared, t, writeThread, meta, resumeId, reserved = false, start = false, dispatched = false;
+    try {
+      prepared = await this.boundary.prepare(kind, method, params, async id => {
+        if (kind === 'call') writeThread = this.#threads.get(id);
+        return (meta = await this.#metadata(id, writeThread));
+      });
+      if (kind === 'call' && this.#threads.get(prepared.threadId)?.isolation) return isolatedThread();
+      if (method === 'thread/start' || method === 'thread/resume') {
+        if (this.#threads.size + this.#starts >= 32) return error('Thread communication capacity exhausted');
+        if (method === 'thread/resume') {
+          if (this.#threads.has(prepared.threadId) || this.#resuming.has(prepared.threadId)) return error('Thread already admitted or resuming');
+          if (!['idle', 'notLoaded'].includes(meta.status?.type)) return error('Only idle saved Threads may resume');
+          resumeId = prepared.threadId; this.#resuming.add(resumeId);
+        }
+        this.#starts++; reserved = true;
+      }
+      if (method.startsWith('turn/')) {
+        t = this.#threads.get(prepared.threadId);
+        if (!t || t.uncertain) return error('Start or resume a verified idle Thread; uncertain native state requires local reconciliation');
+        if (method === 'turn/start') {
+          if (t.starting || t.active || meta.status?.type !== 'idle') return error('Thread is not idle');
+          t.starting = true; t.completedDuringStart = null; start = true;
+        } else if (meta.status?.type !== 'active' || t.active !== (prepared.expectedTurnId ?? prepared.turnId)) return error('Turn is not active on this connection');
+      }
+      if (!this.protocol.params(method, prepared)) return error('Native parameter schema mismatch');
+      const beforeWrite = kind === 'call' ? () => {
+        if (t && (this.#threads.get(prepared.threadId) !== t || t.uncertain ||
+            (start ? !t.starting || t.active : t.active !== (prepared.expectedTurnId ?? prepared.turnId)))) return false;
+        dispatched = true;
+        return true;
+      } : undefined;
+      const r = await this.#rpc(method, prepared, beforeWrite, t);
+      if (Object.hasOwn(r, 'error')) return nativeError(r);
+      const result = await this.boundary.filterResult(method, prepared, r.result, id => this.#threads.has(id));
+      if (reserved) await this.#admit(method, prepared, result);
+      if (start && !t.isolation) {
+        const turn = result.turn, id = identifier(turn?.id);
+        if (turn.status === 'inProgress' && t.completedDuringStart !== id) {
+          t.active = id;
+          this.pending.fileTurnStarted(prepared.threadId, id);
+        }
+        else if (t.active === id) t.active = null;
+      }
+      return { state: 'ok', result: this.sanitize(publicResult(method, result)) };
+    } catch (cause) {
+      if ((t ?? writeThread)?.isolation) return dispatched ? isolatedTurnOutcome() : isolatedThread();
+      if (cause instanceof NativeWriteSkipped) return error('Thread state changed before native dispatch');
+      if (dispatched && t && kind === 'call') t.uncertain = true;
+      return dispatched && kind === 'call' ? { state: 'unknown', error: { message: 'Native result or scope could not be verified; do not replay' } }
+        : error('Request rejected by local scope or installed protocol');
+    } finally {
+      if (reserved) this.#starts--;
+      if (resumeId) this.#resuming.delete(resumeId);
+      if (start) t.starting = false;
+    }
+  }
+  async query(args) {
+    fields(args, ['method', 'params', 'expectedEpoch']);
+    if (args.method === 'bridge/status') {
+      if (args.expectedEpoch !== undefined && args.expectedEpoch !== this.epoch) throw new Error('Stale epoch');
+      if (args.params && Object.keys(args.params).length) throw new Error('Status takes no params');
+      const { sandbox, approvalPolicy, approvalsReviewer, networkAccess, defaultModel, defaultReasoningEffort, tempArtifactsDir, methods } = this.boundary;
+      return { epoch: this.epoch, state: 'ok', result: {
+        ready: this.connection.state === 'ready', nativeState: this.connection.state,
+        disconnect: this.connection.diagnostic ?? null, version: this.version, methods, approvals: this.protocol.approvals,
+        sandbox, approvalPolicy, approvalsReviewer, browserApprovals: !!this.verifyBrowserApproval,
+        defaultModel: defaultModel ?? null, defaultReasoningEffort: defaultReasoningEffort ?? null,
+        tempArtifactsDir: this.sanitize(tempArtifactsDir ?? null),
+        ...(sandbox === 'workspace-write' ? { workspaceWrite: { networkAccess } } : {})
+      } };
+    }
+    this.#check(args.expectedEpoch);
+    if (!queryMethods.includes(args.method) || !this.boundary.methods.includes(args.method)) throw new Error('Method not allowed');
+    const params = args.params ?? {};
+    const id = this.ledger.submit({ epoch: this.epoch, method: args.method, params }, () => this.#run('query', args.method, params));
+    return this.ledger.receive({ epoch: this.epoch, rpcId: id, waitMs: this.waitMs });
+  }
+  async call(args) {
+    fields(args, ['method', 'params', 'expectedEpoch', 'requestKey']); this.#check(args.expectedEpoch);
+    identifier(args.requestKey);
+    if (!callMethods.includes(args.method) || !this.boundary.methods.includes(args.method)) throw new Error('Method not allowed');
+    const id = this.ledger.submit({ epoch: this.epoch, requestKey: args.requestKey, method: args.method, params: args.params }, () => this.#run('call', args.method, args.params));
+    return this.ledger.receive({ epoch: this.epoch, rpcId: id, waitMs: this.waitMs });
+  }
+  async receive(args) {
+    fields(args, ['epoch', 'threadId', 'rpcId', 'cursor', 'waitMs', 'limit', 'detail']);
+    if (args.epoch !== this.epoch) throw new Error('Stale epoch');
+    if ((args.threadId === undefined) === (args.rpcId === undefined)) throw new Error('Choose one scope');
+    if (args.rpcId !== undefined) {
+      fields(args, ['epoch', 'rpcId', 'waitMs']); identifier(args.rpcId);
+      return this.ledger.receive(args);
+    }
+    this.#check(args.epoch); const t = this.#threads.get(identifier(args.threadId));
+    if (!t || await this.boundary.directory(t.cwd) !== t.cwd) throw new Error('Thread not admitted');
+    const r = await this.events.receive({ ...args, maxBytes: 24 * 1024, ...(this.pending.list(args.threadId).length ? { waitMs: 0 } : {}) });
+    this.#check(args.epoch);
+    if (await this.boundary.directory(t.cwd) !== t.cwd) throw new Error('Thread not admitted');
+    return { ...r, pendingRequests: this.pending.list(args.threadId), threadFault: t.isolation ?? null };
+  }
+  async #checkApprovalScope({ epoch, threadId, requestHandle }) {
+    if (epoch !== this.epoch) return false;
+    const t = this.#threads.get(identifier(threadId)); identifier(requestHandle);
+    return !!t && await this.boundary.directory(t.cwd) === t.cwd;
+  }
+  async respond(args) {
+    fields(args, ['epoch', 'threadId', 'requestHandle', 'result', 'error']);
+    if (!await this.#checkApprovalScope(args)) return { state: 'stale' };
+    return this.pending.respond(args);
+  }
+  async browserApprovalCard(args) {
+    const detail = await this.#approvalPreview(args);
+    if (detail.state !== 'ready') return detail;
+    const { state, kind, mode, method, expiresAt } = detail;
+    return { ...args, state, kind, method, expiresAt, ...(mode && { mode }) };
+  }
+  async #approvalPreview(args) {
+    fields(args, ['epoch', 'threadId', 'requestHandle']);
+    if (!this.verifyBrowserApproval) return error('Browser approvals are disabled');
+    if (!await this.#checkApprovalScope(args)) return { state: 'stale' };
+    return { ...this.pending.browserPreview(args.threadId, args.requestHandle), ...args };
+  }
+  async browserApprovalDetail({ proof, ...scope }) {
+    fields(scope, ['epoch', 'threadId', 'requestHandle']);
+    if (!this.verifyBrowserApproval) return error('Browser approvals are disabled');
+    if (scope.epoch !== this.epoch) return { state: 'stale' };
+    if (!this.verifyBrowserApproval({ action: 'detail', ...scope }, proof)) return invalidProof();
+    return this.#approvalPreview(scope);
+  }
+  async browserRespond({ proof, previewDigest, decision, content = null, ...scope }) {
+    fields(scope, ['epoch', 'threadId', 'requestHandle']);
+    if (!this.verifyBrowserApproval) return error('Browser approvals are disabled');
+    if (!await this.#checkApprovalScope(scope)) return { state: 'stale' };
+    if (!['accept', 'decline', 'cancel'].includes(decision)) return error('Unsupported browser decision');
+    if (typeof previewDigest !== 'string' || !/^[a-f0-9]{64}$/.test(previewDigest)) return invalidProof();
+    if (!validApprovalContent(content)) {
+      return { state: 'error', error: { code: 'invalidContent', message: 'Invalid or oversized approval content' } };
+    }
+    if (!this.verifyBrowserApproval({ action: 'submit', ...scope, previewDigest, decision, content }, proof)) return invalidProof();
+    return this.pending.respond({ ...scope, previewDigest, decision, content }, { browser: true });
+  }
+}

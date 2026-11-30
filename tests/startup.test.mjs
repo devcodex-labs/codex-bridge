@@ -1,0 +1,304 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { mkdir, mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { delimiter, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { createServer } from 'node:net';
+import { spawnAppServer } from '../src/app-server.mjs';
+import { resolveCodexExecutable } from '../src/codex-executable.mjs';
+
+const entry = fileURLToPath(new URL('../src/index.mjs', import.meta.url));
+const token = randomBytes(32).toString('base64url');
+
+function launch(config, overrides = {}, options = [], controlledStop = false) {
+  // Windows ChildProcess.kill cannot deliver a catchable SIGTERM to this fixture CLI.
+  const signalFixture = controlledStop ? ['--import', 'data:text/javascript,' + encodeURIComponent(
+    "process.once('message', message => { if (message === 'fixture-stop') { process.disconnect(); process.emit('SIGTERM'); } });"
+  )] : [];
+  const child = spawn(process.execPath, [...signalFixture, entry, ...options, config], {
+    env: { ...process.env, CODEX_BRIDGE_TOKEN: token, ...overrides },
+    stdio: ['ignore', 'pipe', 'pipe', ...(controlledStop ? ['ipc'] : [])], windowsHide: true
+  });
+  let stdout = '', stderr = '';
+  child.stdout.on('data', bytes => { stdout += bytes; });
+  child.stderr.on('data', bytes => { stderr += bytes; });
+  const closed = once(child, 'close').then(([code]) => ({ code, stdout, stderr }));
+  const stop = () => {
+    if (child.connected) child.send('fixture-stop', () => {});
+    return closed;
+  };
+  return { child, closed, stop, output: () => ({ stdout, stderr }) };
+}
+
+async function freePort() {
+  const reservation = createServer();
+  reservation.listen(0, '127.0.0.1');
+  await once(reservation, 'listening');
+  const port = reservation.address().port;
+  await new Promise(resolve => reservation.close(resolve));
+  return port;
+}
+
+function waitUntilReady({ child, closed, output }) {
+  return new Promise((resolve, reject) => {
+    child.stdout.on('data', () => { if (output().stdout.includes('ready at')) resolve(); });
+    void closed.then(result => reject(new Error(result.stderr || 'Bridge exited before readiness')));
+  });
+}
+
+test('CLI rejects invalid host, missing token and non-native executable before listening', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'bridge-startup-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const config = join(root, 'config.json');
+  const base = { allowedRoots: [root], codexExecutable: join(root, 'absent.exe') };
+  await writeFile(config, JSON.stringify({ ...base, host: '0.0.0.0' }));
+  const host = await launch(config).closed;
+  assert.equal(host.code, 1);
+  assert.match(host.stderr, /IPv4 loopback/);
+  const missingToken = await launch(config, { CODEX_BRIDGE_TOKEN: '' }).closed;
+  assert.equal(missingToken.code, 1);
+  assert.match(missingToken.stderr, /Set CODEX_BRIDGE_TOKEN/);
+  await writeFile(config, JSON.stringify(base));
+  const executable = await launch(config).closed;
+  assert.equal(executable.code, 1);
+  assert.match(executable.stderr, /must resolve to the native executable/);
+  assert.equal(executable.stdout, '');
+  assert.doesNotMatch(executable.stderr, new RegExp(token));
+  const browserMode = await launch(config, {}, ['--web-approvals']).closed;
+  assert.equal(browserMode.code, 1);
+  assert.match(browserMode.stderr, /local interactive terminal/);
+  assert.doesNotMatch(browserMode.stderr, /pairing code for this Bridge process/);
+  await writeFile(config, JSON.stringify({ sandbox: 'workspace-write' }));
+  const writeScope = await launch(config).closed;
+  assert.equal(writeScope.code, 1);
+  assert.match(writeScope.stderr, /explicit authorized project directories for workspace-write/);
+  await writeFile(config, JSON.stringify({ sandbox: 'danger-full-access' }));
+  const fullAccessScope = await launch(config).closed;
+  assert.equal(fullAccessScope.code, 1);
+  assert.match(fullAccessScope.stderr, /explicit authorized project directories for danger-full-access/);
+
+  const invalidOptions = [
+    [{ approvalPolicy: 'always' }, /Invalid local approvalPolicy/],
+    [{ approvalsReviewer: 'autoReview' }, /Invalid local approvalsReviewer/],
+    [{ approvalsReviewer: 'auto_review', approvalPolicy: 'never' }, /auto_review requires approvalPolicy on-request/],
+    [{ defaultModel: 'contains whitespace' }, /Invalid local defaultModel/],
+    [{ defaultReasoningEffort: 'very high' }, /Invalid local defaultReasoningEffort/],
+    [{ tempArtifactsDir: 'relative/path' }, /Invalid local tempArtifactsDir/],
+    [{ tempArtifactsDir: null }, /Invalid local tempArtifactsDir/],
+    [{ tempArtifactsDir: join(root, 'line\nbreak') }, /Invalid local tempArtifactsDir/],
+    [{ sandbox: 'danger-full-access', workspaceWrite: { networkAccess: true } }, /workspaceWrite; requires/],
+    [{ sandbox: 'workspace-write', workspaceWrite: { networkAccess: 'true' } }, /workspaceWrite\.networkAccess/],
+    [{ sandbox: 'workspace-write', workspaceWrite: { writableRoots: [] } }, /Invalid local workspaceWrite fields/]
+  ];
+  for (const [options, message] of invalidOptions) {
+    await writeFile(config, JSON.stringify({ ...base, ...options }));
+    const result = await launch(config).closed;
+    assert.equal(result.code, 1);
+    assert.match(result.stderr, message);
+  }
+});
+
+// Real CLI/SDK HTTP and OS pipes, with an App Server fixture executable.
+test('CLI owns one child across multiple MCP exchanges and shuts down only that child', { skip: process.platform === 'win32', timeout: 15000 }, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'bridge-startup-'));
+  const config = join(root, 'config.json');
+  const executable = join(root, 'codex');
+  const port = await freePort();
+  const tempArtifactsDir = join(root, 'temporary artifacts');
+  await writeFile(executable, `#!${process.execPath}
+const fs = require('node:fs');
+const path = require('node:path');
+const args = process.argv.slice(2);
+if (args[0] === '--version') { console.log('codex-cli 1.2.3'); process.exit(0); }
+if (args[1] === 'generate-json-schema') {
+  const root = args[3];
+  const object = { type: 'object' };
+  fs.mkdirSync(path.join(root, 'v2'));
+  fs.mkdirSync(path.join(root, 'v1'));
+  function put(name, data) { fs.writeFileSync(path.join(root, name), JSON.stringify(data)); }
+  put('ClientRequest.json', { oneOf: [{ properties: { method: { const: 'thread/read' }, params: { type: 'object', properties: { threadId: {type: 'string'}, includeTurns: {type: 'boolean'} } } } }] });
+  put('ServerRequest.json', { oneOf: [] });
+  put('ServerNotification.json', { oneOf: [] });
+  put('v1/InitializeResponse.json', { type: 'object', required: ['userAgent'], properties: { userAgent: { type: 'string' } } });
+  put('v2/ThreadReadResponse.json', object);
+  process.exit(0);
+}
+fs.appendFileSync(path.join(process.cwd(), 'fixture-starts'), process.pid + '\\n');
+if (process.env.CODEX_BRIDGE_TOKEN) process.exit(3);
+const reader = require('node:readline').createInterface({ input: process.stdin });
+reader.on('line', line => {
+  const message = JSON.parse(line);
+  if (message.method === 'initialize') console.log(JSON.stringify({ id: message.id, result: { userAgent: 'fixture' } }));
+});
+`, { mode: 0o700 });
+  await writeFile(config, JSON.stringify({ port, tempArtifactsDir }));
+  const { child, closed, output } = launch(config, { HOME: root, PATH: root + delimiter + process.env.PATH });
+  t.after(async () => {
+    child.kill('SIGTERM');
+    await closed;
+    await rm(root, { recursive: true, force: true });
+  });
+  await waitUntilReady({ child, closed, output });
+  const url = new URL(`http://127.0.0.1:${port}/mcp`);
+  const probe = await fetch(url, {
+    method: 'POST',
+    headers: { 'x-codex-bridge-token': token, 'mcp-protocol-version': '2025-06-18',
+      accept: 'application/json, text/event-stream', 'content-type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call',
+      params: { name: 'codex_query', arguments: { method: 'bridge/status' } } })
+  });
+  assert.equal((await probe.json()).result.structuredContent.result.ready, true);
+  const clients = [];
+  t.after(() => Promise.all(clients.map(client => client.close())));
+  const epochs = [];
+  for (let i = 0; i < 2; i++) {
+    const client = new Client({ name: 'startup-test', version: '1.0.0' });
+    clients.push(client);
+    await client.connect(new StreamableHTTPClientTransport(url, { requestInit: { headers: { 'x-codex-bridge-token': token } } }));
+    const { tools } = await client.listTools();
+    assert.equal(tools.length, 4);
+    const r = await client.callTool({ name: 'codex_query', arguments: { method: 'bridge/status' } });
+    assert.equal(r.structuredContent.result.ready, true);
+    assert.equal(r.structuredContent.result.version, 'codex-cli 1.2.3');
+    assert.equal(r.structuredContent.result.approvalPolicy, 'on-request');
+    assert.equal(r.structuredContent.result.approvalsReviewer, 'user');
+    assert.equal(r.structuredContent.result.tempArtifactsDir, tempArtifactsDir);
+    epochs.push(r.structuredContent.epoch);
+    await client.close();
+  }
+  assert.equal(epochs[0], epochs[1]);
+  const starts = (await readFile(join(root, '.local', 'share', 'CodexBridge', 'workspace', 'fixture-starts'), 'utf8')).trim().split('\n');
+  assert.equal(starts.length, 1);
+  assert.doesNotThrow(() => process.kill(Number(starts[0]), 0));
+  child.kill('SIGTERM');
+  const stopped = await closed;
+  assert.equal(stopped.code, 0);
+  assert.match(stopped.stdout, /Codex Bridge stopped \(native shutdown confirmed\)/);
+  assert.throws(() => process.kill(Number(starts[0]), 0), { code: 'ESRCH' });
+
+  await writeFile(config, JSON.stringify({ port, approvalsReviewer: 'auto_review' }));
+  const unsupported = await launch(config, { HOME: root, PATH: root + delimiter + process.env.PATH }).closed;
+  assert.equal(unsupported.code, 1);
+  assert.match(unsupported.stderr, /Installed protocol does not support approvalsReviewer auto_review/);
+});
+
+const nativeExecutable = process.env.BRIDGE_TEST_CODEX_EXECUTABLE;
+const nativeCases = [
+  { sandbox: 'read-only' },
+  { sandbox: 'danger-full-access', approvalsReviewer: 'auto_review' },
+  { sandbox: 'workspace-write', networkAccess: false, approvalPolicy: 'never' },
+  { sandbox: 'workspace-write', networkAccess: true, approvalPolicy: 'on-request', defaultModel: 'gpt-6.2-astra', defaultReasoningEffort: 'high' }
+];
+for (const { sandbox, networkAccess, approvalPolicy, approvalsReviewer, defaultModel, defaultReasoningEffort } of nativeCases) {
+  const description = networkAccess === undefined ? sandbox : `${sandbox} with network ${networkAccess ? 'on' : 'off'}`;
+  test(`installed native executable checks ${description} without starting a model Turn`, { skip: !nativeExecutable, timeout: 90000 }, async t => {
+    const root = await mkdtemp(join(tmpdir(), 'bridge-native-smoke-'));
+    assert.equal((await resolveCodexExecutable()).toLowerCase(), (await resolveCodexExecutable(nativeExecutable)).toLowerCase());
+    let bridge, client, ready = false;
+    t.after(async () => {
+      try {
+        await client?.close();
+        if (ready) {
+          const stopped = await bridge.stop();
+          assert.equal(stopped.code, 0);
+          assert.match(stopped.stdout, /Codex Bridge stopped \(native shutdown confirmed\)/);
+        } else if (bridge) {
+          bridge.child.kill('SIGTERM');
+          await bridge.closed;
+        }
+      } finally {
+        await rm(root, { recursive: true, force: true, maxRetries: 7, retryDelay: 100 });
+      }
+    });
+    const native = await spawnAppServer({ executable: nativeExecutable, cwd: root });
+    const nativeStopped = once(native.child, 'close');
+    t.after(() => native.close());
+    try {
+      const initialized = await native.initialize(30000);
+      assert.equal(typeof initialized.userAgent, 'string');
+      const malformed = await native.request('thread/read', {}).promise;
+      assert.equal(typeof malformed.error?.code, 'number');
+      t.diagnostic(`Real ${process.platform} native initialization and RPC error code ${malformed.error.code}`);
+    } finally {
+      native.close();
+      await nativeStopped;
+    }
+
+    const config = join(root, 'config.json');
+    const port = await freePort();
+    const data = process.platform === 'win32' ? root : join(root, '.local', 'share');
+    const cwd = join(data, 'CodexBridge', 'workspace');
+    if (sandbox !== 'read-only') await mkdir(cwd, { recursive: true });
+    const workspaceWrite = networkAccess === undefined ? undefined : { networkAccess };
+    const tempArtifactsDir = sandbox === 'danger-full-access' ? join(root, 'temporary artifacts') : undefined;
+    await writeFile(config, JSON.stringify({
+      port, ...(sandbox === 'read-only' ? {} : { sandbox, allowedRoots: [cwd] }),
+      approvalPolicy, approvalsReviewer, workspaceWrite, defaultModel, defaultReasoningEffort, tempArtifactsDir
+    }));
+    bridge = launch(config, process.platform === 'win32' ? { LOCALAPPDATA: root } : { HOME: root }, [], true);
+    await waitUntilReady(bridge);
+    ready = true;
+    client = new Client({ name: 'bridge-native-smoke', version: '1.0.0' });
+    const url = new URL(`http://127.0.0.1:${port}/mcp`);
+    await client.connect(new StreamableHTTPClientTransport(url, { requestInit: { headers: { 'x-codex-bridge-token': token } } }));
+    const call = async (name, args) => (await client.callTool({ name, arguments: args })).structuredContent;
+    const status = await call('codex_query', { method: 'bridge/status' });
+    assert.equal(status.result.ready, true);
+    assert.equal(status.result.sandbox, sandbox);
+    assert.equal(status.result.approvalPolicy, approvalPolicy ?? 'on-request');
+    assert.equal(status.result.approvalsReviewer, approvalsReviewer ?? 'user');
+    assert.equal(status.result.defaultModel, defaultModel ?? null);
+    assert.equal(status.result.defaultReasoningEffort, defaultReasoningEffort ?? null);
+    assert.equal(status.result.tempArtifactsDir, tempArtifactsDir ?? null);
+    assert.deepEqual(status.result.workspaceWrite, workspaceWrite);
+    t.diagnostic(status.result.version);
+    const expectedEpoch = status.epoch;
+    const loaded = await call('codex_query', { method: 'thread/loaded/list', expectedEpoch });
+    assert.equal(loaded.state, 'ok', JSON.stringify(loaded));
+    assert.deepEqual(loaded.result.data, []);
+    const rejected = await call('codex_query', { method: 'fs/readFile', expectedEpoch });
+    assert.equal(rejected.state, 'error');
+    assert.match(rejected.error.message, /Method not allowed/);
+    const forbidden = await call('codex_call', { method: 'thread/start', expectedEpoch, requestKey: 'outside-workspace', params: { cwd: root } });
+    assert.equal(forbidden.state, 'error');
+    const started = await call('codex_call', { method: 'thread/start', expectedEpoch, requestKey: 'native-smoke', params: { cwd } });
+    if (started.state !== 'ok') {
+      const probe = await spawnAppServer({ executable: nativeExecutable, cwd });
+      const stopped = once(probe.child, 'close');
+      try {
+        await probe.initialize(15000);
+        const nativeStart = await probe.request('thread/start', {
+          cwd, ephemeral: false, sandbox, approvalPolicy: approvalPolicy ?? 'on-request', approvalsReviewer: approvalsReviewer ?? 'user',
+          model: defaultModel, config: workspaceWrite ? { 'sandbox_workspace_write.network_access': networkAccess,
+            model_reasoning_effort: defaultReasoningEffort } : undefined
+        }).promise;
+        const { result, error } = nativeStart;
+        t.diagnostic(JSON.stringify({ error, threadCwd: result?.thread?.cwd, status: result?.thread?.status,
+          cwd: result?.cwd, sandbox: result?.sandbox, approvalPolicy: result?.approvalPolicy,
+          approvalsReviewer: result?.approvalsReviewer, model: result?.model, reasoningEffort: result?.reasoningEffort }));
+      } finally {
+        probe.close();
+        await stopped;
+      }
+    }
+    assert.equal(started.state, 'ok', JSON.stringify(started));
+    const sandboxType = { 'read-only': 'readOnly', 'workspace-write': 'workspaceWrite', 'danger-full-access': 'dangerFullAccess' }[sandbox];
+    assert.equal(started.result.sandbox.type, sandboxType);
+    assert.equal(started.result.approvalPolicy, approvalPolicy ?? 'on-request');
+    assert.equal(started.result.approvalsReviewer, approvalsReviewer ?? 'user');
+    if (workspaceWrite) assert.equal(started.result.sandbox.networkAccess, networkAccess);
+    if (defaultModel) assert.equal(started.result.model, defaultModel);
+    if (defaultReasoningEffort) assert.equal(started.result.reasoningEffort, defaultReasoningEffort);
+    const threadId = started.result.thread.id;
+    assert.equal(typeof threadId, 'string');
+    const after = await call('codex_query', { method: 'thread/loaded/list', expectedEpoch });
+    assert.equal(after.state, 'ok', JSON.stringify(after));
+    assert.ok(after.result.data.includes(threadId));
+  });
+}

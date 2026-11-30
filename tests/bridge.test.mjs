@@ -1,0 +1,1627 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { execFile } from 'node:child_process';
+import { webcrypto } from 'node:crypto';
+import { mkdtemp, mkdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { promisify } from 'node:util';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import Ajv from 'ajv';
+import { NativeConnection, NativeWriteSkipped, idKey as nativeIdKey } from '../src/app-server.mjs';
+import { createBoundary } from '../src/boundary.mjs';
+import { PendingRequests, approvalReply } from '../src/approvals.mjs';
+import { Bridge, createSanitizer } from '../src/bridge.mjs';
+import { createBrowserApproval } from '../src/browser-approval.mjs';
+import { loadProtocol } from '../src/protocol.mjs';
+import { buildMcp } from '../src/mcp.mjs';
+
+const command = 'item/commandExecution/requestApproval';
+const file = 'item/fileChange/requestApproval';
+const permission = 'item/permissions/requestApproval';
+const elicitation = 'mcpServer/elicitation/request';
+const sandboxTypes = { 'read-only': 'readOnly', 'workspace-write': 'workspaceWrite', 'danger-full-access': 'dangerFullAccess' };
+const protocolFields = new Map(Object.entries({
+  'thread/start': ['cwd', 'ephemeral', 'sandbox', 'approvalPolicy', 'approvalsReviewer', 'config', 'model'],
+  'thread/resume': ['threadId', 'cwd', 'sandbox', 'approvalPolicy', 'approvalsReviewer', 'config'],
+  'thread/read': ['threadId', 'includeTurns'],
+  'thread/list': ['cwd', 'cursor', 'limit', 'currentAccountOnly', 'includedThreadIds'],
+  'thread/items/list': ['threadId', 'turnId', 'cursor', 'limit', 'sortDirection'],
+  'thread/turns/list': ['threadId', 'cursor', 'limit', 'sortDirection'],
+  'thread/loaded/list': ['cursor', 'limit'], 'model/list': ['cursor', 'limit'],
+  'turn/start': ['threadId', 'input', 'cwd', 'sandboxPolicy', 'approvalPolicy', 'approvalsReviewer'],
+  'turn/steer': ['threadId', 'expectedTurnId', 'input'], 'turn/interrupt': ['threadId', 'turnId']
+}).map(([m, f]) => [m, new Set(f)]));
+const protocol = { fields: protocolFields, methods: [...protocolFields.keys()], approvals: [command, file, permission, elicitation],
+  knowsRequest: m => m === 'account/chatgptAuthTokens/refresh',
+  events: ['thread/started', 'turn/started', 'turn/completed', 'serverRequest/resolved', 'item/started', 'item/completed',
+    'item/fileChange/patchUpdated', 'item/commandExecution/terminalInteraction', 'turn/diff/updated', 'item/mcpToolCall/progress', 'error'],
+  params: (m, p) => protocolFields.has(m) && Object.keys(p).every(k => protocolFields.get(m).has(k)),
+  result: (m, r) => r && typeof r === 'object', request: m => [command, file, permission, elicitation].includes(m),
+  reply: () => true, notification: m => protocol.events.includes(m) };
+const idKey = id => JSON.isRawJSON(id) ? 'i:' + id.rawJSON : typeof id + ':' + id;
+const nativeRequest = (id, threadId = 'a', turnId = 't', method = command) => ({
+  id, method, params: { threadId, turnId, command: 'echo test', cwd: process.cwd() }
+});
+const turnInput = [{ type: 'text', text: 'test' }];
+
+function pendingFixture(t, options = {}) {
+  const sent = []; const admitted = new Set(['a', 'b']);
+  const { send = async (id, payload) => sent.push({ id, payload }), ...settings } = options;
+  const p = new PendingRequests({ epoch: 'e', protocol, idKey, admitted: id => admitted.has(id), ...settings,
+    send: async (id, payload, beforeWrite) => beforeWrite && !beforeWrite() ? false : send(id, payload) });
+  t.after(() => p.disconnect());
+  return { p, sent, admitted };
+}
+function replyArgs(requestHandle, decision = 'decline', threadId = 'a') { return { epoch: 'e', threadId, requestHandle, result: { decision } }; }
+
+test('native approval replies restrict decisions and deny persistent/elevated grants', () => {
+  assert.equal(approvalReply(command, { result: { decision: 'accept' } }).confirm, true);
+  assert.equal(approvalReply(file, { result: { decision: 'cancel' } }).confirm, false);
+  assert.deepEqual(approvalReply(permission, { result: { permissions: {} } }).payload, { result: { permissions: {}, scope: 'turn' } });
+  assert.throws(() => approvalReply(permission, { result: { permissions: { network: { enabled: true } }, scope: 'session' } }));
+  assert.throws(() => approvalReply(command, { result: { decision: 'acceptForSession' } }));
+  assert.throws(() => approvalReply(elicitation, { result: { action: 'decline', content: { token: 'x' } } }));
+  assert.throws(() => approvalReply(command, { result: { decision: 'accept', approvedByUser: true } }));
+});
+
+test('approval handles are scoped, non-consuming and preserve native int64 ID', async t => {
+  const { p, sent } = pendingFixture(t); const id = JSON.rawJSON('9223372036854775807');
+  await p.ingest(nativeRequest(id));
+  const [r] = p.list('a'); assert.equal(p.list('b').length, 0); assert.deepEqual(p.list('a'), [r]);
+  assert.equal((await p.respond(replyArgs(r.requestHandle, 'decline', 'b'))).state, 'stale');
+  assert.equal((await p.respond({ ...replyArgs(r.requestHandle), epoch: 'old' })).state, 'stale');
+  assert.equal((await p.respond(replyArgs(r.requestHandle, 'accept'))).state, 'error'); assert.equal(sent.length, 0);
+  assert.equal((await p.respond(replyArgs(r.requestHandle))).state, 'forwarded');
+  assert.equal(JSON.stringify(sent[0]), '{"id":9223372036854775807,"payload":{"result":{"decision":"decline"}}}');
+  assert.equal((await p.respond(replyArgs(r.requestHandle))).state, 'alreadyResponded'); assert.equal(sent.length, 1);
+});
+
+test('positive approval requires local callback, simultaneous response does not send twice', async t => {
+  let resolve; const { p, sent } = pendingFixture(t, { confirmLocal: () => new Promise(r => { resolve = r; }) });
+  await p.ingest(nativeRequest('id')); const h = p.list('a')[0].requestHandle;
+  const pending = p.respond(replyArgs(h, 'accept')); assert.equal((await p.respond(replyArgs(h, 'accept'))).state, 'pending');
+  resolve(true); assert.equal((await pending).state, 'forwarded'); assert.equal(sent.length, 1);
+});
+
+test('native resolved/turn completed while local approval pending prevents late send', async t => {
+  let resolve, signal; const { p, sent } = pendingFixture(t, { confirmLocal: confirmation => {
+    signal = confirmation.signal;
+    return new Promise(r => { resolve = r; });
+  } });
+  await p.ingest(nativeRequest(1)); const h = p.list('a')[0].requestHandle;
+  const response = p.respond(replyArgs(h, 'accept')); p.resolved('b', 1); assert.equal(p.list('a').length, 1);
+  p.resolved('a', 1); assert.equal(signal.aborted, true); resolve(true);
+  assert.equal((await response).state, 'stale'); assert.equal(sent.length, 0);
+  await p.ingest(nativeRequest(2)); const h2 = p.list('a')[0].requestHandle; p.completed('a', 't');
+  assert.equal((await p.respond(replyArgs(h2))).state, 'stale');
+});
+
+test('unknown methods, capacity and expiration fail closed without approval', async t => {
+  const { p, sent } = pendingFixture(t, { capacity: 1, ttlMs: 30 });
+  assert.equal(await p.ingest(nativeRequest(1, 'a', 't', 'account/chatgptAuthTokens/refresh')), false);
+  await p.ingest(nativeRequest(2)); const h = p.list('a')[0].requestHandle;
+  assert.equal(await p.ingest(nativeRequest(3)), false);
+  await new Promise(r => setTimeout(r, 45)); assert.equal(p.list('a').length, 0);
+  assert.equal((await p.respond(replyArgs(h))).state, 'stale'); assert.equal(sent.length, 3); assert.ok(sent.every(s => s.payload.error));
+});
+
+test('reply transport failure yields unknown and never retries', async t => {
+  let count = 0, failed = false; const { p } = pendingFixture(t, { send: async () => { count++; throw new Error('pipe'); } });
+  p.onFailure = () => { failed = true; }; await p.ingest(nativeRequest(1)); const h = p.list('a')[0].requestHandle;
+  assert.equal((await p.respond(replyArgs(h))).state, 'unknown'); assert.equal((await p.respond(replyArgs(h))).state, 'unknown');
+  assert.equal(count, 1); assert.equal(failed, true);
+});
+
+test('unresolved IDs survive refusal, reject duplicates across Threads and exhaust a hard cap', async t => {
+  const { p, sent } = pendingFixture(t, { capacity: 1, outstandingCapacity: 2 });
+  await assert.rejects(p.ingest(nativeRequest(8, 'a', 't', 'fixture/unknown')), /Unknown native server request/);
+  assert.equal(sent.length, 0);
+  assert.equal(await p.ingest(nativeRequest(9, 'before-admission')), false);
+  await p.ingest(nativeRequest(10));
+  await assert.rejects(p.ingest(nativeRequest(9, 'b')), /Duplicate native server request ID/);
+  await assert.rejects(p.ingest(nativeRequest(11, 'b')), /tracking capacity exhausted/);
+  p.resolved('b', 9);
+  await assert.rejects(p.ingest(nativeRequest(11, 'b')), /tracking capacity exhausted/);
+  p.resolved('before-admission', 9);
+  assert.equal(await p.ingest(nativeRequest(11, 'b')), false);
+  await assert.rejects(p.ingest(nativeRequest(9, 'b')), /Duplicate native server request ID/);
+});
+
+class FixtureConnection extends EventEmitter {
+  epoch = 'e'; state = 'ready'; history = []; threads = new Map(); sent = []; next = 0; finishEarly = false; malformedTurn = false;
+  sandboxOverride;
+  networkOverride;
+  approvalOverride;
+  reviewerOverride;
+  modelOverride;
+  effortOverride;
+  waitForWrite;
+  historyError;
+  request(method, p, beforeWrite) {
+    if (beforeWrite && !beforeWrite()) return { promise: Promise.reject(new NativeWriteSkipped()) };
+    this.history.push({ method, p });
+    const promise = Promise.resolve().then(() => {
+      if (method === 'thread/start' || method === 'thread/resume') {
+        const id = p.threadId ?? 'thread-' + ++this.next;
+        const thread = { id, cwd: p.cwd, ephemeral: false, status: { type: 'idle' } };
+        const model = p.model ?? this.threads.get(id)?.model ?? 'native-default';
+        const reasoningEffort = this.effortOverride ?? p.config?.model_reasoning_effort ?? 'low';
+        const networkAccess = this.networkOverride ?? p.config?.['sandbox_workspace_write.network_access'];
+        this.threads.set(id, thread); this.emit('notification', { method: 'thread/started', params: { thread } });
+        return { result: { thread, cwd: p.cwd, sandbox: { type: this.sandboxOverride ?? sandboxTypes[p.sandbox], networkAccess },
+          approvalPolicy: this.approvalOverride ?? p.approvalPolicy, approvalsReviewer: this.reviewerOverride ?? p.approvalsReviewer,
+          model: this.modelOverride ?? model, reasoningEffort } };
+      }
+      if (method === 'thread/read') {
+        if (p.includeTurns && this.historyError) return { error: this.historyError };
+        const thread = this.threads.get(p.threadId); return thread ? { result: { thread: structuredClone(thread) } } : { error: { code: -32602, message: 'not found' } };
+      }
+      if (method === 'thread/turns/list') return { result: { data: this.threads.get(p.threadId).turns, nextCursor: null } };
+      if (method === 'thread/items/list') {
+        const turn = this.threads.get(p.threadId).turns.find(turn => turn.id === p.turnId);
+        return { result: { data: turn.items.map(item => ({ turnId: turn.id, item, completedAtMs: 42 })), nextCursor: null } };
+      }
+      if (method === 'thread/list') return { result: { data: [...this.threads.values()].filter(x => x.cwd === p.cwd && !x.otherAccount && (!p.includedThreadIds || p.includedThreadIds.includes(x.id))), nextCursor: null } };
+      if (method === 'thread/loaded/list') return { result: { data: [...this.threads.keys()], nextCursor: null } };
+      if (method === 'turn/start') {
+        const thread = this.threads.get(p.threadId), turn = { id: 'turn-' + ++this.next, status: 'inProgress' };
+        thread.status = { type: 'active' }; this.emit('notification', { method: 'turn/started', params: { threadId: thread.id, turn } });
+        if (this.finishEarly) this.complete(thread.id, turn.id, 'failed');
+        if (this.malformedTurn) return { result: {} };
+        return { result: { turn } };
+      }
+      if (method === 'turn/steer') return { result: { turnId: p.expectedTurnId } };
+      if (method === 'turn/interrupt') { this.complete(p.threadId, p.turnId, 'interrupted'); return { result: {} }; }
+      if (method === 'model/list') return { result: { data: [{ apiKey: 'hidden', preview: 'private-test-secret' }] } };
+      throw new Error('Unexpected fixture method');
+    });
+    return { id: String(this.history.length), promise };
+  }
+  complete(threadId, turnId, status = 'completed') {
+    this.threads.get(threadId).status = { type: 'idle' };
+    this.emit('notification', { method: 'turn/completed', params: { threadId, turn: { id: turnId, status } } });
+  }
+  async respond(id, payload, beforeWrite) {
+    await this.waitForWrite?.();
+    if (beforeWrite && !beforeWrite()) return false;
+    this.sent.push({ id, payload });
+    return true;
+  }
+  close() { if (this.state !== 'closed') { this.state = 'closed'; this.emit('disconnected'); } }
+}
+async function fixture(t, { sandbox, approvalPolicy, approvalsReviewer, networkAccess, defaultModel, defaultReasoningEffort,
+  nativeProtocol = protocol, ...options } = {}) {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'bridge-integrated-'))); const a = join(root, 'a'), b = join(root, 'b'), outside = join(root, 'outside');
+  await Promise.all([a,b,outside].map(p => mkdir(p)));
+  const boundary = await createBoundary({
+    allowedRoots: [a,b], nativeFields: nativeProtocol.fields, sandbox, approvalPolicy, approvalsReviewer, networkAccess, defaultModel, defaultReasoningEffort
+  });
+  const connection = new FixtureConnection();
+  const bridge = new Bridge({ connection, boundary, protocol: nativeProtocol, idKey, sanitize: createSanitizer(['private-test-secret']), ...options });
+  t.after(async () => { connection.close(); await rm(root, { recursive: true, force: true }); });
+  let next = 0; const call = (method, params, requestKey = 'k' + ++next) => bridge.call({ expectedEpoch: 'e', method, params, requestKey });
+  const start = async cwd => (await call('thread/start', { cwd })).result.thread.id;
+  return { bridge, connection, a, b, outside, call, start };
+}
+
+test('local full access delegates sandbox policy to native Codex within scoped sessions', async t => {
+  const { bridge, connection, a, outside, start, call } = await fixture(t, { sandbox: 'danger-full-access' });
+  assert.equal((await bridge.query({ method: 'bridge/status' })).result.sandbox, 'danger-full-access');
+  assert.equal((await call('thread/start', { cwd: outside })).state, 'error');
+  assert.equal((await call('thread/start', { cwd: a, approvalPolicy: 'never' })).state, 'error');
+  assert.equal(connection.history.length, 0);
+
+  const threadId = await start(a);
+  connection.threads.set('saved', { id: 'saved', cwd: a, status: { type: 'idle' } });
+  assert.equal((await call('thread/resume', { threadId: 'saved' })).state, 'ok');
+  for (const method of ['thread/start', 'thread/resume']) {
+    const entry = connection.history.find(entry => entry.method === method);
+    assert.equal(entry.p.cwd, a);
+    assert.equal(entry.p.sandbox, 'danger-full-access');
+    assert.equal(entry.p.approvalPolicy, 'on-request');
+    assert.equal(entry.p.approvalsReviewer, 'user');
+  }
+  assert.equal((await call('turn/start', { threadId, input: turnInput })).state, 'ok');
+  const { p } = connection.history.find(entry => entry.method === 'turn/start');
+  assert.equal(p.cwd, a);
+  assert.equal(p.approvalPolicy, 'on-request');
+  assert.equal(p.approvalsReviewer, 'user');
+  assert.deepEqual(p.sandboxPolicy, { type: 'dangerFullAccess' });
+
+  connection.sandboxOverride = 'workspaceWrite';
+  assert.equal((await call('thread/start', { cwd: a })).state, 'unknown');
+  const loaded = await bridge.query({ method: 'thread/loaded/list', expectedEpoch: 'e' });
+  assert.deepEqual(loaded.result.data, [threadId, 'saved']);
+});
+
+test('local approvals, workspace networking and fresh-session model and effort are applied and verified', async t => {
+  const defaultModel = 'test-model';
+  const defaultReasoningEffort = 'high';
+  const { bridge, connection, a, call } = await fixture(t, {
+    sandbox: 'workspace-write', approvalsReviewer: 'auto_review', networkAccess: true, defaultModel, defaultReasoningEffort
+  });
+  const status = (await bridge.query({ method: 'bridge/status' })).result;
+  assert.equal(status.approvalPolicy, 'on-request');
+  assert.equal(status.approvalsReviewer, 'auto_review');
+  assert.equal(status.defaultModel, defaultModel);
+  assert.equal(status.defaultReasoningEffort, defaultReasoningEffort);
+  assert.deepEqual(status.workspaceWrite, { networkAccess: true });
+  for (const remote of [{ model: 'remote' }, { config: { 'sandbox_workspace_write.network_access': false } }, { approvalPolicy: 'never' }, { approvalsReviewer: 'user' }]) {
+    assert.equal((await call('thread/start', { cwd: a, ...remote })).state, 'error');
+  }
+  assert.equal(connection.history.length, 0);
+
+  const started = await call('thread/start', { cwd: a });
+  assert.equal(started.result.model, defaultModel);
+  assert.equal(started.result.reasoningEffort, defaultReasoningEffort);
+  const threadId = started.result.thread.id;
+  connection.threads.set('saved', { id: 'saved', cwd: a, status: { type: 'idle' }, model: 'saved-model' });
+  assert.equal((await call('thread/resume', { threadId: 'saved' })).result.model, 'saved-model');
+  for (const method of ['thread/start', 'thread/resume']) {
+    const { p } = connection.history.find(entry => entry.method === method);
+    assert.deepEqual(p.config, { 'sandbox_workspace_write.network_access': true,
+      ...(method === 'thread/start' ? { model_reasoning_effort: defaultReasoningEffort } : {}) });
+    assert.equal(p.approvalPolicy, 'on-request');
+    assert.equal(p.approvalsReviewer, 'auto_review');
+    assert.equal(p.model, method === 'thread/start' ? defaultModel : undefined);
+  }
+  assert.equal((await call('turn/start', { threadId, input: turnInput })).state, 'ok');
+  const { p } = connection.history.find(entry => entry.method === 'turn/start');
+  assert.equal(p.sandboxPolicy.networkAccess, true);
+  assert.equal(p.approvalPolicy, 'on-request');
+  assert.equal(p.approvalsReviewer, 'auto_review');
+  assert.equal(p.model, undefined);
+  assert.equal(p.effort, undefined);
+
+  for (const [field, value] of [['modelOverride', 'different-model'], ['networkOverride', false],
+    ['approvalOverride', 'never'], ['reviewerOverride', 'user'], ['effortOverride', 'low']]) {
+    connection[field] = value;
+    assert.equal((await call('thread/start', { cwd: a })).state, 'unknown');
+    connection[field] = undefined;
+  }
+  const loaded = await bridge.query({ method: 'thread/loaded/list', expectedEpoch: 'e' });
+  assert.deepEqual(loaded.result.data, [threadId, 'saved']);
+});
+
+test('four-tool controller handles isolated concurrent Threads, early events and read-only query', async t => {
+  const { bridge, connection, a, b, start, call } = await fixture(t);
+  const [x,y] = await Promise.all([start(a), start(b)]); assert.notEqual(x,y);
+  const [rx,ry] = await Promise.all([call('turn/start', { threadId:x, input:turnInput }),call('turn/start', { threadId:y, input:turnInput })]);
+  assert.equal(rx.state,'ok'); assert.equal(ry.state,'ok');
+  const count = connection.history.filter(x=>x.method==='turn/start').length;
+  const ev = await bridge.receive({ epoch:'e', threadId:x, waitMs:0 }); assert.ok(ev.messages.every(e=>[x,undefined].includes(e.message?.params?.threadId))); assert.ok(ev.messages.some(e=>e.message?.method==='thread/started'));
+  await assert.rejects(bridge.receive({ epoch:'e',threadId:y,cursor:ev.nextCursor,waitMs:0 }));
+  assert.equal(connection.history.filter(x=>x.method==='turn/start').length,count);
+  const models = await bridge.query({ expectedEpoch:'e',method:'model/list' }); assert.equal(models.result.data[0].apiKey,'[REDACTED]'); assert.equal(models.result.data[0].preview,'[REDACTED]');
+});
+
+test('concurrent duplicate submission sends one native Turn and mismatched steer is rejected', async t => {
+  const { connection, a, start, call } = await fixture(t); const x = await start(a);
+  const [r,s] = await Promise.all([call('turn/start',{threadId:x,input:turnInput},'once'),call('turn/start',{threadId:x,input:turnInput},'once')]);
+  assert.equal(r.rpcId,s.rpcId); assert.equal(connection.history.filter(x=>x.method==='turn/start').length,1);
+  assert.equal((await call('turn/start',{threadId:x,input:turnInput})).state,'error');
+  assert.equal((await call('turn/steer',{threadId:x,expectedTurnId:'wrong',input:turnInput})).state,'error');
+  assert.equal((await call('turn/steer',{threadId:x,expectedTurnId:r.result.turn.id,input:turnInput})).state,'ok');
+  assert.equal((await call('turn/interrupt',{threadId:x,turnId:r.result.turn.id})).state,'ok');
+  assert.equal((await call('turn/start',{threadId:x,input:turnInput})).state,'ok');
+});
+
+test('scope preflight rejects other-account and out-of-root history, only idle resume allowed', async t => {
+  const { bridge, connection, a, outside, call } = await fixture(t);
+  connection.threads.set('foreign',{id:'foreign',cwd:a,otherAccount:true,status:{type:'idle'}});
+  connection.threads.set('outside',{id:'outside',cwd:outside,status:{type:'idle'}});
+  connection.threads.set('active',{id:'active',cwd:a,status:{type:'active'}});
+  connection.threads.set('saved',{id:'saved',cwd:a,status:{type:'notLoaded'}});
+  for(const id of ['foreign','outside']) assert.equal((await bridge.query({expectedEpoch:'e',method:'thread/read',params:{threadId:id,includeTurns:true}})).state,'error');
+  assert.equal((await call('thread/resume',{threadId:'active'})).state,'error');
+  assert.equal((await call('thread/resume',{threadId:'saved'})).state,'ok');
+  assert.equal((await call('turn/start',{threadId:'saved',input:turnInput})).state,'ok');
+});
+
+test('saved Thread history and resume use account-scoped pagination without an installed ID filter', async t => {
+  const fields = new Map(protocolFields);
+  fields.set('thread/list', new Set(['cwd', 'cursor', 'limit', 'currentAccountOnly']));
+  const nativeProtocol = { ...protocol, fields, params: (method, params) =>
+    fields.has(method) && Object.keys(params).every(key => fields.get(method).has(key)) };
+  const { bridge, connection, a, call } = await fixture(t, { nativeProtocol });
+  const saved = { id: 'saved', cwd: a, status: { type: 'notLoaded' } };
+  connection.threads.set(saved.id, saved);
+  connection.threads.set('foreign', { ...saved, id: 'foreign', otherAccount: true });
+
+  const request = connection.request.bind(connection);
+  const listings = [];
+  connection.request = (method, params) => {
+    if (method !== 'thread/list') return request(method, params);
+    listings.push(params);
+    const result = params.cursor ? { data: [saved], nextCursor: null } : { data: [], nextCursor: 'second' };
+    return { promise: Promise.resolve({ result }) };
+  };
+  const read = threadId => bridge.query({ expectedEpoch: 'e', method: 'thread/read', params: { threadId, includeTurns: true } });
+  assert.equal((await read(saved.id)).result?.thread.id, saved.id);
+  assert.equal((await call('thread/resume', { threadId: saved.id })).state, 'ok');
+  assert.equal((await read('foreign')).state, 'error');
+  const scope = { cwd: a, currentAccountOnly: true, limit: 100 };
+  assert.deepEqual(listings, Array.from({ length: 3 }, () => [scope, { ...scope, cursor: 'second' }]).flat());
+});
+
+test('early completed and invalid native Turn response do not permit unsafe replay', async t => {
+  const { bridge, connection, a, start, call } = await fixture(t); const x = await start(a); connection.finishEarly=true;
+  assert.equal((await call('turn/start',{threadId:x,input:turnInput})).state,'ok');
+  assert.ok((await bridge.receive({epoch:'e',threadId:x,waitMs:0})).messages.some(e=>e.message?.params?.turn?.status==='failed'));
+  connection.malformedTurn=true; connection.finishEarly=false;
+  assert.equal((await call('turn/start',{threadId:x,input:turnInput})).state,'unknown');
+  assert.equal((await call('turn/start',{threadId:x,input:turnInput})).state,'error');
+});
+
+test('approval exposed only for owned active Turn and reply rejected after completion', async t => {
+  const { bridge, connection, a, b, start, call } = await fixture(t, {
+    approvalPolicy: 'on-request', confirmLocal: async () => true
+  });
+  const x = await start(a), y = await start(b);
+  const turn=(await call('turn/start',{threadId:x,input:turnInput})).result.turn.id;
+  connection.emit('request',nativeRequest(1,x,'wrong')); connection.emit('request',nativeRequest(2,x,turn));
+  await new Promise(r=>setImmediate(r)); const ev=await bridge.receive({epoch:'e',threadId:x,waitMs:0}); assert.equal(ev.pendingRequests.length,1);
+  assert.equal((await bridge.respond({epoch:'e',threadId:y,requestHandle:ev.pendingRequests[0].requestHandle,result:{decision:'accept'}})).state,'stale');
+  assert.equal((await bridge.respond({epoch:'e',threadId:x,requestHandle:ev.pendingRequests[0].requestHandle,result:{decision:'accept'}})).state,'forwarded');
+  assert.deepEqual(connection.sent.map(({id,payload}) => [id, payload.result?.decision ?? payload.error.code]), [[1,-32000],[2,'accept']]);
+  connection.emit('request',nativeRequest(3,x,turn)); await new Promise(r=>setImmediate(r)); const pending=(await bridge.receive({epoch:'e',threadId:x,waitMs:0})).pendingRequests[0];
+  connection.complete(x,turn); assert.equal((await bridge.respond({epoch:'e',threadId:x,requestHandle:pending.requestHandle,result:{decision:'decline'}})).state,'stale');
+});
+
+async function browserTools(bridge, pairing) {
+  const key = await webcrypto.subtle.importKey('raw', Buffer.from(pairing.pairingCode, 'hex'),
+    { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  function canonical(value) {
+    if (Array.isArray(value)) return '[' + value.map(canonical).join(',') + ']';
+    if (value !== null && typeof value === 'object') {
+      return '{' + Object.keys(value).sort().map(name => JSON.stringify(name) + ':' + canonical(value[name])).join(',') + '}';
+    }
+    return JSON.stringify(value);
+  }
+  const digests = new Map();
+  const scopeKey = ({ epoch, threadId, requestHandle }) => JSON.stringify([epoch, threadId, requestHandle]);
+  const proof = async (action, { epoch, threadId, requestHandle }, ...values) => Buffer.from(await webcrypto.subtle.sign(
+    'HMAC', key, Buffer.from(canonical(['codex-bridge/browser-approval/v3', action, epoch, threadId, requestHandle, ...values]))
+  )).toString('hex');
+  const detailArgs = async scope => ({ ...scope, proof: await proof('detail', scope) });
+  const detail = async scope => {
+    const data = await bridge.browserApprovalDetail(await detailArgs(scope));
+    if (data.state === 'ready') {
+      const { epoch, threadId, requestHandle, previewVersion, previewDigest, ...view } = data;
+      const digest = Buffer.from(await webcrypto.subtle.digest('SHA-256', Buffer.from(canonical([previewVersion, view])))).toString('hex');
+      assert.equal(digest, previewDigest);
+      digests.set(scopeKey(scope), digest);
+    }
+    return data;
+  };
+  const argsFor = async ({ epoch, threadId, requestHandle, decision = 'accept', content = null, previewDigest, proof: givenProof }) => {
+    const scope = { epoch, threadId, requestHandle };
+    const digest = previewDigest ?? digests.get(scopeKey(scope)) ?? (await detail(scope)).previewDigest ?? '0'.repeat(64);
+    return { ...scope, previewDigest: digest, decision, content, proof: givenProof ?? await proof('submit', scope, digest, decision, content) };
+  };
+  return {
+    detail, detailArgs, argsFor,
+    sign: async args => (await argsFor(args)).proof,
+    submit: async args => bridge.browserRespond(await argsFor(args))
+  };
+}
+
+test('browser command approval requires the local pairing key and one active scoped request', async t => {
+  const pairing = createBrowserApproval();
+  const { bridge, connection, a, b, start, call } = await fixture(t, { verifyBrowserApproval: pairing.verify });
+  const { sign, submit, detail } = await browserTools(bridge, pairing);
+  const threadId = await start(a), otherThreadId = await start(b);
+  const { result: { turn } } = await call('turn/start', { threadId, input: turnInput });
+  const nativeId = JSON.rawJSON('9223372036854775807');
+  const commandRequest = (id, changes) => {
+    const request = nativeRequest(id, threadId, turn.id);
+    Object.assign(request.params, { cwd: a }, changes);
+    return request;
+  };
+  connection.emit('request', commandRequest(nativeId));
+  await new Promise(resolve => setImmediate(resolve));
+  const [{ requestHandle }] = (await bridge.receive({ epoch: 'e', threadId, waitMs: 0 })).pendingRequests;
+  const scope = { epoch: 'e', threadId, requestHandle };
+  const preview = await detail(scope);
+  assert.equal(preview.state, 'ready');
+  assert.equal(preview.kind, 'command');
+  assert.equal(preview.command, 'echo test');
+  assert.equal(preview.cwd, a);
+  assert.deepEqual(preview.decisions, ['accept', 'decline', 'cancel']);
+  assert.equal(JSON.stringify(preview).includes(pairing.pairingCode), false);
+  assert.equal((await submit({ ...scope, proof: '0'.repeat(64) })).error.code, 'invalidProof');
+  assert.equal((await bridge.respond({ ...scope, result: { decision: 'accept' } })).state, 'error');
+  const proof = await sign(scope);
+  assert.equal((await submit({ ...scope, decision: 'decline', proof })).error.code, 'invalidProof');
+  assert.equal((await submit({ ...scope, threadId: otherThreadId, proof })).error.code, 'invalidProof');
+  assert.equal((await submit({ ...scope, epoch: 'old', proof })).state, 'stale');
+  const withContent = { ...scope, content: {} };
+  assert.equal((await submit({ ...withContent, proof: await sign(withContent) })).error.code, 'invalidContent');
+  assert.equal(connection.sent.length, 0);
+  assert.equal((await submit({ ...scope, proof })).state, 'forwarded');
+  assert.equal((await submit({ ...scope, proof })).state, 'alreadyResponded');
+  assert.deepEqual(connection.sent, [{ id: nativeId, payload: { result: { decision: 'accept' } } }]);
+
+  const restricted = [
+    { command: 'echo private-test-secret' },
+    { cwd: null },
+    { cwd: 'relative-directory' },
+    { cwd: a + '\u202e' },
+    { networkApprovalContext: { host: 'example.invalid' } },
+    { additionalPermissions: { network: { enabled: true } } },
+    { availableDecisions: ['acceptForSession'] },
+    { availableDecisions: [] },
+    { kind: 'writeStdin' },
+    { kind: 'humanCommand' },
+    { kind: null },
+    { command: 'echo deceptive \u202e text' }
+  ];
+  for (const [index, changes] of restricted.entries()) {
+    connection.emit('request', commandRequest(index + 10, changes));
+    await new Promise(resolve => setImmediate(resolve));
+    const pending = (await bridge.receive({ epoch: 'e', threadId, waitMs: 0 })).pendingRequests;
+    const next = { ...scope, requestHandle: pending.at(-1).requestHandle };
+    assert.equal((await bridge.browserApprovalCard(next)).state, 'ready');
+    assert.ok((await detail(next)).restriction);
+    assert.equal((await submit(next)).error.code, 'invalidDecision');
+  }
+  assert.equal(connection.sent.length, 1);
+
+  connection.emit('request', commandRequest(98, { kind: 'command', availableDecisions: ['cancel', 'acceptForSession'] }));
+  await new Promise(resolve => setImmediate(resolve));
+  const refusal = (await bridge.receive({ epoch: 'e', threadId, waitMs: 0 })).pendingRequests.at(-1);
+  const refusalScope = { ...scope, requestHandle: refusal.requestHandle };
+  assert.deepEqual((await detail(refusalScope)).decisions, ['cancel']);
+  assert.equal((await bridge.respond({ ...refusalScope, result: { decision: 'accept' } })).error.code, 'invalidDecision');
+  const invalidRefusal = { ...refusalScope, decision: 'decline' };
+  assert.equal((await submit({ ...invalidRefusal, proof: await sign(invalidRefusal) })).error.code, 'invalidDecision');
+  const cancel = { ...refusalScope, decision: 'cancel' };
+  const cancelProof = await sign(cancel);
+  assert.equal((await submit({ ...refusalScope, proof: cancelProof })).error.code, 'invalidProof');
+  assert.deepEqual(await submit({ ...cancel, proof: cancelProof }), { state: 'forwarded', decision: 'cancel' });
+  assert.deepEqual(await submit({ ...cancel, proof: cancelProof }), { state: 'alreadyResponded', decision: 'cancel' });
+  assert.deepEqual(connection.sent[1], { id: 98, payload: { result: { decision: 'cancel' } } });
+
+  connection.emit('request', commandRequest(99, { availableDecisions: ['decline', 'cancel', 'accept'] }));
+  await new Promise(resolve => setImmediate(resolve));
+  const pending = (await bridge.receive({ epoch: 'e', threadId, waitMs: 0 })).pendingRequests;
+  const oldRequest = { ...scope, requestHandle: pending.at(-1).requestHandle };
+  assert.deepEqual((await detail(oldRequest)).decisions, ['decline', 'cancel', 'accept']);
+  const decline = { ...oldRequest, decision: 'decline' };
+  assert.deepEqual(await submit({ ...decline, proof: await sign(decline) }), { state: 'forwarded', decision: 'decline' });
+  assert.deepEqual(connection.sent[2], { id: 99, payload: { result: { decision: 'decline' } } });
+  assert.equal(connection.sent.length, 3);
+});
+
+async function cardFixture(t, options) {
+  const pairing = createBrowserApproval();
+  const { bridge, connection, a, b, start, call } = await fixture(t, { ...options, verifyBrowserApproval: pairing.verify });
+  const tools = await browserTools(bridge, pairing);
+  const threadId = await start(a), otherThreadId = await start(b);
+  const { result: { turn } } = await call('turn/start', { threadId, input: turnInput });
+  const receive = () => bridge.receive({ epoch: 'e', threadId, waitMs: 0 });
+  const emit = (id, method, params) => connection.emit('request', { id, method, params: { threadId, turnId: turn.id, ...params } });
+  const request = async (id, method, params) => {
+    emit(id, method, params);
+    await new Promise(resolve => setImmediate(resolve));
+    return { epoch: 'e', threadId, requestHandle: (await receive()).pendingRequests.at(-1).requestHandle };
+  };
+  return { bridge, connection, a, call, threadId, otherThreadId, turn, receive, emit, request, ...tools };
+}
+
+async function elicitationFixture(t, options) {
+  const f = await cardFixture(t, options);
+  return { ...f, requestNative: f.request, emit: (id, params) => f.emit(id, elicitation, params),
+    request: (id, params) => f.request(id, elicitation, params),
+    send: (scope, decision, content, proof) => f.submit({ ...scope, decision, content, proof }) };
+}
+
+function fileEvents({ connection, threadId, turn }) {
+  const emit = (method, params, scope) => connection.emit('notification', {
+    method, params: { threadId, turnId: turn.id, ...scope, ...params }
+  });
+  return {
+    started: (itemId, changes) => emit('item/started', { item: { id: itemId, type: 'fileChange', status: 'inProgress', changes } }),
+    updated: (itemId, changes, scope) => emit('item/fileChange/patchUpdated', { itemId, changes }, scope),
+    completed: (itemId, changes) => emit('item/completed', { item: { id: itemId, type: 'fileChange', status: 'completed', changes } }),
+    turnDiff: diff => emit('turn/diff/updated', { diff })
+  };
+}
+
+const patchChange = diff => ({ path: 'src/old.txt', kind: { type: 'update', move_path: 'src/new.txt' }, diff });
+const emptyFileChanges = [
+  { path: 'create-empty.txt', kind: { type: 'add' }, diff: '' },
+  { path: 'remove-empty.txt', kind: { type: 'delete' }, diff: '' }
+];
+
+test('file card requires the exact native item and sends an accept only for the latest preview', async t => {
+  const f = await cardFixture(t);
+  const { started, updated, turnDiff } = fileEvents(f);
+  const first = [patchChange('@@ -1 +1 @@\n-before\n+after\n')];
+  const nativeId = JSON.rawJSON('9223372036854775807');
+  const scope = await f.request(nativeId, file, { itemId: 'target' });
+  updated('target', first, { threadId: f.otherThreadId, turnId: 'other-thread-turn' });
+  updated('target', first, { turnId: 'old-turn' });
+  updated('other-item', first);
+  turnDiff(first[0].diff);
+  assert.equal((await f.detail(scope)).restriction, 'missingPatch');
+  assert.equal((await f.submit(scope)).error.code, 'invalidDecision');
+  started('target', first);
+  const preview = await f.detail(scope);
+  assert.deepEqual(preview.changes, first);
+  const old = await f.argsFor(scope);
+  updated('target', first);
+  assert.equal((await f.bridge.browserRespond(old)).error.code, 'previewChanged');
+  assert.equal(f.connection.sent.length, 0);
+  const next = [patchChange('@@ -1 +1 @@\n-before\n+final\n'), { path: 'delete.txt', kind: { type: 'delete' }, diff: '-removed\n' }];
+  updated('target', next);
+  started('target', first);
+  const current = await f.detail(scope);
+  assert.deepEqual(current.changes, next);
+  assert.notEqual(current.previewDigest, preview.previewDigest);
+  assert.equal((await f.bridge.browserRespond({ ...old, previewDigest: current.previewDigest })).error.code, 'invalidProof');
+  const accept = await f.argsFor(scope);
+  assert.equal((await f.bridge.browserRespond(accept)).state, 'forwarded');
+  assert.equal((await f.bridge.browserRespond(accept)).state, 'alreadyResponded');
+  assert.equal(JSON.stringify(f.connection.sent), '[{"id":9223372036854775807,"payload":{"result":{"decision":"accept"}}}]');
+});
+
+test('a queued reply rechecks the file preview immediately before writing to the native stream', async t => {
+  const f = await cardFixture(t);
+  const { updated } = fileEvents(f);
+  updated('queued', emptyFileChanges);
+  const scope = await f.request('queued-id', file, { itemId: 'queued' });
+  let release, signalQueued;
+  const queued = new Promise(resolve => { signalQueued = resolve; });
+  f.connection.waitForWrite = () => new Promise(resolve => { release = resolve; signalQueued(); });
+  const response = f.submit(scope);
+  await queued;
+  assert.equal((await f.detail(scope)).state, 'pending');
+  updated('queued', [patchChange('+while queued\n')]);
+  f.connection.waitForWrite = undefined;
+  release();
+  assert.equal((await response).error.code, 'previewChanged');
+  assert.deepEqual(f.connection.sent, []);
+  assert.equal((await f.submit({ ...scope, decision: 'decline' })).state, 'forwarded');
+  assert.deepEqual(f.connection.sent, [{ id: 'queued-id', payload: { result: { decision: 'decline' } } }]);
+});
+
+test('exact empty file add and delete are approvable while missing diffs stay blocked', async t => {
+  const f = await cardFixture(t);
+  const { updated } = fileEvents(f);
+  const scope = await f.request('empty-file-id', file, { itemId: 'empty-files' });
+  updated('other-item', emptyFileChanges);
+  assert.equal((await f.detail(scope)).restriction, 'missingPatch');
+  updated('empty-files', emptyFileChanges);
+  const card = await f.detail(scope);
+  assert.equal(card.restriction, null);
+  assert.deepEqual(card.changes, emptyFileChanges);
+  assert.deepEqual(card.decisions, ['accept', 'decline', 'cancel']);
+  const originalProof = await f.argsFor(scope);
+  const { path, kind } = emptyFileChanges[0];
+  updated('empty-files', [{ path, kind }]);
+  assert.equal((await f.detail(scope)).restriction, 'missingPatch');
+  assert.equal((await f.bridge.browserRespond(originalProof)).error.code, 'previewChanged');
+  assert.equal((await f.submit(scope)).error.code, 'invalidDecision');
+  assert.deepEqual(f.connection.sent, []);
+  updated('empty-files', emptyFileChanges);
+  assert.deepEqual((await f.detail(scope)).changes, emptyFileChanges);
+  assert.equal((await f.submit(scope)).state, 'forwarded');
+  assert.deepEqual(f.connection.sent, [{ id: 'empty-file-id', payload: { result: { decision: 'accept' } } }]);
+});
+
+test('file card allows refusal after redaction, update, completion or an unavailable diff', async t => {
+  const f = await cardFixture(t);
+  const { started, updated, completed } = fileEvents(f);
+  const visible = [patchChange('+visible\n')];
+  started('updated', visible);
+  const scope = await f.request('update-id', file, { itemId: 'updated' });
+  const reject = await f.argsFor({ ...scope, decision: 'cancel' });
+  updated('updated', [patchChange('+private-test-secret\n')]);
+  const hidden = await f.detail(scope);
+  assert.equal(hidden.restriction, 'redacted');
+  assert.equal(hidden.changes, null);
+  assert.equal((await f.submit(scope)).error.code, 'invalidDecision');
+  assert.equal((await f.bridge.browserRespond(reject)).state, 'forwarded');
+  assert.deepEqual(f.connection.sent[0], { id: 'update-id', payload: { result: { decision: 'cancel' } } });
+  const cases = [
+    ['empty', [patchChange('')], 'missingPatch'],
+    ['unsafe', [patchChange('echo \u202e edited')], 'missingPatch'],
+    ['large', [patchChange('x'.repeat(64 * 1024))], 'missingPatch'],
+    ['grant', visible, 'fileGrantRoot'],
+    ['closed', visible, 'closedPatch']
+  ];
+  for (const [itemId, changes, restriction] of cases) {
+    updated(itemId, changes);
+    if (itemId === 'closed') {
+      completed(itemId, changes);
+      updated(itemId, changes);
+    }
+    const native = await f.request(itemId, file, { itemId, ...(itemId === 'grant' && { grantRoot: f.a }) });
+    const card = await f.detail(native);
+    assert.equal(card.restriction, restriction);
+    assert.deepEqual(card.decisions, ['decline', 'cancel']);
+    assert.equal((await f.submit(native)).error.code, 'invalidDecision');
+    assert.equal((await f.submit({ ...native, decision: 'decline' })).state, 'forwarded');
+  }
+});
+
+test('local confirmation receives the exact patch and a concurrent update invalidates it', async t => {
+  let complete, displayed;
+  const entered = new Promise(resolve => { displayed = resolve; });
+  const f = await cardFixture(t, { confirmLocal: ({ params }) => new Promise(resolve => {
+    complete = resolve;
+    displayed(params);
+  }) });
+  const { updated } = fileEvents(f);
+  const scope = await f.request('file-terminal', file, { itemId: 'terminal' });
+  const approve = { ...scope, result: { decision: 'accept' } };
+  assert.equal((await f.bridge.respond(approve)).error.code, 'invalidDecision');
+  const changes = [patchChange('+shown\n')];
+  updated('terminal', changes);
+  const response = f.bridge.respond(approve);
+  assert.deepEqual((await entered).changes, changes);
+  updated('terminal', [patchChange('+replaced\n')]);
+  complete(true);
+  assert.equal((await response).error.code, 'previewChanged');
+  assert.deepEqual(f.connection.sent, []);
+  assert.equal((await f.submit({ ...scope, decision: 'decline' })).state, 'forwarded');
+});
+
+test('permission card previews the native profile but V1 only permits the synthesized turn refusal', async t => {
+  const f = await cardFixture(t, { sandbox: 'workspace-write', networkAccess: true });
+  const permissions = { network: { enabled: true }, fileSystem: {
+    read: [f.a], write: [f.a], globScanMaxDepth: 2,
+    entries: [
+      { access: 'read', path: { type: 'path', path: f.a } },
+      { access: 'write', path: { type: 'glob_pattern', pattern: '**/draft.txt' } },
+      { access: 'deny', path: { type: 'special', value: { kind: 'tmpdir' } } }
+    ]
+  } };
+  const scope = await f.request('grant-attempt', permission, { cwd: f.a, permissions });
+  const detail = await f.detail(scope);
+  assert.equal(detail.scope, 'turn');
+  assert.deepEqual(detail.permissionProfile, permissions);
+  assert.equal(detail.restriction, 'permissionPolicy');
+  assert.deepEqual(detail.decisions, ['decline']);
+  assert.equal((await f.submit(scope)).error.code, 'invalidDecision');
+  assert.equal((await f.submit({ ...scope, decision: 'decline', content: { permissions, scope: 'session' } })).error.code, 'invalidContent');
+  await assert.rejects(f.bridge.respond({ ...scope, result: { permissions, scope: 'turn' } }));
+  assert.deepEqual(f.connection.sent, []);
+  assert.deepEqual(await f.submit({ ...scope, decision: 'decline' }), { state: 'forwarded', decision: 'decline' });
+  assert.deepEqual(f.connection.sent, [{ id: 'grant-attempt', payload: { result: { permissions: {}, scope: 'turn' } } }]);
+});
+
+test('configured one-time network decisions use the exact target and unsupported command variants explain refusal', async t => {
+  const f = await cardFixture(t, { sandbox: 'workspace-write', networkAccess: true });
+  const networkApprovalContext = { host: 'service.example.invalid:443', protocol: 'https' };
+  const scope = await f.request('network-approved', command, { networkApprovalContext });
+  const preview = await f.detail(scope);
+  assert.equal(preview.commandKind, 'command');
+  assert.equal(preview.command, null);
+  assert.deepEqual(preview.network, networkApprovalContext);
+  assert.deepEqual(preview.decisions, ['accept', 'decline', 'cancel']);
+  assert.equal((await f.submit(scope)).state, 'forwarded');
+  assert.deepEqual(f.connection.sent[0].payload, { result: { decision: 'accept' } });
+  for (const [params, code] of [
+    [{ kind: 'writeStdin', approvalId: 'terminal-callback' }, 'stdinUnavailable'],
+    [{ kind: 'humanCommand' }, 'humanApprovalCapability'],
+    [{ additionalPermissions: { network: { enabled: true } } }, 'permissionPolicy'],
+    [{ environmentId: 'unverified-environment' }, 'unknownEnvironment'],
+    [{ networkApprovalContext: { ...networkApprovalContext, host: 'https://injected.invalid/' } }, 'unsafeCommand']
+  ]) {
+    const native = await f.request(code, command, { command: 'echo simulated', cwd: f.a, ...params });
+    const card = await f.detail(native);
+    assert.equal(card.commandKind, params.kind ?? 'command');
+    assert.equal(card.restriction, code);
+    assert.deepEqual(card.decisions, ['decline', 'cancel']);
+    assert.equal((await f.submit({ ...native, decision: 'decline' })).state, 'forwarded');
+  }
+});
+
+const elicitationForm = (properties = {}, required) => ({
+  mode: 'form', serverName: 'computer-use', message: 'Allow Codex to use Grok Bot?',
+  requestedSchema: { type: 'object', properties, ...(required && { required }) }
+});
+
+const nullableForm = () => {
+  const form = elicitationForm({
+    name: { type: 'string', title: null, description: null, default: null, minLength: null, maxLength: 4, format: null },
+    email: { type: 'string', maxLength: null, format: 'email' },
+    count: { type: 'number', minimum: 2, maximum: null },
+    score: { type: 'number', minimum: null, maximum: 3 },
+    flags: { type: 'array', items: { type: 'string', enum: ['a', 'b'] }, minItems: null, maxItems: 1, default: null },
+    labels: { type: 'array', items: { type: 'string', enum: ['a', 'b'] }, minItems: 1, maxItems: null },
+    mode: { type: 'string', enum: ['a', 'b'], enumNames: null },
+    enabled: { type: 'boolean', default: null }
+  });
+  return { ...form, requestedSchema: { ...form.requestedSchema, required: null, $schema: null } };
+};
+
+test('nullable optional native form constraints are treated as absent without changing the request', async t => {
+  const { connection, request, send, detail } = await elicitationFixture(t);
+  const form = nullableForm();
+  const original = structuredClone(form);
+  const scope = await request('nullable-form', form);
+  const card = await detail(scope);
+  const fields = Object.fromEntries(card.fields.map(field => [field.name, field]));
+  assert.deepEqual(card.decisions, ['accept', 'decline', 'cancel']);
+  assert.deepEqual(fields.name, { name: 'name', required: false, type: 'string', maxLength: 4 });
+  assert.deepEqual(fields.mode.options, [{ value: 'a', label: 'a' }, { value: 'b', label: 'b' }]);
+  for (const content of [{ name: 'large' }, { email: 'invalid' }, { count: 1 }, { score: 4 }, { flags: ['a', 'b'] }, { labels: [] }]) {
+    assert.equal((await send(scope, 'accept', content)).error.code, 'invalidContent');
+  }
+  assert.equal((await detail(scope)).previewDigest, card.previewDigest);
+  assert.deepEqual(form, original);
+  const content = { name: '', email: 'a@example.invalid', count: 2, score: 3, flags: [], labels: ['a'], mode: 'a' };
+  assert.equal((await send(scope, 'accept', content)).state, 'forwarded');
+  assert.deepEqual(connection.sent, [{ id: 'nullable-form', payload: { result: { action: 'accept', content } } }]);
+});
+
+test('browser MCP empty form returns an object on the exact native request ID', async t => {
+  const { bridge, connection, request, send, sign, otherThreadId, detail } = await elicitationFixture(t);
+  const id = JSON.rawJSON('9223372036854775807');
+  const scope = await request(id, { ...elicitationForm(), turnId: null });
+  const card = await detail(scope);
+  assert.equal(card.kind, 'elicitation');
+  assert.equal(card.mode, 'form');
+  assert.equal(card.serverName, 'computer-use');
+  assert.equal(card.message, 'Allow Codex to use Grok Bot?');
+  assert.deepEqual(card.fields, []);
+  assert.deepEqual(card.decisions, ['accept', 'decline', 'cancel']);
+  const proof = await sign({ ...scope, decision: 'accept', content: {} });
+  assert.equal((await send(scope, 'accept', { tampered: true }, proof)).error.code, 'invalidProof');
+  assert.equal((await send(scope, 'decline', {}, proof)).error.code, 'invalidProof');
+  assert.equal((await send({ ...scope, threadId: otherThreadId }, 'accept', {}, proof)).error.code, 'invalidProof');
+  assert.equal((await send({ ...scope, threadId: otherThreadId }, 'accept', {})).state, 'stale');
+  assert.equal((await send({ ...scope, epoch: 'old' }, 'accept', {}, proof)).state, 'stale');
+  assert.equal((await send(scope, 'accept', null)).error.code, 'invalidContent');
+  assert.equal((await send(scope, 'decline', {})).error.code, 'invalidContent');
+  assert.equal(connection.sent.length, 0);
+  const results = await Promise.all([send(scope, 'accept', {}, proof), send(scope, 'accept', {}, proof)]);
+  assert.equal(results.filter(result => result.state === 'forwarded').length, 1);
+  assert.ok(results.some(result => ['pending', 'alreadyResponded'].includes(result.state)));
+  assert.deepEqual(await send(scope, 'accept', {}, proof), { state: 'alreadyResponded', decision: 'accept' });
+  assert.equal(JSON.stringify(connection.sent), '[{"id":9223372036854775807,"payload":{"result":{"action":"accept","content":{}}}}]');
+  assert.equal((await bridge.browserApprovalCard(scope)).decision, 'accept');
+
+  const alias = await request(2, { ...elicitationForm(), mode: 'openai/form' });
+  assert.equal((await bridge.browserApprovalCard(alias)).mode, 'form');
+  assert.equal((await send(alias, 'accept', {})).state, 'forwarded');
+  assert.deepEqual(connection.sent.at(-1).payload.result, { action: 'accept', content: {} });
+});
+
+test('browser form validates native fields, defaults, formats and content limits on the server', async t => {
+  const { bridge, connection, request, send, sign, detail } = await elicitationFixture(t);
+  const properties = {
+    name: { type: 'string', title: 'Name', description: 'Shown to the server', minLength: 2, maxLength: 10, default: '忆' },
+    amount: { type: 'number', minimum: 1.25, maximum: 3.5, default: 2.5 },
+    units: { type: 'integer', minimum: 1, maximum: 4 },
+    confirmed: { type: 'boolean', default: false },
+    email: { type: 'string', format: 'email', default: 'invalid' },
+    dated: { type: 'string', format: 'date' },
+    time: { type: 'string', format: 'date-time' },
+    uri: { type: 'string', format: 'uri' },
+    one: { type: 'string', enum: ['a', 'b'], enumNames: ['Label A', 'Label B'], default: 'b' },
+    two: { type: 'string', oneOf: [{ const: 'x', title: 'Label X' }, { const: 'y', title: 'Label Y' }] },
+    many: { type: 'array', items: { type: 'string', enum: ['a', 'b', 'c'] }, minItems: 1, maxItems: 2, default: ['b', 'a'] },
+    titled: { type: 'array', items: { anyOf: [{ const: 'm', title: 'Label M' }, { const: 'n', title: 'Label N' }] }, minItems: 0 },
+    extraText: { type: 'string' }, safeInteger: { type: 'integer' }, '2': { type: 'boolean' }, '10': { type: 'boolean' }
+  };
+  const required = ['name', 'amount', 'units', 'confirmed', 'one', 'two', 'many', 'titled'];
+  const scope = await request('form-id', { ...elicitationForm(properties, required), mode: 'openaiForm' });
+  const card = await detail(scope);
+  const fields = Object.fromEntries(card.fields.map(field => [field.name, field]));
+  assert.equal(fields.name.description, 'Shown to the server');
+  assert.equal(fields.name.required, true);
+  assert.equal(Object.hasOwn(fields.name, 'default'), false);
+  assert.equal(Object.hasOwn(fields.email, 'default'), false);
+  assert.equal(fields.amount.default, 2.5);
+  assert.equal(fields.confirmed.default, false);
+  assert.deepEqual(fields.many.default, ['b', 'a']);
+  assert.deepEqual(fields.one.options[0], { value: 'a', label: 'Label A' });
+  assert.deepEqual(fields.two.options[1], { value: 'y', label: 'Label Y' });
+  assert.deepEqual(fields.titled.options[0], { value: 'm', label: 'Label M' });
+  const valid = { name: 'Grok 😺', amount: 1.75, units: 3, confirmed: false, one: 'b', two: 'x', many: ['b', 'a'],
+    titled: [], '2': true, '10': false, email: 'a@example.invalid', dated: '2024-02-29', time: '2024-02-29T10:00:00Z', uri: 'urn:test:example' };
+  const missing = { ...valid };
+  delete missing.name;
+  const invalid = [
+    missing, { ...valid, other: true }, { ...valid, name: true }, { ...valid, name: '😺' },
+    { ...valid, name: 'x'.repeat(11) }, { ...valid, amount: '2.5' }, { ...valid, amount: 4 }, { ...valid, amount: 1 },
+    { ...valid, units: 2.5 }, { ...valid, confirmed: 'false' }, { ...valid, one: 'Label A' }, { ...valid, two: 'z' },
+    { ...valid, many: [] }, { ...valid, many: ['a', 'b', 'c'] }, { ...valid, many: ['a', 'a'] }, { ...valid, many: ['bad'] },
+    { ...valid, titled: ['bad'] }, { ...valid, email: 'invalid' }, { ...valid, dated: '2023-02-29' },
+    { ...valid, time: '2024-02-29' }, { ...valid, uri: '/relative' }, { ...valid, safeInteger: Number.MAX_SAFE_INTEGER + 1 },
+    { ...valid, extraText: '猫'.repeat(3000) }
+  ];
+  for (const content of invalid) assert.equal((await send(scope, 'accept', content)).error.code, 'invalidContent');
+  assert.equal((await bridge.respond({ ...scope, result: { action: 'accept', content: missing } })).error.code, 'invalidContent');
+  const proof = await sign({ ...scope, decision: 'accept', content: valid });
+  assert.equal((await send(scope, 'accept', { ...valid, many: ['a', 'b'] }, proof)).error.code, 'invalidProof');
+  assert.equal(connection.sent.length, 0);
+  const reordered = Object.fromEntries(Object.entries(valid).reverse());
+  assert.equal((await send(scope, 'accept', reordered, proof)).state, 'forwarded');
+  assert.deepEqual(connection.sent, [{ id: 'form-id', payload: { result: { action: 'accept', content: valid } } }]);
+});
+
+test('unsupported schemas keep only explicit refusal paths and oversized requests are refused at intake', async t => {
+  const { bridge, connection, request, send, emit, receive, detail } = await elicitationFixture(t);
+  const schema = { type: 'object', properties: {} };
+  const unsupported = [
+    null, { ...schema, $ref: 'https://example.invalid/schema' },
+    { ...schema, additionalProperties: null },
+    { ...schema, properties: { invalid: { type: 'array', items: null } } },
+    { ...schema, properties: { nested: { type: 'object' } } },
+    { ...schema, properties: { complex: { type: 'string', pattern: '.*' } } },
+    { ...schema, required: ['unknown'] },
+    { ...schema, properties: { bound: { type: 'string', minLength: -1 } } },
+    { ...schema, properties: { enum: { type: 'string', enum: ['x', 'x'] } } },
+    { ...schema, properties: { items: { type: 'array', items: { anyOf: [{ $ref: 'https://example.invalid' }] } } } },
+    { ...schema, properties: { sanitized: { type: 'string', default: 'private-test-secret' } } },
+    JSON.parse('{"type":"object","properties":{"__proto__":{"type":"string"}}}')
+  ];
+  for (const [id, requestedSchema] of unsupported.entries()) {
+    const scope = await request(id, { ...elicitationForm(), mode: 'openaiForm', requestedSchema });
+    const card = await detail(scope);
+    assert.equal(card.fields, null);
+    assert.deepEqual(card.decisions, ['decline', 'cancel']);
+    assert.equal((await send(scope, 'accept', {})).error.code, 'invalidDecision');
+    const expectedTerminalCode = requestedSchema?.properties?.sanitized ? 'invalidDecision' : 'invalidContent';
+    assert.equal((await bridge.respond({ ...scope, result: { action: 'accept', content: {} } })).error.code, expectedTerminalCode);
+    assert.equal(connection.sent.length, id);
+    assert.equal((await send(scope, 'decline')).state, 'forwarded');
+    assert.deepEqual(connection.sent.at(-1).payload.result, { action: 'decline', content: null });
+  }
+  emit('oversized', elicitationForm({ huge: { type: 'string', description: 'x'.repeat(7000) } }));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual((await receive()).pendingRequests, []);
+  assert.equal(connection.sent.at(-1).id, 'oversized');
+  assert.equal(connection.sent.at(-1).payload.error.code, -32000);
+});
+
+test('URL elicitation permits safe HTTPS only and sends null on approval', async t => {
+  const { connection, request, send, detail } = await elicitationFixture(t);
+  const params = url => ({ serverName: 'mcp', mode: 'url', message: 'Authorize', url, elicitationId: 'auth-1' });
+  const scope = await request('https', params('https://auth.example.invalid:8443/sign-in?request=1'));
+  const card = await detail(scope);
+  assert.deepEqual(card.url, { href: 'https://auth.example.invalid:8443/sign-in?request=1', host: 'auth.example.invalid:8443' });
+  assert.equal((await send(scope, 'accept', {})).error.code, 'invalidContent');
+  assert.equal((await send(scope, 'accept', null)).state, 'forwarded');
+  assert.deepEqual(connection.sent[0], { id: 'https', payload: { result: { action: 'accept', content: null } } });
+  const unsafe = ['http://example.invalid', 'javascript:alert(1)', 'data:text/plain,Hi', 'file:///c:/test',
+    'https://user:password@example.invalid', 'https://@example.invalid', '//example.invalid', 'https:///example.invalid',
+    'https://', 'https://auth.example.invalid/private-test-secret', 'https://bad.invalid\\@auth.example.invalid'];
+  for (const [id, url] of unsafe.entries()) {
+    const next = await request(id, params(url));
+    const card = await detail(next);
+    assert.equal(card.url, null, url);
+    assert.deepEqual(card.decisions, ['decline', 'cancel']);
+    assert.equal((await send(next, 'accept')).error.code, 'invalidDecision');
+    assert.equal((await send(next, 'cancel')).state, 'forwarded');
+    assert.deepEqual(connection.sent.at(-1).payload.result, { action: 'cancel', content: null });
+  }
+});
+
+test('CB-01 URL accept requires a paired card with an intact preview', async t => {
+  let confirmations = 0;
+  const { bridge, connection, request, send, detail } = await elicitationFixture(t, {
+    confirmLocal: async () => { confirmations++; return true; }
+  });
+  const urlParams = url => ({ serverName: 'mcp', mode: 'url', message: 'Authorize', url, elicitationId: 'fixture' });
+  const hidden = await request('hidden-url', urlParams('https://auth.example.invalid/private-test-secret'));
+  const preview = await detail(hidden);
+  assert.equal(preview.url, null);
+  assert.deepEqual(preview.decisions, ['decline', 'cancel']);
+  const terminal = (scope, action) => bridge.respond({ ...scope, result: { action, content: null } });
+  assert.equal((await terminal(hidden, 'accept')).error?.code, 'invalidDecision');
+  assert.equal((await send(hidden, 'accept', null)).error?.code, 'invalidDecision');
+  const safe = await request('safe-url', urlParams('https://auth.example.invalid/sign-in'));
+  assert.equal((await terminal(safe, 'accept')).error?.code, 'invalidDecision');
+  assert.equal(confirmations, 0);
+  assert.deepEqual(connection.sent, []);
+  assert.equal((await terminal(hidden, 'cancel')).state, 'forwarded');
+  assert.equal((await terminal(hidden, 'cancel')).state, 'alreadyResponded');
+  assert.equal((await send(safe, 'accept', null)).state, 'forwarded');
+  assert.equal((await send(safe, 'accept', null)).state, 'alreadyResponded');
+  assert.deepEqual(connection.sent, [
+    { id: 'hidden-url', payload: { result: { action: 'cancel', content: null } } },
+    { id: 'safe-url', payload: { result: { action: 'accept', content: null } } }
+  ]);
+});
+
+test('CB-01 form accept uses the same safe preview gate on both confirmation surfaces', async t => {
+  let confirmations = 0;
+  const { bridge, connection, request, send, detail } = await elicitationFixture(t, {
+    confirmLocal: async () => { confirmations++; return true; }
+  });
+  const hidden = await request('hidden-form', elicitationForm({ choice: { type: 'string', description: 'private-test-secret' } }));
+  const card = await detail(hidden);
+  assert.equal(card.fields, null);
+  assert.deepEqual(card.decisions, ['decline', 'cancel']);
+  const terminal = (scope, action, content) => bridge.respond({ ...scope, result: { action, content } });
+  assert.equal((await terminal(hidden, 'accept', {})).error?.code, 'invalidDecision');
+  assert.equal((await send(hidden, 'accept', {})).error?.code, 'invalidDecision');
+  assert.equal(confirmations, 0);
+  assert.deepEqual(connection.sent, []);
+  assert.equal((await terminal(hidden, 'decline', null)).state, 'forwarded');
+  const safe = await request('safe-form', elicitationForm());
+  assert.equal((await terminal(safe, 'accept', {})).state, 'forwarded');
+  assert.equal((await terminal(safe, 'accept', {})).state, 'alreadyResponded');
+  assert.equal(confirmations, 1);
+  assert.deepEqual(connection.sent, [
+    { id: 'hidden-form', payload: { result: { action: 'decline', content: null } } },
+    { id: 'safe-form', payload: { result: { action: 'accept', content: {} } } }
+  ]);
+});
+
+test('CB-03 known cross-Thread Turn conflicts close before notification dispatch', async t => {
+  const native = approvalSchemaExecutable ? (await installedApprovalProtocol(t)).native : protocol;
+  for (const method of ['item/completed', 'turn/completed']) {
+    const { bridge, connection, a, b, start, call } = await fixture(t);
+    const threadA = await start(a), threadB = await start(b);
+    await call('turn/start', { threadId: threadA, input: turnInput });
+    const { result: { turn: previousB } } = await call('turn/start', { threadId: threadB, input: turnInput });
+    connection.complete(threadB, previousB.id);
+    const { result: { turn: activeB } } = await call('turn/start', { threadId: threadB, input: turnInput });
+    const itemFor = (threadId, turnId, id) => ({ method: 'item/completed', params: {
+      threadId, turnId, completedAtMs: 42, item: { type: 'agentMessage', id, text: 'fixture' }
+    } });
+    connection.emit('notification', itemFor(threadB, activeB.id, 'valid'));
+    connection.emit('notification', itemFor(threadB, previousB.id, 'late'));
+    const receive = threadId => bridge.receive({ epoch: 'e', threadId, waitMs: 0 });
+    const eventsA = await receive(threadA), eventsB = await receive(threadB);
+    assert.equal(eventsA.messages.some(entry => entry.message.method === 'item/completed'), false);
+    assert.deepEqual(eventsB.messages.filter(entry => entry.message.method === 'item/completed')
+      .map(entry => entry.message.params.item.id), ['valid', 'late']);
+    assert.equal(eventsB.gap, false);
+    assert.equal(eventsB.threadFault, null);
+    const append = t.mock.method(bridge.events, 'append');
+    const complete = t.mock.method(bridge.pending, 'completed');
+    const conflict = method === 'item/completed' ? itemFor(threadA, activeB.id, 'wrong') :
+      { method, params: { threadId: threadA, turn: { ...previousB, status: 'completed', items: [], error: null } } };
+    assert.equal(native.notification(conflict.method, conflict.params), true);
+    connection.emit('notification', conflict);
+    assert.equal(connection.state, 'closed');
+    assert.equal(append.mock.callCount(), 0);
+    assert.equal(complete.mock.callCount(), 0);
+  }
+});
+
+test('MCP approval summaries hide native payloads, and detail requires pairing even for direct callers', async t => {
+  const confirmations = [];
+  const { bridge, connection, otherThreadId, threadId, turn, request, requestNative, send, detailArgs, argsFor } = await elicitationFixture(t, {
+    confirmLocal: async ({ params }) => { confirmations.push(params); return false; }
+  });
+  const server = buildMcp(bridge);
+  const client = new Client({ name: 'approval-privacy-fixture', version: '1.0.0' });
+  t.after(async () => { await client.close(); await server.close(); });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  await server.connect(serverTransport);
+  await client.connect(clientTransport);
+  const tool = (name, args) => client.callTool({ name, arguments: args });
+  const secrets = ['subdomain-private', 'path-private', 'state-private', 'code-private', 'token-private',
+    'signature-private', 'fragment-private', 'form-default-private'];
+  const url = 'https://subdomain-private.example.invalid/path-private?state=state-private&code=code-private&token=token-private&signature=signature-private#fragment-private';
+  const urlScope = await request('oauth-request', { serverName: 'mcp', mode: 'url', message: 'Continue at ' + url,
+    url, elicitationId: 'url-id', _meta: { echo: url } });
+  const formScope = await request('typed-request', elicitationForm({ field: { type: 'string', default: secrets.at(-1) } }));
+  const fileScope = await requestNative('file-request', file, { itemId: 'file-item', reason: 'native-file-reason' });
+  const changes = [{ path: 'file-private', kind: { type: 'add' }, diff: '+file-diff-private' }];
+  connection.emit('notification', { method: 'item/fileChange/patchUpdated', params: { threadId, turnId: turn.id, itemId: 'file-item', changes } });
+  connection.emit('notification', { method: 'turn/diff/updated', params: { threadId, turnId: turn.id, diff: '+file-diff-private' } });
+  const permissionProfile = { fileSystem: { write: ['permission-path-private'] } };
+  const permissionScope = await requestNative('permission-request', permission, { permissions: permissionProfile });
+  secrets.push('native-file-reason', 'file-private', 'file-diff-private', 'permission-path-private');
+  const inbox = await tool('codex_receive', { epoch: urlScope.epoch, threadId: urlScope.threadId, waitMs: 0 });
+  const urlSummary = await tool('codex_approval_card', urlScope);
+  const formSummary = await tool('codex_approval_card', formScope);
+  for (const result of [inbox, urlSummary, formSummary, await tool('codex_approval_card', fileScope), await tool('codex_approval_card', permissionScope)]) {
+    for (const secret of secrets) assert.ok(!JSON.stringify(result).includes(secret));
+    assert.equal(result._meta, undefined);
+  }
+  assert.equal(urlSummary.structuredContent.mode, 'url');
+  assert.equal(inbox.structuredContent.pendingRequests[0].params.mode, 'url');
+  const readDetail = async scope => tool('codex_approval_detail', await detailArgs(scope));
+  const unpaired = await tool('codex_approval_detail', { ...urlScope, proof: '0'.repeat(64) });
+  assert.equal(unpaired._meta.approvalCard.error.code, 'invalidProof');
+  assert.ok(!JSON.stringify(unpaired).includes(url));
+  const details = await readDetail(urlScope);
+  assert.deepEqual(details.content, []);
+  assert.equal(details.structuredContent, undefined);
+  assert.equal(details._meta.approvalCard.url.href, url);
+  assert.equal(details._meta.approvalCard.url.host, 'subdomain-private.example.invalid');
+  assert.equal((await readDetail(formScope))._meta.approvalCard.fields[0].default, 'form-default-private');
+  assert.deepEqual((await readDetail(fileScope))._meta.approvalCard.changes, changes);
+  assert.deepEqual((await readDetail(permissionScope))._meta.approvalCard.permissionProfile, permissionProfile);
+  const accept = await argsFor(urlScope);
+  assert.equal((await tool('codex_approval_detail', { ...urlScope, proof: accept.proof }))._meta.approvalCard.error.code, 'invalidProof');
+  const detailProof = (await detailArgs(urlScope)).proof;
+  assert.equal((await tool('codex_approval_submit', { ...accept, proof: detailProof })).structuredContent.error.code, 'invalidProof');
+  for (const scope of [{ ...urlScope, epoch: 'old' }, { ...urlScope, threadId: otherThreadId }]) {
+    const rejected = await readDetail(scope);
+    assert.equal(rejected._meta.approvalCard.state, 'stale');
+    assert.equal(rejected._meta.approvalCard.url, undefined);
+  }
+  const rejected = await bridge.respond({ ...urlScope, result: { action: 'accept', content: null } });
+  assert.equal(rejected.error.code, 'invalidDecision');
+  assert.deepEqual(confirmations, []);
+  assert.equal((await send(urlScope, 'accept', null)).state, 'forwarded');
+  assert.deepEqual(connection.sent[0], { id: 'oauth-request', payload: { result: { action: 'accept', content: null } } });
+  assert.equal((await readDetail(urlScope))._meta.approvalCard.state, 'alreadyResponded');
+});
+
+test('URL elicitation echoes stay private in public events, RPC replay and scoped history', async t => {
+  const { bridge, connection, a, threadId, otherThreadId, turn, request, detailArgs, argsFor } = await elicitationFixture(t);
+  const server = buildMcp(bridge);
+  const client = new Client({ name: 'url-echo-fixture', version: '1.0.0' });
+  t.after(async () => { await client.close(); await server.close(); });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  await server.connect(serverTransport);
+  await client.connect(clientTransport);
+  const tool = (name, args) => client.callTool({ name, arguments: args });
+  const detail = async scope => (await tool('codex_approval_detail', await detailArgs(scope)))._meta.approvalCard;
+
+  const hostname = 'a03-private-subdomain.example.invalid';
+  const path = '/a03-private-path';
+  const query = 'a03-private-state';
+  const fragment = 'a03-private-fragment';
+  const credentials = 'a03-fake-user:a03-fake-password';
+  const url = `https://${hostname}${path}?state=${query}#${fragment}`;
+  const credentialUrl = `https://${credentials}@${hostname}${path}`;
+  const nativeId = JSON.rawJSON('9223372036854775807');
+  const params = { serverName: 'fixture', mode: 'url', message: 'Continue at ' + url, url, elicitationId: 'url' };
+  const scope = { threadId, turnId: turn.id };
+  const linked = await request(nativeId, params);
+  const assertPrivate = (result, source) => {
+    const serialized = JSON.stringify(result);
+    for (const secret of [url, hostname, 'a03-private-subdomain', path, query, fragment,
+      credentialUrl, 'a03-fake-user', 'a03-fake-password']) {
+      assert.ok(!serialized.includes(secret), `${source} exposed ${secret}`);
+    }
+  };
+
+  const item = { type: 'mcpToolCall', id: 'mcp-item', server: 'fixture', tool: 'authorize', status: 'completed',
+    arguments: { nested: [{ [hostname]: path, auth: credentialUrl }] },
+    result: { content: [{ type: 'text', text: url }], structuredContent: { nested: [query, { fragment }] }, _meta: { url } },
+    error: { message: url }, startedAtMs: 40, completedAtMs: 42, durationMs: 2 };
+  const turnError = { message: url, additionalDetails: credentialUrl };
+  const savedTurn = { ...turn, items: [item], error: turnError };
+  const thread = Object.assign(connection.threads.get(threadId), {
+    cliVersion: 'fixture', createdAt: 1, updatedAt: 42, modelProvider: 'fixture', preview: '', source: 'cli',
+    projectId: null, sessionId: 'fixture-session', status: { type: 'active', activeFlags: [] }, turns: [savedTurn]
+  });
+  const progress = { ...scope, itemId: item.id, message: [url, hostname, path, query, fragment, credentialUrl].join(' ') };
+  const started = { ...scope, item: { ...item, status: 'inProgress' }, startedAtMs: 40 };
+  const completed = { ...scope, item, completedAtMs: 42 };
+  const failure = { ...scope, willRetry: true, error: turnError };
+  if (approvalSchemaExecutable) {
+    const { native } = await installedApprovalProtocol(t);
+    assert.equal(native.request(elicitation, { ...params, ...scope }), true);
+    for (const [method, payload] of [['item/mcpToolCall/progress', progress], ['item/started', started],
+      ['item/completed', completed], ['error', failure]]) assert.equal(native.notification(method, payload), true, method);
+    for (const [method, result] of [
+      ['thread/read', { thread }],
+      ['thread/list', { data: [thread] }],
+      ['thread/items/list', { data: [{ turnId: turn.id, item, completedAtMs: 42 }] }],
+      ['thread/turns/list', { data: [savedTurn] }]
+    ]) assert.equal(native.result(method, result), true, method);
+  }
+
+  const readScope = { epoch: linked.epoch, threadId, waitMs: 0 };
+  const oldCursor = (await tool('codex_receive', { ...readScope, limit: 1 })).structuredContent.nextCursor;
+  connection.emit('notification', { method: 'item/mcpToolCall/progress', params: progress });
+  connection.emit('notification', { method: 'item/started', params: started });
+  connection.emit('notification', { method: 'item/completed', params: completed });
+  connection.emit('notification', { method: 'error', params: failure });
+  const inbox = await tool('codex_receive', { ...readScope, cursor: oldCursor, detail: 'all' });
+  assertPrivate(inbox, 'live events and pending');
+  const event = method => inbox.structuredContent.messages.find(entry => entry.message.method === method).message.params;
+  assert.deepEqual(event('item/mcpToolCall/progress'), { ...scope, itemId: item.id });
+  assert.equal(event('error').willRetry, true);
+  for (const [method, status, timeKey] of [['item/started', 'inProgress', 'startedAtMs'], ['item/completed', 'completed', 'completedAtMs']]) {
+    const p = event(method);
+    assert.equal(p[timeKey], item[timeKey]);
+    assert.deepEqual(p.item, { type: 'mcpToolCall', id: item.id, status, startedAtMs: 40, completedAtMs: 42, durationMs: 2 });
+  }
+  assert.equal(inbox.structuredContent.pendingRequests[0].params.mode, 'url');
+  const summary = await tool('codex_approval_card', linked);
+  assertPrivate(summary, 'card summary');
+  assert.equal(summary.structuredContent.mode, 'url');
+  assert.equal((await detail(linked)).url.href, url);
+  assertPrivate(await detail({ ...linked, threadId: otherThreadId }), 'cross-thread detail');
+  assert.equal((await detail({ ...linked, threadId: otherThreadId })).state, 'stale');
+
+  const queries = [['thread/read', { threadId, includeTurns: true }], ['thread/list', { cwd: a }],
+    ['thread/items/list', scope], ['thread/turns/list', { threadId }]];
+  const queryHistory = (method, params) => tool('codex_query', { method, params, expectedEpoch: linked.epoch });
+  const assertHistory = async () => {
+    for (const [method, params] of queries) {
+      const result = await queryHistory(method, params);
+      assert.equal(result.structuredContent.state, 'ok', method);
+      assertPrivate(result, method);
+      assert.match(JSON.stringify(result.structuredContent.result), /"id":"mcp-item"/);
+      const replay = await tool('codex_receive', { epoch: linked.epoch, rpcId: result.structuredContent.rpcId, waitMs: 0 });
+      assertPrivate(replay, `${method} RPC replay`);
+      assert.deepEqual(replay.structuredContent.result, result.structuredContent.result);
+    }
+  };
+  await assertHistory();
+  connection.historyError = { code: -32000, message: url, data: { credentialUrl, query, fragment } };
+  const rpcError = await queryHistory('thread/read', queries[0][1]);
+  assertPrivate(rpcError, 'native RPC error');
+  assert.equal(rpcError.structuredContent.error.code, -32000);
+  connection.historyError = undefined;
+
+  const signed = await argsFor({ ...linked, decision: 'decline' });
+  assert.equal((await tool('codex_approval_submit', signed)).structuredContent.state, 'forwarded');
+  assert.equal(JSON.stringify(connection.sent), '[{"id":9223372036854775807,"payload":{"result":{"action":"decline","content":null}}}]');
+  const closed = await request('resolved-url', params);
+  connection.emit('notification', { method: 'serverRequest/resolved', params: { threadId, requestId: 'resolved-url' } });
+  const expired = await request('expired-url', params);
+  const deadline = (await detail(expired)).expiresAt;
+  bridge.pending.now = () => deadline;
+  for (const [target, state] of [[linked, 'alreadyResponded'], [closed, 'stale'], [expired, 'stale']]) {
+    const replay = await detail(target);
+    assert.equal(replay.state, state);
+    assertPrivate(replay, 'inactive signed detail');
+  }
+  assert.equal((await detail(expired)).reason, 'expired');
+
+  for (let i = 0; i < 257; i++) connection.emit('notification', { method: 'item/mcpToolCall/progress', params: progress });
+  const gap = await tool('codex_receive', { ...readScope, cursor: oldCursor, detail: 'all' });
+  assert.equal(gap.structuredContent.gap, true);
+  assertPrivate(gap, 'event gap');
+  assert.ok(gap.structuredContent.messages.some(entry => entry.message.method === 'item/mcpToolCall/progress'));
+  assert.deepEqual((await tool('codex_receive', { ...readScope, cursor: oldCursor, detail: 'all' })).structuredContent, gap.structuredContent);
+  await assertHistory();
+});
+
+test('device verification and unknown modes fail closed even if an installed schema recognizes them', async t => {
+  const { bridge, connection, threadId, receive, emit, send } = await elicitationFixture(t);
+  const params = { serverName: 'computer-use', title: 'Verify your device', description: 'Device approval',
+    challenge: 'hidden-challenge', _meta: { proofContext: 'hidden-meta' }, turnId: null };
+  for (const mode of ['openai/userVerification', 'future-mode']) emit(mode, { ...params, mode });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual((await receive()).pendingRequests, []);
+  assert.deepEqual(connection.sent.map(({ id, payload }) => [id, payload.error.code]), [
+    ['openai/userVerification', -32000], ['future-mode', -32000]
+  ]);
+  const scope = { epoch: 'e', threadId, requestHandle: 'openai/userVerification' };
+  assert.equal((await bridge.browserApprovalCard(scope)).state, 'stale');
+  assert.equal((await send(scope, 'accept', { credentialId: 'paired-browser', signature: 'fake' })).state, 'stale');
+  assert.equal(connection.sent.length, 2);
+});
+
+test('browser elicitation respects expiry, native resolution, turn completion and disconnect', async t => {
+  const { bridge, connection, threadId, turn, request, send } = await elicitationFixture(t);
+  const resolved = await request('resolved-id', elicitationForm());
+  connection.emit('notification', { method: 'serverRequest/resolved', params: { threadId, requestId: 'resolved-id' } });
+  assert.equal((await send(resolved, 'accept', {})).state, 'stale');
+
+  const expires = await request('old-id', elicitationForm());
+  const deadline = (await bridge.browserApprovalCard(expires)).expiresAt;
+  bridge.pending.now = () => deadline;
+  assert.deepEqual(await send(expires, 'accept', {}), { state: 'stale', reason: 'expired' });
+  assert.equal(connection.sent.length, 1);
+  assert.equal(connection.sent[0].id, 'old-id');
+  assert.equal(connection.sent[0].payload.error.code, -32000);
+  bridge.pending.now = Date.now;
+
+  const completed = await request('completed-id', elicitationForm());
+  connection.complete(threadId, turn.id);
+  assert.equal((await send(completed, 'accept', {})).state, 'stale');
+  assert.equal((await bridge.browserApprovalCard(completed)).state, 'stale');
+  connection.close();
+  assert.equal((await send(completed, 'cancel')).state, 'stale');
+  assert.equal(connection.sent.length, 1);
+});
+
+test('duplicate native elicitation ID cannot yield a second response', async t => {
+  const { bridge, connection, request, emit, send } = await elicitationFixture(t);
+  const scope = await request('duplicate', elicitationForm());
+  assert.equal((await send(scope, 'accept', {})).state, 'forwarded');
+  emit('duplicate', elicitationForm());
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal((await bridge.query({ method: 'bridge/status' })).result.ready, false);
+  assert.equal(connection.sent.length, 1);
+});
+
+test('disconnect invalidates event and write scope; status does not start native calls', async t => {
+  const {bridge,connection,a,start,call}=await fixture(t); const x=await start(a); connection.close(); const n=connection.history.length;
+  assert.equal((await bridge.query({method:'bridge/status'})).result.ready,false); assert.equal(connection.history.length,n);
+  await assert.rejects(call('turn/start',{threadId:x,input:turnInput})); await assert.rejects(bridge.receive({epoch:'e',threadId:x,waitMs:0}));
+  await assert.rejects(bridge.query({method:'bridge/status',expectedEpoch:'old'}));
+});
+
+test('schema loader selects only declared methods with result schemas (fixture compiler, not Ajv)', async t => {
+  const root=await mkdtemp(join(tmpdir(),'bridge-schema-')); t.after(()=>rm(root,{recursive:true,force:true})); await mkdir(join(root,'v2'));
+  const put=(f,v)=>writeFile(join(root,f),JSON.stringify(v));
+  const variant=(m,p)=>({properties:{method:{enum:[m]},params:p}});
+  const readParams={type:'object',properties:{threadId:{type:'string'}},required:['threadId']};
+  await put('ClientRequest.json',{definitions:{Read:readParams},oneOf:[variant('thread/read',{$ref:'#/definitions/Read'}),variant('turn/start',readParams),variant('fs/readFile',readParams)]});
+  await put('ServerRequest.json',{oneOf:[variant(command,readParams)]}); await put('ServerNotification.json',{oneOf:[variant('turn/completed',readParams)]});
+  await put('v2/ThreadReadResponse.json',{type:'object',properties:{thread:{type:'object'}}}); await put('CommandExecutionRequestApprovalResponse.json',{type:'object',properties:{decision:{type:'string'}}});
+  const compiler=s=>{ const resolved=s.$ref?s.definitions[s.$ref.split('/').at(-1)]:s; return v=>!!v&&(resolved.required??[]).every(k=>Object.hasOwn(v,k))&&Object.entries(resolved.properties??{}).every(([k,p])=>!Object.hasOwn(v,k)||typeof v[k]===p.type); };
+  const loaded=await loadProtocol(root,{compile:compiler}); assert.deepEqual(loaded.methods,['thread/read']); assert.deepEqual(loaded.approvals,[command]);
+  assert.equal(loaded.params('thread/read',{threadId:'x'}),true); assert.equal(loaded.params('thread/read',{threadId:1}),false); assert.equal(loaded.params('turn/start',{}),false); assert.equal(loaded.notification('turn/completed',{threadId:'x'}),true);
+});
+
+const approvalSchemaExecutable = process.env.BRIDGE_APPROVAL_SCHEMA_EXECUTABLE;
+async function installedApprovalProtocol(t) {
+  const root = await mkdtemp(join(tmpdir(), 'bridge-installed-approval-schema-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const run = promisify(execFile);
+  const { stdout } = await run(approvalSchemaExecutable, ['--version']);
+  t.diagnostic(stdout.trim());
+  await run(approvalSchemaExecutable, ['app-server', 'generate-json-schema', '--out', root]);
+  return { native: await loadProtocol(root), version: stdout.trim() };
+}
+
+test('installed Codex non-experimental schema validates all four native approval families', {
+  skip: !approvalSchemaExecutable, timeout: 30000
+}, async t => {
+  const { native, version } = await installedApprovalProtocol(t);
+  assert.deepEqual(native.approvals, [command, file, permission, elicitation]);
+  if (version === 'codex-cli 0.169.1') assert.equal(native.supportsOpenaiFormElicitation, true);
+  const scope = { threadId: 'thread', turnId: 'turn', itemId: 'item', startedAtMs: 1234 };
+  const cwd = process.cwd();
+  const permissions = { network: { enabled: true }, fileSystem: {
+    read: [cwd], write: [cwd], globScanMaxDepth: 2,
+    entries: [{ access: 'deny', path: { type: 'special', value: { kind: 'tmpdir' } } }]
+  } };
+  for (const [method, params, reply] of [
+    [command, { ...scope, cwd, command: 'echo test' }, { decision: 'accept' }],
+    [command, { ...scope, kind: 'writeStdin', approvalId: 'terminal-callback' }, { decision: 'decline' }],
+    [command, { ...scope, networkApprovalContext: { host: 'example.invalid', protocol: 'https' } }, { decision: 'accept' }],
+    [file, scope, { decision: 'cancel' }],
+    [permission, { ...scope, cwd, permissions }, { permissions: {}, scope: 'turn' }],
+    [elicitation, { serverName: 'mcp', threadId: scope.threadId, ...elicitationForm() }, { action: 'accept', content: {} }],
+    [elicitation, { threadId: scope.threadId, ...nullableForm() }, { action: 'accept', content: {} }],
+    [elicitation, { serverName: 'mcp', threadId: scope.threadId, mode: 'url', message: 'Authorize',
+      elicitationId: 'approval', url: 'https://example.invalid' }, { action: 'decline', content: null }]
+  ]) {
+    assert.equal(native.request(method, params), true, method);
+    assert.equal(native.reply(method, reply), true, method);
+  }
+  assert.equal(native.request(permission, { ...scope, cwd, permissions: { ...permissions, extra: true } }), false);
+  assert.equal(native.reply(permission, { permissions, scope: 'session', strictAutoReview: true }), true);
+  assert.equal(native.reply(permission, { permissions, scope: 'workspace' }), false);
+  assert.throws(() => approvalReply(permission, { result: { permissions, scope: 'turn' } }));
+  assert.equal(native.request(elicitation, { ...scope, serverName: 'mcp', mode: 'openai/userVerification' }), false);
+  const changes = [patchChange('+draft\n')];
+  const { itemId, ...notificationScope } = scope;
+  assert.equal(native.notification('item/started', {
+    ...notificationScope, item: { type: 'fileChange', id: itemId, status: 'inProgress', changes }
+  }), true);
+  assert.equal(native.notification('item/fileChange/patchUpdated', { ...scope, changes }), true);
+  assert.equal(native.notification('item/fileChange/patchUpdated', { ...scope, changes: emptyFileChanges }), true);
+  assert.equal(native.notification('item/fileChange/patchUpdated', { ...scope, changes: [{ path: 'missing.diff' }] }), false);
+});
+
+async function isolationWire(t, { verifyBrowserApproval } = {}) {
+  const method = 'item/completed';
+  const validateItem = new Ajv().compile({
+    type: 'object', required: ['threadId', 'turnId', 'item', 'completedAtMs'],
+    properties: {
+      threadId: { type: 'string' }, turnId: { type: 'string' }, completedAtMs: { type: 'integer' },
+      item: { type: 'object', required: ['type', 'id'], properties: { type: { const: 'contextCompaction' }, id: { type: 'string' } } }
+    }
+  });
+  const native = approvalSchemaExecutable ? (await installedApprovalProtocol(t)).native : {
+    ...protocol,
+    knowsNotification: m => m === 'account/updated',
+    notification: (m, p) => m === method ? validateItem(p) : protocol.notification(m, p),
+    notificationError: m => m === method ? {
+      schemaKeyword: validateItem.errors?.[0]?.keyword, schemaField: validateItem.errors?.[0]?.params?.missingProperty
+    } : undefined
+  };
+  const cwd = await realpath(await mkdtemp(join(tmpdir(), 'bridge-notification-isolation-')));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const boundary = await createBoundary({ allowedRoots: [cwd], nativeFields: native.fields });
+  const child = new EventEmitter();
+  child.stdout = Object.assign(new EventEmitter(), { destroy() {} });
+  child.stdin = Object.assign(new EventEmitter(), { destroy() {} });
+  child.exitCode = child.signalCode = null;
+  let killed = 0;
+  child.kill = () => { killed++; };
+  const emit = value => child.stdout.emit('data', Buffer.from(JSON.stringify(value) + '\n'));
+  const notify = (method, params) => emit({ method, params });
+  const threads = new Map(), writes = [];
+  let holdNext, holdNextResponse, resumeWrite, sequence = 0;
+  const holdWrite = matches => new Promise(resolve => { holdNext = { matches, resolve }; });
+  const holdResponse = matches => new Promise(resolve => { holdNextResponse = { matches, resolve }; });
+  child.stdin.write = (frame, done) => {
+    const rpc = JSON.parse(frame);
+    writes.push(rpc);
+    const p = rpc.params;
+    let result;
+    switch (rpc.method) {
+      case 'initialize': result = { userAgent: 'fixture' }; break;
+      case 'thread/start': {
+        const thread = {
+          id: 'thread-' + ++sequence, cwd, status: { type: 'idle' }, turns: [], createdAt: 1, updatedAt: 1,
+          cliVersion: '0.169.1', ephemeral: false, modelProvider: 'fixture', preview: '', projectId: null,
+          sessionId: 'fixture-session', source: 'appServer'
+        };
+        threads.set(thread.id, thread);
+        notify('thread/started', { thread });
+        result = { thread, cwd, sandbox: { type: 'readOnly' }, approvalPolicy: p.approvalPolicy,
+          approvalsReviewer: 'user', model: 'fixture-model', modelProvider: 'fixture' };
+        break;
+      }
+      case 'thread/read':
+        result = { thread: { ...threads.get(p.threadId), turns: p.includeTurns ? threads.get(p.threadId).turns : [] } };
+        break;
+      case 'turn/start': {
+        const turn = { id: 'turn-' + ++sequence, items: [], status: 'inProgress', error: null };
+        const thread = threads.get(p.threadId);
+        thread.status = { type: 'active', activeFlags: [] };
+        thread.turns.push(turn);
+        notify('turn/started', { threadId: p.threadId, turn });
+        result = { turn };
+        break;
+      }
+      case 'turn/steer': result = { turnId: p.expectedTurnId }; break;
+    }
+    if (result) {
+      const reply = () => emit({ id: rpc.id, result });
+      if (holdNextResponse?.matches(rpc)) {
+        const { resolve } = holdNextResponse;
+        holdNextResponse = undefined;
+        resolve(reply);
+      } else {
+        queueMicrotask(reply);
+      }
+    }
+    if (holdNext?.matches(rpc)) {
+      const { resolve } = holdNext;
+      holdNext = undefined;
+      resumeWrite = () => { resumeWrite = undefined; done(); };
+      resolve(resumeWrite);
+    } else {
+      done();
+    }
+    return true;
+  };
+  const connection = new NativeConnection(child);
+  t.after(() => { connection.close(); resumeWrite?.(); });
+  const bridge = new Bridge({ connection, protocol: native, boundary, idKey: nativeIdKey,
+    confirmLocal: async () => true, verifyBrowserApproval, waitMs: 10000 });
+  await connection.initialize();
+  const epoch = connection.epoch;
+  let requestKey = 0;
+  const call = (method, params, key = String(++requestKey)) => bridge.call({ method, params, expectedEpoch: epoch, requestKey: key });
+  const poll = (threadId, cursor) => bridge.receive({ epoch, threadId, cursor, waitMs: 0, detail: 'all' });
+  const status = () => bridge.query({ method: 'bridge/status' });
+  const read = threadId => bridge.query({ method: 'thread/read', expectedEpoch: epoch, params: { threadId, includeTurns: true } });
+  const a = (await call('thread/start', { cwd })).result.thread.id;
+  const b = (await call('thread/start', { cwd })).result.thread.id;
+  const turnA = (await call('turn/start', { threadId: a, input: turnInput })).result.turn.id;
+  const turnB = (await call('turn/start', { threadId: b, input: turnInput })).result.turn.id;
+  const goodItem = (threadId, turnId) => ({
+    threadId, turnId, completedAtMs: 41, item: { type: 'contextCompaction', id: 'fixture-item' }
+  });
+  const requestFile = (id, threadId, turnId) => emit({
+    id, method: file, params: { threadId, turnId, itemId: 'file-fixture', startedAtMs: 40 }
+  });
+  const isolate = (threadId, turnId) => {
+    const { completedAtMs, ...invalid } = goodItem(threadId, turnId);
+    invalid.fixturePayload = 'synthetic-private-notification';
+    assert.equal(native.notification(method, invalid), false);
+    notify(method, invalid);
+  };
+  return { a, b, turnA, turnB, cwd, epoch, method, native, bridge, connection, holdWrite, holdResponse, emit, notify, requestFile,
+    goodItem, isolate, call, read, poll, status, writes, kills: () => killed };
+}
+
+test('a bad item completion isolates its admitted Thread and closes safe approval requests once over JSONL', {
+  timeout: 30000
+}, async t => {
+  const wire = await isolationWire(t);
+  const { a, b, turnA, turnB, cwd, epoch, method, native, bridge, connection, holdWrite, notify, requestFile,
+    goodItem, isolate, call, read, poll, status, writes, holdResponse } = wire;
+  assert.equal(native.notification(method, goodItem(a, turnA)), true);
+  notify(method, goodItem(a, turnA));
+  notify('account/updated', { authMode: null, planType: null });
+  const fileItem = 'file-fixture';
+  notify('item/started', { threadId: a, turnId: turnA, startedAtMs: 40,
+    item: { type: 'fileChange', id: fileItem, status: 'inProgress', changes: [{ path: join(cwd, 'fixture.txt'), kind: { type: 'add' }, diff: '+fixture\n' }] }
+  });
+  requestFile(19, a, turnA);
+  const before = await poll(a);
+  const [pending] = before.pendingRequests;
+  assert.equal(before.threadFault, null);
+  assert.ok(before.messages.some(x => x.message?.method === method));
+  assert.equal(bridge.pending.browserPreview(a, pending.requestHandle).decisions.includes('accept'), true);
+
+  const steerParams = { threadId: a, expectedTurnId: turnA, input: turnInput };
+  const steerSent = holdResponse(rpc => rpc.method === 'turn/steer');
+  const inFlight = call('turn/steer', steerParams, 'isolated-in-flight');
+  const releaseSteer = await steerSent;
+  const queuedSteer = Promise.withResolvers(), queuedApproval = Promise.withResolvers(), queuedExpiry = Promise.withResolvers();
+  const request = connection.request.bind(connection), respond = connection.respond.bind(connection);
+  connection.request = (method, ...args) => {
+    const rpc = request(method, ...args);
+    if (method === 'turn/steer') queuedSteer.resolve();
+    return rpc;
+  };
+  connection.respond = (...args) => {
+    const write = respond(...args);
+    if (args[0] === 19) queuedApproval.resolve();
+    if (args[0] === 20) queuedExpiry.resolve();
+    return write;
+  };
+  const blockedRead = holdWrite(rpc => rpc.method === 'thread/read' && rpc.params.threadId === a);
+  const steer = call('turn/steer', steerParams);
+  const releaseWrite = await blockedRead;
+  await queuedSteer.promise;
+  const approvalArgs = { epoch, threadId: a, requestHandle: pending.requestHandle, result: { decision: 'accept' } };
+  const approval = bridge.respond(approvalArgs);
+  await queuedApproval.promise;
+
+  bridge.pending.ttlMs = 80;
+  requestFile(20, a, turnA);
+  await queuedExpiry.promise;
+  bridge.pending.ttlMs = 120000;
+  isolate(a, turnA);
+  assert.equal(connection.pendingCount, 0);
+  const inFlightResult = await inFlight;
+  assert.equal(inFlightResult.state, 'unknown');
+  assert.equal(inFlightResult.error.code, 'threadUncertain');
+  const skipped = await steer;
+  assert.equal(skipped.state, 'error');
+  assert.equal(skipped.error.code, 'threadUncertain');
+  requestFile(11, a, turnA);
+  requestFile(12, a, turnA);
+  notify('serverRequest/resolved', { threadId: a, requestId: 12 });
+  const after = await poll(a, before.nextCursor);
+  assert.equal(after.epoch, epoch);
+  assert.equal(after.gap, true);
+  assert.deepEqual(after.pendingRequests, []);
+  assert.equal(after.threadFault.reason, 'native-notification-schema-mismatch');
+  assert.equal(after.threadFault.schemaField, 'completedAtMs');
+  const marker = after.messages.find(x => x.message?.method === 'bridge/threadUncertain');
+  assert.equal(marker?.message.params.fault, after.threadFault);
+  assert.doesNotMatch(JSON.stringify(after), /synthetic-private-notification|fixturePayload/);
+  assert.equal((await status()).result.ready, true);
+  assert.equal(wire.kills(), 0);
+  const unmatched = Promise.withResolvers();
+  connection.once('unmatchedResponse', unmatched.resolve);
+  releaseSteer();
+  assert.equal(await unmatched.promise, nativeIdKey(writes.find(x => x.method === 'turn/steer').id));
+  releaseWrite();
+  assert.deepEqual(await bridge.receive({ epoch, rpcId: inFlightResult.rpcId, waitMs: 0 }), inFlightResult);
+  assert.deepEqual(await call('turn/steer', steerParams, 'isolated-in-flight'), inFlightResult);
+  assert.deepEqual(await approval, { state: 'stale' });
+  assert.equal(writes.filter(x => x.method === 'turn/steer').length, 1);
+  assert.equal((await read(a)).state, 'ok');
+  for (const id of [19, 20, 11]) assert.deepEqual(writes.filter(x => x.id === id), [{
+    id, error: { code: -32000, message: 'Request unavailable or not authorized by Bridge' }
+  }]);
+  assert.ok(writes.every(x => x.id !== 12));
+  assert.equal(bridge.pending.browserPreview(a, pending.requestHandle).state, 'stale');
+  assert.deepEqual(await bridge.respond(approvalArgs), { state: 'stale' });
+  assert.equal((await call('turn/interrupt', { threadId: a, turnId: turnA })).error.code, 'threadUncertain');
+  assert.equal((await call('turn/start', { threadId: a, input: turnInput })).error.code, 'threadUncertain');
+  assert.equal((await call('thread/resume', { threadId: a })).error.code, 'threadUncertain');
+  assert.equal((await read(a)).result.thread.turns[0].status, 'inProgress');
+  const blockedCompletion = holdWrite(rpc => rpc.method === 'thread/read' && rpc.params.threadId === b);
+  const otherRead = read(b);
+  const releaseCompletion = await blockedCompletion;
+  requestFile(13, a, turnA);
+  notify('turn/completed', { threadId: a, turn: { id: turnA, items: [], status: 'completed', error: null } });
+  requestFile(14, a, turnA);
+  releaseCompletion();
+  assert.equal((await otherRead).state, 'ok');
+  assert.equal((await read(b)).state, 'ok');
+  assert.ok(writes.every(x => x.id !== 13 && x.id !== 14));
+  assert.deepEqual((await poll(a, after.nextCursor)).messages, []);
+  assert.equal((await poll(a, after.nextCursor)).threadFault.reason, after.threadFault.reason);
+
+  const beforeB = await poll(b);
+  notify(method, goodItem(b, turnB));
+  assert.equal((await call('turn/steer', { threadId: b, expectedTurnId: turnB, input: turnInput })).state, 'ok');
+  assert.equal((await read(b)).result.thread.turns[0].id, turnB);
+  const afterB = await poll(b, beforeB.nextCursor);
+  assert.equal(afterB.gap, false);
+  assert.equal(afterB.threadFault, null);
+  assert.ok(afterB.messages.some(x => x.message?.method === method));
+  requestFile(15, b, turnB);
+  const [approvalB] = (await poll(b)).pendingRequests;
+  assert.equal((await bridge.respond({ epoch, threadId: b, requestHandle: approvalB.requestHandle,
+    result: { decision: 'decline' } })).state, 'forwarded');
+  assert.deepEqual(writes.filter(x => x.id === 15), [{ id: 15, result: { decision: 'decline' } }]);
+
+  requestFile(11, b, turnB);
+  await new Promise(resolve => setImmediate(resolve));
+  const closed = await status();
+  assert.equal(closed.result.ready, false);
+  assert.equal(closed.result.disconnect.reason, 'native-request-ingest-failed');
+  assert.equal(writes.filter(x => x.id === 11).length, 1);
+  assert.equal(wire.kills(), 1);
+});
+
+test('an approval already sent stays unknown after isolation or disconnect and a late write callback', {
+  timeout: 30000
+}, async t => {
+  for (const isolateFirst of [true, false]) {
+    const pairing = createBrowserApproval();
+    const { a, b, turnA, cwd, epoch, bridge, connection, holdWrite, emit, notify, isolate, poll, writes } =
+      await isolationWire(t, { verifyBrowserApproval: pairing.verify });
+    const { argsFor, detail } = await browserTools(bridge, pairing);
+    emit({ id: 31, method: command, params: {
+      threadId: a, turnId: turnA, itemId: 'command-fixture', startedAtMs: 40, cwd, command: 'echo fixture'
+    } });
+    const [handle] = (await poll(a)).pendingRequests;
+    const scope = { epoch, threadId: a, requestHandle: handle.requestHandle };
+    assert.equal((await detail(scope)).state, 'ready');
+    const args = await argsFor(scope);
+    let nativeWrite;
+    const respond = connection.respond.bind(connection);
+    connection.respond = (...params) => (nativeWrite = respond(...params));
+    const callbackHeld = holdWrite(rpc => rpc.id === 31);
+    const approval = bridge.browserRespond(args);
+    const releaseCallback = await callbackHeld;
+    if (isolateFirst) {
+      isolate(a, turnA);
+      assert.deepEqual(await approval, { state: 'unknown' });
+      assert.equal((await detail(scope)).state, 'unknown');
+      assert.equal((await bridge.browserRespond(args)).state, 'unknown');
+      notify('serverRequest/resolved', { threadId: a, requestId: 31 });
+    }
+    if (isolateFirst) {
+      connection.child.stdout.emit('end');
+    } else {
+      notify('fixture/private-unknown-method', { threadId: b });
+      assert.equal(connection.reason, 'native-notification-unknown');
+      assert.equal(connection.diagnostic.method, 'unknown');
+    }
+    assert.deepEqual(await approval, { state: 'unknown' });
+    await assert.rejects(nativeWrite, /Native connection closed/);
+    releaseCallback();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal((await detail(scope)).state, 'unknown');
+    assert.equal((await detail({ ...scope, threadId: b })).state, 'stale');
+    assert.equal((await detail({ ...scope, epoch: 'retired-epoch' })).state, 'stale');
+    assert.equal((await bridge.browserRespond({ ...args, proof: '0'.repeat(64) })).error.code, 'invalidProof');
+    assert.equal((await bridge.browserRespond(args)).state, 'unknown');
+    assert.deepEqual(writes.filter(x => x.id === 31), [{ id: 31, result: { decision: 'accept' } }]);
+  }
+});
+
+test('isolating a Thread releases RPC preflight and preserves a native reply received before isolation', {
+  timeout: 30000
+}, async t => {
+  const { a, b, turnA, turnB, connection, holdResponse, isolate, call, read, writes } = await isolationWire(t);
+  const steer = (threadId, turnId) => call('turn/steer', { threadId, expectedTurnId: turnId, input: turnInput });
+  const responseHeld = holdResponse(rpc => rpc.method === 'turn/steer');
+  const acknowledged = steer(a, turnA);
+  const releaseResponse = await responseHeld;
+  const preflightHeld = holdResponse(rpc => rpc.method === 'thread/read' && rpc.params.threadId === a);
+  const preflight = steer(a, turnA);
+  const releasePreflight = await preflightHeld;
+  assert.equal(connection.pendingCount, 2);
+  releaseResponse();
+  isolate(a, turnA);
+  assert.equal(connection.pendingCount, 0);
+  assert.equal((await acknowledged).result.turnId, turnA);
+  assert.equal((await preflight).error.code, 'threadUncertain');
+  assert.equal(writes.filter(rpc => rpc.method === 'turn/steer' && rpc.params.threadId === a).length, 1);
+  assert.equal((await steer(b, turnB)).state, 'ok');
+  releasePreflight();
+  assert.equal((await read(a)).state, 'ok');
+});
+
+test('permission request without a native turnId binds only to observed owned Turn', async t => {
+  const {bridge,connection,a,start,call}=await fixture(t); const x=await start(a);
+  const turn=(await call('turn/start',{threadId:x,input:turnInput})).result.turn.id;
+  connection.emit('request',{id:44,method:permission,params:{threadId:x,permissions:{network:{enabled:true}}}});
+  await new Promise(r=>setImmediate(r)); const [p]=(await bridge.receive({epoch:'e',threadId:x,waitMs:0})).pendingRequests;
+  assert.ok(p); await assert.rejects(bridge.respond({epoch:'e',threadId:x,requestHandle:p.requestHandle,result:{permissions:{network:{enabled:true}}}}));
+  assert.equal((await bridge.respond({epoch:'e',threadId:x,requestHandle:p.requestHandle,result:{permissions:{}}})).state,'forwarded');
+  connection.complete(x,turn);
+});
