@@ -85,7 +85,11 @@ function nativeFixture(children, history, { handshake = 'ready', autoClose = fal
     if (result) {
       const reply = () => emit({ id: rpc.id, result });
       if (rpc.method === 'initialize' && handshake === 'hold') initReply = reply;
-      else queueMicrotask(reply);
+      else if (rpc.method === 'turn/start' && fixture.holdTurnStart) {
+        const hold = fixture.holdTurnStart;
+        fixture.holdTurnStart = undefined;
+        hold(reply);
+      } else queueMicrotask(reply);
     }
     if (fixture.holdReply !== undefined && rpc.id === fixture.holdReply) writeCallback = callback;
     else callback();
@@ -138,6 +142,31 @@ const recovery = response => response.result.recovery;
 const atPhase = (status, phase) => until(status, value => recovery(value).phase === phase);
 const atState = (status, state) => until(status, value => recovery(value).state === state);
 
+async function rpcResult(location, initial, receive) {
+  const states = ['ok', 'pending', 'error', 'unknown', 'stale'];
+  const safeId = id => typeof id === 'string' && /^[0-9a-f-]{36}$/i.test(id) ? id : '<unavailable>';
+  let response, epoch, rpcId;
+  const fail = reason => {
+    const state = states.includes(response?.state) ? response.state : '<unavailable>';
+    assert.fail(`${location}: ${reason} (state=${state}, epoch=${safeId(epoch)}, rpcId=${safeId(rpcId)})`);
+  };
+  try { response = await initial; }
+  catch { fail('initial exchange failed'); }
+  ({ epoch, rpcId } = response ?? {});
+  if (response?.state === 'pending' && (safeId(epoch) === '<unavailable>' || safeId(rpcId) === '<unavailable>')) {
+    fail('pending response omitted valid correlation');
+  }
+  const signal = AbortSignal.timeout(2500);
+  for (let poll = 0; response?.state === 'pending' && poll < 8; poll++) {
+    try { response = await receive({ epoch, rpcId, waitMs: 250 }, signal); }
+    catch { fail(signal.aborted ? 'RPC polling deadline reached' : 'codex_receive failed'); }
+    if (response?.epoch !== epoch || response?.rpcId !== rpcId) fail('RPC correlation changed');
+  }
+  if (response?.state !== 'ok') fail(response?.state === 'pending' ? 'RPC still pending after 8 polls' : 'expected terminal ok');
+  if (!response.result) fail('ok response did not contain a result');
+  return response.result;
+}
+
 test('same MCP listener pins exchanges to their original native generation through recovery', { timeout: 15000 }, async t => {
   const { controller, children, cwd, pairing } = await setup(t, { plans: [{}, { handshake: 'hold' }],
     timing: { closeMs: 2000, initializeMs: 3000 } });
@@ -157,22 +186,35 @@ test('same MCP listener pins exchanges to their original native generation throu
   };
   let requestId = 0, key = 0;
   const body = (method, params) => JSON.stringify({ jsonrpc: '2.0', id: ++requestId, method, params });
-  const post = async (method, params) => {
-    const response = await fetch(url, { method: 'POST', headers, body: body(method, params) });
+  const post = async (method, params, signal) => {
+    const response = await fetch(url, { method: 'POST', headers, body: body(method, params), signal });
     assert.equal(response.status, 200);
     return (await response.json()).result;
   };
-  const tool = async (name, args) => (await post('tools/call', { name, arguments: args })).structuredContent;
+  const tool = async (name, args, signal) => (await post('tools/call', { name, arguments: args }, signal)).structuredContent;
   const status = () => tool('codex_query', { method: 'bridge/status' });
   const call = (epoch, method, params, requestKey = 'key-' + ++key) => tool('codex_call', { method, params, expectedEpoch: epoch, requestKey });
-  const receive = args => tool('codex_receive', args);
+  const receive = (args, signal) => tool('codex_receive', args, signal);
   const [old] = children;
   const initial = await status(), epoch = initial.epoch;
   const tools = await post('tools/list');
   const resources = await post('resources/list');
-  const threadId = (await call(epoch, 'thread/start', { cwd }, 'thread-key')).result.thread.id;
-  const other = (await call(epoch, 'thread/start', { cwd })).result.thread.id;
-  const turnId = (await call(epoch, 'turn/start', { threadId, input })).result.turn.id;
+  const { thread: { id: threadId } } = await rpcResult('first thread/start', call(epoch, 'thread/start', { cwd }, 'thread-key'), receive);
+  const { thread: { id: other } } = await rpcResult('second thread/start', call(epoch, 'thread/start', { cwd }), receive);
+  const turnReplyAllowed = Promise.withResolvers();
+  old.holdTurnStart = reply => { void turnReplyAllowed.promise.then(reply); };
+  const initialTurn = await call(epoch, 'turn/start', { threadId, input });
+  assert.equal(initialTurn.state, 'pending');
+  let turnPolls = 0;
+  const { turn: { id: turnId } } = await rpcResult('held turn/start', initialTurn, (args, signal) => {
+    assert.equal(args.epoch, epoch);
+    assert.equal(args.rpcId, initialTurn.rpcId);
+    const poll = receive(args, signal);
+    if (++turnPolls === 1) turnReplyAllowed.resolve();
+    return poll;
+  });
+  assert.ok(turnPolls >= 1);
+  assert.equal(old.frames.filter(frame => frame.method === 'turn/start').length, 1);
   const approvalId = 71;
   old.emit({ id: approvalId, method: command, params: { threadId, turnId, command: 'synthetic', cwd } });
   const before = await receive({ epoch, threadId, waitMs: 0 });
@@ -268,12 +310,13 @@ test('same MCP listener pins exchanges to their original native generation throu
   assert.equal((await detail(next)).state, 'stale');
   assert.equal((await call(next, 'thread/resume', { threadId })).state, 'error');
   assert.ok(replacement.frames.every(frame => frame.method !== 'thread/resume'));
-  const saved = await tool('codex_query', { method: 'thread/read', expectedEpoch: next, params: { threadId: 'saved' } });
-  assert.equal(saved.result.thread.status.type, 'notLoaded');
-  assert.equal((await call(next, 'thread/resume', { threadId: 'saved' })).state, 'ok');
-  const fresh = await call(next, 'thread/start', { cwd }, 'thread-key');
-  assert.notEqual(fresh.result.thread.id, threadId);
-  assert.equal((await receive({ epoch: next, threadId: fresh.result.thread.id, cursor: before.nextCursor, waitMs: 0 })).state, 'error');
+  const saved = await rpcResult('saved thread/read',
+    tool('codex_query', { method: 'thread/read', expectedEpoch: next, params: { threadId: 'saved' } }), receive);
+  assert.equal(saved.thread.status.type, 'notLoaded');
+  await rpcResult('saved thread/resume', call(next, 'thread/resume', { threadId: 'saved' }), receive);
+  const fresh = await rpcResult('replacement thread/start', call(next, 'thread/start', { cwd }, 'thread-key'), receive);
+  assert.notEqual(fresh.thread.id, threadId);
+  assert.equal((await receive({ epoch: next, threadId: fresh.thread.id, cursor: before.nextCursor, waitMs: 0 })).state, 'error');
   assert.equal(replacement.frames.filter(frame => frame.method === 'thread/resume').length, 1);
 });
 
