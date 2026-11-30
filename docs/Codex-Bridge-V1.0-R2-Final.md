@@ -278,7 +278,7 @@ codex-bridge/
 | `workspaceWrite.networkAccess` | 布尔值，仅用于 `workspace-write` | 默认 `false`。设置于会话新建、恢复和任务执行。该设置控制沙箱内命令联网。 |
 | `defaultModel` | 1–256 个字符，无空白和控制字符，使用 `model/list` 返回的 `model` 值 | 省略时由 Codex 选择。只用于新建会话。恢复会话和后续 Turn 沿用原生选择。 |
 | `defaultReasoningEffort` | 1–64 个字符，以小写英文字母开头，使用所选模型在 `model/list` 中的推理等级 | 省略时由 Codex 选择。新会话通过原生 `model_reasoning_effort` 应用。恢复会话和后续 Turn 沿用原生选择。 |
-| `tempArtifactsDir` | 本机绝对目录路径，可省略 | 为任务请求的临时文件提供默认保存位置。Bridge 在每个 `turn/start` 中提供当前会话的稳定子目录，任务可指定其他保存位置。写入和按需建目录由 Codex 在现有权限下执行。 |
+| `tempArtifactsDir` | 本机绝对目录路径，可省略 | 为任务请求的临时文件提供默认保存位置。成功的 `thread/start`、`thread/read` 和 `thread/resume` 在 RPC 响应顶层返回会话的稳定子目录 `artifactDirectory`。用户指定的目的地优先，写入和按需建目录由 Codex 在现有权限下执行。 |
 | `port` | 1–65535 的整数 | 默认为 `8765`，用于解决本机端口冲突。 |
 | `codexExecutable` | 本机 Codex 原生可执行文件的绝对路径 | 省略时自动发现。 |
 | `host` | `127.0.0.1` | 保留兼容。默认监听该地址。 |

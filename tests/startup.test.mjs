@@ -2,8 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { spawn } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
+import { createHash, randomBytes } from 'node:crypto';
+import { access, mkdir, mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -267,6 +267,7 @@ for (const { sandbox, networkAccess, approvalPolicy, approvalsReviewer, defaultM
     assert.match(rejected.error.message, /Method not allowed/);
     const forbidden = await call('codex_call', { method: 'thread/start', expectedEpoch, requestKey: 'outside-workspace', params: { cwd: root } });
     assert.equal(forbidden.state, 'error');
+    assert.equal(Object.hasOwn(forbidden, 'artifactDirectory'), false);
     const started = await call('codex_call', { method: 'thread/start', expectedEpoch, requestKey: 'native-smoke', params: { cwd } });
     if (started.state !== 'ok') {
       const probe = await spawnAppServer({ executable: nativeExecutable, cwd });
@@ -297,6 +298,20 @@ for (const { sandbox, networkAccess, approvalPolicy, approvalsReviewer, defaultM
     if (defaultReasoningEffort) assert.equal(started.result.reasoningEffort, defaultReasoningEffort);
     const threadId = started.result.thread.id;
     assert.equal(typeof threadId, 'string');
+    const read = await call('codex_query', { method: 'thread/read', expectedEpoch, params: { threadId, includeTurns: false } });
+    assert.equal(read.state, 'ok', JSON.stringify(read));
+    assert.equal(read.result.thread.id, threadId);
+    if (tempArtifactsDir) {
+      const hash = createHash('sha256').update(threadId).digest('hex').slice(0, 24);
+      assert.equal(started.artifactDirectory, join(tempArtifactsDir, `thread-${hash}`));
+      assert.equal(read.artifactDirectory, started.artifactDirectory);
+      await assert.rejects(access(tempArtifactsDir), { code: 'ENOENT' });
+    } else {
+      assert.equal(Object.hasOwn(started, 'artifactDirectory'), false);
+      assert.equal(Object.hasOwn(read, 'artifactDirectory'), false);
+    }
+    assert.equal(Object.hasOwn(started.result, 'artifactDirectory'), false);
+    assert.equal(Object.hasOwn(read.result, 'artifactDirectory'), false);
     const after = await call('codex_query', { method: 'thread/loaded/list', expectedEpoch });
     assert.equal(after.state, 'ok', JSON.stringify(after));
     assert.ok(after.result.data.includes(threadId));

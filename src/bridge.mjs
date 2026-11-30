@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import { join } from 'node:path';
 import { RpcLedger, ThreadEvents, eventThread } from './messages.mjs';
 import { PendingRequests } from './approvals.mjs';
 import { queryMethods, callMethods } from './boundary.mjs';
@@ -27,6 +29,10 @@ function fields(value, allowed) {
 function identifier(v) {
   if (typeof v !== 'string' || !v || v.length > 512) throw new Error('Invalid identifier');
   return v;
+}
+function threadArtifactDirectory(root, threadId) {
+  const hash = createHash('sha256').update(threadId).digest('hex').slice(0, 24);
+  return join(root, `thread-${hash}`);
 }
 // Best-effort secret filtering; this cannot recognize every arbitrary secret printed by an agent.
 export function createSanitizer(secrets = []) {
@@ -254,7 +260,7 @@ export class Bridge {
     } else {
       await this.#verifyAccountScope(cwd, id);
     }
-    return t;
+    return { thread: t, cwd };
   }
   async #admit(method, params, result) {
     const thread = result.thread, id = identifier(thread.id), cwd = await this.boundary.scope(thread, id);
@@ -279,14 +285,15 @@ export class Bridge {
     try {
       prepared = await this.boundary.prepare(kind, method, params, async id => {
         if (kind === 'call') writeThread = this.#threads.get(id);
-        return (meta = await this.#metadata(id, writeThread));
+        meta = await this.#metadata(id, writeThread);
+        return meta.thread;
       });
       if (kind === 'call' && this.#threads.get(prepared.threadId)?.isolation) return isolatedThread();
       if (method === 'thread/start' || method === 'thread/resume') {
         if (this.#threads.size + this.#starts >= 32) return error('Thread communication capacity exhausted');
         if (method === 'thread/resume') {
           if (this.#threads.has(prepared.threadId) || this.#resuming.has(prepared.threadId)) return error('Thread already admitted or resuming');
-          if (!['idle', 'notLoaded'].includes(meta.status?.type)) return error('Only idle saved Threads may resume');
+          if (!['idle', 'notLoaded'].includes(meta.thread.status?.type)) return error('Only idle saved Threads may resume');
           resumeId = prepared.threadId; this.#resuming.add(resumeId);
         }
         this.#starts++; reserved = true;
@@ -295,9 +302,9 @@ export class Bridge {
         t = this.#threads.get(prepared.threadId);
         if (!t || t.uncertain) return error('Start or resume a verified idle Thread; uncertain native state requires local reconciliation');
         if (method === 'turn/start') {
-          if (t.starting || t.active || meta.status?.type !== 'idle') return error('Thread is not idle');
+          if (t.starting || t.active || meta.thread.status?.type !== 'idle') return error('Thread is not idle');
           t.starting = true; t.completedDuringStart = null; start = true;
-        } else if (meta.status?.type !== 'active' || t.active !== (prepared.expectedTurnId ?? prepared.turnId)) return error('Turn is not active on this connection');
+        } else if (meta.thread.status?.type !== 'active' || t.active !== (prepared.expectedTurnId ?? prepared.turnId)) return error('Turn is not active on this connection');
       }
       if (!this.protocol.params(method, prepared)) return error('Native parameter schema mismatch');
       const beforeWrite = kind === 'call' ? () => {
@@ -308,7 +315,9 @@ export class Bridge {
       } : undefined;
       const r = await this.#rpc(method, prepared, beforeWrite, t);
       if (Object.hasOwn(r, 'error')) return nativeError(r);
-      const result = await this.boundary.filterResult(method, prepared, r.result, id => this.#threads.has(id));
+      const result = await this.boundary.filterResult(method, prepared, r.result, {
+        isAdmitted: id => this.#threads.has(id), expectedCwd: meta?.cwd
+      });
       if (reserved) await this.#admit(method, prepared, result);
       if (start && !t.isolation) {
         const turn = result.turn, id = identifier(turn?.id);
@@ -318,7 +327,12 @@ export class Bridge {
         }
         else if (t.active === id) t.active = null;
       }
-      return { state: 'ok', result: this.sanitize(publicResult(method, result)) };
+      const response = { state: 'ok', result: this.sanitize(publicResult(method, result)) };
+      const { tempArtifactsDir } = this.boundary;
+      if (tempArtifactsDir !== undefined && (reserved || method === 'thread/read')) {
+        response.artifactDirectory = this.sanitize(threadArtifactDirectory(tempArtifactsDir, result.thread.id));
+      }
+      return response;
     } catch (cause) {
       if ((t ?? writeThread)?.isolation) return dispatched ? isolatedTurnOutcome() : isolatedThread();
       if (cause instanceof NativeWriteSkipped) return error('Thread state changed before native dispatch');
