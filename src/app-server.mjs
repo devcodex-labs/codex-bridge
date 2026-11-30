@@ -84,10 +84,12 @@ export class NativeConnection extends EventEmitter {
   #queuedBytes = 0;
   #state = 'new';
   #reason = null;
-  constructor(child, { maxFrameBytes = 4 * 1024 * 1024, maxQueuedBytes = 8 * 1024 * 1024, maxPending = 256 } = {}) {
+  #openaiFormElicitation;
+  constructor(child, { maxFrameBytes = 4 * 1024 * 1024, maxQueuedBytes = 8 * 1024 * 1024, maxPending = 256, openaiFormElicitation = false } = {}) {
     super();
     if (![maxFrameBytes, maxQueuedBytes, maxPending].every(n => Number.isSafeInteger(n) && n > 0)) throw new Error('Invalid native limits');
     this.child = child;
+    this.#openaiFormElicitation = openaiFormElicitation;
     this.epoch = randomUUID();
     this.maxFrameBytes = maxFrameBytes;
     this.maxQueuedBytes = maxQueuedBytes;
@@ -120,7 +122,11 @@ export class NativeConnection extends EventEmitter {
     try {
       const request = this.#request('initialize', {
         clientInfo: { name: 'codex-bridge', version: '0.1.0', title: 'Codex Bridge' },
-        capabilities: { experimentalApi: false }
+        capabilities: {
+          experimentalApi: false,
+          // This exact opt-in is present in the installed non-experimental schema.
+          ...(this.#openaiFormElicitation === true && { mcpServerOpenaiFormElicitation: true })
+        }
       });
       const response = await Promise.race([request.promise, new Promise((_, reject) => {
         timer = setTimeout(() => reject(new Error('Native initialization timed out')), timeoutMs);
@@ -161,7 +167,7 @@ export class NativeConnection extends EventEmitter {
     record.reject(error);
   }
   // Internal protocol primitive only. The higher layer must authorize and correlate replies.
-  respond(id, response) {
+  respond(id, response, beforeWrite) {
     if (this.#state !== 'ready') throw new Error('Native connection not ready');
     idKey(id);
     const message = { id };
@@ -170,7 +176,7 @@ export class NativeConnection extends EventEmitter {
     if (result) message.result = response.result;
     else message.error = response.error;
     messageKind(message);
-    return this.#write(message);
+    return this.#write(message, beforeWrite);
   }
   #receive(message, kind) {
     if (this.#state === 'closed') return;
@@ -181,7 +187,7 @@ export class NativeConnection extends EventEmitter {
       record.resolve(message);
     } else this.emit(kind, message);
   }
-  #write(message) {
+  #write(message, beforeWrite) {
     if (this.#state === 'closed') throw new Error('Native connection closed');
     const line = JSON.stringify(message);
     const frame = Buffer.from(line + '\n');
@@ -190,7 +196,8 @@ export class NativeConnection extends EventEmitter {
     this.#queuedBytes += frame.length;
     const write = this.#tail.then(() => new Promise((resolve, reject) => {
       if (this.#state === 'closed') { reject(new Error('Native connection closed')); return; }
-      this.child.stdin.write(frame, error => error ? reject(error) : resolve());
+      if (beforeWrite && !beforeWrite()) { resolve(false); return; }
+      this.child.stdin.write(frame, error => error ? reject(error) : resolve(true));
     })).catch(error => {
       this.#fail('native-write-failed');
       throw error;
@@ -217,7 +224,7 @@ export function filteredEnvironment(source = process.env) {
   return Object.fromEntries(Object.entries(source).filter(([key, value]) => envNames.has(key.toLowerCase()) && typeof value === 'string'));
 }
 // This function takes trusted local configuration, never remote executable or shell arguments.
-export async function spawnAppServer({ executable, cwd }) {
+export async function spawnAppServer({ executable, cwd, openaiFormElicitation }) {
   if (!path.isAbsolute(executable) || !path.isAbsolute(cwd)) throw new Error('Absolute local executable and cwd required');
   const file = await realpath(executable), directory = await realpath(cwd);
   if (!(await stat(file)).isFile() || !(await stat(directory)).isDirectory()) throw new Error('Invalid local executable or cwd');
@@ -226,5 +233,5 @@ export async function spawnAppServer({ executable, cwd }) {
     cwd: directory, env: filteredEnvironment(), shell: false,
     windowsHide: true, stdio: ['pipe', 'pipe', 'pipe']
   });
-  return new NativeConnection(child);
+  return new NativeConnection(child, { openaiFormElicitation });
 }

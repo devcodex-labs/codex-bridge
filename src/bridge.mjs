@@ -1,9 +1,11 @@
 import { RpcLedger, ThreadEvents, eventThread } from './messages.mjs';
 import { PendingRequests } from './approvals.mjs';
 import { queryMethods, callMethods } from './boundary.mjs';
+import { validApprovalContent } from './elicitation.mjs';
 
 const object = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const error = message => ({ state: 'error', error: { message } });
+const invalidProof = () => ({ state: 'error', error: { code: 'invalidProof', message: 'Browser approval pairing code is wrong or expired' } });
 function fields(value, allowed) {
   if (!object(value) || Object.keys(value).some(k => !allowed.includes(k))) throw new Error('Unsupported Bridge parameter');
 }
@@ -30,11 +32,64 @@ export function createSanitizer(secrets = []) {
   }
   return sanitize;
 }
-const nativeError = (r, sanitize) => ({
+const nativeError = r => ({
   state: 'error',
-  error: sanitize({ code: r.error.code, message: r.error.message,
-    ...(Object.hasOwn(r.error, 'data') ? { data: r.error.data } : {}) })
+  error: { code: r.error.code, message: 'Native request failed' }
 });
+const turnError = { message: 'Native turn error' };
+const pick = (source, keys) => Object.fromEntries(keys.filter(key => Object.hasOwn(source, key)).map(key => [key, source[key]]));
+
+function publicItem(item) {
+  if (item?.type === 'mcpToolCall') {
+    // Native history cannot reliably link an MCP item to an elicitation, including
+    // after resolution or across process epochs. Expose only its status and timing.
+    return pick(item, ['id', 'type', 'status', 'startedAtMs', 'completedAtMs', 'durationMs']);
+  }
+  if (item?.type === 'fileChange') {
+    const { id, type, status } = item;
+    return { id, type, status };
+  }
+  if (item?.type === 'commandExecution') {
+    const { id, type, status, aggregatedOutput, exitCode, durationMs } = item;
+    return { id, type, status, aggregatedOutput, exitCode, durationMs };
+  }
+  return item;
+}
+const publicTurn = turn => turn && {
+  ...turn,
+  ...(Array.isArray(turn.items) && { items: turn.items.map(publicItem) }),
+  ...(turn.error != null && { error: turnError })
+};
+const publicThread = thread => Array.isArray(thread?.turns) ? { ...thread, turns: thread.turns.map(publicTurn) } : thread;
+function publicResult(method, result) {
+  if (method === 'thread/read') return { thread: publicThread(result.thread) };
+  if (method === 'thread/start' || method === 'thread/resume') return { ...result, thread: publicThread(result.thread) };
+  if (method === 'turn/start') return { ...result, turn: publicTurn(result.turn) };
+  if (method === 'thread/list') return { ...result, data: result.data.map(publicThread) };
+  if (method === 'thread/turns/list' || method === 'thread/items/list') {
+    const map = method === 'thread/turns/list' ? publicTurn : entry => ({
+      ...pick(entry, ['turnId', 'startedAtMs', 'completedAtMs']), item: publicItem(entry.item)
+    });
+    return { ...pick(result, ['nextCursor', 'backwardsCursor']), data: result.data.map(map) };
+  }
+  return result;
+}
+function publicNotification({ method, params: p }) {
+  if (method === 'item/started' || method === 'item/completed') {
+    return { method, params: { ...pick(p, ['threadId', 'turnId', 'startedAtMs', 'completedAtMs', 'contentTokenCount']),
+      item: publicItem(p.item) } };
+  }
+  if (method === 'item/mcpToolCall/progress') return { method, params: pick(p, ['threadId', 'turnId', 'itemId']) };
+  if (method === 'error') return { method, params: { ...pick(p, ['threadId', 'turnId', 'willRetry']), error: turnError } };
+  if (method === 'turn/started' || method === 'turn/completed') return { method, params: { ...p, turn: publicTurn(p.turn) } };
+  if (method === 'thread/started') return { method, params: { ...p, thread: publicThread(p.thread) } };
+  if (['item/fileChange/patchUpdated', 'item/fileChange/outputDelta', 'turn/diff/updated',
+    'item/commandExecution/terminalInteraction'].includes(method)) {
+    const { threadId, turnId, itemId } = p;
+    return { method, params: { threadId, turnId, ...(itemId !== undefined && { itemId }) } };
+  }
+  return { method, params: p };
+}
 
 export class Bridge {
   #threads = new Map(); #starts = 0; #resuming = new Set();
@@ -42,8 +97,10 @@ export class Bridge {
     Object.assign(this, { connection, protocol, boundary, sanitize, version, waitMs, epoch: connection.epoch, verifyBrowserApproval });
     this.ledger = new RpcLedger(this.epoch);
     this.events = new ThreadEvents(this.epoch);
-    this.pending = new PendingRequests({ epoch: this.epoch, send: (id, payload) => connection.respond(id, payload), idKey,
-      protocol, admitted: id => this.#threads.has(id), canRespond: (id, turnId) => { const t = this.#threads.get(id); return !!t?.active && !t.uncertain && t.active === turnId; }, confirmLocal, sanitize });
+    this.pending = new PendingRequests({ epoch: this.epoch, send: (id, payload, beforeWrite) => connection.respond(id, payload, beforeWrite), idKey,
+      protocol, admitted: id => this.#threads.has(id), canRespond: (id, turnId) => { const t = this.#threads.get(id); return !!t?.active && !t.uncertain && t.active === turnId; },
+      confirmLocal, sanitize, allowNetworkApproval: boundary.sandbox === 'danger-full-access' ||
+        (boundary.sandbox === 'workspace-write' && boundary.networkAccess === true) });
     this.pending.onFailure = () => connection.close();
     connection.on('request', m => {
       const t = this.#threads.get(m.params?.threadId);
@@ -77,8 +134,20 @@ export class Bridge {
     if (t && m.method === 'turn/started') {
       if (t.starting) t.active = identifier(p.turn?.id);
       else if (t.active !== p.turn?.id) t.uncertain = true;
+      if (!t.uncertain) this.pending.fileTurnStarted(id, t.active);
     }
-    this.events.append(this.sanitize(m));
+    if (t && !t.uncertain && (t.active === p.turnId || (t.starting && !t.active && !t.completedDuringStart))) {
+      if (m.method === 'item/fileChange/patchUpdated') {
+        const { threadId, turnId, itemId, changes } = p;
+        this.pending.fileChanged({ threadId, turnId, itemId, changes, fromUpdate: true });
+      }
+      if ((m.method === 'item/started' || m.method === 'item/completed') && p.item?.type === 'fileChange') {
+        const { id: itemId, changes } = p.item;
+        this.pending.fileChanged({ threadId: id, turnId: p.turnId, itemId, changes,
+          closed: m.method === 'item/completed' || p.item.status !== 'inProgress' });
+      }
+    }
+    this.events.append(this.sanitize(publicNotification(m)));
   }
   async #rpc(method, params) {
     if (!this.protocol.params(method, params)) throw new Error('Native parameter schema mismatch');
@@ -160,15 +229,18 @@ export class Bridge {
       if (!this.protocol.params(method, prepared)) return error('Native parameter schema mismatch');
       dispatched = true;
       const r = await this.#rpc(method, prepared);
-      if (Object.hasOwn(r, 'error')) return nativeError(r, this.sanitize);
+      if (Object.hasOwn(r, 'error')) return nativeError(r);
       const result = await this.boundary.filterResult(method, prepared, r.result, id => this.#threads.has(id));
       if (reserved) await this.#admit(method, prepared, result);
       if (start) {
         const turn = result.turn, id = identifier(turn?.id);
-        if (turn.status === 'inProgress' && t.completedDuringStart !== id) t.active = id;
+        if (turn.status === 'inProgress' && t.completedDuringStart !== id) {
+          t.active = id;
+          this.pending.fileTurnStarted(prepared.threadId, id);
+        }
         else if (t.active === id) t.active = null;
       }
-      return { state: 'ok', result: this.sanitize(result) };
+      return { state: 'ok', result: this.sanitize(publicResult(method, result)) };
     } catch {
       if (dispatched && t && kind === 'call') t.uncertain = true;
       return dispatched && kind === 'call' ? { state: 'unknown', error: { message: 'Native result or scope could not be verified; do not replay' } }
@@ -234,22 +306,36 @@ export class Bridge {
     return this.pending.respond(args);
   }
   async browserApprovalCard(args) {
+    const detail = await this.#approvalPreview(args);
+    if (detail.state !== 'ready') return detail;
+    const { state, kind, mode, method, expiresAt } = detail;
+    return { ...args, state, kind, method, expiresAt, ...(mode && { mode }) };
+  }
+  async #approvalPreview(args) {
     fields(args, ['epoch', 'threadId', 'requestHandle']);
     if (!this.verifyBrowserApproval) return error('Browser approvals are disabled');
+    if (args.epoch !== this.epoch || this.connection.state !== 'ready') return { state: 'stale' };
     if (!await this.#checkApprovalScope(args)) return { state: 'stale' };
     return { ...this.pending.browserPreview(args.threadId, args.requestHandle), ...args };
   }
-  async browserApprove({ proof, decision = 'accept', ...scope }) {
+  async browserApprovalDetail({ proof, ...scope }) {
     fields(scope, ['epoch', 'threadId', 'requestHandle']);
     if (!this.verifyBrowserApproval) return error('Browser approvals are disabled');
+    if (scope.epoch !== this.epoch || this.connection.state !== 'ready') return { state: 'stale' };
+    if (!this.verifyBrowserApproval({ action: 'detail', ...scope }, proof)) return invalidProof();
+    return this.#approvalPreview(scope);
+  }
+  async browserRespond({ proof, previewDigest, decision, content = null, ...scope }) {
+    fields(scope, ['epoch', 'threadId', 'requestHandle']);
+    if (!this.verifyBrowserApproval) return error('Browser approvals are disabled');
+    if (scope.epoch !== this.epoch || this.connection.state !== 'ready') return { state: 'stale' };
     if (!await this.#checkApprovalScope(scope)) return { state: 'stale' };
-    if (!this.verifyBrowserApproval({ ...scope, decision }, proof)) return error('Browser approval pairing code is wrong or expired');
-    if (decision !== 'accept') {
-      const preview = this.pending.browserPreview(scope.threadId, scope.requestHandle);
-      if (preview.state === 'error') return preview;
-      if (preview.state === 'ready' && decision !== preview.refusalDecision) return error('This request does not allow that refusal decision');
+    if (!['accept', 'decline', 'cancel'].includes(decision)) return error('Unsupported browser decision');
+    if (typeof previewDigest !== 'string' || !/^[a-f0-9]{64}$/.test(previewDigest)) return invalidProof();
+    if (!validApprovalContent(content)) {
+      return { state: 'error', error: { code: 'invalidContent', message: 'Invalid or oversized approval content' } };
     }
-    return this.pending.respond({ ...scope, result: { decision } }, async () =>
-      this.pending.browserPreview(scope.threadId, scope.requestHandle).state === 'ready');
+    if (!this.verifyBrowserApproval({ action: 'submit', ...scope, previewDigest, decision, content }, proof)) return invalidProof();
+    return this.pending.respond({ ...scope, previewDigest, decision, content }, { browser: true });
   }
 }

@@ -1,0 +1,148 @@
+import Ajv from 'ajv';
+import addFormats from 'ajv-formats';
+
+const object = value => value !== null && typeof value === 'object' && !Array.isArray(value) && !JSON.isRawJSON(value);
+const keys = (value, allowed) => object(value) && Object.keys(value).every(key => allowed.includes(key));
+const own = Object.hasOwn;
+// The native schema encodes absent optional values as either omitted or null.
+const nonNull = (value, key) => own(value, key) && value[key] !== null;
+const string = value => typeof value === 'string';
+const number = value => typeof value === 'number' && Number.isFinite(value);
+const count = value => Number.isSafeInteger(value) && value >= 0;
+const metadata = ['type', 'title', 'description', 'default'];
+const formats = ['email', 'uri', 'date', 'date-time'];
+const ajv = new Ajv({ addUsedSchema: false, ownProperties: true });
+addFormats(ajv, { formats });
+
+function check(condition) {
+  if (!condition) throw new Error('Unsupported elicitation schema');
+}
+
+function compile(schema) {
+  try { return ajv.compile(schema); }
+  finally { ajv.removeSchema(schema); }
+}
+
+function enumOptions(schema, titledKeyword) {
+  const titled = own(schema, titledKeyword);
+  const values = titled ? schema[titledKeyword] : schema.enum;
+  check(Array.isArray(values) && values.length > 0);
+  const names = schema.enumNames;
+  if (nonNull(schema, 'enumNames')) check(Array.isArray(names) && names.length === values.length && names.every(string));
+  const options = values.map((value, index) => {
+    if (titled) {
+      check(keys(value, ['const', 'title']) && string(value.const) && string(value.title));
+      return { value: value.const, label: value.title };
+    }
+    check(string(value));
+    return { value, label: names?.[index] ?? value };
+  });
+  check(new Set(options.map(option => option.value)).size === options.length);
+  return options;
+}
+
+function bounds(source, target, min, max, valid) {
+  for (const key of [min, max]) {
+    if (!nonNull(source, key)) continue;
+    check(valid(source[key]));
+    target[key] = source[key];
+  }
+  check(!(target[min] > target[max]));
+}
+
+function property(name, source, required) {
+  check(object(source) && ['title', 'description'].every(key => !nonNull(source, key) || string(source[key])));
+  const schema = { type: source.type };
+  let options;
+  switch (source.type) {
+    case 'string':
+      if (own(source, 'enum') || own(source, 'oneOf')) {
+        check(keys(source, [...metadata, ...(own(source, 'oneOf') ? ['oneOf'] : ['enum', 'enumNames'])]));
+        options = enumOptions(source, 'oneOf');
+        schema.enum = options.map(option => option.value);
+      } else {
+        check(keys(source, [...metadata, 'minLength', 'maxLength', 'format']));
+        bounds(source, schema, 'minLength', 'maxLength', count);
+        if (nonNull(source, 'format')) {
+          check(formats.includes(source.format));
+          schema.format = source.format;
+        }
+      }
+      break;
+    case 'number':
+    case 'integer':
+      check(keys(source, [...metadata, 'minimum', 'maximum']));
+      bounds(source, schema, 'minimum', 'maximum', number);
+      if (source.type === 'integer') {
+        // Form content travels through JavaScript JSON on both sides of the proof.
+        schema.minimum = Math.max(schema.minimum ?? Number.MIN_SAFE_INTEGER, Number.MIN_SAFE_INTEGER);
+        schema.maximum = Math.min(schema.maximum ?? Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER);
+        check(schema.minimum <= schema.maximum);
+      }
+      break;
+    case 'boolean':
+      check(keys(source, metadata));
+      break;
+    case 'array': {
+      check(keys(source, [...metadata, 'items', 'minItems', 'maxItems']));
+      const items = source.items;
+      check(keys(items, ['anyOf']) || (keys(items, ['type', 'enum']) && (!own(items, 'type') || items.type === 'string')));
+      options = enumOptions(items, 'anyOf');
+      schema.items = { type: 'string', enum: options.map(option => option.value) };
+      schema.uniqueItems = true;
+      bounds(source, schema, 'minItems', 'maxItems', count);
+      check((schema.minItems ?? 0) <= options.length);
+      break;
+    }
+    default:
+      check(false);
+  }
+  const { items, uniqueItems, enum: choices, ...constraints } = schema;
+  const field = { name, required, title: source.title ?? undefined, description: source.description ?? undefined, ...constraints, options };
+  if (nonNull(source, 'default') && compile(schema)(source.default)) field.default = source.default;
+  return { field, schema };
+}
+
+// Check the request's allowlisted shape before compiling. Only the reconstructed
+// schema reaches Ajv, with no references, schema IDs, or remote loading.
+export function compileElicitationForm(source) {
+  try {
+    check(keys(source, ['$schema', 'type', 'properties', 'required', 'additionalProperties']) &&
+      source.type === 'object' && object(source.properties) &&
+      (!nonNull(source, '$schema') || string(source.$schema)) &&
+      (!own(source, 'additionalProperties') || source.additionalProperties === false));
+    const required = nonNull(source, 'required') ? source.required : [];
+    check(Array.isArray(required) && required.every(name => string(name) && own(source.properties, name)) &&
+      new Set(required).size === required.length && !own(source.properties, '__proto__'));
+    const fields = [], properties = Object.create(null);
+    for (const [name, value] of Object.entries(source.properties)) {
+      const { field, schema } = property(name, value, required.includes(name));
+      fields.push(field);
+      properties[name] = schema;
+    }
+    const validate = compile({ type: 'object', properties, required, additionalProperties: false });
+    return { fields, validate };
+  } catch {
+    return undefined;
+  }
+}
+
+export function elicitationUrl(value) {
+  if (!string(value) || !/^https:\/\/[^/@?#]+(?:[/?#]|$)/i.test(value) || /[\s\\\p{Cc}\p{Cf}]/u.test(value)) return undefined;
+  try {
+    const url = new URL(value);
+    if (url.protocol === 'https:' && url.hostname && !url.username && !url.password) {
+      return { href: value, host: url.host };
+    }
+  } catch { /* Invalid URL. */ }
+}
+
+export const elicitationFormModes = new Set(['form', 'openai/form', 'openaiForm']);
+
+// Bound and flatten the shape before signing/verifying or passing it to Ajv.
+export function validApprovalContent(content) {
+  if (content === null) return true;
+  return object(content) && Object.entries(content).every(([key, value]) => key !== '__proto__' &&
+    (string(value) || number(value) || typeof value === 'boolean' || (Array.isArray(value) && value.every(string)))) &&
+    Buffer.byteLength(JSON.stringify(content)) <= 8192;
+}

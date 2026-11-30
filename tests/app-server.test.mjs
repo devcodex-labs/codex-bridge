@@ -8,15 +8,18 @@ const childScript = String.raw`
 const readline = require('node:readline');
 const rl = readline.createInterface({input: process.stdin});
 let initialized = false;
+let initParams;
 let first;
 rl.on('line', line => {
   const m = JSON.parse(line);
   const out = x => process.stdout.write(JSON.stringify(x) + '\n');
   if (m.method === 'initialize') {
     if (initialized) process.exit(3);
+    initParams = m.params;
     out({id:m.id,result:{userAgent:'fixture'}});
   } else if (m.method === 'initialized') { initialized = true; }
   else if (!initialized) process.exit(4);
+  else if (m.method === 'test/initializeParams') out({id:m.id,result:initParams});
   else if (m.method === 'test/first') first = m.id;
   else if (m.method === 'test/second') {
     out({method:'turn/started',params:{threadId:'a'}});
@@ -76,6 +79,7 @@ test('one native handshake, out-of-order RPCs, notifications and int64 approval 
   const [request] = await approval;
   assert.equal(idKey(request.id), 'i:9223372036854775807');
   const observed = once(c, 'notification');
+  assert.equal(await c.respond(request.id, { result: { decision: 'accept' } }, () => false), false);
   await c.respond(request.id, { result: { decision: 'decline' } });
   assert.equal((await observed)[0].params.decision, 'decline');
   assert.equal((await c.request('test/error').promise).error.code, -32602);
@@ -92,6 +96,17 @@ test('bounded pending requests, no replay, and unknown outcome on native exit', 
   assert.equal(c.state, 'closed');
   assert.equal(c.pendingCount, 0);
   assert.throws(() => c.request('test/hold'), /not ready/);
+});
+
+test('native JSONL initialize advertises only the schema-gated OpenAI form opt-in', async t => {
+  for (const supported of [false, true]) {
+    const c = fixture(t, { openaiFormElicitation: supported });
+    await c.initialize();
+    const { result } = await c.request('test/initializeParams').promise;
+    assert.deepEqual(result.capabilities, supported
+      ? { experimentalApi: false, mcpServerOpenaiFormElicitation: true }
+      : { experimentalApi: false });
+  }
 });
 
 test('protocol corruption closes owned native connection', async t => {

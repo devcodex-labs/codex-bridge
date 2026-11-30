@@ -186,7 +186,9 @@ async function main() {
     allowedRoots, nativeFields: protocol.fields, sandbox, approvalPolicy, approvalsReviewer, networkAccess, defaultModel, defaultReasoningEffort, tempArtifactsDir
   });
   const sanitize = createSanitizer([token, browserApproval?.pairingCode, process.env.CONTROL_PLANE_API_KEY, process.env.OPENAI_API_KEY, process.env.OPENAI_ADMIN_KEY]);
-  const connection = await spawnAppServer({ executable, cwd: boundary.roots[0] });
+  const connection = await spawnAppServer({
+    executable, cwd: boundary.roots[0], openaiFormElicitation: protocol.supportsOpenaiFormElicitation
+  });
   let http;
   let stopping = false;
   const stop = () => {

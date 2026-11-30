@@ -103,15 +103,61 @@ Bridge 把每个 Codex 会话对应的子目录作为临时报告、预览、截
 
 Windows 上使用 `workspace-write` 时，先在 Codex 原生配置中启用[受支持的 Windows 沙箱](https://learn.chatgpt.com/docs/windows/windows-sandbox)。原生 Codex 如果将会话降级为只读，Bridge 会拒绝把该会话作为可写会话使用。
 
-## 在网页会话里批准命令
+## 在 ChatGPT 会话里处理审批
 
 1. 关闭现有的启动器和 Bridge 窗口，在仓库根目录运行 `npm run start`。交互式启动默认提供网页审批，沿用本机配置的沙箱和审批人。`auto_review` 继续自动处理符合条件的请求，剩余的人工请求仍可用网页审批。`approvalPolicy: never` 时关闭网页审批。旧参数 `--web-approvals` 暂时兼容，仍会将本次进程切换为 `on-request` 和 `user`。
 2. Runtime 就绪后，在 ChatGPT 刷新现有的私有连接，让 ChatGPT 发现 `codex_approval_card` 及其界面。用 `bridge/status` 核对 `browserApprovals: true`。
-3. 启动一项会触发 Codex 原生审批的任务。ChatGPT 调用 `codex_receive` 获取待审批请求，再用对应的 epoch、Thread ID 和句柄调用 `codex_approval_card`。核对卡片展示的完整原生请求。
-4. 首次在卡片里输入 Bridge 终端显示的配对码，然后选择「批准本次」或「拒绝」。只在卡片的配对码输入框粘贴。浏览器通过 Web Crypto 为具体请求和操作签名。允许浏览器存储时，卡片在同一个 Bridge 进程启动周期内复用已配对的浏览器密钥。
-5. 卡片显示「批准已转发」后，通过 `codex_receive` 或原生历史查询命令结果。直接在对话里回复「同意」时仍使用原有的终端确认路径。
+3. 启动一项会触发原生审批的任务。ChatGPT 调用 `codex_receive` 获取待审批请求，再用对应的 epoch、Thread ID 和句柄调用 `codex_approval_card`。
+4. 填入 Bridge 终端显示的配对码，点击「查看审批详情」。卡片使用 Web Crypto 签名读取详情，核对内容后再提交决定。卡片对展示内容计算摘要，提交签名绑定该摘要、请求作用域、决定及表单内容。Bridge 校验本次原生请求和最新预览。浏览器允许存储时，同一 Bridge 进程内可复用该密钥。
+5. 如果卡片未加载审批详情，检查 ChatGPT 连接后点「重新查询状态」。这一步只读取详情。卡片显示「已过期」或「已处理」时，审批按钮不可用。看到「已批准」「已拒绝」或「已取消」表示对应回复已转发给 Codex，可用 `codex_receive` 或原生历史确认后续执行结果。
+6. 如果卡片显示「提交结果未知」，点「重新查询状态」或回到会话查看原生历史。即使查询时请求仍待处理，卡片也会禁用再次提交。
 
-网页入口适用于能完整展示命令和工作目录的普通命令审批。网络审批、附加权限、文件变更和经过脱敏的命令保留终端确认路径。Bridge 重启后生成新配对码，旧请求和签名随旧 epoch 失效。如果网页显示不出卡片，或宿主不支持浏览器签名，使用原有的终端确认。
+Bridge 使用已安装 Codex 的非实验 schema 校验原生请求、通知及回包。四类请求复用同一张卡。卡片在 MCP Apps `2026-01-26` 握手完成后才处理请求，绑定宿主父窗口及握手来源。opaque origin 仍校验父窗口及 `"null"` 来源，发送目标使用浏览器支持的通配值。Bridge 重启后生成新配对码，旧请求和签名随旧 epoch 失效。
+
+| 原生请求 | 卡片与回复 |
+| --- | --- |
+| `item/commandExecution/requestApproval` | 展示完整命令和工作目录，网络请求另展示原生主机及协议。按原生可用决定与本机策略提供单次批准、拒绝或取消。网络单次批准要求本机已允许联网。附加权限、不可核验的环境或内容仅提供原生可用的拒绝选项。 |
+| `item/fileChange/requestApproval` | 按同一 epoch、Thread、Turn 和 item 关联原生 `item/started.item.changes` 或 `item/fileChange/patchUpdated.changes`，展示精确的 `path`、`kind`、`diff`。原生新增或删除请求明确包含空字符串 `diff` 时，卡片显示空文件及变更类型。缺少完整补丁、超过预览限制、脱敏、item 已结束或请求含 `grantRoot` 时仅可拒绝或取消。补丁更新后，必须刷新卡片并核对最新版本才能批准。Bridge 在写入原生管道前再检查一次。 |
+| `item/permissions/requestApproval` | 展示原生 `permissions` 细项和 `turn` 范围。V1 禁止额外授予权限，所以当前只提供拒绝，由 Bridge 构造 `{permissions:{},scope:"turn"}`。原生 schema 还定义 `session`。 |
+| `mcpServer/elicitation/request` | 按下表展示服务名、请求消息及表单或授权链接。批准、拒绝或取消通过 `action` 回复。 |
+
+`writeStdin` 与 `humanCommand` 分别显示为终端输入审批和人工命令确认。0.169.1 的 `writeStdin` 请求没有可核验的完整输入字段。`terminalInteraction` 的 `stdin` 通知没有可绑定该审批回调的 `approvalId`。`humanCommand` 需要 Bridge 当前未协商的 `requiredHumanApproval`。这两种请求仅提供原生可用的拒绝选项。
+
+Elicitation 模式如下。四类回包均使用 Codex 原始 JSON-RPC ID。
+
+| 模式 | 卡片与回复 |
+| --- | --- |
+| `form`、`openai/form`、`openaiForm` | 支持顶层对象及字符串、数字、整数、布尔、单选枚举和多选枚举。原生 schema 允许为 `null` 的可选字段按缺省处理，保留原始请求和非空约束。批准返回 `{action:"accept",content:{...}}`。空表单仍需人工点击，返回 `content:{}`。超出表单子集时可拒绝或取消。 |
+| `url` | 卡片显示 HTTPS 域名和「打开授权页面」。手动打开链接并完成外部授权后，返回卡片手动批准，返回 `{action:"accept",content:null}`。非 HTTPS 或带用户名、密码的链接只能拒绝或取消。 |
+
+模型从 `codex_receive` 和 `codex_approval_card` 获取审批摘要。命令、补丁和权限请求细项、授权链接的主机名、路径、查询参数和片段，以及表单字段，通过 `codex_approval_detail` 的 `_meta` 提供。详情和提交工具面向 App，Bridge 同时校验配对签名，签名按工具用途区分。文件事件、轮次总补丁和历史中的结构化审批详情也从模型可见结果移除。终端确认仅输出 URL 请求的作用域和模式。卡片仅在用户点击链接时导航。
+
+原生历史无法可靠地将 MCP 工具项与某次 URL 授权关联。模型可见的 MCP 工具项仅包含类型、关联 ID、状态和时间，工具进度仅包含关联 ID。参数、结果、进度正文和原生错误明细均从公开事件、查询及重读结果省略。有效待办的签名详情仍可读取完整授权链接。
+
+当原生 schema 声明布尔能力 `mcpServerOpenaiFormElicitation` 并具备 elicitation 请求和回包时，Bridge 通过该 legacy opt-in 声明 `openai/form`，保持 `experimentalApi:false`。两类 MCP 卡片的拒绝和取消均返回 `content:null`。
+
+V1 禁止额外权限、会话级批准和持久策略修改。实验性 `openai/userVerification` 需要 App Server 的原生设备证明。Bridge 拒绝该模式及未知模式。`item/tool/requestUserInput` 属于交互请求，旧版 `applyPatchApproval` 和 `execCommandApproval` 留在当前四类审批范围之外。
+
+### 本机验证与真实客户端验收
+
+Windows 上使用本机 Codex CLI 0.169.1 生成非实验 schema。JSONL fixture 核对实际发送的初始化字段，模拟 MCP Apps 宿主覆盖错误版本、握手前消息、来源隔离及配对签名。独立的 `unelevated` 临时配置通过四种原生启动检查，测试止于初始化和 Thread RPC，没有启动模型 Turn 或实际批准操作。
+
+| 检查 | 通过 / 失败 / 跳过 | 退出码 |
+| --- | --- | --- |
+| `node --check`（含卡片内联脚本） | 12 / 0 / 0 | 0 |
+| `git diff --check` | 1 / 0 / 0 | 0 |
+| `npm test` | 3 / 0 / 0 | 0 |
+| `npm run test:mcp` | 1 / 0 / 0 | 0 |
+| `npm run test:core`（含本机 schema） | 58 / 0 / 0 | 0 |
+| `npm run test:integration`（默认） | 7 / 0 / 5 | 0 |
+| integration（隔离 Windows 原生启动） | 11 / 0 / 1 | 0 |
+
+待验收项目如下。
+
+- 在 ChatGPT Web、iOS、Android 分别核对工具发现、宿主握手、配对、窄屏、IndexedDB 密钥复用及详情传输，逐类验证实际原生请求和 `serverRequest/resolved`。权限按 V1 验证拒绝回包。
+- 用真实文件请求验证通知次序、同一 item 的补丁更新、旧卡批准拦截及实际文件结果。用本机已允许联网的环境验证原生网络单次决定。
+- 用实际 HTTPS elicitation 验证链接打开、回到卡片继续批准，以及模型侧摘要隐藏链接信息。用实际原生投递验证标准表单及 OpenAI 表单的两种模式，包括空表单和有字段表单。
+- 若未来允许额外权限、协商 `requiredHumanApproval` 或支持设备验证，需要先确认相应原生安全契约。设备验证必须使用原生设备证明。
 
 ## 生效和验证
 

@@ -1,15 +1,20 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
+import { execFile } from 'node:child_process';
 import { webcrypto } from 'node:crypto';
 import { mkdtemp, mkdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { promisify } from 'node:util';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { createBoundary } from '../src/boundary.mjs';
 import { PendingRequests, approvalReply } from '../src/approvals.mjs';
 import { Bridge, createSanitizer } from '../src/bridge.mjs';
 import { createBrowserApproval } from '../src/browser-approval.mjs';
 import { loadProtocol } from '../src/protocol.mjs';
+import { buildMcp } from '../src/mcp.mjs';
 
 const command = 'item/commandExecution/requestApproval';
 const file = 'item/fileChange/requestApproval';
@@ -21,22 +26,29 @@ const protocolFields = new Map(Object.entries({
   'thread/resume': ['threadId', 'cwd', 'sandbox', 'approvalPolicy', 'approvalsReviewer', 'config'],
   'thread/read': ['threadId', 'includeTurns'],
   'thread/list': ['cwd', 'cursor', 'limit', 'currentAccountOnly', 'includedThreadIds'],
+  'thread/items/list': ['threadId', 'turnId', 'cursor', 'limit', 'sortDirection'],
+  'thread/turns/list': ['threadId', 'cursor', 'limit', 'sortDirection'],
   'thread/loaded/list': ['cursor', 'limit'], 'model/list': ['cursor', 'limit'],
   'turn/start': ['threadId', 'input', 'cwd', 'sandboxPolicy', 'approvalPolicy', 'approvalsReviewer'],
   'turn/steer': ['threadId', 'expectedTurnId', 'input'], 'turn/interrupt': ['threadId', 'turnId']
 }).map(([m, f]) => [m, new Set(f)]));
 const protocol = { fields: protocolFields, methods: [...protocolFields.keys()], approvals: [command, file, permission, elicitation],
-  events: ['thread/started', 'turn/started', 'turn/completed', 'serverRequest/resolved', 'item/completed'],
+  events: ['thread/started', 'turn/started', 'turn/completed', 'serverRequest/resolved', 'item/started', 'item/completed',
+    'item/fileChange/patchUpdated', 'item/commandExecution/terminalInteraction', 'turn/diff/updated', 'item/mcpToolCall/progress', 'error'],
   params: (m, p) => protocolFields.has(m) && Object.keys(p).every(k => protocolFields.get(m).has(k)),
   result: (m, r) => r && typeof r === 'object', request: m => [command, file, permission, elicitation].includes(m),
   reply: () => true, notification: m => protocol.events.includes(m) };
 const idKey = id => JSON.isRawJSON(id) ? 'i:' + id.rawJSON : typeof id + ':' + id;
-const nativeRequest = (id, threadId = 'a', turnId = 't', method = command) => ({ id, method, params: { threadId, turnId, command: 'echo test' } });
+const nativeRequest = (id, threadId = 'a', turnId = 't', method = command) => ({
+  id, method, params: { threadId, turnId, command: 'echo test', cwd: process.cwd() }
+});
 const turnInput = [{ type: 'text', text: 'test' }];
 
 function pendingFixture(t, options = {}) {
   const sent = []; const admitted = new Set(['a', 'b']);
-  const p = new PendingRequests({ epoch: 'e', protocol, idKey, admitted: id => admitted.has(id), send: async (id, payload) => sent.push({ id, payload }), ...options });
+  const { send = async (id, payload) => sent.push({ id, payload }), ...settings } = options;
+  const p = new PendingRequests({ epoch: 'e', protocol, idKey, admitted: id => admitted.has(id), ...settings,
+    send: async (id, payload, beforeWrite) => beforeWrite && !beforeWrite() ? false : send(id, payload) });
   t.after(() => p.disconnect());
   return { p, sent, admitted };
 }
@@ -108,6 +120,8 @@ class FixtureConnection extends EventEmitter {
   reviewerOverride;
   modelOverride;
   effortOverride;
+  waitForWrite;
+  historyError;
   request(method, p) {
     this.history.push({ method, p });
     const promise = Promise.resolve().then(() => {
@@ -123,7 +137,13 @@ class FixtureConnection extends EventEmitter {
           model: this.modelOverride ?? model, reasoningEffort } };
       }
       if (method === 'thread/read') {
+        if (p.includeTurns && this.historyError) return { error: this.historyError };
         const thread = this.threads.get(p.threadId); return thread ? { result: { thread: structuredClone(thread) } } : { error: { code: -32602, message: 'not found' } };
+      }
+      if (method === 'thread/turns/list') return { result: { data: this.threads.get(p.threadId).turns, nextCursor: null } };
+      if (method === 'thread/items/list') {
+        const turn = this.threads.get(p.threadId).turns.find(turn => turn.id === p.turnId);
+        return { result: { data: turn.items.map(item => ({ turnId: turn.id, item, completedAtMs: 42 })), nextCursor: null } };
       }
       if (method === 'thread/list') return { result: { data: [...this.threads.values()].filter(x => x.cwd === p.cwd && !x.otherAccount && (!p.includedThreadIds || p.includedThreadIds.includes(x.id))), nextCursor: null } };
       if (method === 'thread/loaded/list') return { result: { data: [...this.threads.keys()], nextCursor: null } };
@@ -145,7 +165,12 @@ class FixtureConnection extends EventEmitter {
     this.threads.get(threadId).status = { type: 'idle' };
     this.emit('notification', { method: 'turn/completed', params: { threadId, turn: { id: turnId, status } } });
   }
-  async respond(id, payload) { this.sent.push({ id, payload }); }
+  async respond(id, payload, beforeWrite) {
+    await this.waitForWrite?.();
+    if (beforeWrite && !beforeWrite()) return false;
+    this.sent.push({ id, payload });
+    return true;
+  }
   close() { if (this.state !== 'closed') { this.state = 'closed'; this.emit('disconnected'); } }
 }
 async function fixture(t, { sandbox, approvalPolicy, approvalsReviewer, networkAccess, defaultModel, defaultReasoningEffort,
@@ -327,14 +352,48 @@ test('approval exposed only for owned active Turn and reply rejected after compl
   connection.complete(x,turn); assert.equal((await bridge.respond({epoch:'e',threadId:x,requestHandle:pending.requestHandle,result:{decision:'decline'}})).state,'stale');
 });
 
-test('browser command approval requires the local pairing key and one active scoped request', async t => {
-  const pairing = createBrowserApproval();
+async function browserTools(bridge, pairing) {
   const key = await webcrypto.subtle.importKey('raw', Buffer.from(pairing.pairingCode, 'hex'),
     { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
-  const sign = async ({ epoch, threadId, requestHandle, decision = 'accept' }) => Buffer.from(await webcrypto.subtle.sign(
-    'HMAC', key, Buffer.from(JSON.stringify(['codex-bridge/browser-approval/v1', epoch, threadId, requestHandle, decision]))
+  function canonical(value) {
+    if (Array.isArray(value)) return '[' + value.map(canonical).join(',') + ']';
+    if (value !== null && typeof value === 'object') {
+      return '{' + Object.keys(value).sort().map(name => JSON.stringify(name) + ':' + canonical(value[name])).join(',') + '}';
+    }
+    return JSON.stringify(value);
+  }
+  const digests = new Map();
+  const scopeKey = ({ epoch, threadId, requestHandle }) => JSON.stringify([epoch, threadId, requestHandle]);
+  const proof = async (action, { epoch, threadId, requestHandle }, ...values) => Buffer.from(await webcrypto.subtle.sign(
+    'HMAC', key, Buffer.from(canonical(['codex-bridge/browser-approval/v3', action, epoch, threadId, requestHandle, ...values]))
   )).toString('hex');
+  const detailArgs = async scope => ({ ...scope, proof: await proof('detail', scope) });
+  const detail = async scope => {
+    const data = await bridge.browserApprovalDetail(await detailArgs(scope));
+    if (data.state === 'ready') {
+      const { epoch, threadId, requestHandle, previewVersion, previewDigest, ...view } = data;
+      const digest = Buffer.from(await webcrypto.subtle.digest('SHA-256', Buffer.from(canonical([previewVersion, view])))).toString('hex');
+      assert.equal(digest, previewDigest);
+      digests.set(scopeKey(scope), digest);
+    }
+    return data;
+  };
+  const argsFor = async ({ epoch, threadId, requestHandle, decision = 'accept', content = null, previewDigest, proof: givenProof }) => {
+    const scope = { epoch, threadId, requestHandle };
+    const digest = previewDigest ?? digests.get(scopeKey(scope)) ?? (await detail(scope)).previewDigest ?? '0'.repeat(64);
+    return { ...scope, previewDigest: digest, decision, content, proof: givenProof ?? await proof('submit', scope, digest, decision, content) };
+  };
+  return {
+    detail, detailArgs, argsFor,
+    sign: async args => (await argsFor(args)).proof,
+    submit: async args => bridge.browserRespond(await argsFor(args))
+  };
+}
+
+test('browser command approval requires the local pairing key and one active scoped request', async t => {
+  const pairing = createBrowserApproval();
   const { bridge, connection, a, b, start, call } = await fixture(t, { verifyBrowserApproval: pairing.verify });
+  const { sign, submit, detail } = await browserTools(bridge, pairing);
   const threadId = await start(a), otherThreadId = await start(b);
   const { result: { turn } } = await call('turn/start', { threadId, input: turnInput });
   const nativeId = JSON.rawJSON('9223372036854775807');
@@ -347,21 +406,24 @@ test('browser command approval requires the local pairing key and one active sco
   await new Promise(resolve => setImmediate(resolve));
   const [{ requestHandle }] = (await bridge.receive({ epoch: 'e', threadId, waitMs: 0 })).pendingRequests;
   const scope = { epoch: 'e', threadId, requestHandle };
-  const preview = await bridge.browserApprovalCard(scope);
+  const preview = await detail(scope);
   assert.equal(preview.state, 'ready');
-  assert.equal(preview.params.command, 'echo test');
-  assert.equal(preview.params.cwd, a);
-  assert.equal(preview.refusalDecision, 'decline');
+  assert.equal(preview.kind, 'command');
+  assert.equal(preview.command, 'echo test');
+  assert.equal(preview.cwd, a);
+  assert.deepEqual(preview.decisions, ['accept', 'decline', 'cancel']);
   assert.equal(JSON.stringify(preview).includes(pairing.pairingCode), false);
-  assert.equal((await bridge.browserApprove({ ...scope, proof: '0'.repeat(64) })).state, 'error');
+  assert.equal((await submit({ ...scope, proof: '0'.repeat(64) })).error.code, 'invalidProof');
   assert.equal((await bridge.respond({ ...scope, result: { decision: 'accept' } })).state, 'error');
   const proof = await sign(scope);
-  assert.equal((await bridge.browserApprove({ ...scope, decision: 'decline', proof })).state, 'error');
-  assert.equal((await bridge.browserApprove({ ...scope, threadId: otherThreadId, proof })).state, 'error');
-  await assert.rejects(bridge.browserApprove({ ...scope, epoch: 'old', proof }), /Stale epoch/);
+  assert.equal((await submit({ ...scope, decision: 'decline', proof })).error.code, 'invalidProof');
+  assert.equal((await submit({ ...scope, threadId: otherThreadId, proof })).error.code, 'invalidProof');
+  assert.equal((await submit({ ...scope, epoch: 'old', proof })).state, 'stale');
+  const withContent = { ...scope, content: {} };
+  assert.equal((await submit({ ...withContent, proof: await sign(withContent) })).error.code, 'invalidContent');
   assert.equal(connection.sent.length, 0);
-  assert.equal((await bridge.browserApprove({ ...scope, proof })).state, 'forwarded');
-  assert.equal((await bridge.browserApprove({ ...scope, proof })).state, 'alreadyResponded');
+  assert.equal((await submit({ ...scope, proof })).state, 'forwarded');
+  assert.equal((await submit({ ...scope, proof })).state, 'alreadyResponded');
   assert.deepEqual(connection.sent, [{ id: nativeId, payload: { result: { decision: 'accept' } } }]);
 
   const restricted = [
@@ -371,7 +433,11 @@ test('browser command approval requires the local pairing key and one active sco
     { cwd: a + '\u202e' },
     { networkApprovalContext: { host: 'example.invalid' } },
     { additionalPermissions: { network: { enabled: true } } },
-    { availableDecisions: ['cancel'] },
+    { availableDecisions: ['acceptForSession'] },
+    { availableDecisions: [] },
+    { kind: 'writeStdin' },
+    { kind: 'humanCommand' },
+    { kind: null },
     { command: 'echo deceptive \u202e text' }
   ];
   for (const [index, changes] of restricted.entries()) {
@@ -379,32 +445,687 @@ test('browser command approval requires the local pairing key and one active sco
     await new Promise(resolve => setImmediate(resolve));
     const pending = (await bridge.receive({ epoch: 'e', threadId, waitMs: 0 })).pendingRequests;
     const next = { ...scope, requestHandle: pending.at(-1).requestHandle };
-    assert.equal((await bridge.browserApprovalCard(next)).state, 'error');
-    assert.equal((await bridge.browserApprove({ ...next, proof: await sign(next) })).state, 'error');
+    assert.equal((await bridge.browserApprovalCard(next)).state, 'ready');
+    assert.ok((await detail(next)).restriction);
+    assert.equal((await submit(next)).error.code, 'invalidDecision');
   }
   assert.equal(connection.sent.length, 1);
 
-  connection.emit('request', commandRequest(98, { availableDecisions: ['accept', 'cancel'] }));
+  connection.emit('request', commandRequest(98, { kind: 'command', availableDecisions: ['cancel', 'acceptForSession'] }));
   await new Promise(resolve => setImmediate(resolve));
   const refusal = (await bridge.receive({ epoch: 'e', threadId, waitMs: 0 })).pendingRequests.at(-1);
   const refusalScope = { ...scope, requestHandle: refusal.requestHandle };
-  assert.equal((await bridge.browserApprovalCard(refusalScope)).refusalDecision, 'cancel');
+  assert.deepEqual((await detail(refusalScope)).decisions, ['cancel']);
+  assert.equal((await bridge.respond({ ...refusalScope, result: { decision: 'accept' } })).error.code, 'invalidDecision');
   const invalidRefusal = { ...refusalScope, decision: 'decline' };
-  assert.equal((await bridge.browserApprove({ ...invalidRefusal, proof: await sign(invalidRefusal) })).state, 'error');
+  assert.equal((await submit({ ...invalidRefusal, proof: await sign(invalidRefusal) })).error.code, 'invalidDecision');
   const cancel = { ...refusalScope, decision: 'cancel' };
   const cancelProof = await sign(cancel);
-  assert.equal((await bridge.browserApprove({ ...refusalScope, proof: cancelProof })).state, 'error');
-  assert.equal((await bridge.browserApprove({ ...cancel, proof: cancelProof })).state, 'forwarded');
-  assert.equal((await bridge.browserApprove({ ...cancel, proof: cancelProof })).state, 'alreadyResponded');
+  assert.equal((await submit({ ...refusalScope, proof: cancelProof })).error.code, 'invalidProof');
+  assert.deepEqual(await submit({ ...cancel, proof: cancelProof }), { state: 'forwarded', decision: 'cancel' });
+  assert.deepEqual(await submit({ ...cancel, proof: cancelProof }), { state: 'alreadyResponded', decision: 'cancel' });
   assert.deepEqual(connection.sent[1], { id: 98, payload: { result: { decision: 'cancel' } } });
 
-  connection.emit('request', commandRequest(99));
+  connection.emit('request', commandRequest(99, { availableDecisions: ['decline', 'cancel', 'accept'] }));
   await new Promise(resolve => setImmediate(resolve));
   const pending = (await bridge.receive({ epoch: 'e', threadId, waitMs: 0 })).pendingRequests;
   const oldRequest = { ...scope, requestHandle: pending.at(-1).requestHandle };
-  connection.complete(threadId, turn.id);
-  assert.equal((await bridge.browserApprove({ ...oldRequest, proof: await sign(oldRequest) })).state, 'stale');
+  assert.deepEqual((await detail(oldRequest)).decisions, ['decline', 'cancel', 'accept']);
+  const decline = { ...oldRequest, decision: 'decline' };
+  assert.deepEqual(await submit({ ...decline, proof: await sign(decline) }), { state: 'forwarded', decision: 'decline' });
+  assert.deepEqual(connection.sent[2], { id: 99, payload: { result: { decision: 'decline' } } });
+  assert.equal(connection.sent.length, 3);
+});
+
+async function cardFixture(t, options) {
+  const pairing = createBrowserApproval();
+  const { bridge, connection, a, b, start, call } = await fixture(t, { ...options, verifyBrowserApproval: pairing.verify });
+  const tools = await browserTools(bridge, pairing);
+  const threadId = await start(a), otherThreadId = await start(b);
+  const { result: { turn } } = await call('turn/start', { threadId, input: turnInput });
+  const receive = () => bridge.receive({ epoch: 'e', threadId, waitMs: 0 });
+  const emit = (id, method, params) => connection.emit('request', { id, method, params: { threadId, turnId: turn.id, ...params } });
+  const request = async (id, method, params) => {
+    emit(id, method, params);
+    await new Promise(resolve => setImmediate(resolve));
+    return { epoch: 'e', threadId, requestHandle: (await receive()).pendingRequests.at(-1).requestHandle };
+  };
+  return { bridge, connection, a, call, threadId, otherThreadId, turn, receive, emit, request, ...tools };
+}
+
+async function elicitationFixture(t, options) {
+  const f = await cardFixture(t, options);
+  return { ...f, requestNative: f.request, emit: (id, params) => f.emit(id, elicitation, params),
+    request: (id, params) => f.request(id, elicitation, params),
+    send: (scope, decision, content, proof) => f.submit({ ...scope, decision, content, proof }) };
+}
+
+function fileEvents({ connection, threadId, turn }) {
+  const emit = (method, params, scope) => connection.emit('notification', {
+    method, params: { threadId, turnId: turn.id, ...scope, ...params }
+  });
+  return {
+    started: (itemId, changes) => emit('item/started', { item: { id: itemId, type: 'fileChange', status: 'inProgress', changes } }),
+    updated: (itemId, changes, scope) => emit('item/fileChange/patchUpdated', { itemId, changes }, scope),
+    completed: (itemId, changes) => emit('item/completed', { item: { id: itemId, type: 'fileChange', status: 'completed', changes } }),
+    turnDiff: diff => emit('turn/diff/updated', { diff })
+  };
+}
+
+const patchChange = diff => ({ path: 'src/old.txt', kind: { type: 'update', move_path: 'src/new.txt' }, diff });
+const emptyFileChanges = [
+  { path: 'create-empty.txt', kind: { type: 'add' }, diff: '' },
+  { path: 'remove-empty.txt', kind: { type: 'delete' }, diff: '' }
+];
+
+test('file card requires the exact native item and sends an accept only for the latest preview', async t => {
+  const f = await cardFixture(t);
+  const { started, updated, turnDiff } = fileEvents(f);
+  const first = [patchChange('@@ -1 +1 @@\n-before\n+after\n')];
+  const nativeId = JSON.rawJSON('9223372036854775807');
+  const scope = await f.request(nativeId, file, { itemId: 'target' });
+  updated('target', first, { threadId: f.otherThreadId });
+  updated('target', first, { turnId: 'old-turn' });
+  updated('other-item', first);
+  turnDiff(first[0].diff);
+  assert.equal((await f.detail(scope)).restriction, 'missingPatch');
+  assert.equal((await f.submit(scope)).error.code, 'invalidDecision');
+  started('target', first);
+  const preview = await f.detail(scope);
+  assert.deepEqual(preview.changes, first);
+  const old = await f.argsFor(scope);
+  updated('target', first);
+  assert.equal((await f.bridge.browserRespond(old)).error.code, 'previewChanged');
+  assert.equal(f.connection.sent.length, 0);
+  const next = [patchChange('@@ -1 +1 @@\n-before\n+final\n'), { path: 'delete.txt', kind: { type: 'delete' }, diff: '-removed\n' }];
+  updated('target', next);
+  started('target', first);
+  const current = await f.detail(scope);
+  assert.deepEqual(current.changes, next);
+  assert.notEqual(current.previewDigest, preview.previewDigest);
+  assert.equal((await f.bridge.browserRespond({ ...old, previewDigest: current.previewDigest })).error.code, 'invalidProof');
+  const accept = await f.argsFor(scope);
+  assert.equal((await f.bridge.browserRespond(accept)).state, 'forwarded');
+  assert.equal((await f.bridge.browserRespond(accept)).state, 'alreadyResponded');
+  assert.equal(JSON.stringify(f.connection.sent), '[{"id":9223372036854775807,"payload":{"result":{"decision":"accept"}}}]');
+});
+
+test('a queued reply rechecks the file preview immediately before writing to the native stream', async t => {
+  const f = await cardFixture(t);
+  const { updated } = fileEvents(f);
+  updated('queued', emptyFileChanges);
+  const scope = await f.request('queued-id', file, { itemId: 'queued' });
+  let release, signalQueued;
+  const queued = new Promise(resolve => { signalQueued = resolve; });
+  f.connection.waitForWrite = () => new Promise(resolve => { release = resolve; signalQueued(); });
+  const response = f.submit(scope);
+  await queued;
+  assert.equal((await f.detail(scope)).state, 'pending');
+  updated('queued', [patchChange('+while queued\n')]);
+  f.connection.waitForWrite = undefined;
+  release();
+  assert.equal((await response).error.code, 'previewChanged');
+  assert.deepEqual(f.connection.sent, []);
+  assert.equal((await f.submit({ ...scope, decision: 'decline' })).state, 'forwarded');
+  assert.deepEqual(f.connection.sent, [{ id: 'queued-id', payload: { result: { decision: 'decline' } } }]);
+});
+
+test('exact empty file add and delete are approvable while missing diffs stay blocked', async t => {
+  const f = await cardFixture(t);
+  const { updated } = fileEvents(f);
+  const scope = await f.request('empty-file-id', file, { itemId: 'empty-files' });
+  updated('other-item', emptyFileChanges);
+  assert.equal((await f.detail(scope)).restriction, 'missingPatch');
+  updated('empty-files', emptyFileChanges);
+  const card = await f.detail(scope);
+  assert.equal(card.restriction, null);
+  assert.deepEqual(card.changes, emptyFileChanges);
+  assert.deepEqual(card.decisions, ['accept', 'decline', 'cancel']);
+  const originalProof = await f.argsFor(scope);
+  const { path, kind } = emptyFileChanges[0];
+  updated('empty-files', [{ path, kind }]);
+  assert.equal((await f.detail(scope)).restriction, 'missingPatch');
+  assert.equal((await f.bridge.browserRespond(originalProof)).error.code, 'previewChanged');
+  assert.equal((await f.submit(scope)).error.code, 'invalidDecision');
+  assert.deepEqual(f.connection.sent, []);
+  updated('empty-files', emptyFileChanges);
+  assert.deepEqual((await f.detail(scope)).changes, emptyFileChanges);
+  assert.equal((await f.submit(scope)).state, 'forwarded');
+  assert.deepEqual(f.connection.sent, [{ id: 'empty-file-id', payload: { result: { decision: 'accept' } } }]);
+});
+
+test('file card allows refusal after redaction, update, completion or an unavailable diff', async t => {
+  const f = await cardFixture(t);
+  const { started, updated, completed } = fileEvents(f);
+  const visible = [patchChange('+visible\n')];
+  started('updated', visible);
+  const scope = await f.request('update-id', file, { itemId: 'updated' });
+  const reject = await f.argsFor({ ...scope, decision: 'cancel' });
+  updated('updated', [patchChange('+private-test-secret\n')]);
+  const hidden = await f.detail(scope);
+  assert.equal(hidden.restriction, 'redacted');
+  assert.equal(hidden.changes, null);
+  assert.equal((await f.submit(scope)).error.code, 'invalidDecision');
+  assert.equal((await f.bridge.browserRespond(reject)).state, 'forwarded');
+  assert.deepEqual(f.connection.sent[0], { id: 'update-id', payload: { result: { decision: 'cancel' } } });
+  const cases = [
+    ['empty', [patchChange('')], 'missingPatch'],
+    ['unsafe', [patchChange('echo \u202e edited')], 'missingPatch'],
+    ['large', [patchChange('x'.repeat(64 * 1024))], 'missingPatch'],
+    ['grant', visible, 'fileGrantRoot'],
+    ['closed', visible, 'closedPatch']
+  ];
+  for (const [itemId, changes, restriction] of cases) {
+    updated(itemId, changes);
+    if (itemId === 'closed') {
+      completed(itemId, changes);
+      updated(itemId, changes);
+    }
+    const native = await f.request(itemId, file, { itemId, ...(itemId === 'grant' && { grantRoot: f.a }) });
+    const card = await f.detail(native);
+    assert.equal(card.restriction, restriction);
+    assert.deepEqual(card.decisions, ['decline', 'cancel']);
+    assert.equal((await f.submit(native)).error.code, 'invalidDecision');
+    assert.equal((await f.submit({ ...native, decision: 'decline' })).state, 'forwarded');
+  }
+});
+
+test('local confirmation receives the exact patch and a concurrent update invalidates it', async t => {
+  let complete, displayed;
+  const entered = new Promise(resolve => { displayed = resolve; });
+  const f = await cardFixture(t, { confirmLocal: ({ params }) => new Promise(resolve => {
+    complete = resolve;
+    displayed(params);
+  }) });
+  const { updated } = fileEvents(f);
+  const scope = await f.request('file-terminal', file, { itemId: 'terminal' });
+  const approve = { ...scope, result: { decision: 'accept' } };
+  assert.equal((await f.bridge.respond(approve)).error.code, 'invalidDecision');
+  const changes = [patchChange('+shown\n')];
+  updated('terminal', changes);
+  const response = f.bridge.respond(approve);
+  assert.deepEqual((await entered).changes, changes);
+  updated('terminal', [patchChange('+replaced\n')]);
+  complete(true);
+  assert.equal((await response).error.code, 'previewChanged');
+  assert.deepEqual(f.connection.sent, []);
+  assert.equal((await f.submit({ ...scope, decision: 'decline' })).state, 'forwarded');
+});
+
+test('permission card previews the native profile but V1 only permits the synthesized turn refusal', async t => {
+  const f = await cardFixture(t, { sandbox: 'workspace-write', networkAccess: true });
+  const permissions = { network: { enabled: true }, fileSystem: {
+    read: [f.a], write: [f.a], globScanMaxDepth: 2,
+    entries: [
+      { access: 'read', path: { type: 'path', path: f.a } },
+      { access: 'write', path: { type: 'glob_pattern', pattern: '**/draft.txt' } },
+      { access: 'deny', path: { type: 'special', value: { kind: 'tmpdir' } } }
+    ]
+  } };
+  const scope = await f.request('grant-attempt', permission, { cwd: f.a, permissions });
+  const detail = await f.detail(scope);
+  assert.equal(detail.scope, 'turn');
+  assert.deepEqual(detail.permissionProfile, permissions);
+  assert.equal(detail.restriction, 'permissionPolicy');
+  assert.deepEqual(detail.decisions, ['decline']);
+  assert.equal((await f.submit(scope)).error.code, 'invalidDecision');
+  assert.equal((await f.submit({ ...scope, decision: 'decline', content: { permissions, scope: 'session' } })).error.code, 'invalidContent');
+  await assert.rejects(f.bridge.respond({ ...scope, result: { permissions, scope: 'turn' } }));
+  assert.deepEqual(f.connection.sent, []);
+  assert.deepEqual(await f.submit({ ...scope, decision: 'decline' }), { state: 'forwarded', decision: 'decline' });
+  assert.deepEqual(f.connection.sent, [{ id: 'grant-attempt', payload: { result: { permissions: {}, scope: 'turn' } } }]);
+});
+
+test('configured one-time network decisions use the exact target and unsupported command variants explain refusal', async t => {
+  const f = await cardFixture(t, { sandbox: 'workspace-write', networkAccess: true });
+  const networkApprovalContext = { host: 'service.example.invalid:443', protocol: 'https' };
+  const scope = await f.request('network-approved', command, { networkApprovalContext });
+  const preview = await f.detail(scope);
+  assert.equal(preview.commandKind, 'command');
+  assert.equal(preview.command, null);
+  assert.deepEqual(preview.network, networkApprovalContext);
+  assert.deepEqual(preview.decisions, ['accept', 'decline', 'cancel']);
+  assert.equal((await f.submit(scope)).state, 'forwarded');
+  assert.deepEqual(f.connection.sent[0].payload, { result: { decision: 'accept' } });
+  for (const [params, code] of [
+    [{ kind: 'writeStdin', approvalId: 'terminal-callback' }, 'stdinUnavailable'],
+    [{ kind: 'humanCommand' }, 'humanApprovalCapability'],
+    [{ additionalPermissions: { network: { enabled: true } } }, 'permissionPolicy'],
+    [{ environmentId: 'unverified-environment' }, 'unknownEnvironment'],
+    [{ networkApprovalContext: { ...networkApprovalContext, host: 'https://injected.invalid/' } }, 'unsafeCommand']
+  ]) {
+    const native = await f.request(code, command, { command: 'echo simulated', cwd: f.a, ...params });
+    const card = await f.detail(native);
+    assert.equal(card.commandKind, params.kind ?? 'command');
+    assert.equal(card.restriction, code);
+    assert.deepEqual(card.decisions, ['decline', 'cancel']);
+    assert.equal((await f.submit({ ...native, decision: 'decline' })).state, 'forwarded');
+  }
+});
+
+const elicitationForm = (properties = {}, required) => ({
+  mode: 'form', serverName: 'computer-use', message: 'Allow Codex to use Grok Bot?',
+  requestedSchema: { type: 'object', properties, ...(required && { required }) }
+});
+
+const nullableForm = () => {
+  const form = elicitationForm({
+    name: { type: 'string', title: null, description: null, default: null, minLength: null, maxLength: 4, format: null },
+    email: { type: 'string', maxLength: null, format: 'email' },
+    count: { type: 'number', minimum: 2, maximum: null },
+    score: { type: 'number', minimum: null, maximum: 3 },
+    flags: { type: 'array', items: { type: 'string', enum: ['a', 'b'] }, minItems: null, maxItems: 1, default: null },
+    labels: { type: 'array', items: { type: 'string', enum: ['a', 'b'] }, minItems: 1, maxItems: null },
+    mode: { type: 'string', enum: ['a', 'b'], enumNames: null },
+    enabled: { type: 'boolean', default: null }
+  });
+  return { ...form, requestedSchema: { ...form.requestedSchema, required: null, $schema: null } };
+};
+
+test('nullable optional native form constraints are treated as absent without changing the request', async t => {
+  const { connection, request, send, detail } = await elicitationFixture(t);
+  const form = nullableForm();
+  const original = structuredClone(form);
+  const scope = await request('nullable-form', form);
+  const card = await detail(scope);
+  const fields = Object.fromEntries(card.fields.map(field => [field.name, field]));
+  assert.deepEqual(card.decisions, ['accept', 'decline', 'cancel']);
+  assert.deepEqual(fields.name, { name: 'name', required: false, type: 'string', maxLength: 4 });
+  assert.deepEqual(fields.mode.options, [{ value: 'a', label: 'a' }, { value: 'b', label: 'b' }]);
+  for (const content of [{ name: 'large' }, { email: 'invalid' }, { count: 1 }, { score: 4 }, { flags: ['a', 'b'] }, { labels: [] }]) {
+    assert.equal((await send(scope, 'accept', content)).error.code, 'invalidContent');
+  }
+  assert.equal((await detail(scope)).previewDigest, card.previewDigest);
+  assert.deepEqual(form, original);
+  const content = { name: '', email: 'a@example.invalid', count: 2, score: 3, flags: [], labels: ['a'], mode: 'a' };
+  assert.equal((await send(scope, 'accept', content)).state, 'forwarded');
+  assert.deepEqual(connection.sent, [{ id: 'nullable-form', payload: { result: { action: 'accept', content } } }]);
+});
+
+test('browser MCP empty form returns an object on the exact native request ID', async t => {
+  const { bridge, connection, request, send, sign, otherThreadId, detail } = await elicitationFixture(t);
+  const id = JSON.rawJSON('9223372036854775807');
+  const scope = await request(id, { ...elicitationForm(), turnId: null });
+  const card = await detail(scope);
+  assert.equal(card.kind, 'elicitation');
+  assert.equal(card.mode, 'form');
+  assert.equal(card.serverName, 'computer-use');
+  assert.equal(card.message, 'Allow Codex to use Grok Bot?');
+  assert.deepEqual(card.fields, []);
+  assert.deepEqual(card.decisions, ['accept', 'decline', 'cancel']);
+  const proof = await sign({ ...scope, decision: 'accept', content: {} });
+  assert.equal((await send(scope, 'accept', { tampered: true }, proof)).error.code, 'invalidProof');
+  assert.equal((await send(scope, 'decline', {}, proof)).error.code, 'invalidProof');
+  assert.equal((await send({ ...scope, threadId: otherThreadId }, 'accept', {}, proof)).error.code, 'invalidProof');
+  assert.equal((await send({ ...scope, threadId: otherThreadId }, 'accept', {})).state, 'stale');
+  assert.equal((await send({ ...scope, epoch: 'old' }, 'accept', {}, proof)).state, 'stale');
+  assert.equal((await send(scope, 'accept', null)).error.code, 'invalidContent');
+  assert.equal((await send(scope, 'decline', {})).error.code, 'invalidContent');
+  assert.equal(connection.sent.length, 0);
+  const results = await Promise.all([send(scope, 'accept', {}, proof), send(scope, 'accept', {}, proof)]);
+  assert.equal(results.filter(result => result.state === 'forwarded').length, 1);
+  assert.ok(results.some(result => ['pending', 'alreadyResponded'].includes(result.state)));
+  assert.deepEqual(await send(scope, 'accept', {}, proof), { state: 'alreadyResponded', decision: 'accept' });
+  assert.equal(JSON.stringify(connection.sent), '[{"id":9223372036854775807,"payload":{"result":{"action":"accept","content":{}}}}]');
+  assert.equal((await bridge.browserApprovalCard(scope)).decision, 'accept');
+
+  const alias = await request(2, { ...elicitationForm(), mode: 'openai/form' });
+  assert.equal((await bridge.browserApprovalCard(alias)).mode, 'form');
+  assert.equal((await send(alias, 'accept', {})).state, 'forwarded');
+  assert.deepEqual(connection.sent.at(-1).payload.result, { action: 'accept', content: {} });
+});
+
+test('browser form validates native fields, defaults, formats and content limits on the server', async t => {
+  const { bridge, connection, request, send, sign, detail } = await elicitationFixture(t);
+  const properties = {
+    name: { type: 'string', title: 'Name', description: 'Shown to the server', minLength: 2, maxLength: 10, default: '忆' },
+    amount: { type: 'number', minimum: 1.25, maximum: 3.5, default: 2.5 },
+    units: { type: 'integer', minimum: 1, maximum: 4 },
+    confirmed: { type: 'boolean', default: false },
+    email: { type: 'string', format: 'email', default: 'invalid' },
+    dated: { type: 'string', format: 'date' },
+    time: { type: 'string', format: 'date-time' },
+    uri: { type: 'string', format: 'uri' },
+    one: { type: 'string', enum: ['a', 'b'], enumNames: ['Label A', 'Label B'], default: 'b' },
+    two: { type: 'string', oneOf: [{ const: 'x', title: 'Label X' }, { const: 'y', title: 'Label Y' }] },
+    many: { type: 'array', items: { type: 'string', enum: ['a', 'b', 'c'] }, minItems: 1, maxItems: 2, default: ['b', 'a'] },
+    titled: { type: 'array', items: { anyOf: [{ const: 'm', title: 'Label M' }, { const: 'n', title: 'Label N' }] }, minItems: 0 },
+    extraText: { type: 'string' }, safeInteger: { type: 'integer' }, '2': { type: 'boolean' }, '10': { type: 'boolean' }
+  };
+  const required = ['name', 'amount', 'units', 'confirmed', 'one', 'two', 'many', 'titled'];
+  const scope = await request('form-id', { ...elicitationForm(properties, required), mode: 'openaiForm' });
+  const card = await detail(scope);
+  const fields = Object.fromEntries(card.fields.map(field => [field.name, field]));
+  assert.equal(fields.name.description, 'Shown to the server');
+  assert.equal(fields.name.required, true);
+  assert.equal(Object.hasOwn(fields.name, 'default'), false);
+  assert.equal(Object.hasOwn(fields.email, 'default'), false);
+  assert.equal(fields.amount.default, 2.5);
+  assert.equal(fields.confirmed.default, false);
+  assert.deepEqual(fields.many.default, ['b', 'a']);
+  assert.deepEqual(fields.one.options[0], { value: 'a', label: 'Label A' });
+  assert.deepEqual(fields.two.options[1], { value: 'y', label: 'Label Y' });
+  assert.deepEqual(fields.titled.options[0], { value: 'm', label: 'Label M' });
+  const valid = { name: 'Grok 😺', amount: 1.75, units: 3, confirmed: false, one: 'b', two: 'x', many: ['b', 'a'],
+    titled: [], '2': true, '10': false, email: 'a@example.invalid', dated: '2024-02-29', time: '2024-02-29T10:00:00Z', uri: 'urn:test:example' };
+  const missing = { ...valid };
+  delete missing.name;
+  const invalid = [
+    missing, { ...valid, other: true }, { ...valid, name: true }, { ...valid, name: '😺' },
+    { ...valid, name: 'x'.repeat(11) }, { ...valid, amount: '2.5' }, { ...valid, amount: 4 }, { ...valid, amount: 1 },
+    { ...valid, units: 2.5 }, { ...valid, confirmed: 'false' }, { ...valid, one: 'Label A' }, { ...valid, two: 'z' },
+    { ...valid, many: [] }, { ...valid, many: ['a', 'b', 'c'] }, { ...valid, many: ['a', 'a'] }, { ...valid, many: ['bad'] },
+    { ...valid, titled: ['bad'] }, { ...valid, email: 'invalid' }, { ...valid, dated: '2023-02-29' },
+    { ...valid, time: '2024-02-29' }, { ...valid, uri: '/relative' }, { ...valid, safeInteger: Number.MAX_SAFE_INTEGER + 1 },
+    { ...valid, extraText: '猫'.repeat(3000) }
+  ];
+  for (const content of invalid) assert.equal((await send(scope, 'accept', content)).error.code, 'invalidContent');
+  assert.equal((await bridge.respond({ ...scope, result: { action: 'accept', content: missing } })).error.code, 'invalidContent');
+  const proof = await sign({ ...scope, decision: 'accept', content: valid });
+  assert.equal((await send(scope, 'accept', { ...valid, many: ['a', 'b'] }, proof)).error.code, 'invalidProof');
+  assert.equal(connection.sent.length, 0);
+  const reordered = Object.fromEntries(Object.entries(valid).reverse());
+  assert.equal((await send(scope, 'accept', reordered, proof)).state, 'forwarded');
+  assert.deepEqual(connection.sent, [{ id: 'form-id', payload: { result: { action: 'accept', content: valid } } }]);
+});
+
+test('unsupported schemas keep only explicit refusal paths and oversized requests are refused at intake', async t => {
+  const { bridge, connection, request, send, emit, receive, detail } = await elicitationFixture(t);
+  const schema = { type: 'object', properties: {} };
+  const unsupported = [
+    null, { ...schema, $ref: 'https://example.invalid/schema' },
+    { ...schema, additionalProperties: null },
+    { ...schema, properties: { invalid: { type: 'array', items: null } } },
+    { ...schema, properties: { nested: { type: 'object' } } },
+    { ...schema, properties: { complex: { type: 'string', pattern: '.*' } } },
+    { ...schema, required: ['unknown'] },
+    { ...schema, properties: { bound: { type: 'string', minLength: -1 } } },
+    { ...schema, properties: { enum: { type: 'string', enum: ['x', 'x'] } } },
+    { ...schema, properties: { items: { type: 'array', items: { anyOf: [{ $ref: 'https://example.invalid' }] } } } },
+    { ...schema, properties: { sanitized: { type: 'string', default: 'private-test-secret' } } },
+    JSON.parse('{"type":"object","properties":{"__proto__":{"type":"string"}}}')
+  ];
+  for (const [id, requestedSchema] of unsupported.entries()) {
+    const scope = await request(id, { ...elicitationForm(), mode: 'openaiForm', requestedSchema });
+    const card = await detail(scope);
+    assert.equal(card.fields, null);
+    assert.deepEqual(card.decisions, ['decline', 'cancel']);
+    assert.equal((await send(scope, 'accept', {})).error.code, 'invalidDecision');
+    if (!requestedSchema?.properties?.sanitized) {
+      assert.equal((await bridge.respond({ ...scope, result: { action: 'accept', content: {} } })).error.code, 'invalidContent');
+    }
+    assert.equal(connection.sent.length, id);
+    assert.equal((await send(scope, 'decline')).state, 'forwarded');
+    assert.deepEqual(connection.sent.at(-1).payload.result, { action: 'decline', content: null });
+  }
+  emit('oversized', elicitationForm({ huge: { type: 'string', description: 'x'.repeat(7000) } }));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual((await receive()).pendingRequests, []);
+  assert.equal(connection.sent.at(-1).id, 'oversized');
+  assert.equal(connection.sent.at(-1).payload.error.code, -32000);
+});
+
+test('URL elicitation permits safe HTTPS only and sends null on approval', async t => {
+  const { connection, request, send, detail } = await elicitationFixture(t);
+  const params = url => ({ serverName: 'mcp', mode: 'url', message: 'Authorize', url, elicitationId: 'auth-1' });
+  const scope = await request('https', params('https://auth.example.invalid:8443/sign-in?request=1'));
+  const card = await detail(scope);
+  assert.deepEqual(card.url, { href: 'https://auth.example.invalid:8443/sign-in?request=1', host: 'auth.example.invalid:8443' });
+  assert.equal((await send(scope, 'accept', {})).error.code, 'invalidContent');
+  assert.equal((await send(scope, 'accept', null)).state, 'forwarded');
+  assert.deepEqual(connection.sent[0], { id: 'https', payload: { result: { action: 'accept', content: null } } });
+  const unsafe = ['http://example.invalid', 'javascript:alert(1)', 'data:text/plain,Hi', 'file:///c:/test',
+    'https://user:password@example.invalid', 'https://@example.invalid', '//example.invalid', 'https:///example.invalid',
+    'https://', 'https://auth.example.invalid/private-test-secret', 'https://bad.invalid\\@auth.example.invalid'];
+  for (const [id, url] of unsafe.entries()) {
+    const next = await request(id, params(url));
+    const card = await detail(next);
+    assert.equal(card.url, null, url);
+    assert.deepEqual(card.decisions, ['decline', 'cancel']);
+    assert.equal((await send(next, 'accept')).error.code, 'invalidDecision');
+    assert.equal((await send(next, 'cancel')).state, 'forwarded');
+    assert.deepEqual(connection.sent.at(-1).payload.result, { action: 'cancel', content: null });
+  }
+});
+
+test('MCP approval summaries hide native payloads, and detail requires pairing even for direct callers', async t => {
+  const confirmations = [];
+  const { bridge, connection, otherThreadId, threadId, turn, request, requestNative, send, detailArgs, argsFor } = await elicitationFixture(t, {
+    confirmLocal: async ({ params }) => { confirmations.push(params); return false; }
+  });
+  const server = buildMcp(bridge);
+  const client = new Client({ name: 'approval-privacy-fixture', version: '1.0.0' });
+  t.after(async () => { await client.close(); await server.close(); });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  await server.connect(serverTransport);
+  await client.connect(clientTransport);
+  const tool = (name, args) => client.callTool({ name, arguments: args });
+  const secrets = ['subdomain-private', 'path-private', 'state-private', 'code-private', 'token-private',
+    'signature-private', 'fragment-private', 'form-default-private'];
+  const url = 'https://subdomain-private.example.invalid/path-private?state=state-private&code=code-private&token=token-private&signature=signature-private#fragment-private';
+  const urlScope = await request('oauth-request', { serverName: 'mcp', mode: 'url', message: 'Continue at ' + url,
+    url, elicitationId: 'url-id', _meta: { echo: url } });
+  const formScope = await request('typed-request', elicitationForm({ field: { type: 'string', default: secrets.at(-1) } }));
+  const fileScope = await requestNative('file-request', file, { itemId: 'file-item', reason: 'native-file-reason' });
+  const changes = [{ path: 'file-private', kind: { type: 'add' }, diff: '+file-diff-private' }];
+  connection.emit('notification', { method: 'item/fileChange/patchUpdated', params: { threadId, turnId: turn.id, itemId: 'file-item', changes } });
+  connection.emit('notification', { method: 'turn/diff/updated', params: { threadId, turnId: turn.id, diff: '+file-diff-private' } });
+  const permissionProfile = { fileSystem: { write: ['permission-path-private'] } };
+  const permissionScope = await requestNative('permission-request', permission, { permissions: permissionProfile });
+  secrets.push('native-file-reason', 'file-private', 'file-diff-private', 'permission-path-private');
+  const inbox = await tool('codex_receive', { epoch: urlScope.epoch, threadId: urlScope.threadId, waitMs: 0 });
+  const urlSummary = await tool('codex_approval_card', urlScope);
+  const formSummary = await tool('codex_approval_card', formScope);
+  for (const result of [inbox, urlSummary, formSummary, await tool('codex_approval_card', fileScope), await tool('codex_approval_card', permissionScope)]) {
+    for (const secret of secrets) assert.ok(!JSON.stringify(result).includes(secret));
+    assert.equal(result._meta, undefined);
+  }
+  assert.equal(urlSummary.structuredContent.mode, 'url');
+  assert.equal(inbox.structuredContent.pendingRequests[0].params.mode, 'url');
+  const readDetail = async scope => tool('codex_approval_detail', await detailArgs(scope));
+  const unpaired = await tool('codex_approval_detail', { ...urlScope, proof: '0'.repeat(64) });
+  assert.equal(unpaired._meta.approvalCard.error.code, 'invalidProof');
+  assert.ok(!JSON.stringify(unpaired).includes(url));
+  const details = await readDetail(urlScope);
+  assert.deepEqual(details.content, []);
+  assert.equal(details.structuredContent, undefined);
+  assert.equal(details._meta.approvalCard.url.href, url);
+  assert.equal(details._meta.approvalCard.url.host, 'subdomain-private.example.invalid');
+  assert.equal((await readDetail(formScope))._meta.approvalCard.fields[0].default, 'form-default-private');
+  assert.deepEqual((await readDetail(fileScope))._meta.approvalCard.changes, changes);
+  assert.deepEqual((await readDetail(permissionScope))._meta.approvalCard.permissionProfile, permissionProfile);
+  const accept = await argsFor(urlScope);
+  assert.equal((await tool('codex_approval_detail', { ...urlScope, proof: accept.proof }))._meta.approvalCard.error.code, 'invalidProof');
+  const detailProof = (await detailArgs(urlScope)).proof;
+  assert.equal((await tool('codex_approval_submit', { ...accept, proof: detailProof })).structuredContent.error.code, 'invalidProof');
+  for (const scope of [{ ...urlScope, epoch: 'old' }, { ...urlScope, threadId: otherThreadId }]) {
+    const rejected = await readDetail(scope);
+    assert.equal(rejected._meta.approvalCard.state, 'stale');
+    assert.equal(rejected._meta.approvalCard.url, undefined);
+  }
+  const rejected = await bridge.respond({ ...urlScope, result: { action: 'accept', content: null } });
+  assert.equal(rejected.state, 'error');
+  assert.equal(confirmations.length, 1);
+  for (const secret of secrets) assert.ok(!JSON.stringify(confirmations).includes(secret));
+  assert.equal((await send(urlScope, 'accept', null)).state, 'forwarded');
+  assert.deepEqual(connection.sent[0], { id: 'oauth-request', payload: { result: { action: 'accept', content: null } } });
+  assert.equal((await readDetail(urlScope))._meta.approvalCard.state, 'alreadyResponded');
+});
+
+test('URL elicitation echoes stay private in public events, RPC replay and scoped history', async t => {
+  const { bridge, connection, a, threadId, otherThreadId, turn, request, detailArgs, argsFor } = await elicitationFixture(t);
+  const server = buildMcp(bridge);
+  const client = new Client({ name: 'url-echo-fixture', version: '1.0.0' });
+  t.after(async () => { await client.close(); await server.close(); });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  await server.connect(serverTransport);
+  await client.connect(clientTransport);
+  const tool = (name, args) => client.callTool({ name, arguments: args });
+  const detail = async scope => (await tool('codex_approval_detail', await detailArgs(scope)))._meta.approvalCard;
+
+  const hostname = 'a03-private-subdomain.example.invalid';
+  const path = '/a03-private-path';
+  const query = 'a03-private-state';
+  const fragment = 'a03-private-fragment';
+  const credentials = 'a03-fake-user:a03-fake-password';
+  const url = `https://${hostname}${path}?state=${query}#${fragment}`;
+  const credentialUrl = `https://${credentials}@${hostname}${path}`;
+  const nativeId = JSON.rawJSON('9223372036854775807');
+  const params = { serverName: 'fixture', mode: 'url', message: 'Continue at ' + url, url, elicitationId: 'url' };
+  const scope = { threadId, turnId: turn.id };
+  const linked = await request(nativeId, params);
+  const assertPrivate = (result, source) => {
+    const serialized = JSON.stringify(result);
+    for (const secret of [url, hostname, 'a03-private-subdomain', path, query, fragment,
+      credentialUrl, 'a03-fake-user', 'a03-fake-password']) {
+      assert.ok(!serialized.includes(secret), `${source} exposed ${secret}`);
+    }
+  };
+
+  const item = { type: 'mcpToolCall', id: 'mcp-item', server: 'fixture', tool: 'authorize', status: 'completed',
+    arguments: { nested: [{ [hostname]: path, auth: credentialUrl }] },
+    result: { content: [{ type: 'text', text: url }], structuredContent: { nested: [query, { fragment }] }, _meta: { url } },
+    error: { message: url }, startedAtMs: 40, completedAtMs: 42, durationMs: 2 };
+  const turnError = { message: url, additionalDetails: credentialUrl };
+  const savedTurn = { ...turn, items: [item], error: turnError };
+  const thread = Object.assign(connection.threads.get(threadId), {
+    cliVersion: 'fixture', createdAt: 1, updatedAt: 42, modelProvider: 'fixture', preview: '', source: 'cli',
+    projectId: null, sessionId: 'fixture-session', status: { type: 'active', activeFlags: [] }, turns: [savedTurn]
+  });
+  const progress = { ...scope, itemId: item.id, message: [url, hostname, path, query, fragment, credentialUrl].join(' ') };
+  const started = { ...scope, item: { ...item, status: 'inProgress' }, startedAtMs: 40 };
+  const completed = { ...scope, item, completedAtMs: 42 };
+  const failure = { ...scope, willRetry: true, error: turnError };
+  if (approvalSchemaExecutable) {
+    const { native } = await installedApprovalProtocol(t);
+    assert.equal(native.request(elicitation, { ...params, ...scope }), true);
+    for (const [method, payload] of [['item/mcpToolCall/progress', progress], ['item/started', started],
+      ['item/completed', completed], ['error', failure]]) assert.equal(native.notification(method, payload), true, method);
+    for (const [method, result] of [
+      ['thread/read', { thread }],
+      ['thread/list', { data: [thread] }],
+      ['thread/items/list', { data: [{ turnId: turn.id, item, completedAtMs: 42 }] }],
+      ['thread/turns/list', { data: [savedTurn] }]
+    ]) assert.equal(native.result(method, result), true, method);
+  }
+
+  const readScope = { epoch: linked.epoch, threadId, waitMs: 0 };
+  const oldCursor = (await tool('codex_receive', { ...readScope, limit: 1 })).structuredContent.nextCursor;
+  connection.emit('notification', { method: 'item/mcpToolCall/progress', params: progress });
+  connection.emit('notification', { method: 'item/started', params: started });
+  connection.emit('notification', { method: 'item/completed', params: completed });
+  connection.emit('notification', { method: 'error', params: failure });
+  const inbox = await tool('codex_receive', { ...readScope, cursor: oldCursor, detail: 'all' });
+  assertPrivate(inbox, 'live events and pending');
+  const event = method => inbox.structuredContent.messages.find(entry => entry.message.method === method).message.params;
+  assert.deepEqual(event('item/mcpToolCall/progress'), { ...scope, itemId: item.id });
+  assert.equal(event('error').willRetry, true);
+  for (const [method, status, timeKey] of [['item/started', 'inProgress', 'startedAtMs'], ['item/completed', 'completed', 'completedAtMs']]) {
+    const p = event(method);
+    assert.equal(p[timeKey], item[timeKey]);
+    assert.deepEqual(p.item, { type: 'mcpToolCall', id: item.id, status, startedAtMs: 40, completedAtMs: 42, durationMs: 2 });
+  }
+  assert.equal(inbox.structuredContent.pendingRequests[0].params.mode, 'url');
+  const summary = await tool('codex_approval_card', linked);
+  assertPrivate(summary, 'card summary');
+  assert.equal(summary.structuredContent.mode, 'url');
+  assert.equal((await detail(linked)).url.href, url);
+  assertPrivate(await detail({ ...linked, threadId: otherThreadId }), 'cross-thread detail');
+  assert.equal((await detail({ ...linked, threadId: otherThreadId })).state, 'stale');
+
+  const queries = [['thread/read', { threadId, includeTurns: true }], ['thread/list', { cwd: a }],
+    ['thread/items/list', scope], ['thread/turns/list', { threadId }]];
+  const queryHistory = (method, params) => tool('codex_query', { method, params, expectedEpoch: linked.epoch });
+  const assertHistory = async () => {
+    for (const [method, params] of queries) {
+      const result = await queryHistory(method, params);
+      assert.equal(result.structuredContent.state, 'ok', method);
+      assertPrivate(result, method);
+      assert.match(JSON.stringify(result.structuredContent.result), /"id":"mcp-item"/);
+      const replay = await tool('codex_receive', { epoch: linked.epoch, rpcId: result.structuredContent.rpcId, waitMs: 0 });
+      assertPrivate(replay, `${method} RPC replay`);
+      assert.deepEqual(replay.structuredContent.result, result.structuredContent.result);
+    }
+  };
+  await assertHistory();
+  connection.historyError = { code: -32000, message: url, data: { credentialUrl, query, fragment } };
+  const rpcError = await queryHistory('thread/read', queries[0][1]);
+  assertPrivate(rpcError, 'native RPC error');
+  assert.equal(rpcError.structuredContent.error.code, -32000);
+  connection.historyError = undefined;
+
+  const signed = await argsFor({ ...linked, decision: 'decline' });
+  assert.equal((await tool('codex_approval_submit', signed)).structuredContent.state, 'forwarded');
+  assert.equal(JSON.stringify(connection.sent), '[{"id":9223372036854775807,"payload":{"result":{"action":"decline","content":null}}}]');
+  const closed = await request('resolved-url', params);
+  connection.emit('notification', { method: 'serverRequest/resolved', params: { threadId, requestId: 'resolved-url' } });
+  const expired = await request('expired-url', params);
+  const deadline = (await detail(expired)).expiresAt;
+  bridge.pending.now = () => deadline;
+  for (const [target, state] of [[linked, 'alreadyResponded'], [closed, 'stale'], [expired, 'stale']]) {
+    const replay = await detail(target);
+    assert.equal(replay.state, state);
+    assertPrivate(replay, 'inactive signed detail');
+  }
+  assert.equal((await detail(expired)).reason, 'expired');
+
+  for (let i = 0; i < 257; i++) connection.emit('notification', { method: 'item/mcpToolCall/progress', params: progress });
+  const gap = await tool('codex_receive', { ...readScope, cursor: oldCursor, detail: 'all' });
+  assert.equal(gap.structuredContent.gap, true);
+  assertPrivate(gap, 'event gap');
+  assert.ok(gap.structuredContent.messages.some(entry => entry.message.method === 'item/mcpToolCall/progress'));
+  assert.deepEqual((await tool('codex_receive', { ...readScope, cursor: oldCursor, detail: 'all' })).structuredContent, gap.structuredContent);
+  await assertHistory();
+});
+
+test('device verification and unknown modes fail closed even if an installed schema recognizes them', async t => {
+  const { bridge, connection, threadId, receive, emit, send } = await elicitationFixture(t);
+  const params = { serverName: 'computer-use', title: 'Verify your device', description: 'Device approval',
+    challenge: 'hidden-challenge', _meta: { proofContext: 'hidden-meta' }, turnId: null };
+  for (const mode of ['openai/userVerification', 'future-mode']) emit(mode, { ...params, mode });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual((await receive()).pendingRequests, []);
+  assert.deepEqual(connection.sent.map(({ id, payload }) => [id, payload.error.code]), [
+    ['openai/userVerification', -32000], ['future-mode', -32000]
+  ]);
+  const scope = { epoch: 'e', threadId, requestHandle: 'openai/userVerification' };
+  assert.equal((await bridge.browserApprovalCard(scope)).state, 'stale');
+  assert.equal((await send(scope, 'accept', { credentialId: 'paired-browser', signature: 'fake' })).state, 'stale');
   assert.equal(connection.sent.length, 2);
+});
+
+test('browser elicitation respects expiry, native resolution, turn completion and disconnect', async t => {
+  const { bridge, connection, threadId, turn, request, send } = await elicitationFixture(t);
+  const resolved = await request('resolved-id', elicitationForm());
+  connection.emit('notification', { method: 'serverRequest/resolved', params: { threadId, requestId: 'resolved-id' } });
+  assert.equal((await send(resolved, 'accept', {})).state, 'stale');
+
+  const expires = await request('old-id', elicitationForm());
+  const deadline = (await bridge.browserApprovalCard(expires)).expiresAt;
+  bridge.pending.now = () => deadline;
+  assert.deepEqual(await send(expires, 'accept', {}), { state: 'stale', reason: 'expired' });
+  assert.equal(connection.sent.length, 1);
+  assert.equal(connection.sent[0].id, 'old-id');
+  assert.equal(connection.sent[0].payload.error.code, -32000);
+  bridge.pending.now = Date.now;
+
+  const completed = await request('completed-id', elicitationForm());
+  connection.complete(threadId, turn.id);
+  assert.equal((await send(completed, 'accept', {})).state, 'stale');
+  assert.equal((await bridge.browserApprovalCard(completed)).state, 'stale');
+  connection.close();
+  assert.equal((await send(completed, 'cancel')).state, 'stale');
+  assert.equal(connection.sent.length, 1);
+});
+
+test('duplicate native elicitation ID cannot yield a second response', async t => {
+  const { bridge, connection, request, emit, send } = await elicitationFixture(t);
+  const scope = await request('duplicate', elicitationForm());
+  assert.equal((await send(scope, 'accept', {})).state, 'forwarded');
+  emit('duplicate', elicitationForm());
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal((await bridge.query({ method: 'bridge/status' })).result.ready, false);
+  assert.equal(connection.sent.length, 1);
 });
 
 test('disconnect invalidates event and write scope; status does not start native calls', async t => {
@@ -425,6 +1146,58 @@ test('schema loader selects only declared methods with result schemas (fixture c
   const compiler=s=>{ const resolved=s.$ref?s.definitions[s.$ref.split('/').at(-1)]:s; return v=>!!v&&(resolved.required??[]).every(k=>Object.hasOwn(v,k))&&Object.entries(resolved.properties??{}).every(([k,p])=>!Object.hasOwn(v,k)||typeof v[k]===p.type); };
   const loaded=await loadProtocol(root,{compile:compiler}); assert.deepEqual(loaded.methods,['thread/read']); assert.deepEqual(loaded.approvals,[command]);
   assert.equal(loaded.params('thread/read',{threadId:'x'}),true); assert.equal(loaded.params('thread/read',{threadId:1}),false); assert.equal(loaded.params('turn/start',{}),false); assert.equal(loaded.notification('turn/completed',{threadId:'x'}),true);
+});
+
+const approvalSchemaExecutable = process.env.BRIDGE_APPROVAL_SCHEMA_EXECUTABLE;
+async function installedApprovalProtocol(t) {
+  const root = await mkdtemp(join(tmpdir(), 'bridge-installed-approval-schema-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const run = promisify(execFile);
+  const { stdout } = await run(approvalSchemaExecutable, ['--version']);
+  t.diagnostic(stdout.trim());
+  await run(approvalSchemaExecutable, ['app-server', 'generate-json-schema', '--out', root]);
+  return { native: await loadProtocol(root), version: stdout.trim() };
+}
+
+test('installed Codex non-experimental schema validates all four native approval families', {
+  skip: !approvalSchemaExecutable, timeout: 30000
+}, async t => {
+  const { native, version } = await installedApprovalProtocol(t);
+  assert.deepEqual(native.approvals, [command, file, permission, elicitation]);
+  if (version === 'codex-cli 0.169.1') assert.equal(native.supportsOpenaiFormElicitation, true);
+  const scope = { threadId: 'thread', turnId: 'turn', itemId: 'item', startedAtMs: 1234 };
+  const cwd = process.cwd();
+  const permissions = { network: { enabled: true }, fileSystem: {
+    read: [cwd], write: [cwd], globScanMaxDepth: 2,
+    entries: [{ access: 'deny', path: { type: 'special', value: { kind: 'tmpdir' } } }]
+  } };
+  for (const [method, params, reply] of [
+    [command, { ...scope, cwd, command: 'echo test' }, { decision: 'accept' }],
+    [command, { ...scope, kind: 'writeStdin', approvalId: 'terminal-callback' }, { decision: 'decline' }],
+    [command, { ...scope, networkApprovalContext: { host: 'example.invalid', protocol: 'https' } }, { decision: 'accept' }],
+    [file, scope, { decision: 'cancel' }],
+    [permission, { ...scope, cwd, permissions }, { permissions: {}, scope: 'turn' }],
+    [elicitation, { serverName: 'mcp', threadId: scope.threadId, ...elicitationForm() }, { action: 'accept', content: {} }],
+    [elicitation, { threadId: scope.threadId, ...nullableForm() }, { action: 'accept', content: {} }],
+    [elicitation, { serverName: 'mcp', threadId: scope.threadId, mode: 'url', message: 'Authorize',
+      elicitationId: 'approval', url: 'https://example.invalid' }, { action: 'decline', content: null }]
+  ]) {
+    assert.equal(native.request(method, params), true, method);
+    assert.equal(native.reply(method, reply), true, method);
+  }
+  assert.equal(native.request(permission, { ...scope, cwd, permissions: { ...permissions, extra: true } }), false);
+  assert.equal(native.reply(permission, { permissions, scope: 'session', strictAutoReview: true }), true);
+  assert.equal(native.reply(permission, { permissions, scope: 'workspace' }), false);
+  assert.throws(() => approvalReply(permission, { result: { permissions, scope: 'turn' } }));
+  assert.equal(native.request(elicitation, { ...scope, serverName: 'mcp', mode: 'openai/userVerification' }), false);
+  const changes = [patchChange('+draft\n')];
+  const { itemId, ...notificationScope } = scope;
+  assert.equal(native.notification('item/started', {
+    ...notificationScope, item: { type: 'fileChange', id: itemId, status: 'inProgress', changes }
+  }), true);
+  assert.equal(native.notification('item/fileChange/patchUpdated', { ...scope, changes }), true);
+  assert.equal(native.notification('item/fileChange/patchUpdated', { ...scope, changes: emptyFileChanges }), true);
+  assert.equal(native.notification('item/fileChange/patchUpdated', { ...scope, changes: [{ path: 'missing.diff' }] }), false);
 });
 
 test('permission request without a native turnId binds only to observed owned Turn', async t => {

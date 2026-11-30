@@ -86,8 +86,13 @@ export async function loadProtocol(dir, { compile } = {}) {
     if (notificationMethods.has(m) && variant.properties?.params) events.set(m, compilePart(compile, notifications, variant.properties.params));
   }
   if (!fields.has('thread/read')) throw new Error('Installed protocol lacks thread/read');
+  const initialize = resolve(client, clientVariants.find(v => methodOf(v) === 'initialize')?.properties?.params);
+  const capabilities = resolve(client, initialize?.properties?.capabilities);
+  const supportsOpenaiFormElicitation = requests.has('mcpServer/elicitation/request') &&
+    (capabilities?.anyOf ?? capabilities?.oneOf ?? [capabilities]).some(part =>
+      resolve(client, part)?.properties?.mcpServerOpenaiFormElicitation?.type === 'boolean');
   return {
-    fields, methods: [...fields.keys()], approvals: [...requests.keys()], events: [...events.keys()],
+    fields, methods: [...fields.keys()], approvals: [...requests.keys()], events: [...events.keys()], supportsOpenaiFormElicitation,
     supportsApprovalsReviewer: (method, reviewer) => {
       const schema = reviewerSchemas.get(method);
       return !!schema && validate(compilePart(compile, client, schema), reviewer);
