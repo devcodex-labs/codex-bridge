@@ -166,23 +166,23 @@ test('protocol corruption closes owned native connection', async t => {
   assert.equal(c.state, 'closed');
 });
 
-test('transport diagnostics distinguish oversized, truncated and plain EOF frames', async t => {
-  for (const [method, reason] of [
-    ['test/oversize', 'native-frame-too-large'],
-    ['test/truncated', 'truncated-native-frame'],
-    ['test/exit', 'native-eof']
+test('transport diagnostics distinguish oversized frames and the first process termination observation', async t => {
+  for (const [method, reasons] of [
+    ['test/oversize', ['native-frame-too-large']],
+    ['test/truncated', ['truncated-native-frame', 'native-process-exited']],
+    ['test/exit', ['native-eof', 'native-process-exited']]
   ]) {
     const connection = fixture(t, { maxFrameBytes: 256 });
     await connection.initialize();
     const disconnected = once(connection, 'disconnected');
-    await assert.rejects(connection.request(method).promise, { message: `Native outcome unknown: ${reason}` });
+    await assert.rejects(connection.request(method).promise, /Native outcome unknown/);
     const [code, diagnostic] = await disconnected;
-    assert.equal(code, reason);
+    assert.ok(reasons.includes(code));
     assert.equal(diagnostic, connection.diagnostic);
-    assert.equal(diagnostic.stage, 'transport-read');
+    assert.equal(diagnostic.stage, code === 'native-process-exited' ? 'process' : 'transport-read');
     assert.equal(new Date(diagnostic.at).toISOString(), diagnostic.at);
     if (method === 'test/oversize') assert.ok(diagnostic.frameBytes > diagnostic.frameLimitBytes);
-    if (method === 'test/truncated') assert.equal(diagnostic.frameBytes, 10);
+    if (code === 'truncated-native-frame') assert.equal(diagnostic.frameBytes, 10);
     if (method === 'test/exit') assert.equal(diagnostic.frameBytes, undefined);
     assert.doesNotMatch(JSON.stringify(diagnostic), /fixture\/unrecognized|"text"/);
     connection.close('native-approval-reply-failed', { method: 'fixture/unrecognized' });

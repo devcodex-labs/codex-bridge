@@ -103,6 +103,7 @@ export class NativeConnection extends EventEmitter {
   #stopWrite;
   #state = 'new';
   #diagnostic = null;
+  #processExited = false;
   #childExit = null;
   #childClosed = Promise.withResolvers();
   #openaiFormElicitation;
@@ -115,6 +116,10 @@ export class NativeConnection extends EventEmitter {
     this.maxFrameBytes = maxFrameBytes;
     this.maxQueuedBytes = maxQueuedBytes;
     this.maxPending = maxPending;
+    child.once('exit', (exitCode, signal) => {
+      this.#processExited = true;
+      this.#fail('native-process-exited', { exitCode, signal });
+    });
     child.once('close', (exitCode, signal) => {
       this.#childExit = nativeExit(exitCode, signal);
       this.#childClosed.resolve(this.#childExit);
@@ -274,7 +279,9 @@ export class NativeConnection extends EventEmitter {
     this.child.stdin.destroy();
     this.child.stdout.destroy();
     this.child.stderr?.destroy();
-    try { if (this.child.exitCode === null && this.child.signalCode === null) this.child.kill(); } catch { /* already disconnected */ }
+    try {
+      if (!this.#processExited && !this.#childExit && this.child.exitCode === null && this.child.signalCode === null) this.child.kill();
+    } catch { /* already disconnected */ }
     this.emit('disconnected', this.reason, this.#diagnostic);
   }
   close(reason = 'bridge-closed', details) { this.#fail(reason, details); }

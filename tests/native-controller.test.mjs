@@ -314,6 +314,32 @@ test('unconfirmed child close blocks all recovery, including a later close', asy
   assert.equal(children.length, 1);
 });
 
+test('exit retires the connection before stdio EOF and recovery waits for child close', async t => {
+  const { children, status, controller } = await setup(t);
+  const [owned] = children;
+  const epoch = owned.connection.epoch;
+  owned.child.emit('exit', 23, null);
+  const waiting = await atPhase(status, 'wait-close');
+  assert.equal(waiting.epoch, epoch);
+  assert.equal(waiting.result.ready, false);
+  assert.equal(recovery(waiting).disconnect.reason, 'native-process-exited');
+  assert.equal(recovery(waiting).disconnect.exitCode, 23);
+  assert.equal(recovery(waiting).exit, null);
+  assert.equal(recovery(waiting).attempts, 0);
+  assert.equal(owned.kills(), 0);
+  await assert.rejects(controller.capture().bridge.call({ method: 'thread/start', params: {}, expectedEpoch: epoch, requestKey: 'old' }),
+    /Native connection not ready/);
+  owned.eof();
+  await delay(15);
+  assert.equal(children.length, 1);
+  assert.equal(recovery(await status()).disconnect.reason, 'native-process-exited');
+  owned.finish(23);
+  const restored = await atState(status, 'ready');
+  assert.notEqual(restored.epoch, epoch);
+  assert.equal(recovery(restored).exit.exitCode, 23);
+  assert.equal(children.length, 2);
+});
+
 test('a quick disconnect after a successful recovery does not reset the budget', async t => {
   const { children, status } = await setup(t, { timing: { backoffMs: [2, 4] } });
   for (let generation = 0; generation < 3; generation++) {

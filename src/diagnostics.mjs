@@ -8,6 +8,7 @@ const stages = Object.freeze({
   'native-stdout-error': 'transport-read',
   'native-stdin-error': 'transport-write',
   'native-process-error': 'process',
+  'native-process-exited': 'process',
   'native-process-closed': 'process',
   'native-initialize-failed': 'initialize',
   'native-initialization-schema-mismatch': 'initialize',
