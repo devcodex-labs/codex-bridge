@@ -198,23 +198,31 @@ async function main() {
     reportDisconnect: diagnostic => process.stderr.write(`Native App Server disconnected (${diagnostic.reason}) ${JSON.stringify(diagnostic)}\n`)
   });
   let http;
-  let stopping = false;
+  let shutdown;
+  const shutdownFailed = reason => {
+    process.stderr.write(`Codex Bridge shutdown failed (${reason})\n`);
+    process.exitCode = 1;
+  };
   const stop = () => {
-    if (stopping) return;
-    stopping = true;
-    void controller.stop();
+    if (shutdown) return shutdown;
+    shutdown = controller.stop().then(result => {
+      if (result.state === 'stopped') process.stdout.write('Codex Bridge stopped (native shutdown confirmed)\n');
+      else shutdownFailed(result.reason);
+    }, () => shutdownFailed('shutdown-close-unconfirmed')).finally(() => {
+      process.removeListener('SIGINT', stop);
+      process.removeListener('SIGTERM', stop);
+    });
     http?.close();
     http?.closeAllConnections();
-    process.removeListener('SIGINT', stop);
-    process.removeListener('SIGTERM', stop);
+    return shutdown;
   };
-  process.once('SIGINT', stop);
-  process.once('SIGTERM', stop);
+  process.on('SIGINT', stop);
+  process.on('SIGTERM', stop);
   try {
     await controller.start();
-    if (stopping) return;
+    if (shutdown) { await shutdown; return; }
     http = await startMcp({ capture: () => controller.capture(), token, port: config.port });
-    if (stopping) { http.close(); http.closeAllConnections(); return; }
+    if (shutdown) { http.close(); http.closeAllConnections(); await shutdown; return; }
     http.on('error', () => {
       process.stderr.write('Bridge loopback listener failed\n');
       process.exitCode = 1;
@@ -224,7 +232,7 @@ async function main() {
     process.stdout.write(`Authorized directories (${boundary.sandbox}): ${JSON.stringify(boundary.roots)}\n`);
     if (browserApproval) process.stderr.write(`Browser approval pairing code for this Bridge process: ${browserApproval.pairingCode}\n`);
   } catch (error) {
-    stop();
+    await stop();
     throw error;
   }
 }

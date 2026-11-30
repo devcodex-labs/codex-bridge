@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { createHmac, randomBytes } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { mkdtemp, realpath, rm } from 'node:fs/promises';
@@ -33,7 +34,7 @@ const protocol = {
 };
 const input = [{ type: 'text', text: 'synthetic fixture' }];
 
-function nativeFixture(children, history, { handshake = 'ready', autoClose = false } = {}) {
+function nativeFixture(children, history, { handshake = 'ready', autoClose = false, killResult = true } = {}) {
   const child = new EventEmitter();
   child.stdin = Object.assign(new EventEmitter(), { destroy() {} });
   child.stdout = Object.assign(new EventEmitter(), { destroy() {} });
@@ -41,19 +42,21 @@ function nativeFixture(children, history, { handshake = 'ready', autoClose = fal
   const frames = [], sent = new EventEmitter();
   const emit = message => child.stdout.emit('data', Buffer.from(JSON.stringify(message) + '\n'));
   const eof = () => child.stdout.emit('end');
-  let killed = 0, initReply, writeCallback;
+  const signals = [];
+  let unrefs = 0, initReply, writeCallback;
   const finish = (code = 0, signal = null) => {
     child.exitCode = code;
     child.signalCode = signal;
     child.emit('close', code, signal);
   };
-  child.kill = () => {
-    killed++;
-    if (autoClose) queueMicrotask(() => finish(null, 'SIGTERM'));
-    return true;
+  child.kill = (signal = 'SIGTERM') => {
+    signals.push(signal);
+    if (autoClose && killResult) queueMicrotask(() => finish(null, signal));
+    return killResult;
   };
+  child.unref = () => { unrefs++; };
   const connection = new NativeConnection(child);
-  const fixture = { child, connection, frames, sent, emit, eof, finish, kills: () => killed,
+  const fixture = { child, connection, frames, sent, emit, eof, finish, signals, kills: () => signals.length, unrefs: () => unrefs,
     finishInit: () => initReply?.(), finishWrite: () => writeCallback?.() };
   child.stdin.write = (frame, callback) => {
     const rpc = JSON.parse(frame);
@@ -93,7 +96,7 @@ function nativeFixture(children, history, { handshake = 'ready', autoClose = fal
   return connection;
 }
 
-async function setup(t, { plans = [], timing = {}, dieDuringValidation = false } = {}) {
+async function setup(t, { plans = [], timing = {}, dieDuringValidation = false, holdSpawn, autoStart = true } = {}) {
   const cwd = await realpath(await mkdtemp(join(tmpdir(), 'bridge-recovery-test-')));
   const children = [];
   const history = new Map([['saved', { id: 'saved', cwd, ephemeral: false, status: { type: 'notLoaded' }, turns: [] }]]);
@@ -102,6 +105,7 @@ async function setup(t, { plans = [], timing = {}, dieDuringValidation = false }
   const controller = new NativeController({
     spawnConnection: async signal => {
       signal.throwIfAborted();
+      if (holdSpawn) await holdSpawn(children.length);
       return nativeFixture(children, history, plans[children.length]);
     },
     makeBridge: connection => new Bridge({ connection, protocol, boundary, idKey, waitMs: 25, verifyBrowserApproval: pairing.verify }),
@@ -117,7 +121,7 @@ async function setup(t, { plans = [], timing = {}, dieDuringValidation = false }
     await recovery;
     await rm(cwd, { recursive: true, force: true });
   });
-  await controller.start();
+  if (autoStart) await controller.start();
   const status = () => controller.capture().queryStatus({ method: 'bridge/status' });
   return { controller, children, cwd, status, pairing };
 }
@@ -371,9 +375,14 @@ for (const phase of ['wait-close', 'backoff', 'initialize']) {
     if (phase !== 'wait-close') children[0].finish(1);
     await atPhase(status, phase);
     if (phase === 'initialize') await until(() => children[1], child => !!child?.frames.length);
-    await controller.stop();
-    children[0].finish(1);
-    children[1]?.finishInit();
+    const stopping = controller.stop();
+    const owned = phase === 'initialize' ? children[1] : children[0];
+    if (phase !== 'backoff') {
+      assert.equal(recovery(await status()).state, 'stopping');
+      assert.equal(await beforeConfirmation(stopping), 'unconfirmed');
+      owned.finish(1);
+    }
+    assert.deepEqual(await stopping, { state: 'stopped' });
     assert.equal(recovery(await status()).state, 'stopped');
     assert.equal(children.length, phase === 'initialize' ? 2 : 1);
     if (phase === 'initialize') {
@@ -382,3 +391,128 @@ for (const phase of ['wait-close', 'backoff', 'initialize']) {
     }
   });
 }
+
+const beforeConfirmation = stopping => Promise.race([stopping, delay(0, 'unconfirmed')]);
+
+test('stop closes writes immediately and shares one promise until child close is confirmed', async t => {
+  const { controller, children, status } = await setup(t);
+  const [owned] = children;
+  const stop = controller.stop();
+  assert.equal(controller.stop(), stop);
+  assert.equal(owned.connection.state, 'closed');
+  assert.deepEqual(owned.signals, ['SIGTERM']);
+  owned.child.emit('exit', 0, null);
+  assert.equal(recovery(await status()).state, 'stopping');
+  assert.equal(await beforeConfirmation(stop), 'unconfirmed');
+  owned.finish();
+  assert.deepEqual(await stop, { state: 'stopped' });
+  assert.equal(controller.stop(), stop);
+  assert.equal(owned.connection.childExit.exitCode, 0);
+  assert.equal(recovery(await status()).state, 'stopped');
+  assert.equal(owned.unrefs(), 0);
+});
+
+test('kill false and no close ends shutdown as a bounded failure', async t => {
+  const { controller, children, status } = await setup(t, { plans: [{ killResult: false }], timing: { closeMs: 40 } });
+  const [owned] = children;
+  const stop = controller.stop();
+  assert.equal(await beforeConfirmation(stop), 'unconfirmed');
+  const failed = { state: 'failed', reason: 'shutdown-close-unconfirmed' };
+  assert.deepEqual(await stop, failed);
+  assert.equal(owned.connection.childExit, null);
+  assert.deepEqual(owned.signals, ['SIGTERM', 'SIGKILL']);
+  assert.equal(owned.unrefs(), 1);
+  assert.equal(recovery(await status()).failure, failed.reason);
+  owned.finish(1);
+  assert.equal(controller.stop(), stop);
+  assert.deepEqual(await controller.stop(), failed);
+  assert.equal(children.length, 1);
+});
+
+for (const during of ['initial', 'recovery']) {
+  test(`shutdown waits for the child returned by an in-flight ${during} spawn`, async t => {
+    const initial = during === 'initial', wanted = initial ? 0 : 1;
+    const entered = Promise.withResolvers(), returned = Promise.withResolvers();
+    const { controller, children, status } = await setup(t, {
+      autoStart: !initial,
+      holdSpawn: index => {
+        if (index !== wanted) return;
+        entered.resolve();
+        return returned.promise;
+      }
+    });
+    let starting;
+    if (initial) starting = controller.start();
+    else {
+      children[0].eof();
+      children[0].finish(1);
+    }
+    await entered.promise;
+    const stopping = controller.stop();
+    assert.equal(await beforeConfirmation(stopping), 'unconfirmed');
+    returned.resolve();
+    const late = await until(() => children[wanted], child => child?.connection.state === 'closed');
+    assert.deepEqual(late.frames, []);
+    assert.deepEqual(late.signals, ['SIGTERM']);
+    assert.equal(await beforeConfirmation(stopping), 'unconfirmed');
+    late.finish(null, 'SIGTERM');
+    assert.deepEqual(await stopping, { state: 'stopped' });
+    await starting;
+    assert.equal(children.length, wanted + 1);
+    if (initial) assert.throws(() => controller.capture(), /generation unavailable/);
+    else {
+      assert.equal((await status()).epoch, children[0].connection.epoch);
+      assert.equal(recovery(await status()).state, 'stopped');
+    }
+  });
+}
+
+test('a spawn returned after the shutdown deadline is cleaned up without publication', async t => {
+  const entered = Promise.withResolvers(), returned = Promise.withResolvers();
+  const { controller, children, status } = await setup(t, { timing: { closeMs: 30 },
+    holdSpawn: index => {
+      if (index !== 1) return;
+      entered.resolve();
+      return returned.promise;
+    }
+  });
+  const epoch = (await status()).epoch;
+  children[0].eof();
+  children[0].finish(1);
+  await entered.promise;
+  const stop = controller.stop();
+  assert.deepEqual(await stop, { state: 'failed', reason: 'shutdown-launch-unconfirmed' });
+  assert.equal(children.length, 1);
+  returned.resolve();
+  const late = await until(() => children[1], child => child?.unrefs() === 1);
+  assert.deepEqual(late.frames, []);
+  assert.deepEqual(late.signals, ['SIGTERM', 'SIGKILL']);
+  late.finish(null, 'SIGKILL');
+  assert.equal(controller.stop(), stop);
+  assert.equal((await status()).epoch, epoch);
+  assert.equal(recovery(await status()).state, 'failed');
+  assert.equal(children.length, 2);
+});
+
+test('stop confirms the close event of a real owned Node child before completing', { timeout: 10000 }, async t => {
+  let closed = false, connection;
+  const controller = new NativeController({
+    spawnConnection: () => {
+      const child = spawn(process.execPath, ['-e', `const rl = require('node:readline').createInterface({ input: process.stdin });
+        rl.on('line', line => { const rpc = JSON.parse(line);
+          if (rpc.method === 'initialize') console.log(JSON.stringify({ id: rpc.id, result: { userAgent: 'shutdown-fixture' } }));
+        });`], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+      child.once('close', () => { closed = true; });
+      connection = new NativeConnection(child);
+      return connection;
+    },
+    makeBridge: () => ({}),
+    validateInitialization: result => result.userAgent === 'shutdown-fixture'
+  });
+  t.after(() => controller.stop());
+  await controller.start();
+  assert.equal(closed, false);
+  assert.deepEqual(await controller.stop(), { state: 'stopped' });
+  assert.equal(closed, true);
+  assert.ok(connection.childExit);
+});

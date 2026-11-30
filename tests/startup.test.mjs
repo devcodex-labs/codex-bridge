@@ -16,16 +16,24 @@ import { resolveCodexExecutable } from '../src/codex-executable.mjs';
 const entry = fileURLToPath(new URL('../src/index.mjs', import.meta.url));
 const token = randomBytes(32).toString('base64url');
 
-function launch(config, overrides = {}, options = []) {
-  const child = spawn(process.execPath, [entry, ...options, config], {
+function launch(config, overrides = {}, options = [], controlledStop = false) {
+  // Windows ChildProcess.kill cannot deliver a catchable SIGTERM to this fixture CLI.
+  const signalFixture = controlledStop ? ['--import', 'data:text/javascript,' + encodeURIComponent(
+    "process.once('message', message => { if (message === 'fixture-stop') { process.disconnect(); process.emit('SIGTERM'); } });"
+  )] : [];
+  const child = spawn(process.execPath, [...signalFixture, entry, ...options, config], {
     env: { ...process.env, CODEX_BRIDGE_TOKEN: token, ...overrides },
-    stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true
+    stdio: ['ignore', 'pipe', 'pipe', ...(controlledStop ? ['ipc'] : [])], windowsHide: true
   });
   let stdout = '', stderr = '';
   child.stdout.on('data', bytes => { stdout += bytes; });
   child.stderr.on('data', bytes => { stderr += bytes; });
   const closed = once(child, 'close').then(([code]) => ({ code, stdout, stderr }));
-  return { child, closed, output: () => ({ stdout, stderr }) };
+  const stop = () => {
+    if (child.connected) child.send('fixture-stop', () => {});
+    return closed;
+  };
+  return { child, closed, stop, output: () => ({ stdout, stderr }) };
 }
 
 async function freePort() {
@@ -169,7 +177,9 @@ reader.on('line', line => {
   assert.equal(starts.length, 1);
   assert.doesNotThrow(() => process.kill(Number(starts[0]), 0));
   child.kill('SIGTERM');
-  assert.equal((await closed).code, 0);
+  const stopped = await closed;
+  assert.equal(stopped.code, 0);
+  assert.match(stopped.stdout, /Codex Bridge stopped \(native shutdown confirmed\)/);
   assert.throws(() => process.kill(Number(starts[0]), 0), { code: 'ESRCH' });
 
   await writeFile(config, JSON.stringify({ port, approvalsReviewer: 'auto_review' }));
@@ -190,14 +200,21 @@ for (const { sandbox, networkAccess, approvalPolicy, approvalsReviewer, defaultM
   test(`installed native executable checks ${description} without starting a model Turn`, { skip: !nativeExecutable, timeout: 90000 }, async t => {
     const root = await mkdtemp(join(tmpdir(), 'bridge-native-smoke-'));
     assert.equal((await resolveCodexExecutable()).toLowerCase(), (await resolveCodexExecutable(nativeExecutable)).toLowerCase());
-    let bridge, client;
+    let bridge, client, ready = false;
     t.after(async () => {
-      await client?.close();
-      if (bridge) {
-        bridge.child.kill('SIGTERM');
-        await bridge.closed;
+      try {
+        await client?.close();
+        if (ready) {
+          const stopped = await bridge.stop();
+          assert.equal(stopped.code, 0);
+          assert.match(stopped.stdout, /Codex Bridge stopped \(native shutdown confirmed\)/);
+        } else if (bridge) {
+          bridge.child.kill('SIGTERM');
+          await bridge.closed;
+        }
+      } finally {
+        await rm(root, { recursive: true, force: true, maxRetries: 7, retryDelay: 100 });
       }
-      await rm(root, { recursive: true, force: true, maxRetries: 7, retryDelay: 100 });
     });
     const native = await spawnAppServer({ executable: nativeExecutable, cwd: root });
     const nativeStopped = once(native.child, 'close');
@@ -224,8 +241,9 @@ for (const { sandbox, networkAccess, approvalPolicy, approvalsReviewer, defaultM
       port, ...(sandbox === 'read-only' ? {} : { sandbox, allowedRoots: [cwd] }),
       approvalPolicy, approvalsReviewer, workspaceWrite, defaultModel, defaultReasoningEffort, tempArtifactsDir
     }));
-    bridge = launch(config, process.platform === 'win32' ? { LOCALAPPDATA: root } : { HOME: root });
+    bridge = launch(config, process.platform === 'win32' ? { LOCALAPPDATA: root } : { HOME: root }, [], true);
     await waitUntilReady(bridge);
+    ready = true;
     client = new Client({ name: 'bridge-native-smoke', version: '1.0.0' });
     const url = new URL(`http://127.0.0.1:${port}/mcp`);
     await client.connect(new StreamableHTTPClientTransport(url, { requestInit: { headers: { 'x-codex-bridge-token': token } } }));

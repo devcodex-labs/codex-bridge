@@ -279,12 +279,22 @@ export class NativeConnection extends EventEmitter {
     this.child.stdin.destroy();
     this.child.stdout.destroy();
     this.child.stderr?.destroy();
-    try {
-      if (!this.#processExited && !this.#childExit && this.child.exitCode === null && this.child.signalCode === null) this.child.kill();
-    } catch { /* already disconnected */ }
+    this.#terminate();
     this.emit('disconnected', this.reason, this.#diagnostic);
   }
+  #terminate(signal) {
+    try {
+      if (!this.#processExited && !this.#childExit && this.child.exitCode === null && this.child.signalCode === null) this.child.kill(signal);
+    } catch { /* The controller still requires close confirmation. */ }
+  }
   close(reason = 'bridge-closed', details) { this.#fail(reason, details); }
+
+  releaseAfterShutdownFailure() {
+    // A timed-out shutdown remains a failure. Only target the owned process handle.
+    if (this.#childExit) return;
+    this.#terminate('SIGKILL');
+    this.child.unref?.();
+  }
 }
 
 const envNames = new Set('path pathext home userprofile appdata localappdata systemroot windir systemdrive comspec temp tmp tmpdir lang lc_all lc_ctype term shell user username logname homedrive homepath programfiles programfiles(x86) programw6432 codex_home codex_sqlite_home'.split(' '));

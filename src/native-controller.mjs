@@ -15,6 +15,8 @@ export class NativeController {
   #attempts = 0;
   #readyAt;
   #recovery;
+  #launching;
+  #stopping;
 
   constructor({ spawnConnection, makeBridge, validateInitialization, reportDisconnect = () => {}, timing = {} }) {
     Object.assign(this, { spawnConnection, makeBridge, validateInitialization, reportDisconnect, timing: { ...defaults, ...timing } });
@@ -32,12 +34,44 @@ export class NativeController {
   }
 
   stop() {
-    if (this.#shutdown.signal.aborted) return this.#recovery;
+    if (this.#stopping) return this.#stopping;
+    const completion = Promise.withResolvers();
+    this.#stopping = completion.promise;
+    this.#state = 'stopping';
+    this.#phase = 'shutdown';
+    this.#failure = null;
     this.#shutdown.abort();
-    this.#state = 'stopped';
-    this.#phase = 'stopped';
-    this.#owned?.close();
-    return this.#recovery;
+    completion.resolve(this.#finishShutdown());
+    return this.#stopping;
+  }
+
+  async #finishShutdown() {
+    let timer;
+    const closeOwned = async () => {
+      this.#owned?.close();
+      // A spawn that returns after abort still hands its child to #openConnection.
+      await Promise.allSettled([this.#launching, this.#recovery]);
+      if (this.#owned) await this.#owned.childClosed;
+      return true;
+    };
+    try {
+      const deadline = new Promise(resolve => { timer = setTimeout(() => resolve(false), this.timing.closeMs); });
+      if (await Promise.race([closeOwned(), deadline])) {
+        this.#state = this.#phase = 'stopped';
+        return { state: 'stopped' };
+      }
+      return this.#shutdownFailed(this.#launching && !this.#owned ? 'shutdown-launch-unconfirmed' : 'shutdown-close-unconfirmed');
+    } catch {
+      return this.#shutdownFailed('shutdown-close-unconfirmed');
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  #shutdownFailed(reason) {
+    this.#failed(reason);
+    this.#owned?.releaseAfterShutdownFailure();
+    return { state: 'failed', reason };
   }
 
   capture() {
@@ -67,14 +101,23 @@ export class NativeController {
     };
   }
 
-  async #launch() {
+  #launch() {
+    this.#launching = Promise.resolve().then(() => this.#openConnection()).finally(() => { this.#launching = undefined; });
+    return this.#launching;
+  }
+
+  async #openConnection() {
     const { signal } = this.#shutdown;
     let connection, reason = 'spawn-failed';
     try {
       signal.throwIfAborted();
       connection = await this.spawnConnection(signal);
       this.#owned = connection;
-      if (signal.aborted) { connection.close(); return; }
+      if (signal.aborted) {
+        connection.close();
+        if (this.#state === 'failed') connection.releaseAfterShutdownFailure();
+        return;
+      }
       reason = 'initialization-failed';
       const bridge = this.makeBridge(connection);
       connection.once('disconnected', (_reason, diagnostic) => {
