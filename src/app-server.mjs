@@ -100,6 +100,7 @@ export class NativeConnection extends EventEmitter {
   #pending = new Map();
   #tail = Promise.resolve();
   #queuedBytes = 0;
+  #stopWrite;
   #state = 'new';
   #diagnostic = null;
   #openaiFormElicitation;
@@ -176,13 +177,21 @@ export class NativeConnection extends EventEmitter {
     const promise = new Promise((a, b) => { resolve = a; reject = b; });
     // A caller may retrieve the promise later; never create an unhandled rejection.
     promise.catch(() => {});
-    this.#pending.set(key, { resolve, reject });
+    const record = { resolve, reject, dispatched: false };
+    this.#pending.set(key, record);
     try {
-      this.#write({ id, method, params }, beforeWrite).then(written => {
+      this.#write({ id, method, params }, () => {
+        if (this.#pending.get(key) !== record || (beforeWrite && !beforeWrite())) return false;
+        record.dispatched = true;
+        return true;
+      }).then(written => {
         if (!written) this.#reject(key, new NativeWriteSkipped());
       }, error => this.#reject(key, error));
     } catch (error) { this.#reject(key, error); }
-    return { id, promise };
+    // Cancellation releases this local association only. A dispatched request may still run.
+    const cancelWait = () => this.#reject(key, record.dispatched ?
+      new Error('Native RPC abandoned locally after dispatch') : new NativeWriteSkipped());
+    return { id, promise, cancelWait };
   }
   #reject(key, error) {
     const record = this.#pending.get(key);
@@ -206,7 +215,7 @@ export class NativeConnection extends EventEmitter {
     if (this.#state === 'closed') return;
     if (kind === 'response') {
       const key = idKey(message.id), record = this.#pending.get(key);
-      if (!record) { this.emit('unmatchedResponse', key); return; }
+      if (!record?.dispatched) { this.emit('unmatchedResponse', key); return; }
       this.#pending.delete(key);
       record.resolve(message);
     } else this.emit(kind, message);
@@ -227,7 +236,15 @@ export class NativeConnection extends EventEmitter {
           return;
         }
       }
-      this.child.stdin.write(frame, error => error ? reject(error) : resolve(true));
+      const finish = error => {
+        if (this.#stopWrite !== stop) return;
+        this.#stopWrite = undefined;
+        if (error) reject(error);
+        else resolve(true);
+      };
+      const stop = () => finish(new Error('Native connection closed'));
+      this.#stopWrite = stop;
+      try { this.child.stdin.write(frame, finish); } catch (error) { finish(error); }
     })).catch(error => {
       this.#fail('native-write-failed');
       throw error;
@@ -240,6 +257,7 @@ export class NativeConnection extends EventEmitter {
     this.#state = 'closed';
     this.#diagnostic = nativeFault(reason, { exitCode: this.child.exitCode, signal: this.child.signalCode, ...details });
     for (const key of this.#pending.keys()) this.#reject(key, new Error(`Native outcome unknown: ${this.reason}`));
+    this.#stopWrite?.();
     // Only terminate the owned child; no process-name or process-tree kill.
     this.child.stdin.destroy();
     this.child.stdout.destroy();

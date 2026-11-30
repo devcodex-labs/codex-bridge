@@ -10,7 +10,7 @@ import { promisify } from 'node:util';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import Ajv from 'ajv';
-import { NativeConnection, idKey as nativeIdKey } from '../src/app-server.mjs';
+import { NativeConnection, NativeWriteSkipped, idKey as nativeIdKey } from '../src/app-server.mjs';
 import { createBoundary } from '../src/boundary.mjs';
 import { PendingRequests, approvalReply } from '../src/approvals.mjs';
 import { Bridge, createSanitizer } from '../src/bridge.mjs';
@@ -140,7 +140,8 @@ class FixtureConnection extends EventEmitter {
   effortOverride;
   waitForWrite;
   historyError;
-  request(method, p) {
+  request(method, p, beforeWrite) {
+    if (beforeWrite && !beforeWrite()) return { promise: Promise.reject(new NativeWriteSkipped()) };
     this.history.push({ method, p });
     const promise = Promise.resolve().then(() => {
       if (method === 'thread/start' || method === 'thread/resume') {
@@ -1218,7 +1219,7 @@ test('installed Codex non-experimental schema validates all four native approval
   assert.equal(native.notification('item/fileChange/patchUpdated', { ...scope, changes: [{ path: 'missing.diff' }] }), false);
 });
 
-async function isolationWire(t, { holdFirstSteer = false, verifyBrowserApproval } = {}) {
+async function isolationWire(t, { verifyBrowserApproval } = {}) {
   const method = 'item/completed';
   const validateItem = new Ajv().compile({
     type: 'object', required: ['threadId', 'turnId', 'item', 'completedAtMs'],
@@ -1247,9 +1248,9 @@ async function isolationWire(t, { holdFirstSteer = false, verifyBrowserApproval 
   const emit = value => child.stdout.emit('data', Buffer.from(JSON.stringify(value) + '\n'));
   const notify = (method, params) => emit({ method, params });
   const threads = new Map(), writes = [];
-  const steerSent = Promise.withResolvers();
-  let holdNext, resumeWrite, sequence = 0;
+  let holdNext, holdNextResponse, resumeWrite, sequence = 0;
   const holdWrite = matches => new Promise(resolve => { holdNext = { matches, resolve }; });
+  const holdResponse = matches => new Promise(resolve => { holdNextResponse = { matches, resolve }; });
   child.stdin.write = (frame, done) => {
     const rpc = JSON.parse(frame);
     writes.push(rpc);
@@ -1283,11 +1284,15 @@ async function isolationWire(t, { holdFirstSteer = false, verifyBrowserApproval 
       }
       case 'turn/steer': result = { turnId: p.expectedTurnId }; break;
     }
-    if (rpc.method === 'turn/steer' && holdFirstSteer) {
-      holdFirstSteer = false;
-      steerSent.resolve(() => emit({ id: rpc.id, result }));
-    } else if (result) {
-      queueMicrotask(() => emit({ id: rpc.id, result }));
+    if (result) {
+      const reply = () => emit({ id: rpc.id, result });
+      if (holdNextResponse?.matches(rpc)) {
+        const { resolve } = holdNextResponse;
+        holdNextResponse = undefined;
+        resolve(reply);
+      } else {
+        queueMicrotask(reply);
+      }
     }
     if (holdNext?.matches(rpc)) {
       const { resolve } = holdNext;
@@ -1326,16 +1331,16 @@ async function isolationWire(t, { holdFirstSteer = false, verifyBrowserApproval 
     assert.equal(native.notification(method, invalid), false);
     notify(method, invalid);
   };
-  return { a, b, turnA, turnB, cwd, epoch, method, native, bridge, connection, holdWrite, emit, notify, requestFile,
-    goodItem, isolate, call, read, poll, status, writes, steerSent, kills: () => killed };
+  return { a, b, turnA, turnB, cwd, epoch, method, native, bridge, connection, holdWrite, holdResponse, emit, notify, requestFile,
+    goodItem, isolate, call, read, poll, status, writes, kills: () => killed };
 }
 
 test('a bad item completion isolates its admitted Thread and closes safe approval requests once over JSONL', {
   timeout: 30000
 }, async t => {
-  const wire = await isolationWire(t, { holdFirstSteer: true });
+  const wire = await isolationWire(t);
   const { a, b, turnA, turnB, cwd, epoch, method, native, bridge, connection, holdWrite, notify, requestFile,
-    goodItem, isolate, call, read, poll, status, writes, steerSent } = wire;
+    goodItem, isolate, call, read, poll, status, writes, holdResponse } = wire;
   assert.equal(native.notification(method, goodItem(a, turnA)), true);
   notify(method, goodItem(a, turnA));
   notify('account/updated', { authMode: null, planType: null });
@@ -1351,8 +1356,9 @@ test('a bad item completion isolates its admitted Thread and closes safe approva
   assert.equal(bridge.pending.browserPreview(a, pending.requestHandle).decisions.includes('accept'), true);
 
   const steerParams = { threadId: a, expectedTurnId: turnA, input: turnInput };
-  const inFlight = call('turn/steer', steerParams);
-  const releaseSteer = await steerSent.promise;
+  const steerSent = holdResponse(rpc => rpc.method === 'turn/steer');
+  const inFlight = call('turn/steer', steerParams, 'isolated-in-flight');
+  const releaseSteer = await steerSent;
   const queuedSteer = Promise.withResolvers(), queuedApproval = Promise.withResolvers(), queuedExpiry = Promise.withResolvers();
   const request = connection.request.bind(connection), respond = connection.respond.bind(connection);
   connection.request = (method, ...args) => {
@@ -1379,6 +1385,13 @@ test('a bad item completion isolates its admitted Thread and closes safe approva
   await queuedExpiry.promise;
   bridge.pending.ttlMs = 120000;
   isolate(a, turnA);
+  assert.equal(connection.pendingCount, 0);
+  const inFlightResult = await inFlight;
+  assert.equal(inFlightResult.state, 'unknown');
+  assert.equal(inFlightResult.error.code, 'threadUncertain');
+  const skipped = await steer;
+  assert.equal(skipped.state, 'error');
+  assert.equal(skipped.error.code, 'threadUncertain');
   requestFile(11, a, turnA);
   requestFile(12, a, turnA);
   notify('serverRequest/resolved', { threadId: a, requestId: 12 });
@@ -1393,10 +1406,13 @@ test('a bad item completion isolates its admitted Thread and closes safe approva
   assert.doesNotMatch(JSON.stringify(after), /synthetic-private-notification|fixturePayload/);
   assert.equal((await status()).result.ready, true);
   assert.equal(wire.kills(), 0);
-  releaseWrite();
+  const unmatched = Promise.withResolvers();
+  connection.once('unmatchedResponse', unmatched.resolve);
   releaseSteer();
-  assert.equal((await inFlight).state, 'unknown');
-  assert.equal((await steer).error.code, 'threadUncertain');
+  assert.equal(await unmatched.promise, nativeIdKey(writes.find(x => x.method === 'turn/steer').id));
+  releaseWrite();
+  assert.deepEqual(await bridge.receive({ epoch, rpcId: inFlightResult.rpcId, waitMs: 0 }), inFlightResult);
+  assert.deepEqual(await call('turn/steer', steerParams, 'isolated-in-flight'), inFlightResult);
   assert.deepEqual(await approval, { state: 'stale' });
   assert.equal(writes.filter(x => x.method === 'turn/steer').length, 1);
   assert.equal((await read(a)).state, 'ok');
@@ -1446,7 +1462,7 @@ test('a bad item completion isolates its admitted Thread and closes safe approva
   assert.equal(wire.kills(), 1);
 });
 
-test('an approval already sent stays unknown after isolation or EOF and a late write callback', {
+test('an approval already sent stays unknown after isolation or disconnect and a late write callback', {
   timeout: 30000
 }, async t => {
   for (const isolateFirst of [true, false]) {
@@ -1461,6 +1477,9 @@ test('an approval already sent stays unknown after isolation or EOF and a late w
     const scope = { epoch, threadId: a, requestHandle: handle.requestHandle };
     assert.equal((await detail(scope)).state, 'ready');
     const args = await argsFor(scope);
+    let nativeWrite;
+    const respond = connection.respond.bind(connection);
+    connection.respond = (...params) => (nativeWrite = respond(...params));
     const callbackHeld = holdWrite(rpc => rpc.id === 31);
     const approval = bridge.browserRespond(args);
     const releaseCallback = await callbackHeld;
@@ -1471,8 +1490,15 @@ test('an approval already sent stays unknown after isolation or EOF and a late w
       assert.equal((await bridge.browserRespond(args)).state, 'unknown');
       notify('serverRequest/resolved', { threadId: a, requestId: 31 });
     }
-    connection.child.stdout.emit('end');
+    if (isolateFirst) {
+      connection.child.stdout.emit('end');
+    } else {
+      notify('fixture/private-unknown-method', { threadId: b });
+      assert.equal(connection.reason, 'native-notification-unknown');
+      assert.equal(connection.diagnostic.method, 'unknown');
+    }
     assert.deepEqual(await approval, { state: 'unknown' });
+    await assert.rejects(nativeWrite, /Native connection closed/);
     releaseCallback();
     await new Promise(resolve => setImmediate(resolve));
     assert.equal((await detail(scope)).state, 'unknown');
@@ -1482,6 +1508,29 @@ test('an approval already sent stays unknown after isolation or EOF and a late w
     assert.equal((await bridge.browserRespond(args)).state, 'unknown');
     assert.deepEqual(writes.filter(x => x.id === 31), [{ id: 31, result: { decision: 'accept' } }]);
   }
+});
+
+test('isolating a Thread releases RPC preflight and preserves a native reply received before isolation', {
+  timeout: 30000
+}, async t => {
+  const { a, b, turnA, turnB, connection, holdResponse, isolate, call, read, writes } = await isolationWire(t);
+  const steer = (threadId, turnId) => call('turn/steer', { threadId, expectedTurnId: turnId, input: turnInput });
+  const responseHeld = holdResponse(rpc => rpc.method === 'turn/steer');
+  const acknowledged = steer(a, turnA);
+  const releaseResponse = await responseHeld;
+  const preflightHeld = holdResponse(rpc => rpc.method === 'thread/read' && rpc.params.threadId === a);
+  const preflight = steer(a, turnA);
+  const releasePreflight = await preflightHeld;
+  assert.equal(connection.pendingCount, 2);
+  releaseResponse();
+  isolate(a, turnA);
+  assert.equal(connection.pendingCount, 0);
+  assert.equal((await acknowledged).result.turnId, turnA);
+  assert.equal((await preflight).error.code, 'threadUncertain');
+  assert.equal(writes.filter(rpc => rpc.method === 'turn/steer' && rpc.params.threadId === a).length, 1);
+  assert.equal((await steer(b, turnB)).state, 'ok');
+  releasePreflight();
+  assert.equal((await read(a)).state, 'ok');
 });
 
 test('permission request without a native turnId binds only to observed owned Turn', async t => {

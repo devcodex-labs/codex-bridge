@@ -166,6 +166,8 @@ export class Bridge {
     if (t.isolation) return true;
     t.uncertain = true;
     t.isolation = nativeFault(reason, details);
+    for (const cancelWait of t.writeWaits) cancelWait();
+    t.writeWaits.clear();
     this.pending.isolateThread(threadId);
     return this.events.append({ source: 'bridge', method: 'bridge/threadUncertain', params: {
       threadId, fault: t.isolation
@@ -203,12 +205,18 @@ export class Bridge {
     }
     this.events.append(this.sanitize(publicNotification(m)));
   }
-  async #rpc(method, params, beforeWrite) {
+  async #rpc(method, params, beforeWrite, writeThread) {
+    if (writeThread?.isolation) throw new NativeWriteSkipped();
     if (!this.protocol.params(method, params)) throw new Error('Native parameter schema mismatch');
-    const { promise } = this.connection.request(method, params, beforeWrite);
-    const r = await promise;
-    if (!Object.hasOwn(r, 'error') && !this.protocol.result(method, r.result)) throw new Error('Native result schema mismatch');
-    return r;
+    const { promise, cancelWait } = this.connection.request(method, params, beforeWrite);
+    if (cancelWait) writeThread?.writeWaits.add(cancelWait);
+    try {
+      const r = await promise;
+      if (!Object.hasOwn(r, 'error') && !this.protocol.result(method, r.result)) throw new Error('Native result schema mismatch');
+      return r;
+    } finally {
+      if (cancelWait) writeThread?.writeWaits.delete(cancelWait);
+    }
   }
   async #verifyAccountScope(cwd, id) {
     // Direct native ID reads bypass account discovery. Prove membership using only scoped native lists.
@@ -229,9 +237,9 @@ export class Bridge {
     }
     throw new Error('Thread not in authorized account scope');
   }
-  async #metadata(id) {
+  async #metadata(id, writeThread) {
     identifier(id);
-    const r = await this.#rpc('thread/read', { threadId: id, includeTurns: false });
+    const r = await this.#rpc('thread/read', { threadId: id, includeTurns: false }, undefined, writeThread);
     if (Object.hasOwn(r, 'error')) throw new Error('Thread unavailable');
     const t = r.result.thread, cwd = await this.boundary.scope(t, id);
     const known = this.#threads.get(id);
@@ -257,12 +265,16 @@ export class Bridge {
     }
     if (thread.status?.type !== 'idle' && thread.status?.type !== 'notLoaded') throw new Error('Native Thread is not idle');
     if (this.#threads.has(id)) throw new Error('Thread already admitted');
-    this.events.admit(id); this.#threads.set(id, { cwd, active: null, starting: false, completedDuringStart: null, uncertain: false });
+    this.events.admit(id);
+    this.#threads.set(id, { cwd, active: null, starting: false, completedDuringStart: null, uncertain: false, writeWaits: new Set() });
   }
   async #run(kind, method, params) {
-    let prepared, t, meta, resumeId, reserved = false, start = false, dispatched = false;
+    let prepared, t, writeThread, meta, resumeId, reserved = false, start = false, dispatched = false;
     try {
-      prepared = await this.boundary.prepare(kind, method, params, async id => (meta = await this.#metadata(id)));
+      prepared = await this.boundary.prepare(kind, method, params, async id => {
+        if (kind === 'call') writeThread = this.#threads.get(id);
+        return (meta = await this.#metadata(id, writeThread));
+      });
       if (kind === 'call' && this.#threads.get(prepared.threadId)?.isolation) return isolatedThread();
       if (method === 'thread/start' || method === 'thread/resume') {
         if (this.#threads.size + this.#starts >= 32) return error('Thread communication capacity exhausted');
@@ -282,16 +294,17 @@ export class Bridge {
         } else if (meta.status?.type !== 'active' || t.active !== (prepared.expectedTurnId ?? prepared.turnId)) return error('Turn is not active on this connection');
       }
       if (!this.protocol.params(method, prepared)) return error('Native parameter schema mismatch');
-      dispatched = true;
-      const beforeWrite = t && (() => this.#threads.get(prepared.threadId) === t && !t.uncertain &&
-        (start ? t.starting && !t.active : t.active === (prepared.expectedTurnId ?? prepared.turnId)));
-      const r = await this.#rpc(method, prepared, beforeWrite);
-      if (t?.isolation) return isolatedTurnOutcome();
+      const beforeWrite = kind === 'call' ? () => {
+        if (t && (this.#threads.get(prepared.threadId) !== t || t.uncertain ||
+            (start ? !t.starting || t.active : t.active !== (prepared.expectedTurnId ?? prepared.turnId)))) return false;
+        dispatched = true;
+        return true;
+      } : undefined;
+      const r = await this.#rpc(method, prepared, beforeWrite, t);
       if (Object.hasOwn(r, 'error')) return nativeError(r);
       const result = await this.boundary.filterResult(method, prepared, r.result, id => this.#threads.has(id));
-      if (t?.isolation) return isolatedTurnOutcome();
       if (reserved) await this.#admit(method, prepared, result);
-      if (start) {
+      if (start && !t.isolation) {
         const turn = result.turn, id = identifier(turn?.id);
         if (turn.status === 'inProgress' && t.completedDuringStart !== id) {
           t.active = id;
@@ -301,8 +314,8 @@ export class Bridge {
       }
       return { state: 'ok', result: this.sanitize(publicResult(method, result)) };
     } catch (cause) {
-      if (cause instanceof NativeWriteSkipped) return t?.isolation ? isolatedThread() : error('Thread state changed before native dispatch');
-      if (dispatched && t?.isolation) return isolatedTurnOutcome();
+      if ((t ?? writeThread)?.isolation) return dispatched ? isolatedTurnOutcome() : isolatedThread();
+      if (cause instanceof NativeWriteSkipped) return error('Thread state changed before native dispatch');
       if (dispatched && t && kind === 'call') t.uncertain = true;
       return dispatched && kind === 'call' ? { state: 'unknown', error: { message: 'Native result or scope could not be verified; do not replay' } }
         : error('Request rejected by local scope or installed protocol');

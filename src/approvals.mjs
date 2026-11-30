@@ -379,7 +379,7 @@ export class PendingRequests {
           return written;
         }, () => this.#replyFailed(r));
         const written = await Promise.race([write, interrupted.promise]);
-        if (written?.state === 'unknown') return written;
+        if (written?.state) return written;
         if (written === false) return current() ? approvalError('previewChanged', 'Approval preview changed. Reload the card.') : { state: 'stale' };
       } catch {
         return this.#replyFailed(r);
@@ -393,10 +393,11 @@ export class PendingRequests {
     } finally { r.interruptReply = undefined; r.confirmation = undefined; r.responding = false; }
   }
   #replyFailed(r) {
-    this.#hide(r, 'unknown');
-    this.#remember(r, 'unknown');
+    const state = r.reply === 'open' ? 'stale' : 'unknown';
+    this.#hide(r, state);
+    this.#remember(r, state);
     this.onFailure?.('native-approval-reply-failed', r.method);
-    return { state: 'unknown' };
+    return { state };
   }
   disconnect() {
     this.#closed = true;
