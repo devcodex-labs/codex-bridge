@@ -239,12 +239,17 @@ export class Bridge {
     if (!await this.#checkApprovalScope(args)) return { state: 'stale' };
     return { ...this.pending.browserPreview(args.threadId, args.requestHandle), ...args };
   }
-  async browserApprove({ proof, ...scope }) {
+  async browserApprove({ proof, decision = 'accept', ...scope }) {
     fields(scope, ['epoch', 'threadId', 'requestHandle']);
     if (!this.verifyBrowserApproval) return error('Browser approvals are disabled');
     if (!await this.#checkApprovalScope(scope)) return { state: 'stale' };
-    if (!this.verifyBrowserApproval(scope, proof)) return error('Browser approval pairing code is wrong or expired');
-    return this.pending.respond({ ...scope, result: { decision: 'accept' } }, async () =>
+    if (!this.verifyBrowserApproval({ ...scope, decision }, proof)) return error('Browser approval pairing code is wrong or expired');
+    if (decision !== 'accept') {
+      const preview = this.pending.browserPreview(scope.threadId, scope.requestHandle);
+      if (preview.state === 'error') return preview;
+      if (preview.state === 'ready' && decision !== preview.refusalDecision) return error('This request does not allow that refusal decision');
+    }
+    return this.pending.respond({ ...scope, result: { decision } }, async () =>
       this.pending.browserPreview(scope.threadId, scope.requestHandle).state === 'ready');
   }
 }

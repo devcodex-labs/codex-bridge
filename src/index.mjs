@@ -157,18 +157,22 @@ function localConfirmation(sanitize) {
 }
 
 async function main() {
-  const browserMode = process.argv[2] === '--web-approvals';
-  if (process.argv.length > (browserMode ? 4 : 3)) throw new Error('Usage: node src/index.mjs [--web-approvals] [local-configuration.json]');
-  const configArgument = process.argv[browserMode ? 3 : 2];
+  const legacyBrowserOption = process.argv[2] === '--web-approvals';
+  if (process.argv.length > (legacyBrowserOption ? 4 : 3)) throw new Error('Usage: node src/index.mjs [--web-approvals] [local-configuration.json]');
+  const configArgument = process.argv[legacyBrowserOption ? 3 : 2];
   const configPath = path.resolve(configArgument ?? 'config.local.json');
   const token = process.env.CODEX_BRIDGE_TOKEN;
   if (!tokenPattern.test(token ?? '')) throw new Error('Set CODEX_BRIDGE_TOKEN to an independent random base64url token');
   const config = await readConfig(configPath, configArgument === undefined);
-  const browserApproval = browserMode ? createBrowserApproval() : undefined;
-  if (browserApproval && (!process.stdin.isTTY || !process.stderr.isTTY)) {
+  const interactive = process.stdin.isTTY && process.stderr.isTTY;
+  if (legacyBrowserOption && !interactive) {
     throw new Error('Configure browser approvals from a local interactive terminal');
   }
-  if (browserApproval) Object.assign(config, { approvalPolicy: 'on-request', approvalsReviewer: 'user' });
+  if (legacyBrowserOption) {
+    process.stderr.write('The --web-approvals flag is deprecated. Use npm run start with approvalPolicy and approvalsReviewer in config.local.json.\n');
+    Object.assign(config, { approvalPolicy: 'on-request', approvalsReviewer: 'user' });
+  }
+  const browserApproval = interactive && config.approvalPolicy !== 'never' ? createBrowserApproval() : undefined;
   const executable = await resolveCodexExecutable(config.codexExecutable);
   const allowedRoots = config.allowedRoots ?? [await defaultWorkspace()];
   const cwd = await realpath(allowedRoots[0]);

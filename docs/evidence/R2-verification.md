@@ -156,6 +156,12 @@ A second real Windows run requested approval for only `[Console]::WriteLine('R2-
 
 The Windows one-time approval runner passed `node --check` in the authorized temporary artifacts directory (staging Thread `01a229b8-c95c-7530-9078-58cfc2cd8793`, SHA-256 `2399b68d342f0b5efe66e8d106099ff65796b52bd9f6ec29140b2cbdfae29b5c`). It starts a dedicated production Bridge with interactive console input and verifies the resolved request, the command and an independent disk read after human approval. The successful operator run is pending.
 
+### Browser confirmation protocol and default startup
+
+An isolated HTTP test using the production Bridge transport negotiated `2025-11-25` when the client proposed `2026-07-28`. A request sent with the newer version returned HTTP 400, unsupported protocol version. A separate test with the MCP TypeScript server SDK 2.4.0 and a simulated client received `input_required` and returned `accept`, `decline`, and `cancel`. The server rejected requests whose client capabilities omitted form elicitation. The SDK documents that form replies originate from the client and require validation. No live private ChatGPT connection in this test established a trusted, request-specific user confirmation. Browser approval still requires the existing pairing proof.
+
+An interactive Linux PTY test launched the production entry point without the legacy flag and queried authenticated `bridge/status` with a fixture App Server. Default `on-request` plus `user` enabled browser approvals, explicit `auto_review` enabled the browser channel while preserving the configured reviewer, and `never` disabled it. A simulated widget host verified that the HTML displays separate command and working-directory fields, reports its height, and signs both the accept and refusal paths with Web Crypto. The core test also covers missing or relative working directories and signed decisions that do not match the native request. The revised Windows launcher and ChatGPT rendering still require a live run.
+
 ### G08 Windows Bridge shutdown and App Server crash
 
 The controller forked dedicated Node processes using the deployed Bridge modules and fresh authenticated IPv4 loopback listeners. All generations used the installed `codex.exe app-server`. The controller reused a temporary SQLite profile across generations. A private IPC stop invoked the production `connection.close()`, `http.close()` and `http.closeAllConnections()` calls. Earlier owner-run evidence covers the normal launcher and a live restart.

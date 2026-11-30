@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { localPath } from './boundary.mjs';
 
 const commandApproval = 'item/commandExecution/requestApproval';
 const decisionMethods = new Set([commandApproval, 'item/fileChange/requestApproval']);
@@ -84,15 +85,21 @@ export class PendingRequests {
     if (this.#closed || !r || r.threadId !== threadId || !this.canRespond(threadId, r.turnId) || r.expiresAt <= this.now()) {
       return { state: 'stale' };
     }
-    const { command, networkApprovalContext, additionalPermissions, availableDecisions } = r.params;
+    const { command, cwd, networkApprovalContext, additionalPermissions, availableDecisions } = r.params;
+    const terminalOnly = { state: 'error', error: { message: 'This request requires terminal confirmation' } };
     if (r.method !== commandApproval || typeof command !== 'string' || !command.trim() ||
+        typeof cwd !== 'string' || !cwd.trim() || /[\p{Cc}\p{Cf}]/u.test(cwd) ||
         networkApprovalContext != null || additionalPermissions != null ||
         (availableDecisions != null && !availableDecisions.includes('accept')) ||
         JSON.stringify(r.params) !== JSON.stringify(r.safeParams) ||
         /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\p{Cf}]/u.test(command)) {
-      return { state: 'error', error: { message: 'This request requires terminal confirmation' } };
+      return terminalOnly;
     }
-    return { state: 'ready', responding: r.responding, expiresAt: r.expiresAt, params: r.safeParams, method: r.method };
+    try { localPath(cwd); }
+    catch { return terminalOnly; }
+    const refusalDecision = ['decline', 'cancel'].find(decision =>
+      (availableDecisions == null || availableDecisions.includes(decision)) && this.protocol.reply(r.method, { decision }));
+    return { state: 'ready', responding: r.responding, expiresAt: r.expiresAt, params: r.safeParams, method: r.method, refusalDecision };
   }
   resolved(threadId, id) {
     const r = this.#byId.get(this.idKey(id));

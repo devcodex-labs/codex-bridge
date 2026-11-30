@@ -10,7 +10,7 @@ if (!windows && input.length === 1 && ['--configure', '--doctor'].includes(input
   process.stderr.write('This command uses the Windows launcher.\n');
   process.exitCode = 1;
 } else if (windows && (input.length > 1 || input.some(argument => !switches.has(argument)))) {
-  process.stderr.write('Usage: npm run start [-- --web-approvals], npm run start:configure, or npm run doctor\n');
+  process.stderr.write('Usage: npm run start, npm run start:configure, or npm run doctor\n');
   process.exitCode = 1;
 } else {
   const executable = windows ? 'pwsh.exe' : process.execPath;

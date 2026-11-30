@@ -4,29 +4,63 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Codex 命令审批</title>
 <style>
-  :root { color-scheme: light dark; font: 14px/1.55 system-ui, sans-serif; }
-  body { margin: 0; padding: 14px; overflow-wrap: anywhere; }
-  h2 { margin: 0 0 8px; font-size: 1.05rem; }
-  p { margin: 8px 0; }
-  pre { max-height: 13rem; overflow: auto; white-space: pre-wrap; padding: 10px;
-    border: 1px solid GrayText; border-radius: 8px; user-select: text; direction: ltr; }
-  input { box-sizing: border-box; max-width: 100%; margin: 4px 0; padding: 7px; }
-  button { padding: 7px 12px; border: 1px solid GrayText; border-radius: 7px; font: inherit; cursor: pointer; }
+  :root {
+    color-scheme: light dark;
+    font: 14px/1.55 system-ui, sans-serif;
+    color: CanvasText;
+    --border: color-mix(in srgb, CanvasText 19%, Canvas);
+    --panel: color-mix(in srgb, CanvasText 5%, Canvas);
+  }
+  body { margin: 0; padding: 10px; overflow-wrap: anywhere; }
+  main { max-width: 42rem; margin: 0 auto; padding: clamp(12px, 4vw, 20px); border: 1px solid var(--border);
+    border-radius: 14px; background: var(--panel); }
+  h2 { margin: 0; font-size: 1.15rem; }
+  #status { margin: 6px 0 0; }
+  dl { margin: 14px 0 8px; border-top: 1px solid var(--border); }
+  dl div:not([hidden]) { display: grid; grid-template-columns: minmax(5.25rem, 1fr) minmax(0, 2fr); gap: 10px;
+    padding: 7px 0; border-bottom: 1px solid var(--border); }
+  dt { font-weight: 600; }
+  dd { margin: 0; white-space: pre-wrap; }
+  details { margin: 12px 0; }
+  summary { cursor: pointer; font-weight: 600; }
+  pre { margin: 6px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; padding: 8px 10px; background: Canvas;
+    border: 1px solid var(--border); border-radius: 6px; user-select: text; direction: ltr; }
+  #pair { margin: 12px 0; }
+  input { box-sizing: border-box; width: 100%; margin-top: 4px; padding: 8px; font: inherit; font-size: max(16px, 1em); }
+  #actions { display: flex; gap: 8px; margin-top: 14px; }
+  button { flex: 1; min-height: 44px; padding: 6px 10px; border: 1px solid var(--border);
+    border-radius: 8px; font: inherit; cursor: pointer; background: Canvas; color: CanvasText; }
+  #approve:enabled { background: CanvasText; color: Canvas; font-weight: 600; }
+  button:disabled { opacity: 0.55; cursor: default; }
 </style>
 <main>
-  <h2>Codex 命令审批</h2>
-  <p id="status" role="status">正在读取待批准的命令。</p>
+  <h2>Codex Bridge 授权请求</h2>
+  <p id="status" role="status">正在读取待确认的操作。</p>
   <div id="request" hidden>
-    <pre id="details" aria-label="待批准的命令和范围"></pre>
-    <p>有效期至 <time id="expires"></time></p>
-    <label id="pair" hidden>Bridge 窗口显示的配对码<br>
-      <input id="code" type="password" autocomplete="off" spellcheck="false" maxlength="48" size="34">
-    </label>
-    <button id="approve" type="button" disabled>仅批准这一次</button>
+    <dl>
+      <div><dt>请求来源</dt><dd>本机 Codex</dd></div>
+      <div><dt>操作</dt><dd>执行本机命令</dd></div>
+      <div id="reason-row" hidden><dt>请求原因</dt><dd id="reason"></dd></div>
+      <div><dt>授权范围</dt><dd>仅本次</dd></div>
+      <div><dt>有效期至</dt><dd><time id="expires"></time></dd></div>
+    </dl>
+    <details open>
+      <summary>命令和工作目录</summary>
+      <pre id="command" aria-label="完整命令"></pre>
+      <pre id="cwd" aria-label="工作目录"></pre>
+    </details>
+    <div id="pair" hidden>
+      <label for="code">Bridge 窗口显示的配对码</label>
+      <input id="code" type="password" autocomplete="off" spellcheck="false" maxlength="48">
+    </div>
+    <div id="actions">
+      <button id="reject" type="button" hidden disabled>拒绝</button>
+      <button id="approve" type="button" disabled>批准本次</button>
+    </div>
   </div>
 </main>
 <script type="module">
-  const elements = Object.fromEntries(['status', 'request', 'details', 'expires', 'pair', 'code', 'approve']
+  const elements = Object.fromEntries(['status', 'request', 'reason-row', 'reason', 'command', 'cwd', 'expires', 'pair', 'code', 'approve', 'reject']
     .map(id => [id, document.getElementById(id)]));
   const requests = new Map();
   let sequence = 0;
@@ -48,6 +82,11 @@
       requests.set(id, { resolve, reject, timer });
       send(method, params, id);
     });
+  }
+
+  function setActions(enabled) {
+    elements.approve.disabled = !enabled;
+    elements.reject.disabled = !enabled || !card.refusalDecision;
   }
 
   async function keyStorage(action, value) {
@@ -81,7 +120,11 @@
       return;
     }
     card = data;
-    elements.details.textContent = JSON.stringify(data.params, null, 2);
+    elements.command.textContent = data.params.command;
+    elements.cwd.textContent = data.params.cwd;
+    elements.reason.textContent = typeof data.params.reason === 'string' ? data.params.reason : '';
+    elements['reason-row'].hidden = !elements.reason.textContent;
+    elements.reject.hidden = !data.refusalDecision;
     elements.expires.dateTime = new Date(data.expiresAt).toISOString();
     elements.expires.textContent = new Date(data.expiresAt).toLocaleTimeString();
     elements.request.hidden = false;
@@ -96,14 +139,14 @@
     const saved = await keyStorage('get').catch(() => undefined);
     if (saved?.epoch === card.epoch) browserKey = saved.key;
     const expire = () => {
-      elements.approve.disabled = true;
+      setActions(false);
       elements.status.textContent = '这条请求已过期，请在会话里重新查询。';
     };
     if (data.expiresAt <= Date.now()) return expire();
     expirationTimer = setTimeout(expire, data.expiresAt - Date.now());
-    elements.status.textContent = '核对命令和目录后，选择是否批准。';
+    elements.status.textContent = '等待确认。请核对命令和工作目录。';
     elements.pair.hidden = !!browserKey;
-    elements.approve.disabled = false;
+    setActions(true);
   }
 
   window.addEventListener('message', event => {
@@ -122,9 +165,9 @@
     }
   });
 
-  elements.approve.addEventListener('click', async event => {
-    if (!event.isTrusted || elements.approve.disabled || !card || card.expiresAt <= Date.now()) return;
-    elements.approve.disabled = true;
+  async function decide(event, decision) {
+    if (!event.isTrusted || event.currentTarget.disabled || !card || !decision || card.expiresAt <= Date.now()) return;
+    setActions(false);
     try {
       if (!browserKey) {
         const code = elements.code.value.trim().toLowerCase();
@@ -134,10 +177,10 @@
         browserKey = await crypto.subtle.importKey('raw', bytes, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
       }
       const { epoch, threadId, requestHandle } = card;
-      const message = new TextEncoder().encode(JSON.stringify(['codex-bridge/browser-approval/v1', epoch, threadId, requestHandle, 'accept']));
+      const message = new TextEncoder().encode(JSON.stringify(['codex-bridge/browser-approval/v1', epoch, threadId, requestHandle, decision]));
       const signature = await crypto.subtle.sign('HMAC', browserKey, message);
       const proof = Array.from(new Uint8Array(signature), byte => byte.toString(16).padStart(2, '0')).join('');
-      const result = await call('tools/call', { name: 'codex_approval_submit', arguments: { epoch, threadId, requestHandle, proof } });
+      const result = await call('tools/call', { name: 'codex_approval_submit', arguments: { epoch, threadId, requestHandle, decision, proof } });
       const response = result?.structuredContent;
       if (response?.state !== 'forwarded') {
         if (response?.state === 'error' && response.error?.message === 'Browser approval pairing code is wrong or expired') {
@@ -152,17 +195,32 @@
       }
       clearTimeout(expirationTimer);
       elements.pair.hidden = true;
-      elements.status.textContent = '批准已转发给 Codex。请在会话中查询命令结果。';
+      elements.status.textContent = decision === 'accept'
+        ? '批准已转发给 Codex。请在会话中查询命令结果。'
+        : '拒绝已转发给 Codex。';
       void keyStorage('put', { epoch, key: browserKey }).catch(() => {});
     } catch (error) {
       elements.status.textContent = error.message;
-      if (!browserKey && card.expiresAt > Date.now()) elements.approve.disabled = false;
+      if (!browserKey && card.expiresAt > Date.now()) setActions(true);
     }
-  });
+  }
 
-  call('ui/initialize', { appInfo: { name: 'codex-command-approval', version: '1.0.0' }, appCapabilities: {},
+  elements.approve.addEventListener('click', event => void decide(event, 'accept'));
+  elements.reject.addEventListener('click', event => void decide(event, card?.refusalDecision));
+
+  call('ui/initialize', { appInfo: { name: 'codex-command-approval', version: '1.1.0' }, appCapabilities: {},
     protocolVersion: '2026-01-26' })
-    .then(() => send('ui/notifications/initialized', {}))
+    .then(() => {
+      send('ui/notifications/initialized', {});
+      if (!window.ResizeObserver) return;
+      let height;
+      new ResizeObserver(() => {
+        const measured = Math.ceil(document.body.getBoundingClientRect().height);
+        if (measured === height) return;
+        height = measured;
+        send('ui/notifications/size-changed', { height });
+      }).observe(document.body, { box: 'border-box' });
+    })
     .catch(() => { elements.status.textContent = '此会话未建立审批界面连接。'; });
 </script>
 </html>

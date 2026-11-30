@@ -225,7 +225,7 @@ try {
 
 if ($InitializeFunctionsOnly) { return }
 if ($Help) {
-    Write-Output 'Usage: npm run start [-- --web-approvals], npm run start:configure, or npm run doctor'
+    Write-Output 'Usage: npm run start, npm run start:configure, or npm run doctor'
     return
 }
 
@@ -277,8 +277,8 @@ try {
     if (!$status.ready) {
         throw 'Bridge did not become ready. Check the other PowerShell window for the Codex startup error, then close it after reading the error.'
     }
-    if ([bool]$status.browserApprovals -ne $WebApprovals.IsPresent) {
-        throw 'The running Bridge uses a different approval mode. Stop it in its own window before starting in this mode.'
+    if ($WebApprovals -and (!$status.browserApprovals -or $status.approvalsReviewer -ne 'user')) {
+        throw 'The running Bridge does not use interactive browser approvals. Stop it in its own window before starting with the deprecated override.'
     }
     Write-Host "Bridge ready ($($status.version)). The Bridge window stays open when the Tunnel stops."
 
