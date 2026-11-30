@@ -16,7 +16,7 @@ import { PendingRequests, approvalReply } from '../src/approvals.mjs';
 import { Bridge, createSanitizer } from '../src/bridge.mjs';
 import { createBrowserApproval } from '../src/browser-approval.mjs';
 import { loadProtocol } from '../src/protocol.mjs';
-import { buildMcp } from '../src/mcp.mjs';
+import { buildMcp, startMcp } from '../src/mcp.mjs';
 
 const command = 'item/commandExecution/requestApproval';
 const file = 'item/fileChange/requestApproval';
@@ -210,6 +210,174 @@ async function fixture(t, { sandbox, approvalPolicy, approvalsReviewer, networkA
   const start = async cwd => (await call('thread/start', { cwd })).result.thread.id;
   return { bridge, connection, a, b, outside, call, start, tempArtifactsDir };
 }
+
+test('bounded history sends stable native defaults and validates pagination fields once', async t => {
+  const fields = new Map(protocolFields);
+  fields.set('thread/resume', new Set([...fields.get('thread/resume'), 'excludeTurns']));
+  fields.set('thread/turns/list', new Set([...fields.get('thread/turns/list'), 'itemsView']));
+  const checked = [];
+  const nativeProtocol = { ...protocol, fields, params: (method, params) => {
+    checked.push({ method, params });
+    return Object.keys(params).every(k => fields.get(method)?.has(k)) &&
+      (!Object.hasOwn(params, 'sortDirection') || ['asc', 'desc'].includes(params.sortDirection)) &&
+      (!Object.hasOwn(params, 'itemsView') || ['notLoaded', 'summary', 'full'].includes(params.itemsView));
+  } };
+  const { bridge, connection, a, call } = await fixture(t, { nativeProtocol });
+  const threadId = 'saved';
+  connection.threads.set(threadId, { id: threadId, cwd: a, status: { type: 'idle' }, turns: [{ id: 't1', items: [] }] });
+  const query = (method, params = {}) => bridge.query({ method, expectedEpoch: 'e', params: { threadId, ...params } });
+  assert.equal((await query('thread/read')).state, 'ok');
+  const readDefault = connection.history.filter(x => x.method === 'thread/read').map(x => x.p.includeTurns);
+  assert.equal((await query('thread/read', { includeTurns: true })).state, 'ok');
+  assert.equal(connection.history.at(-1).p.includeTurns, true);
+  assert.equal((await call('thread/resume', { threadId })).state, 'ok');
+  const excludeTurns = connection.history.at(-1).p.excludeTurns;
+  connection.threads.get(threadId).turns = [{ id: 't1', items: [] }];
+  const pagination = [];
+  for (const method of ['thread/turns/list', 'thread/items/list']) {
+    const scope = method === 'thread/items/list' ? { turnId: 't1' } : {};
+    for (const sortDirection of [undefined, 'asc', 'desc', 'ascending', 'descending']) {
+      const params = { ...scope, ...(sortDirection === undefined ? {} : { sortDirection, cursor: 'native-anchor' }) };
+      const valid = sortDirection === undefined || sortDirection.length <= 4;
+      const dispatched = connection.history.filter(x => x.method === method).length;
+      const validations = checked.filter(x => x.method === method).length;
+      const outcome = await query(method, params);
+      pagination.push({ method, sortDirection, state: outcome.state,
+        validations: checked.filter(x => x.method === method).length - validations,
+        dispatches: connection.history.filter(x => x.method === method).length - dispatched,
+        itemsView: outcome.state === 'ok' ? connection.history.at(-1).p.itemsView : undefined,
+        cursor: outcome.state === 'ok' ? connection.history.at(-1).p.cursor : undefined,
+        expected: { state: valid ? 'ok' : 'error', dispatches: Number(valid),
+          itemsView: valid && method === 'thread/turns/list' ? 'summary' : undefined, cursor: valid ? params.cursor : undefined } });
+    }
+  }
+  const views = [];
+  for (const itemsView of ['notLoaded', 'summary', 'full', 'invalid']) {
+    const outcome = await query('thread/turns/list', { itemsView });
+    views.push([outcome.state, outcome.state === 'ok' ? connection.history.at(-1).p.itemsView : undefined]);
+  }
+  assert.deepEqual({ readDefault, excludeTurns, views,
+    pagination: pagination.map(({ expected, ...observed }) => observed) }, {
+    readDefault: [false, false], excludeTurns: true,
+    views: [['ok', 'notLoaded'], ['ok', 'summary'], ['ok', 'full'], ['error', undefined]],
+    pagination: pagination.map(({ method, sortDirection, expected }) => ({ method, sortDirection, validations: 1, ...expected }))
+  });
+  assert.equal((await query('thread/items/list', { turnId: 't1', deferOutput: {} })).state, 'error');
+  const unsupported = await fixture(t);
+  unsupported.connection.threads.set(threadId, { id: threadId, cwd: unsupported.a, status: { type: 'idle' }, turns: [] });
+  const older = params => unsupported.bridge.query({ method: 'thread/turns/list', expectedEpoch: 'e', params: { threadId, ...params } });
+  assert.equal((await older({})).state, 'ok');
+  assert.equal(Object.hasOwn(unsupported.connection.history.at(-1).p, 'itemsView'), false);
+  assert.equal((await older({ itemsView: 'full' })).state, 'error');
+});
+
+test('bounded history retains the input page anchor and stops a limit-one retry loop', async t => {
+  const { bridge, connection, a, start } = await fixture(t);
+  const threadId = await start(a);
+  const payload = 'x'.repeat(70000);
+  const request = connection.request.bind(connection);
+  t.mock.method(connection, 'request', (method, params, guard) => {
+    if (method !== 'thread/items/list') return request(method, params, guard);
+    const data = Array.from({ length: params.limit ?? 2 }, (_, index) => ({ turnId: params.cursor === 'wrong-scope' ? 'another-turn' : 't',
+      item: { type: 'agentMessage', id: `i${index}`, text: params.cursor === 'single' ? payload.repeat(2) : payload } }));
+    return { promise: Promise.resolve({ result: { data, nextCursor: 'undelivered-next', backwardsCursor: 'undelivered-back' } }) };
+  });
+  const query = params => bridge.query({ method: 'thread/items/list', expectedEpoch: 'e', params: { threadId, turnId: 't', ...params } });
+  for (const params of [{}, { cursor: 'original', sortDirection: 'desc', limit: 2 }]) {
+    const partial = await query(params);
+    assert.equal(partial.state, 'partial');
+    assert.equal(partial.truncated, true);
+    assert.ok(partial.originalBytes > 140000);
+    assert.equal(Object.hasOwn(partial, 'result'), false);
+    assert.doesNotMatch(JSON.stringify(partial), /undelivered/);
+    assert.equal(partial.recovery.method, 'thread/items/list');
+    assert.deepEqual(partial.recovery.params, { threadId, turnId: 't', ...params, limit: 1 });
+    const smaller = await query(partial.recovery.params);
+    assert.equal(smaller.result.data.length, 1);
+    assert.equal(smaller.result.nextCursor, 'undelivered-next');
+  }
+  const single = await query({ cursor: 'single', limit: 1 });
+  assert.equal(single.state, 'partial');
+  assert.equal(single.recovery.params, undefined);
+  assert.deepEqual(single.recovery.anchor, { threadId, turnId: 't', cursor: 'single', limit: 1 });
+  assert.match(single.recovery.message, /cannot be retrieved in full remotely/i);
+  const foreign = await query({ cursor: 'wrong-scope', limit: 1 });
+  assert.equal(foreign.state, 'error');
+  assert.equal(foreign.result, undefined);
+});
+
+test('bounded history retains validated oversized write receipts and same-key replay', async t => {
+  const { bridge, a, connection, call, tempArtifactsDir } = await fixture(t, { artifactRootName: 'artifacts' });
+  const request = connection.request.bind(connection);
+  t.mock.method(connection, 'request', (method, params, guard) => {
+    const sent = request(method, params, guard);
+    const large = 'x'.repeat(140000);
+    return { ...sent, promise: sent.promise.then(reply => {
+      if (method === 'thread/start') reply.result.thread.preview = large;
+      if (method === 'turn/start') {
+        reply.result.turn.items = [{ type: 'agentMessage', id: 'i', text: large }];
+        reply.result.thread = { id: 'unverified-unrelated-thread' };
+      }
+      return reply;
+    }) };
+  });
+  const opened = await call('thread/start', { cwd: a }, 'open');
+  const threadId = 'thread-1';
+  assert.equal(opened.state, 'ok');
+  assert.equal(opened.truncated, true);
+  assert.deepEqual(opened.result.thread, { id: threadId, status: { type: 'idle' } });
+  assert.equal(opened.artifactDirectory, join(tempArtifactsDir, `thread-${createHash('sha256').update(threadId).digest('hex').slice(0, 24)}`));
+  assert.deepEqual(await call('thread/start', { cwd: a }, 'open'), opened);
+  const params = { threadId, input: turnInput };
+  const started = await call('turn/start', params, 'run');
+  assert.equal(started.state, 'ok');
+  assert.equal(started.truncated, true);
+  assert.deepEqual(started.result.turn, { id: 'turn-2', status: 'inProgress' });
+  assert.equal(started.threadId, threadId);
+  assert.equal(started.artifactDirectory, opened.artifactDirectory);
+  assert.doesNotMatch(JSON.stringify(started), /unverified-unrelated-thread/);
+  assert.deepEqual(await call('turn/start', params, 'run'), started);
+  assert.deepEqual(await bridge.receive({ epoch: 'e', rpcId: started.rpcId }), started);
+  assert.equal(connection.history.filter(x => x.method === 'turn/start').length, 1);
+});
+
+test('bounded history measures the real MCP RPC envelope and both HTTP representations', async t => {
+  const { bridge, connection, a, start } = await fixture(t);
+  const threadId = await start(a);
+  const token = 'local-fixture-token'.repeat(2);
+  const http = await startMcp({ bridge, token, port: 0 });
+  t.after(() => { http.close(); http.closeAllConnections(); });
+  let rpcId = 0;
+  const mcpQuery = async () => {
+    const response = await fetch(`http://127.0.0.1:${http.address().port}/mcp`, { method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', 'x-codex-bridge-token': token },
+      body: JSON.stringify({ jsonrpc: '2.0', id: ++rpcId, method: 'tools/call', params: { name: 'codex_query',
+        arguments: { method: 'thread/read', expectedEpoch: 'e', params: { threadId, includeTurns: true } } } }) });
+    assert.equal(response.status, 200);
+    const body = await response.text();
+    const { content, structuredContent } = JSON.parse(body).result;
+    assert.deepEqual(JSON.parse(content[0].text), structuredContent);
+    return { envelope: structuredContent, envelopeBytes: Buffer.byteLength(content[0].text), httpBytes: Buffer.byteLength(body) };
+  };
+  const thread = connection.threads.get(threadId);
+  thread.turns = [{ id: 't', items: [{ id: 'i', type: 'agentMessage', text: '' }] }];
+  const overhead = (await mcpQuery()).envelopeBytes;
+  const limit = 128 * 1024;
+  const item = thread.turns[0].items[0];
+  const pattern = '🙂"\\\n';
+  const unit = Buffer.byteLength(JSON.stringify(pattern)) - 2;
+  item.text = pattern.repeat(Math.floor((limit - overhead) / unit)) + 'x'.repeat((limit - overhead) % unit);
+  const at = await mcpQuery();
+  assert.equal(at.envelope.state, 'ok');
+  assert.equal(at.envelopeBytes, limit);
+  assert.ok(at.httpBytes > 2 * limit);
+  item.text += 'x';
+  const above = await mcpQuery();
+  assert.equal(above.envelope.state, 'partial');
+  assert.equal(above.envelope.originalBytes, limit + 1);
+  assert.deepEqual(above.envelope.recovery.params, { threadId, includeTurns: false });
+  t.diagnostic(`RPC envelope ${at.envelopeBytes} bytes, HTTP body ${at.httpBytes} bytes; oversized fallback HTTP body ${above.httpBytes} bytes`);
+});
 
 test('artifactDirectory is stable Bridge metadata across start, read, RPC lookup and resume', async t => {
   const { bridge, connection, a, call, tempArtifactsDir } = await fixture(t, { artifactRootName: 'temporary artifacts' });
@@ -1504,6 +1672,51 @@ async function isolationWire(t, { verifyBrowserApproval } = {}) {
   return { a, b, turnA, turnB, cwd, epoch, method, native, bridge, connection, holdWrite, holdResponse, emit, notify, requestFile,
     goodItem, isolate, call, read, poll, status, writes, kills: () => killed };
 }
+
+test('bounded history reports a large event gap in its own Thread and preserves dispatch facts on an unverified frame', async t => {
+  const { a, b, turnA, turnB, epoch, bridge, connection, call, poll, goodItem, notify, method, holdWrite, holdResponse, emit, writes, kills } =
+    await isolationWire(t);
+  const [beforeA, beforeB] = await Promise.all([poll(a), poll(b)]);
+  notify(method, { ...goodItem(a, turnA), item: { ...goodItem(a, turnA).item, text: 'x'.repeat(200000) } });
+  notify(method, goodItem(b, turnB));
+  const [afterA, afterB] = await Promise.all([poll(a, beforeA.nextCursor), poll(b, beforeB.nextCursor)]);
+  assert.equal(afterA.gap, true);
+  assert.equal(afterA.messages[0].truncated, true);
+  assert.equal(afterB.gap, false);
+  assert.equal(afterB.messages[0].message.params.threadId, b);
+  await assert.rejects(poll(b, afterA.nextCursor), /Cursor scope mismatch/);
+  assert.equal(connection.state, 'ready');
+
+  const aParams = { threadId: a, expectedTurnId: turnA, input: turnInput };
+  const bParams = { threadId: b, expectedTurnId: turnB, input: turnInput };
+  const sentA = holdResponse(rpc => rpc.method === 'turn/steer' && rpc.params.threadId === a);
+  const pendingA = call('turn/steer', aParams, 'in-flight');
+  const replyA = await sentA;
+  const held = holdWrite(rpc => rpc.method === 'thread/read' && rpc.params.threadId === b);
+  const request = connection.request.bind(connection);
+  const queued = Promise.withResolvers();
+  t.mock.method(connection, 'request', (m, params, guard) => {
+    const pending = request(m, params, guard);
+    if (m === 'turn/steer' && params.threadId === b) queued.resolve();
+    return pending;
+  });
+  const pendingB = call('turn/steer', bParams, 'queued');
+  await held;
+  await queued.promise;
+  emit({ method: 'unverified/oversized', params: { text: 'x'.repeat(4 * 1024 * 1024) } });
+  const [outcomeA, outcomeB] = await Promise.all([pendingA, pendingB]);
+  assert.equal(outcomeA.state, 'unknown');
+  assert.match(outcomeA.error.message, /Reconcile.*Do not replay/);
+  assert.equal(outcomeB.state, 'error');
+  assert.match(outcomeB.error.message, /before the write was dispatched/);
+  assert.equal(connection.diagnostic.reason, 'native-frame-too-large');
+  assert.equal(connection.diagnostic.method, undefined);
+  assert.equal(kills(), 1);
+  replyA();
+  assert.deepEqual(await bridge.receive({ epoch, rpcId: outcomeA.rpcId }), outcomeA);
+  assert.deepEqual(await bridge.receive({ epoch, rpcId: outcomeB.rpcId }), outcomeB);
+  assert.deepEqual(writes.filter(rpc => rpc.method === 'turn/steer').map(rpc => rpc.params.threadId), [a]);
+});
 
 test('a bad item completion isolates its admitted Thread and closes safe approval requests once over JSONL', {
   timeout: 30000

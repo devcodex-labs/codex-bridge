@@ -57,6 +57,10 @@ const nativeError = r => ({
   state: 'error',
   error: { code: r.error.code, message: 'Native request failed' }
 });
+const unknownWrite = () => ({ state: 'unknown', error: {
+  message: 'Native result or scope could not be verified. Reconcile with scoped native history or the local Codex session before any new action. Do not replay the write.'
+} });
+const nativePageMethods = new Set(['thread/list', 'thread/loaded/list', 'thread/turns/list', 'thread/items/list', 'model/list']);
 const turnError = { message: 'Native turn error' };
 const pick = (source, keys) => Object.fromEntries(keys.filter(key => Object.hasOwn(source, key)).map(key => [key, source[key]]));
 
@@ -131,7 +135,7 @@ export class Bridge {
       }).catch(() => connection.close('native-request-ingest-failed', { method: m.method }));
     });
     connection.on('notification', m => this.#receiveNotification(m));
-    connection.on('disconnected', () => { this.pending.disconnect(); this.ledger.disconnect(); this.events.disconnect(); });
+    connection.on('disconnected', reason => { this.pending.disconnect(); this.ledger.disconnect(reason); this.events.disconnect(); });
   }
   #check(epoch) {
     if (epoch !== this.epoch) throw new Error('Stale epoch');
@@ -280,7 +284,44 @@ export class Bridge {
     this.events.admit(id);
     this.#threads.set(id, { cwd, active: null, starting: false, completedDuringStart: null, uncertain: false, writeWaits: new Set() });
   }
-  async #run(kind, method, params) {
+  #oversizedQuery(method, params, result, artifactDirectory, originalBytes) {
+    let retry;
+    if (method === 'thread/read' && params.includeTurns) retry = { ...params, includeTurns: false };
+    if (nativePageMethods.has(method)) {
+      const { limit, itemsView } = params;
+      const smaller = Math.floor(Math.min(limit ?? result.data.length, result.data.length) / 2);
+      if (smaller > 0 && this.protocol.fields.get(method)?.has('limit')) retry = { ...params, limit: smaller };
+      else if (method === 'thread/turns/list' && this.protocol.fields.get(method)?.has('itemsView') && itemsView !== 'notLoaded') {
+        retry = { ...params, itemsView: itemsView === 'full' ? 'summary' : 'notLoaded' };
+      }
+    }
+    const anchor = retry ?? params;
+    const safeAnchor = JSON.stringify(this.sanitize(anchor)) === JSON.stringify(anchor);
+    const message = retry ? (safeAnchor ? 'Retry this read at the original position with the supplied parameters.' :
+      'Reuse the exact original scope and cursor with the suggested parameter changes.') :
+      'This result cannot be retrieved in full remotely. Use the local Codex session for full content.';
+    return { state: 'partial', truncated: true, originalBytes, ...(artifactDirectory !== undefined && { artifactDirectory }), recovery: {
+      method, message, ...(safeAnchor ? (retry ? { params: retry } : { anchor: params }) :
+        retry && { changes: pick(retry, ['limit', 'includeTurns', 'itemsView']) })
+    } };
+  }
+  #oversizedWrite(method, params, result, artifactDirectory, originalBytes) {
+    const truncated = { truncated: true, originalBytes };
+    const threadWrite = method === 'thread/start' || method === 'thread/resume';
+    const threadId = threadWrite ? result.thread.id : params.threadId;
+    const turnId = method === 'turn/start' ? result.turn?.id : method === 'turn/steer' ? result.turnId : params.turnId;
+    const intact = id => typeof id === 'string' && !!id && id.length <= 512 && !id.includes('\0') && this.sanitize(id) === id;
+    if (!intact(threadId) || (!threadWrite && !intact(turnId))) return { ...unknownWrite(), ...truncated };
+    let receipt;
+    if (threadWrite) receipt = { thread: { id: threadId, status: { type: result.thread.status.type } } };
+    else if (method === 'turn/start') receipt = { turn: { id: turnId, status: result.turn.status } };
+    else if (method === 'turn/steer') receipt = { turnId };
+    else receipt = {};
+    return { state: 'ok', ...truncated, result: receipt,
+      ...(!threadWrite && { threadId, ...(method === 'turn/interrupt' && { turnId }) }),
+      ...(artifactDirectory !== undefined && { artifactDirectory }), recovery: 'Use scoped native history for details.' };
+  }
+  async #run(kind, method, params, { markDispatched, onOversize }) {
     let prepared, t, writeThread, meta, resumeId, reserved = false, start = false, dispatched = false;
     try {
       prepared = await this.boundary.prepare(kind, method, params, async id => {
@@ -306,11 +347,11 @@ export class Bridge {
           t.starting = true; t.completedDuringStart = null; start = true;
         } else if (meta.thread.status?.type !== 'active' || t.active !== (prepared.expectedTurnId ?? prepared.turnId)) return error('Turn is not active on this connection');
       }
-      if (!this.protocol.params(method, prepared)) return error('Native parameter schema mismatch');
       const beforeWrite = kind === 'call' ? () => {
         if (t && (this.#threads.get(prepared.threadId) !== t || t.uncertain ||
             (start ? !t.starting || t.active : t.active !== (prepared.expectedTurnId ?? prepared.turnId)))) return false;
         dispatched = true;
+        markDispatched();
         return true;
       } : undefined;
       const r = await this.#rpc(method, prepared, beforeWrite, t);
@@ -319,8 +360,12 @@ export class Bridge {
         isAdmitted: id => this.#threads.has(id), expectedCwd: meta?.cwd
       });
       if (reserved) await this.#admit(method, prepared, result);
+      if (method === 'turn/steer' && result.turnId !== prepared.expectedTurnId) throw new Error('Native Turn scope mismatch');
       if (start && !t.isolation) {
         const turn = result.turn, id = identifier(turn?.id);
+        if ((t.active && t.active !== id) || this.#turnScopeConflict(prepared.threadId, {
+          method: 'turn/started', params: { turn }
+        })) throw new Error('Native Turn scope mismatch');
         if (turn.status === 'inProgress' && t.completedDuringStart !== id) {
           t.active = id;
           this.pending.fileTurnStarted(prepared.threadId, id);
@@ -332,12 +377,18 @@ export class Bridge {
       if (tempArtifactsDir !== undefined && (reserved || method === 'thread/read')) {
         response.artifactDirectory = this.sanitize(threadArtifactDirectory(tempArtifactsDir, result.thread.id));
       }
+      onOversize(originalBytes => {
+        if (kind === 'query') return this.#oversizedQuery(method, params, response.result, response.artifactDirectory, originalBytes);
+        const artifactDirectory = response.artifactDirectory ?? (tempArtifactsDir !== undefined && prepared.threadId !== undefined ?
+          this.sanitize(threadArtifactDirectory(tempArtifactsDir, prepared.threadId)) : undefined);
+        return this.#oversizedWrite(method, prepared, result, artifactDirectory, originalBytes);
+      });
       return response;
     } catch (cause) {
       if ((t ?? writeThread)?.isolation) return dispatched ? isolatedTurnOutcome() : isolatedThread();
       if (cause instanceof NativeWriteSkipped) return error('Thread state changed before native dispatch');
       if (dispatched && t && kind === 'call') t.uncertain = true;
-      return dispatched && kind === 'call' ? { state: 'unknown', error: { message: 'Native result or scope could not be verified; do not replay' } }
+      return dispatched && kind === 'call' ? unknownWrite()
         : error('Request rejected by local scope or installed protocol');
     } finally {
       if (reserved) this.#starts--;
@@ -363,14 +414,19 @@ export class Bridge {
     this.#check(args.expectedEpoch);
     if (!queryMethods.includes(args.method) || !this.boundary.methods.includes(args.method)) throw new Error('Method not allowed');
     const params = args.params ?? {};
-    const id = this.ledger.submit({ epoch: this.epoch, method: args.method, params }, () => this.#run('query', args.method, params));
+    const id = this.ledger.submit({ epoch: this.epoch, method: args.method, params },
+      context => this.#run('query', args.method, params, context), (_, reason) => error(reason === 'native-frame-too-large'
+        ? 'Native frame exceeded the transport limit. Get the current epoch from bridge/status and retry the original read with less detail or a smaller page. A single oversized item requires local access.'
+        : 'Native connection closed before the read could be verified. Get the current epoch from bridge/status before retrying.'));
     return this.ledger.receive({ epoch: this.epoch, rpcId: id, waitMs: this.waitMs });
   }
   async call(args) {
     fields(args, ['method', 'params', 'expectedEpoch', 'requestKey']); this.#check(args.expectedEpoch);
     identifier(args.requestKey);
     if (!callMethods.includes(args.method) || !this.boundary.methods.includes(args.method)) throw new Error('Method not allowed');
-    const id = this.ledger.submit({ epoch: this.epoch, requestKey: args.requestKey, method: args.method, params: args.params }, () => this.#run('call', args.method, args.params));
+    const id = this.ledger.submit({ epoch: this.epoch, requestKey: args.requestKey, method: args.method, params: args.params },
+      context => this.#run('call', args.method, args.params, context), dispatched => dispatched ? unknownWrite()
+        : error('Native connection closed before the write was dispatched'));
     return this.ledger.receive({ epoch: this.epoch, rpcId: id, waitMs: this.waitMs });
   }
   async receive(args) {

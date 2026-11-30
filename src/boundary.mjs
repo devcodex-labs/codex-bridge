@@ -6,7 +6,7 @@ const queryFields = {
   'thread/read': ['threadId', 'includeTurns'],
   'thread/loaded/list': ['cursor', 'limit'],
   'model/list': ['cursor', 'limit'],
-  'thread/turns/list': ['threadId', 'cursor', 'limit', 'sortDirection'],
+  'thread/turns/list': ['threadId', 'cursor', 'limit', 'sortDirection', 'itemsView'],
   'thread/items/list': ['threadId', 'turnId', 'cursor', 'limit', 'sortDirection']
 };
 const callFields = {
@@ -135,7 +135,6 @@ export async function createBoundary({ allowedRoots, nativeFields, sandbox = 're
     const p = { ...params };
     if (Object.hasOwn(p, 'cursor')) text(p.cursor, 4096);
     if (Object.hasOwn(p, 'limit') && (!Number.isInteger(p.limit) || p.limit < 1 || p.limit > 100)) fail('Invalid limit');
-    if (Object.hasOwn(p, 'sortDirection') && !['ascending', 'descending'].includes(p.sortDirection)) fail('Invalid sort direction');
     if (Object.hasOwn(p, 'includeTurns') && typeof p.includeTurns !== 'boolean') fail('Invalid includeTurns');
     if (Object.hasOwn(p, 'turnId')) text(p.turnId);
     if (method === 'thread/start') {
@@ -155,7 +154,12 @@ export async function createBoundary({ allowedRoots, nativeFields, sandbox = 're
     text(p.threadId);
     if (typeof resolveThread !== 'function') fail('Scoped thread metadata required');
     const cwd = await scope(await resolveThread(p.threadId), p.threadId);
-    if (method === 'thread/resume') return native(method, { threadId: p.threadId, cwd, ...policy(method) });
+    if (method === 'thread/read') return native(method, { ...p, includeTurns: p.includeTurns ?? false });
+    if (method === 'thread/resume') return native(method, { threadId: p.threadId, cwd, ...policy(method),
+      ...(nativeFields.get(method).has('excludeTurns') && { excludeTurns: true }) });
+    if (method === 'thread/turns/list' && nativeFields.get(method).has('itemsView') && !Object.hasOwn(p, 'itemsView')) {
+      p.itemsView = 'summary';
+    }
     if (method === 'turn/start') {
       return native(method, { threadId: p.threadId, input: input(p.input), cwd, sandboxPolicy: turnPolicy(), approvalPolicy, ...reviewer(method) });
     }
@@ -185,6 +189,9 @@ export async function createBoundary({ allowedRoots, nativeFields, sandbox = 're
       const expected = method === 'thread/start' ? text(result?.thread?.id) : params.threadId;
       const cwd = await scope(result?.thread, expected);
       if (expectedCwd !== undefined && cwd !== expectedCwd) fail('Native Thread scope mismatch');
+    }
+    if (method === 'thread/items/list' && params.turnId !== undefined && result.data.some(entry => entry.turnId !== params.turnId)) {
+      fail('Native Turn scope mismatch');
     }
     return result;
   }

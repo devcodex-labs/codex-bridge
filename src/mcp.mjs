@@ -13,7 +13,8 @@ const approvalUi = 'ui://codex-bridge/approval.html';
 const tools = [
   ['codex_query', 'query', true,
     'Read native scoped state. First call bridge/status for the current epoch and configured tempArtifactsDir root. ' +
-    'Use thread/read with includeTurns:false for an existing Thread. Its successful RPC envelope can include the read-only artifactDirectory when configured.',
+    'thread/read defaults to metadata only and can include the read-only artifactDirectory. ' +
+    'Page native history with thread/turns/list or thread/items/list. For a partial result, follow recovery using the original native page position.',
     z.object({ method: id, params: params.optional(), expectedEpoch: id.optional() }).strict()],
   ['codex_call', 'call', false,
     'Execute an allowed native request. Use an explicit epoch and unique requestKey. Never replay an expired or unknown write. ' +

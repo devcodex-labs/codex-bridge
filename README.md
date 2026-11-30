@@ -39,6 +39,18 @@ Run `npm run doctor` in a second Windows terminal to check the installed Codex C
 
 The Bridge uses one native process across multiple Threads and retains bounded communication records. See the [acceptance record](docs/evidence/R2-verification.md) for the Windows, concurrency, approval, and restart evidence.
 
+### Native history and size limits
+
+`thread/read` defaults to `includeTurns: false`. With explicit `includeTurns: true` it can return full history within the limits below. `thread/resume` requests `excludeTurns: true` when the installed native schema supports it. Use `thread/turns/list` for Turn IDs and status, then `thread/items/list` for a selected Turn. The Bridge requests `itemsView: "summary"` for Turn pages when supported. `"notLoaded"` returns Turns with empty `items`, and `"full"` requests all saved items in that page. Even a native summary can contain a long message.
+
+For example, call `codex_query` with the current epoch and `method: "thread/turns/list"`, `params: {threadId: "<native Thread ID>", sortDirection: "asc", itemsView: "notLoaded", limit: 10}`. The installed schema controls support for `asc`, `desc`, and `itemsView`. On Codex CLI 0.169.1 and 0.172.0 the native defaults are descending for Turns and ascending for items. Pass an opaque native `nextCursor` into the next query with the same scope and direction. The Thread event cursor from `codex_receive` is separate and scoped to its Bridge epoch and Thread.
+
+- **128 KiB RPC envelope.** The limit counts UTF-8 JSON bytes including `epoch`, `rpcId`, retention and any `artifactDirectory`. MCP carries the envelope as both JSON text and structured content. The HTTP body is larger and depends on JSON escaping.
+- **Oversized history.** `state: "partial"` and `truncated: true` mean no result rows from that page were delivered. `recovery.params`, when present, repeats the input page position with a smaller limit or less detail. For the first page it omits `cursor`. If `recovery.changes` is present, apply those changes to the original request and reuse its exact scope and cursor. A single item can exceed the limit even at `limit: 1`. When no smaller query is available, use the local Codex session for the full content.
+- **Oversized write receipt.** `state: "ok"` with `truncated: true` includes verified Thread or Turn identity and available native status, plus the RPC ID and configured artifact path. Use scoped history for details. `state: "unknown"` means the outcome could not be verified. Reconcile using native history or the local Codex session before taking another action. Same-key lookup remains stable within its epoch and retention window.
+- **Events.** Each Thread retains up to 256 events and 256 KiB. A receive budgets 24 KiB for event entries. A truncated event is marked and sets `gap: true`. Key detail reports skipped deltas in `skipped`. Use `detail: "all"` from a saved event cursor when the relevant messages remain in the window.
+- **4 MiB native frame.** The JSONL transport can reject a frame before its type, RPC ID, or scope can be verified. In that case the owned App Server disconnects and recovery publishes a new epoch if restart succeeds. Re-check `bridge/status` before reading again and reconcile any dispatched write with an unknown outcome. Metadata-only requests and native pages reduce how often history hits this limit.
+
 
 ## G01: local preparation (Windows PowerShell)
 

@@ -142,8 +142,8 @@ const recovery = response => response.result.recovery;
 const atPhase = (status, phase) => until(status, value => recovery(value).phase === phase);
 const atState = (status, state) => until(status, value => recovery(value).state === state);
 
-async function rpcResult(location, initial, receive) {
-  const states = ['ok', 'pending', 'error', 'unknown', 'stale'];
+async function rpcResult(location, initial, receive, expectedState = 'ok') {
+  const states = ['ok', 'pending', 'partial', 'error', 'unknown', 'stale'];
   const safeId = id => typeof id === 'string' && /^[0-9a-f-]{36}$/i.test(id) ? id : '<unavailable>';
   let response, epoch, rpcId;
   const fail = reason => {
@@ -162,8 +162,8 @@ async function rpcResult(location, initial, receive) {
     catch { fail(signal.aborted ? 'RPC polling deadline reached' : 'codex_receive failed'); }
     if (response?.epoch !== epoch || response?.rpcId !== rpcId) fail('RPC correlation changed');
   }
-  if (response?.state !== 'ok') fail(response?.state === 'pending' ? 'RPC still pending after 8 polls' : 'expected terminal ok');
-  if (!response.result) fail('ok response did not contain a result');
+  if (response?.state !== expectedState) fail(response?.state === 'pending' ? 'RPC still pending after 8 polls' : `expected terminal ${expectedState}`);
+  if (expectedState === 'ok' && !response.result) fail('ok response did not contain a result');
   return response.result;
 }
 
@@ -308,7 +308,7 @@ test('same MCP listener pins exchanges to their original native generation throu
   };
   assert.equal((await detail(epoch)).error.code, 'invalidProof');
   assert.equal((await detail(next)).state, 'stale');
-  assert.equal((await call(next, 'thread/resume', { threadId })).state, 'error');
+  await rpcResult('retired thread/resume', call(next, 'thread/resume', { threadId }), receive, 'error');
   assert.ok(replacement.frames.every(frame => frame.method !== 'thread/resume'));
   const saved = await rpcResult('saved thread/read',
     tool('codex_query', { method: 'thread/read', expectedEpoch: next, params: { threadId: 'saved' } }), receive);

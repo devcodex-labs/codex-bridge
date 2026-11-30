@@ -14,19 +14,13 @@ function bound(n, min, max) {
   if (!Number.isSafeInteger(n) || n < min || n > max) fail('Invalid communication limit');
   return n;
 }
-export function boundedResult(value, maxBytes = 128 * 1024) {
-  const bytes = size(value);
-  if (bytes <= maxBytes) return value;
-  return { truncated: true, originalBytes: bytes, recovery: 'Use scoped native history queries; do not replay writes.' };
-}
-
 // Per-connection temporary RPC records, not tasks or persistent sessions.
 export class RpcLedger {
   #records = new Map();
   #keys = new Map();
   #closed = false;
   #waiters = 0;
-  constructor(epoch, { capacity = 256, retentionMs = 1800000, maxResultBytes = 128 * 1024 - 512 } = {}) {
+  constructor(epoch, { capacity = 256, retentionMs = 1800000, maxResultBytes = 128 * 1024 } = {}) {
     this.epoch = epoch;
     this.capacity = bound(capacity, 1, 4096);
     this.retentionMs = bound(retentionMs, 1, 86400000);
@@ -42,7 +36,7 @@ export class RpcLedger {
       }
     }
   }
-  submit({ epoch, requestKey, method, params }, run) {
+  submit({ epoch, requestKey, method, params }, run, onDisconnect) {
     this.#check(epoch);
     if (this.#closed) fail('Native connection closed');
     this.#prune();
@@ -58,23 +52,35 @@ export class RpcLedger {
     }
     if (this.#records.size >= this.capacity) fail('RPC association capacity exhausted; do not replay');
     const id = randomUUID();
-    const r = { id, key: requestKey, fingerprint, waiters: new Set(), finishedAt: null, value: { state: 'pending' } };
+    const r = { id, key: requestKey, fingerprint, onDisconnect, dispatched: false,
+      waiters: new Set(), finishedAt: null, value: { state: 'pending' } };
     this.#records.set(id, r);
     if (requestKey !== undefined) this.#keys.set(requestKey, id);
     Promise.resolve().then(() => {
-      if (this.#closed) return { state: 'unknown', error: { message: 'Connection closed' } };
-      return run();
+      if (!this.#closed) return run({
+        markDispatched: () => { r.dispatched = true; },
+        onOversize: handler => { if (r.finishedAt === null) r.onOversize = handler; }
+      });
     }).then(value => this.#finish(r, value)).catch(() => this.#finish(r, { state: 'unknown', error: { message: 'Native outcome unknown; inspect native state before retry' } }));
     return id;
   }
   #finish(r, value) {
     if (r.finishedAt !== null) return;
     if (!['ok', 'error', 'unknown'].includes(value?.state)) value = { state: 'unknown', error: { message: 'Invalid RPC completion' } };
-    r.value = size(value) <= this.maxResultBytes ? value : { state: value.state, ...boundedResult(value, this.maxResultBytes) };
+    const originalBytes = size(this.#envelope(r, value));
+    if (originalBytes > this.maxResultBytes) {
+      const reduced = r.onOversize?.(originalBytes);
+      value = reduced && size(this.#envelope(r, reduced)) <= this.maxResultBytes ? reduced : {
+        state: 'unknown', truncated: true, originalBytes, error: { message: 'Use scoped native history to reconcile; do not replay writes' }
+      };
+    }
+    r.value = value;
+    r.onOversize = r.onDisconnect = undefined;
     r.finishedAt = Date.now();
     for (const wake of r.waiters) wake();
     r.waiters.clear();
   }
+  #envelope(r, value) { return { epoch: this.epoch, rpcId: r.id, ...value, retentionMs: this.retentionMs }; }
   async receive({ epoch, rpcId, waitMs = 15000 }) {
     this.#check(epoch); this.#prune(); bound(waitMs, 0, 30000);
     const r = this.#records.get(rpcId);
@@ -95,11 +101,14 @@ export class RpcLedger {
         this.#waiters--;
       }
     }
-    return { epoch, rpcId, ...r.value, retentionMs: this.retentionMs };
+    return this.#envelope(r, r.value);
   }
-  disconnect() {
+  disconnect(reason) {
     this.#closed = true;
-    for (const r of this.#records.values()) this.#finish(r, { state: 'unknown', error: { message: 'Native connection closed; do not replay' } });
+    for (const r of this.#records.values()) {
+      if (r.finishedAt === null) this.#finish(r, r.onDisconnect?.(r.dispatched, reason) ??
+        { state: 'unknown', error: { message: 'Native connection closed; do not replay' } });
+    }
   }
 }
 
@@ -185,7 +194,7 @@ export class ThreadEvents {
     const first = t.entries[0]?.entry.sequence ?? t.sequence + 1;
     let seq = cursor === undefined ? first - 1 : this.#sequence(threadId, cursor);
     if (seq > t.sequence) fail('Cursor beyond event window');
-    const gap = seq < first - 1 || seq < t.gapAt || (cursor === undefined && t.lost);
+    let gap = seq < first - 1 || seq < t.gapAt || (cursor === undefined && t.lost);
     seq = Math.max(seq, first - 1);
     const messages = []; let bytes = 0, skipped = 0;
     for (const { entry } of t.entries) {
@@ -198,6 +207,7 @@ export class ThreadEvents {
       const n = size(output) + 1;
       if (bytes + n > maxBytes) break;
       messages.push(output); bytes += n; seq = entry.sequence;
+      if (output.truncated) gap = true;
     }
     return { epoch, threadId, messages, nextCursor: this.#cursor(threadId, seq), hasMore: seq < t.sequence,
       gap, skipped, window: { first, last: t.sequence } };

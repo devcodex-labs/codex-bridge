@@ -214,10 +214,12 @@ test('CB-02 RPC timeout detaches the waiter and releases wait capacity', async t
   assert.equal((await active).state, 'unknown');
 });
 
-test('RPC oversized results explicitly report truncation', async () => {
+test('RPC oversized results without a scoped receipt report unknown and fit the envelope budget', async () => {
   const l = new RpcLedger('e', { maxResultBytes: 256 });
   const id = l.submit(request, () => ok('x'.repeat(2000)));
-  const r = await l.receive({ epoch: 'e', rpcId: id }); assert.equal(r.state, 'ok'); assert.equal(r.truncated, true); assert.ok(r.originalBytes > 2000);
+  const r = await l.receive({ epoch: 'e', rpcId: id });
+  assert.equal(r.state, 'unknown'); assert.equal(r.truncated, true); assert.ok(r.originalBytes > 2000);
+  assert.ok(Buffer.byteLength(JSON.stringify(r)) <= 256);
 });
 
 test('Thread early events hidden until admitted; scopes and cursors cannot mix', () => {

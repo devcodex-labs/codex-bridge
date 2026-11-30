@@ -117,6 +117,22 @@ test('rejects malformed, oversized, invalid UTF-8, truncated frames and bad IDs'
   assert.throws(() => messageKind({ id: 2, error: { code: 'x', message: '' } }));
 });
 
+test('native JSONL accepts exactly 4 MiB and rejects an unverified frame at 4 MiB plus one', () => {
+  const limit = 4 * 1024 * 1024;
+  const prefix = '{"method":"synthetic/large","params":{"text":"';
+  const suffix = '"}}';
+  const tail = suffix + '\n';
+  const payload = Buffer.alloc(limit - Buffer.byteLength(prefix + suffix), 'x');
+  const messages = [];
+  const reader = new JsonlReader((message, kind) => messages.push([message.params.text.length, kind]));
+  reader.push(Buffer.from(prefix)); reader.push(payload); reader.push(tail);
+  assert.deepEqual(messages, [[payload.length, 'notification']]);
+  reader.push(Buffer.from(prefix)); reader.push(payload); reader.push(Buffer.from('x'));
+  assert.throws(() => reader.push(Buffer.from(tail)), cause => cause.reason === 'native-frame-too-large' &&
+    cause.frameLimitBytes === limit && cause.frameBytes === limit + 1);
+  assert.equal(messages.length, 1);
+});
+
 test('one native handshake, out-of-order RPCs, notifications and int64 approval roundtrip', async t => {
   const c = fixture(t);
   assert.throws(() => c.request('test/first'), /not ready/);
