@@ -18,6 +18,7 @@ const tools = [
     z.object({ method: id, params: params.optional(), expectedEpoch: id.optional() }).strict()],
   ['codex_call', 'call', false,
     'Execute an allowed native request. Use an explicit epoch and unique requestKey. Accepted write receipts are retained for 30 minutes after completion. Reconcile an expired or unknown write before taking another action. ' +
+    'Use thread/unsubscribe with threadId only when the person explicitly asks to release the idle Thread for all Chats on this Bridge connection. ' +
     'Successful thread/start and thread/resume RPC envelopes can include the read-only artifactDirectory when configured. ' +
     'Turn input is forwarded as supplied. For tasks that need temporary files, specify the user’s destination or use artifactDirectory in the task itself. Existing write permissions apply.',
     z.object({ method: id, params, expectedEpoch: id, requestKey: z.string().min(1).max(128) }).strict()],

@@ -168,6 +168,15 @@ export class PendingRequests {
     return [...this.#active.values()].filter(r => r.threadId === threadId && r.expiresAt > this.now() && this.canRespond(threadId, r.turnId))
       .map(r => ({ requestHandle: r.handle, method: r.method, params: this.#publicParams(r), expiresAt: r.expiresAt, responding: r.responding }));
   }
+  hasOutstanding(threadId) {
+    return [...this.#byId.values()].some(r => r.threadId === threadId);
+  }
+  forgetThread(threadId) {
+    this.#fileTurns.delete(threadId);
+    for (const [handle, record] of this.#history) {
+      if (record.threadId === threadId) this.#history.delete(handle);
+    }
+  }
   #publicParams(r) {
     // URL secrets may appear in any query key, the path, the fragment, or the
     // message. Keep all native approval payloads out of model-visible records.

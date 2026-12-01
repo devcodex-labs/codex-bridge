@@ -280,6 +280,19 @@ test('Thread early events hidden until admitted; scopes and cursors cannot mix',
   assert.equal(events.append({ method: 'account/updated', params: {} }), false);
 });
 
+test('A1.3 event admission replacement invalidates old cursors and active long polls in the same tick', async () => {
+  const events = new ThreadEvents('e');
+  events.admit('a'); events.admit('b');
+  const a = events.read({ epoch: 'e', threadId: 'a' }), b = events.read({ epoch: 'e', threadId: 'b' });
+  const waiting = events.receive({ epoch: 'e', threadId: 'a', cursor: a.nextCursor, waitMs: 500 });
+  events.release('a');
+  events.admit('a', { retainEarly: false });
+  events.append(note('a', 1));
+  await assert.rejects(waiting, /admission is stale/);
+  assert.throws(() => events.read({ epoch: 'e', threadId: 'a', cursor: a.nextCursor }), /scope mismatch/);
+  assert.deepEqual(events.read({ epoch: 'e', threadId: 'b', cursor: b.nextCursor }), b);
+});
+
 test('Thread overflow gap, bounded output, and explicit skipped delta count', () => {
   const events = new ThreadEvents('e', { maxEvents: 2, maxBytes: 1024 }); events.admit('a');
   const cursor = events.read({ epoch: 'e', threadId: 'a' }).nextCursor;

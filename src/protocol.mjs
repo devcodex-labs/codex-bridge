@@ -8,9 +8,10 @@ export const approvalFiles = Object.freeze({
   'item/permissions/requestApproval': 'PermissionsRequestApprovalResponse.json',
   'mcpServer/elicitation/request': 'McpServerElicitationRequestResponse.json'
 });
-export const notificationMethods = new Set(['thread/started', 'thread/status/changed', 'thread/name/updated', 'thread/tokenUsage/updated', 'turn/started', 'turn/completed', 'turn/diff/updated', 'turn/plan/updated', 'item/started', 'item/completed', 'item/agentMessage/delta', 'item/plan/delta', 'item/commandExecution/outputDelta', 'item/commandExecution/terminalInteraction', 'item/fileChange/outputDelta', 'item/fileChange/patchUpdated', 'item/mcpToolCall/progress', 'item/reasoning/summaryTextDelta', 'item/reasoning/summaryPartAdded', 'serverRequest/resolved', 'error']);
+export const notificationMethods = new Set(['thread/started', 'thread/closed', 'thread/status/changed', 'thread/name/updated', 'thread/tokenUsage/updated', 'turn/started', 'turn/completed', 'turn/diff/updated', 'turn/plan/updated', 'item/started', 'item/completed', 'item/agentMessage/delta', 'item/plan/delta', 'item/commandExecution/outputDelta', 'item/commandExecution/terminalInteraction', 'item/fileChange/outputDelta', 'item/fileChange/patchUpdated', 'item/mcpToolCall/progress', 'item/reasoning/summaryTextDelta', 'item/reasoning/summaryPartAdded', 'serverRequest/resolved', 'error']);
 const responseFiles = Object.freeze({
   'thread/start': 'ThreadStartResponse.json', 'thread/resume': 'ThreadResumeResponse.json',
+  'thread/unsubscribe': 'ThreadUnsubscribeResponse.json',
   'thread/read': 'ThreadReadResponse.json', 'thread/list': 'ThreadListResponse.json',
   'thread/loaded/list': 'ThreadLoadedListResponse.json', 'model/list': 'ModelListResponse.json',
   'thread/turns/list': 'ThreadTurnsListResponse.json', 'thread/items/list': 'ThreadItemsListResponse.json',

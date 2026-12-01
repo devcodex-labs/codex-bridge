@@ -10,6 +10,11 @@ import { nativeFault } from './diagnostics.mjs';
 const object = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const error = message => ({ state: 'error', error: { message } });
 const rpcError = (code, message) => ({ state: 'error', error: { code, message } });
+const unsubscribeMethod = 'thread/unsubscribe';
+const releaseStatuses = new Set(['notLoaded', 'notSubscribed', 'unsubscribed']);
+const notificationTurnId = ({ method, params }) =>
+  method === 'turn/started' || method === 'turn/completed' ? params?.turn?.id : params?.turnId;
+class ThreadReleaseBlocked extends Error {}
 const invalidProof = () => ({ state: 'error', error: { code: 'invalidProof', message: 'Browser approval pairing code is wrong or expired' } });
 const isolatedThread = () => ({ state: 'error', error: {
   code: 'threadUncertain', message: 'Thread is read-only for this epoch; reconcile native history'
@@ -121,21 +126,35 @@ export class Bridge {
   #threads = new Map(); #starts = 0; #resuming = new Set();
   #unconfirmedStarts = 0;
   #unconfirmedResumes = new Set();
+  #scoped = new Map();
+  #releaseEnabled;
+  #released = false;
   constructor({ connection, protocol, boundary, idKey, confirmLocal, verifyBrowserApproval, sanitize = createSanitizer(),
     version = 'unknown', waitMs = 15000, rpcLedgerOptions }) {
     Object.assign(this, { connection, protocol, boundary, sanitize, version, waitMs, epoch: connection.epoch, verifyBrowserApproval });
     this.ledger = new RpcLedger(this.epoch, rpcLedgerOptions);
     this.events = new ThreadEvents(this.epoch);
+    this.#releaseEnabled = boundary.methods.includes(unsubscribeMethod);
     this.pending = new PendingRequests({ epoch: this.epoch, send: (id, payload, beforeWrite) => connection.respond(id, payload, beforeWrite), idKey,
-      protocol, admitted: id => this.#threads.has(id), canRespond: (id, turnId) => { const t = this.#threads.get(id); return !!t?.active && !t.uncertain && t.active === turnId; },
+      protocol, admitted: id => this.#threads.has(id), canRespond: (id, turnId) => {
+        const t = this.#threads.get(id);
+        return !!t?.active && !t.releasing && !t.uncertain && t.active === turnId;
+      },
       isolated: id => !!this.#threads.get(id)?.isolation,
       confirmLocal, sanitize, allowNetworkApproval: boundary.sandbox === 'danger-full-access' ||
         (boundary.sandbox === 'workspace-write' && boundary.networkAccess === true) });
     this.pending.onFailure = (reason, method) => connection.close(reason, { method });
     connection.on('request', m => {
       const t = this.#threads.get(m.params?.threadId);
-      void this.pending.ingest(m, t?.active, t?.starting && !t.uncertain && !t.active, t?.completedTurn).then(accepted => {
-        if (accepted && !t?.isolation) this.events.append({ source: 'bridge', method: 'bridge/pendingRequest', params: { threadId: m.params.threadId } });
+      if (t?.releasing) t.releasing.conflict = true;
+      // Resumed Threads require an explicit Turn ID. Early requests can remain pending, but only a verified active
+      // Turn makes their handle visible and actionable.
+      void this.pending.ingest(m, t?.resumed ? undefined : t?.active,
+        t?.starting && !t.uncertain && !t.active, t?.completedTurn).then(accepted => {
+        if (accepted && t && this.#threads.get(m.params.threadId) === t && !t.isolation &&
+            (!t.resumed || (!!t.active && t.active === m.params.turnId))) {
+          this.events.append({ source: 'bridge', method: 'bridge/pendingRequest', params: { threadId: m.params.threadId } });
+        }
       }).catch(() => connection.close('native-request-ingest-failed', { method: m.method }));
     });
     connection.on('notification', m => this.#receiveNotification(m));
@@ -146,6 +165,14 @@ export class Bridge {
     if (this.connection.state !== 'ready') throw new Error('Native connection not ready');
   }
   #receiveNotification(m) {
+    if (m.method === 'thread/closed') {
+      // The stable notification carries no listener generation. Record it only as an observation.
+      if (this.protocol.events.includes(m.method) && this.protocol.notification(m.method, m.params)) {
+        const transaction = this.#threads.get(eventThread(m))?.releasing;
+        if (transaction?.dispatched) transaction.closeObserved = true;
+      }
+      return;
+    }
     const details = { method: m.method };
     let reason;
     try {
@@ -168,7 +195,7 @@ export class Bridge {
     this.connection.close(reason, details);
   }
   #turnScopeConflict(threadId, { method, params }) {
-    const turnId = method === 'turn/started' || method === 'turn/completed' ? params?.turn?.id : params?.turnId;
+    const turnId = notificationTurnId({ method, params });
     if (typeof turnId !== 'string' || !turnId) return false;
     for (const [otherId, other] of this.#threads) {
       if (otherId !== threadId &&
@@ -195,9 +222,19 @@ export class Bridge {
   #notification(m) {
     const id = eventThread(m);
     if (!id) throw new Error('Invalid native notification scope');
-    if (this.#turnScopeConflict(id, m)) throw new Error('Conflicting native notification scope');
     const t = this.#threads.get(id), p = m.params;
+    if (t?.releasing && (m.method === 'turn/started' || (m.method === 'thread/status/changed' && p.status?.type === 'active'))) {
+      t.releasing.conflict = true;
+    }
+    // Terminal approval bookkeeping still applies to discarded notifications. It matches native IDs
+    // within the exact Thread and does not make an old event visible in a new window.
     if (m.method === 'serverRequest/resolved') this.pending.resolved(id, p.requestId);
+    const unattached = this.#released && !t && (m.method !== 'thread/started' || this.#starts === this.#resuming.size);
+    if (unattached || t?.releaseUnknown || (t?.resumed && !this.#acceptResumedEvent(t, m))) {
+      if (m.method === 'turn/completed') this.pending.completed(id, p.turn?.id);
+      return;
+    }
+    if (this.#turnScopeConflict(id, m)) throw new Error('Conflicting native notification scope');
     if (m.method === 'turn/completed') {
       this.pending.completed(id, p.turn?.id);
       if (t && t.active === p.turn.id) {
@@ -224,6 +261,25 @@ export class Bridge {
       }
     }
     this.events.append(this.sanitize(publicNotification(m)));
+  }
+  #acceptResumedEvent(t, m) {
+    if (m.method === 'serverRequest/resolved') return false;
+    const id = notificationTurnId(m);
+    if (!id) return false;
+    if (id === t.active || id === t.completedTurn) return true;
+    if (t.earlyTurn) {
+      const bytes = Buffer.byteLength(JSON.stringify(m));
+      if (t.earlyTurn.messages.length < 32 && t.earlyTurn.bytes + bytes <= 64 * 1024) {
+        t.earlyTurn.messages.push(m);
+        t.earlyTurn.bytes += bytes;
+      } else {
+        const discarded = t.earlyTurn.discarded;
+        if (discarded.size < 32 || discarded.has(id)) {
+          discarded.set(id, discarded.get(id) === true || m.method === 'turn/completed');
+        } else t.earlyTurn.overflow = true;
+      }
+    }
+    return false;
   }
   async #rpc(method, params, { signal, lane }, beforeWrite, writeThread) {
     signal.throwIfAborted();
@@ -294,8 +350,20 @@ export class Bridge {
     signal.throwIfAborted();
     if (method === 'thread/resume' && this.#unconfirmedStarts > 0) throw new Error('Unconfirmed native Thread start');
     if (this.#threads.has(id)) throw new Error('Thread already admitted');
-    this.events.admit(id);
-    this.#threads.set(id, { cwd, active: null, starting: false, completedDuringStart: null, uncertain: false, writeWaits: new Set() });
+    // After a release, a reused ID has no native wire generation. Protect new resumes without a per-ID tombstone.
+    const resumed = this.#released && method === 'thread/resume';
+    this.events.admit(id, { retainEarly: !resumed });
+    this.#threads.set(id, { cwd, resumed, active: null, starting: false, completedDuringStart: null, uncertain: false, writeWaits: new Set() });
+  }
+  #canRelease(id, thread) {
+    return !!thread && this.#threads.get(id) === thread && !thread.active && !thread.starting && !thread.uncertain &&
+      !thread.isolation && !this.#resuming.has(id) && !this.#scoped.has(id) && !thread.writeWaits.size && !this.pending.hasOutstanding(id);
+  }
+  #finishRelease(id) {
+    this.#released = true;
+    this.#threads.delete(id);
+    this.pending.forgetThread(id);
+    this.events.release(id);
   }
   #oversizedQuery(method, params, result, artifactDirectory, originalBytes) {
     let retry;
@@ -336,21 +404,34 @@ export class Bridge {
   }
   async #run(kind, method, params, { signal, markDispatched, onExpire, onOversize }) {
     let prepared, t, writeThread, meta, resumeId, reserved = false, start = false, dispatched = false;
+    let scopedId, admission, releaseId, transaction;
     const rpc = { signal, lane: kind === 'call' ? 'control' : 'query' };
     const release = () => {
       if (reserved) { this.#starts--; reserved = false; }
       if (resumeId) { this.#resuming.delete(resumeId); resumeId = undefined; }
-      if (start) { t.starting = false; start = false; }
+      if (start) { t.starting = false; t.earlyTurn = undefined; start = false; }
+      if (scopedId) {
+        const count = this.#scoped.get(scopedId);
+        if (count === 1) this.#scoped.delete(scopedId);
+        else this.#scoped.set(scopedId, count - 1);
+        scopedId = undefined;
+      }
+      if (transaction) admission.releasing = undefined;
     };
     const unknownReceipt = () => {
       const threadId = prepared.threadId;
       // The pre-dispatch guard verifies these target IDs. A start without its reply has no confirmed Turn ID.
       const turnId = prepared.turnId ?? prepared.expectedTurnId;
       return { ...unknownWrite(), ...(threadId && this.sanitize(threadId) === threadId && { threadId }),
-        ...(turnId && this.sanitize(turnId) === turnId && { turnId }) };
+        ...(turnId && this.sanitize(turnId) === turnId && { turnId }),
+        ...(transaction?.closeObserved && { closeObserved: true }) };
     };
     const fence = () => {
       if (t) t.uncertain = true;
+      if (transaction) {
+        admission.uncertain = admission.releaseUnknown = true;
+        this.events.append({ source: 'bridge', method: 'bridge/threadUncertain', params: { threadId: releaseId } }, { gap: true });
+      }
       if (resumeId) this.#unconfirmedResumes.add(resumeId);
       else if (reserved) this.#unconfirmedStarts++;
     };
@@ -370,11 +451,29 @@ export class Bridge {
     });
     try {
       prepared = await this.boundary.prepare(kind, method, params, async id => {
-        if (kind === 'call') writeThread = this.#threads.get(id);
+        admission = this.#threads.get(id);
+        if (kind === 'call') writeThread = admission;
+        if (method === unsubscribeMethod) {
+          if (admission?.releasing || !this.#canRelease(id, admission)) {
+            throw new ThreadReleaseBlocked('Thread must be admitted and idle with no pending work or uncertain state');
+          }
+          releaseId = id;
+          admission.releasing = transaction = { dispatched: false, conflict: false, closeObserved: false };
+        } else if (this.#releaseEnabled) {
+          if (admission?.releasing || (kind === 'call' && admission?.releaseUnknown)) {
+            throw new ThreadReleaseBlocked('Thread release is pending or uncertain');
+          }
+          scopedId = id;
+          this.#scoped.set(id, (this.#scoped.get(id) ?? 0) + 1);
+        }
         meta = await this.#metadata(id, rpc, writeThread);
         return meta.thread;
       });
       signal.throwIfAborted();
+      if (scopedId && this.#threads.get(scopedId) !== admission) throw new ThreadReleaseBlocked('Thread admission changed');
+      if (transaction && !['idle', 'notLoaded'].includes(meta.thread.status?.type)) {
+        throw new ThreadReleaseBlocked('Native Thread must be idle or already unloaded');
+      }
       if (kind === 'call' && this.#threads.get(prepared.threadId)?.isolation) return isolatedThread();
       if (method === 'thread/start' || method === 'thread/resume') {
         if (method === 'thread/resume' && this.#unconfirmedStarts > 0) {
@@ -399,9 +498,15 @@ export class Bridge {
         if (method === 'turn/start') {
           if (t.starting || t.active || meta.thread.status?.type !== 'idle') return error('Thread is not idle');
           t.starting = true; t.completedDuringStart = null; start = true;
+          if (t.resumed) t.earlyTurn = { messages: [], bytes: 0, discarded: new Map() };
         } else if (meta.thread.status?.type !== 'active' || t.active !== (prepared.expectedTurnId ?? prepared.turnId)) return error('Turn is not active on this connection');
       }
       const beforeWrite = kind === 'call' ? () => {
+        // The scoped slot and release lock cover metadata, queued dispatch and receipt processing.
+        if (transaction) {
+          if (transaction.conflict || admission.releasing !== transaction || !this.#canRelease(releaseId, admission)) return false;
+          transaction.dispatched = true;
+        }
         if (resumeId && this.#unconfirmedStarts > 0) return false;
         if (t && (this.#threads.get(prepared.threadId) !== t || t.uncertain ||
             (start ? !t.starting || t.active : t.active !== (prepared.expectedTurnId ?? prepared.turnId)))) return false;
@@ -410,7 +515,16 @@ export class Bridge {
         return true;
       } : undefined;
       const r = await this.#rpc(method, prepared, rpc, beforeWrite, t);
-      if (Object.hasOwn(r, 'error')) return nativeError(r);
+      if (Object.hasOwn(r, 'error')) {
+        if (transaction?.conflict) fence();
+        return nativeError(r);
+      }
+      if (transaction) {
+        if (!releaseStatuses.has(r.result.status) || transaction.conflict || admission.releasing !== transaction ||
+            !this.#canRelease(releaseId, admission)) throw new Error('Native Thread release could not be verified');
+        this.#finishRelease(releaseId);
+        return { state: 'ok', result: { status: r.result.status }, ...(transaction.closeObserved && { closeObserved: true }) };
+      }
       const result = await this.boundary.filterResult(method, prepared, r.result, {
         isAdmitted: id => this.#threads.has(id), expectedCwd: meta?.cwd
       });
@@ -422,6 +536,20 @@ export class Bridge {
         if ((t.active && t.active !== id) || this.#turnScopeConflict(prepared.threadId, {
           method: 'turn/started', params: { turn }
         })) throw new Error('Native Turn scope mismatch');
+        if (t.earlyTurn) {
+          const early = t.earlyTurn;
+          t.earlyTurn = undefined;
+          t.active = id;
+          this.pending.fileTurnStarted(prepared.threadId, id);
+          for (const message of early.messages) {
+            if (notificationTurnId(message) === id) this.#notification(message);
+          }
+          if (this.pending.list(prepared.threadId).length) this.events.append({ source: 'bridge', method: 'bridge/pendingRequest',
+            params: { threadId: prepared.threadId } });
+          if (early.overflow || early.discarded.has(id)) this.events.append({ source: 'bridge', method: 'bridge/eventGap',
+            params: { threadId: prepared.threadId } }, { gap: true });
+          if ((early.overflow || early.discarded.get(id)) && t.completedDuringStart !== id) t.uncertain = true;
+        }
         if (turn.status === 'inProgress' && t.completedDuringStart !== id) {
           t.active = id;
           this.pending.fileTurnStarted(prepared.threadId, id);
@@ -442,7 +570,12 @@ export class Bridge {
       return response;
     } catch (cause) {
       if (signal.aborted) return;
+      if (dispatched && transaction) {
+        fence();
+        return unknownReceipt();
+      }
       if ((t ?? writeThread)?.isolation) return dispatched ? isolatedTurnOutcome() : isolatedThread();
+      if (cause instanceof ThreadReleaseBlocked) return rpcError('threadBusy', cause.message);
       if (cause instanceof NativeWriteSkipped) return error('Thread state changed before native dispatch');
       if (cause instanceof NativeCapacityError && !dispatched) return rpcError('nativeBusy', cause.message);
       if (dispatched) {
@@ -463,7 +596,7 @@ export class Bridge {
       return { epoch: this.epoch, state: 'ok', result: {
         ready: this.connection.state === 'ready', nativeState: this.connection.state,
         disconnect: this.connection.diagnostic ?? null, version: this.version, methods, approvals: this.protocol.approvals,
-        rpcCapacity: { ledger: this.ledger.usage, native: this.connection.rpcCapacity ?? null,
+        rpcCapacity: { ledger: this.ledger.usage, native: this.connection.rpcCapacity ?? null, eventWindows: this.events.windowCount,
           threads: { admitted: this.#threads.size, opening: this.#starts, unconfirmedStarts: this.#unconfirmedStarts,
             unconfirmedResumes: this.#unconfirmedResumes.size, limit: 32 } },
         sandbox, approvalPolicy, approvalsReviewer, browserApprovals: !!this.verifyBrowserApproval,
@@ -506,16 +639,17 @@ export class Bridge {
       return this.ledger.receive(args);
     }
     this.#check(args.epoch); const t = this.#threads.get(identifier(args.threadId));
-    if (!t || await this.boundary.directory(t.cwd) !== t.cwd) throw new Error('Thread not admitted');
+    if (!t || await this.boundary.directory(t.cwd) !== t.cwd || this.#threads.get(args.threadId) !== t) throw new Error('Thread not admitted');
     const r = await this.events.receive({ ...args, maxBytes: 24 * 1024, ...(this.pending.list(args.threadId).length ? { waitMs: 0 } : {}) });
     this.#check(args.epoch);
-    if (await this.boundary.directory(t.cwd) !== t.cwd) throw new Error('Thread not admitted');
+    if (await this.boundary.directory(t.cwd) !== t.cwd || this.#threads.get(args.threadId) !== t) throw new Error('Thread not admitted');
     return { ...r, pendingRequests: this.pending.list(args.threadId), threadFault: t.isolation ?? null };
   }
   async #checkApprovalScope({ epoch, threadId, requestHandle }) {
     if (epoch !== this.epoch) return false;
     const t = this.#threads.get(identifier(threadId)); identifier(requestHandle);
-    return !!t && await this.boundary.directory(t.cwd) === t.cwd;
+    return !!t && !t.releasing && await this.boundary.directory(t.cwd) === t.cwd &&
+      this.#threads.get(threadId) === t && !t.releasing;
   }
   async respond(args) {
     fields(args, ['epoch', 'threadId', 'requestHandle', 'result', 'error']);

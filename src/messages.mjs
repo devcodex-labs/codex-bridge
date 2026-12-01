@@ -193,15 +193,24 @@ export class ThreadEvents {
         if (!early) return null;
         this.#threads.delete(early[0]); this.#earlyGap = true;
       }
-      this.#threads.set(id, { admitted: false, sequence: 0, entries: [], bytes: 0, lost: this.#earlyGap, gapAt: 0, waiters: new Set() });
+      this.#threads.set(id, { admitted: false, generation: randomUUID(), sequence: 0, entries: [], bytes: 0,
+        lost: this.#earlyGap, gapAt: 0, waiters: new Set() });
     }
     return this.#threads.get(id);
   }
-  admit(id) {
+  admit(id, { retainEarly = true } = {}) {
     if (this.#closed) fail('Native connection closed');
     if (typeof id !== 'string' || !id || id.length > 512) fail('Invalid thread ID');
+    if (!retainEarly && !this.has(id)) this.#threads.delete(id);
     const t = this.#get(id); if (!t) fail('Thread event capacity exhausted');
     t.admitted = true;
+  }
+  get windowCount() { return this.#threads.size; }
+  release(id) {
+    const t = this.#threads.get(id);
+    if (!t?.admitted) return;
+    this.#threads.delete(id);
+    for (const wake of t.waiters) wake();
   }
   has(id) { return this.#threads.get(id)?.admitted === true; }
   append(message, { gap = false } = {}) {
@@ -225,14 +234,14 @@ export class ThreadEvents {
     for (const wake of t.waiters) wake();
     return true;
   }
-  #cursor(id, sequence) {
-    const tag = createHmac('sha256', this.#secret).update(JSON.stringify([this.epoch, id, sequence])).digest('base64url');
+  #cursor(id, t, sequence) {
+    const tag = createHmac('sha256', this.#secret).update(JSON.stringify([this.epoch, id, t.generation, sequence])).digest('base64url');
     return `${sequence}.${tag}`;
   }
-  #sequence(id, cursor) {
+  #sequence(id, t, cursor) {
     if (typeof cursor !== 'string' || !/^\d{1,16}\.[A-Za-z0-9_-]{43}$/.test(cursor)) fail('Invalid cursor');
     const seq = Number(cursor.split('.')[0]);
-    const expected = this.#cursor(id, seq);
+    const expected = this.#cursor(id, t, seq);
     if (!Number.isSafeInteger(seq) || expected.length !== cursor.length || !timingSafeEqual(Buffer.from(expected), Buffer.from(cursor))) fail('Cursor scope mismatch');
     return seq;
   }
@@ -244,7 +253,7 @@ export class ThreadEvents {
     if (!['key', 'all'].includes(detail)) fail('Invalid detail');
     const t = this.#threads.get(threadId);
     const first = t.entries[0]?.entry.sequence ?? t.sequence + 1;
-    let seq = cursor === undefined ? first - 1 : this.#sequence(threadId, cursor);
+    let seq = cursor === undefined ? first - 1 : this.#sequence(threadId, t, cursor);
     if (seq > t.sequence) fail('Cursor beyond event window');
     let gap = seq < first - 1 || seq < t.gapAt || (cursor === undefined && t.lost);
     seq = Math.max(seq, first - 1);
@@ -261,7 +270,7 @@ export class ThreadEvents {
       messages.push(output); bytes += n; seq = entry.sequence;
       if (output.truncated) gap = true;
     }
-    return { epoch, threadId, messages, nextCursor: this.#cursor(threadId, seq), hasMore: seq < t.sequence,
+    return { epoch, threadId, messages, nextCursor: this.#cursor(threadId, t, seq), hasMore: seq < t.sequence,
       gap, skipped, window: { first, last: t.sequence } };
   }
   async receive(options) {
@@ -274,6 +283,7 @@ export class ThreadEvents {
     let wake, timer;
     try {
       await new Promise(resolve => { wake = resolve; t.waiters.add(wake); timer = setTimeout(resolve, waitMs); });
+      if (this.#threads.get(options.threadId) !== t) fail('Thread admission is stale');
       return this.read({ ...options, cursor: initial.nextCursor });
     } finally { clearTimeout(timer); t.waiters.delete(wake); this.#waiters--; }
   }

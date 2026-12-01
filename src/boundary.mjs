@@ -12,6 +12,7 @@ const queryFields = {
 const callFields = {
   'thread/start': ['cwd', 'ephemeral'],
   'thread/resume': ['threadId'],
+  'thread/unsubscribe': ['threadId'],
   'turn/start': ['threadId', 'input'],
   'turn/steer': ['threadId', 'expectedTurnId', 'input'],
   'turn/interrupt': ['threadId', 'turnId']
@@ -107,6 +108,7 @@ export async function createBoundary({ allowedRoots, nativeFields, sandbox = 're
     'thread/items/list': ['threadId', 'turnId'],
     'thread/start': ['cwd', 'ephemeral', 'sandbox', 'approvalPolicy'],
     'thread/resume': ['threadId', 'cwd', 'sandbox', 'approvalPolicy'],
+    'thread/unsubscribe': ['threadId'],
     'turn/start': ['threadId', 'input', 'cwd', 'sandboxPolicy', 'approvalPolicy'],
     'turn/steer': ['threadId', 'expectedTurnId', 'input'],
     'turn/interrupt': ['threadId', 'turnId']
