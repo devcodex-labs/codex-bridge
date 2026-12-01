@@ -27,4 +27,4 @@ The [PR workflow](.github/workflows/verify.yml) runs both Windows and Ubuntu. Wi
 3. Open or update the pull request against the agreed base. Include the change's scope, test results, limitations and any native compatibility impact. Let the platform checks finish before requesting review.
 4. Keep `config.local.json`, credentials, private identifiers, raw logs and local evidence out of Git. Share a redacted reproduction or summary through an authorized channel. Use synthetic paths and IDs in examples.
 
-The package remains private and unreleased. A maintainer decision is required for the repository license and any distribution policy.
+The repository source code is licensed under the [MIT License](LICENSE). The package remains private and unreleased. npm distribution and other release channels are separate decisions.
