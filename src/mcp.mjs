@@ -9,8 +9,11 @@ import { z } from 'zod';
 const id = z.string().min(1).max(512);
 const params = z.record(z.string(), z.unknown());
 const approvalScope = { epoch: id, threadId: id, requestHandle: id };
+const progressScope = { epoch: id, threadId: id, turnId: id };
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const approvalUi = 'ui://codex-bridge/approval.html';
+const progressUi = 'ui://codex-bridge/progress.html';
+const appMimeType = 'text/html;profile=mcp-app';
 const tools = [
   ['codex_query', 'query', true,
     'Read native scoped state. First call bridge/status for the current epoch and configured tempArtifactsDir root. ' +
@@ -33,14 +36,27 @@ const tools = [
     z.object({ epoch: id, threadId: id.optional(), rpcId: id.optional(), cursor: id.optional(), waitMs: z.number().int().min(0).max(30000).optional(), limit: z.number().int().min(1).max(100).optional(), detail: z.enum(['key', 'all']).optional() }).strict()],
   ['codex_respond', 'respond', false, 'Reply to one pending native approval. Accept requires independent local human confirmation. No persistent or elevated permission grants.', z.object({ epoch: id, threadId: id, requestHandle: id, result: params.optional(), error: params.optional() }).strict()]
 ];
-export function buildMcp(bridge, queryStatus, approvalHtml) {
+export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml) {
   const mcp = new McpServer({ name: 'codex-bridge', version: bridgeVersion });
   const exposedTools = [...tools];
+  if (progressHtml) {
+    mcp.registerResource('codex-progress-card', progressUi, { mimeType: appMimeType }, async () => ({
+      contents: [{ uri: progressUi, mimeType: appMimeType, text: progressHtml }]
+    }));
+    exposedTools.push(
+      ['codex_progress_card', 'progress', true,
+        'Optionally open a Chat progress card after a successful turn/start or for a known native Turn in an admitted Thread. ' +
+        'Pass the exact epoch, threadId and turnId from native evidence. This read-only card follows that Turn and refreshes on demand.',
+        z.object(progressScope).strict(), { ui: { resourceUri: progressUi } }],
+      ['codex_progress_read', 'progress', true,
+        'Refresh one scoped read-only progress snapshot from native events and bounded history.',
+        z.object({ ...progressScope, cursor: id.optional() }).strict(), { ui: { visibility: ['app'] } }]
+    );
+  }
   if (bridge.verifyBrowserApproval) {
     if (!approvalHtml?.trim()) throw new Error('Cannot read the browser approval resource at startup');
-    const mimeType = 'text/html;profile=mcp-app';
-    mcp.registerResource('codex-approval-card', approvalUi, { mimeType }, async () => ({
-      contents: [{ uri: approvalUi, mimeType, text: approvalHtml }]
+    mcp.registerResource('codex-approval-card', approvalUi, { mimeType: appMimeType }, async () => ({
+      contents: [{ uri: approvalUi, mimeType: appMimeType, text: approvalHtml }]
     }));
     exposedTools.push(
       ['codex_approval_card', 'browserApprovalCard', true,
@@ -88,7 +104,7 @@ async function body(req) {
   return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks, size)));
 }
 // MCP exchanges own only their SDK transport, never the native connection or Thread.
-export async function startMcp({ bridge, capture = () => ({ bridge }), token, port = 8765, approvalHtml }) {
+export async function startMcp({ bridge, capture = () => ({ bridge }), token, port = 8765, approvalHtml, progressHtml }) {
   if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{32,128}$/.test(token)) throw new Error('Independent random loopback token required');
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('Invalid port');
   let active = 0;
@@ -111,7 +127,7 @@ export async function startMcp({ bridge, capture = () => ({ bridge }), token, po
       const generation = capture();
       const parsed = await body(req);
       if (res.destroyed) return;
-      mcp = buildMcp(generation.bridge, generation.queryStatus, approvalHtml);
+      mcp = buildMcp(generation.bridge, generation.queryStatus, approvalHtml, progressHtml);
       const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
       await mcp.connect(transport);
       if (res.destroyed) { await mcp.close(); return; }

@@ -714,6 +714,130 @@ async function fixture(t, { sandbox, approvalPolicy, approvalsReviewer, networkA
   return { bridge, connection, a, b, outside, call, start, tempArtifactsDir };
 }
 
+test('progress requires the exact verified Turn and projects native events without dispatching writes', async t => {
+  const nativeProtocol = { ...protocol, events: [...protocol.events, 'turn/plan/updated'],
+    notification: (m, p) => protocol.notification(m, p) || m === 'turn/plan/updated' };
+  const { bridge, connection, a, b, call, start } = await fixture(t, { nativeProtocol });
+  const threadId = await start(a), otherThread = await start(b);
+  const requested = await call('turn/start', { threadId, input: turnInput });
+  const separate = await call('turn/start', { threadId: otherThread, input: turnInput });
+  const scope = { epoch: 'e', threadId, turnId: requested.result.turn.id };
+  const writes = () => connection.history.filter(x => x.method === 'turn/start' || x.method === 'turn/steer' || x.method === 'turn/interrupt').length;
+  const baseline = writes();
+  const opened = await bridge.progress(scope);
+  assert.deepEqual(opened.scope, scope);
+  assert.equal(opened.status, 'inProgress');
+  assert.equal(opened.durationMs, undefined);
+  assert.equal(opened.plan, undefined);
+  const other = await bridge.receive({ epoch: 'e', threadId: otherThread, waitMs: 0 });
+  await assert.rejects(bridge.progress({ ...scope, cursor: other.nextCursor }), { code: 'scopeRejected' });
+  await assert.rejects(bridge.progress({ ...scope, epoch: 'old' }), { code: 'scopeRejected' });
+  assert.equal((await bridge.progress({ ...scope, turnId: 'never-seen' })).state, 'unavailable');
+  function event(method, params) { connection.emit('notification', { method, params: { threadId, turnId: scope.turnId, ...params } }); }
+  event('turn/plan/updated', { plan: [{ step: 'Compile', status: 'inProgress' }] });
+  event('turn/plan/updated', { turnId: 'other-turn', plan: [{ step: 'Wrong plan', status: 'completed' }] });
+  event('item/completed', { item: { type: 'commandExecution', command: 'private command', aggregatedOutput: 'private output', status: 'completed' } });
+  event('item/completed', { item: { type: 'reasoning', text: 'private reasoning' } });
+  connection.emit('request', nativeRequest(91, threadId, scope.turnId));
+  connection.emit('request', nativeRequest(92, otherThread, separate.result.turn.id));
+  await new Promise(resolve => setImmediate(resolve));
+  const updated = await bridge.progress({ ...scope, cursor: opened.cursor });
+  assert.deepEqual(updated.plan, [{ step: 'Compile', status: 'inProgress' }]);
+  assert.equal(updated.pendingApprovals, 1);
+  assert.ok(updated.events.some(e => e.kind === 'commandExecution'));
+  assert.doesNotMatch(JSON.stringify(updated), /private command|private output|private reasoning|Wrong plan|requestHandle/);
+  assert.equal(writes(), baseline);
+  assert.deepEqual(connection.sent, []);
+});
+
+test('progress can open late from bounded exact Turn history and preserves native terminal facts', async t => {
+  const { bridge, connection, a, start } = await fixture(t);
+  const threadId = await start(a);
+  const scope = { epoch: 'e', threadId, turnId: 'older' };
+  const request = connection.request.bind(connection), reads = [];
+  let status = 'completed';
+  connection.request = (method, params, guard) => {
+    if (method === 'thread/turns/list') {
+      reads.push({ method, ...params });
+      return { promise: Promise.resolve({ result: params.cursor === undefined
+        ? { data: [{ id: 'newer', status: 'completed', durationMs: 5 }], nextCursor: 'older-page' }
+        : { data: [{ id: scope.turnId, status, startedAt: 100, completedAt: 104,
+          ...(status === 'failed' && { error: { message: 'private native error' } }) }], nextCursor: null } }) };
+    }
+    if (method === 'thread/items/list') {
+      reads.push({ method, ...params });
+      return { promise: Promise.resolve({ result: { data: [
+        { turnId: scope.turnId, item: { type: 'agentMessage', phase: 'commentary', text: 'not final' } },
+        { turnId: scope.turnId, item: { type: 'agentMessage', phase: 'final_answer', text: '<b>literal</b> ' + 'x'.repeat(1400) } }
+      ] } }) };
+    }
+    return request(method, params, guard);
+  };
+  for (const expected of ['completed', 'interrupted', 'failed']) {
+    status = expected;
+    reads.length = 0;
+    const card = await bridge.progress(scope);
+    assert.equal(card.status, expected);
+    assert.equal(card.durationMs, 4000);
+    assert.equal(card.plan, undefined);
+    assert.equal(card.result.text.length, 1000);
+    assert.equal(card.result.truncated, true);
+    assert.equal(card.nativeError, expected === 'failed');
+    assert.doesNotMatch(JSON.stringify(card), /private native error|not final/);
+    assert.deepEqual(reads.map(p => [p.method, p.limit, p.cursor, p.turnId]), [
+      ['thread/turns/list', 8, undefined, undefined],
+      ['thread/turns/list', 8, 'older-page', undefined],
+      ['thread/items/list', 8, undefined, scope.turnId]
+    ]);
+  }
+  assert.equal(connection.history.some(x => x.method === 'turn/start'), false);
+});
+
+test('progress reports incremental windows, truncation, partial and pending reads without guessing completion', async t => {
+  const { bridge, connection, a, call, start } = await fixture(t);
+  const threadId = await start(a);
+  const turn = await call('turn/start', { threadId, input: turnInput });
+  const scope = { epoch: 'e', threadId, turnId: turn.result.turn.id };
+  const first = await bridge.progress(scope);
+  bridge.events.maxEvents = 19;
+  for (let i = 0; i < 22; i++) connection.emit('notification', {
+    method: 'item/completed', params: { threadId, turnId: scope.turnId,
+      item: { type: 'commandExecution', status: 'completed', aggregatedOutput: i === 10 ? 'x'.repeat(28_000) : '' } }
+  });
+  const window = await bridge.progress({ ...scope, cursor: first.cursor });
+  assert.ok(window.notices.includes('gap'));
+  assert.ok(window.notices.includes('eventMore'));
+  assert.ok(window.notices.includes('eventTruncated'));
+  assert.equal(window.events.length, 8);
+  const next = await bridge.progress({ ...scope, cursor: window.cursor });
+  assert.ok(next.events[0].sequence > window.events.at(-1).sequence);
+  assert.ok(!next.notices.includes('eventMore'));
+  assert.deepEqual((await bridge.progress({ ...scope, cursor: first.cursor })).events, window.events);
+
+  const request = connection.request.bind(connection);
+  const limits = [], hold = Promise.withResolvers();
+  let pending = false;
+  connection.request = (method, params, guard) => {
+    if (method !== 'thread/turns/list') return request(method, params, guard);
+    limits.push(params.limit);
+    return { promise: pending ? hold.promise : Promise.resolve({ result: {
+      data: params.limit === 1 ? [{ id: 'historic', status: 'interrupted' }]
+        : [{ id: 'large', status: 'completed', extra: 'x'.repeat(140_000) }], nextCursor: null
+    } }) };
+  };
+  const historical = await bridge.progress({ ...scope, turnId: 'historic' });
+  assert.equal(historical.status, 'interrupted');
+  assert.ok(historical.notices.includes('historyPartial'));
+  assert.deepEqual(limits, [8, 1]);
+  pending = true;
+  bridge.waitMs = 20;
+  const receipt = await bridge.progress({ ...scope, turnId: 'unseen' });
+  assert.deepEqual(receipt, { state: 'unavailable', notices: ['gap', 'eventMore', 'eventTruncated', 'historyPending'] });
+  hold.resolve({ result: { data: [] } });
+  connection.close('fixture-native-disconnect');
+  await assert.rejects(bridge.progress(scope), /Native connection not ready/);
+});
+
 test('Turn dispatch validates task settings and sends only the normalized Plan override', async t => {
   const fields = new Map(protocolFields);
   fields.set('turn/start', new Set([...fields.get('turn/start'), 'model', 'effort', 'collaborationMode']));

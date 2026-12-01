@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add an optional read-only Chat progress card for a verified Codex Turn, with manual refresh, scoped native events and plans, and terminal state.
+
 - Present Bridge as the development collaboration link between ChatGPT Chat and local Codex. The first formal release target is `v1.0.0`.
 - Discover native models and reasoning efforts, set them on `turn/start`, and use Plan or Default when the installed schema supports native collaboration presets.
 - Declare the Codex Bridge source code under the MIT License.

@@ -44,6 +44,12 @@ An epoch- and Thread-bound event `cursor` reads one bounded window. A native pag
 
 Approval handles associate a native request with its `epoch` and Thread. The paired card and local terminal show only previews the Bridge can verify for the corresponding decision. A card proof binds the request, preview and decision to the paired secret. Codex receives one allowed reply. A forwarded receipt confirms delivery to the native connection, and native state provides the execution outcome. [Windows approval procedure](en/windows-workspace.md#handle-approvals-in-chatgpt)
 
+## Read-only Chat progress
+
+The progress resource is captured at startup and included in deployment identity. Opening and refreshing use the same scoped event and history reads as other Bridge clients. The card fixes its epoch, Thread and Turn after a verified open. It renders the existing snapshot on open and makes one app-only tool call per manual refresh. The host handshake pins the parent and origin, and teardown clears timers and the layout observer.
+
+Each snapshot reads up to 16 event entries (24 KiB), up to two Turn history pages of eight with a smaller page at the same position if truncated, and up to one page of eight final-result items. History reads use the existing Bridge envelope limit and wait up to 1.5 seconds per read for the RPC receipt. The rendered card keeps eight projected events, at most eight actual plan steps of 180 characters each, and up to 1,000 characters from a verified final answer. It displays timing supplied by the native Turn and labels unavailable timing as such. The host call times out after 25 seconds. Use direct scoped history when the event window has gaps or the Turn falls outside these read limits.
+
 ## Receipts and recovery
 
 Writes have a per-epoch request key. While the key is retained, identical calls reuse the same RPC ID and result, and conflicting payloads fail. After a transport failure a dispatched write can become unknown. Reconcile before taking another action. Receive waits and write association budgets do not impose a Turn duration limit.

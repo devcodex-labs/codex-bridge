@@ -158,7 +158,7 @@ async function main() {
   const configPath = path.resolve(configArgument ?? 'config.local.json');
   const token = process.env.CODEX_BRIDGE_TOKEN;
   if (!tokenPattern.test(token ?? '')) throw new Error('Set CODEX_BRIDGE_TOKEN to an independent random base64url token');
-  const { build, approvalHtml } = await readDeployment();
+  const { build, approvalHtml, progressHtml } = await readDeployment();
   const [appServer, boundaryModule, bridgeModule, browserModule, native, mcp, schema, controllerModule] =
     await Promise.all([
       import('./app-server.mjs'), import('./boundary.mjs'), import('./bridge.mjs'), import('./browser-approval.mjs'),
@@ -175,6 +175,7 @@ async function main() {
   const interactive = process.stdin.isTTY && process.stderr.isTTY;
   const browserApproval = interactive && config.approvalPolicy !== 'never' ? createBrowserApproval() : undefined;
   if (browserApproval && !approvalHtml?.trim()) throw new Error('Cannot read the browser approval resource at startup');
+  if (!progressHtml?.trim()) throw new Error('Cannot read the browser progress resource at startup');
   const executable = await resolveCodexExecutable(config.codexExecutable);
   const allowedRoots = config.allowedRoots ?? [await defaultWorkspace()];
   const cwd = await realpath(allowedRoots[0]);
@@ -233,11 +234,12 @@ async function main() {
     await controller.start();
     if (shutdown) { await shutdown; return; }
     const verified = await readDeployment();
-    if (JSON.stringify(verified.build) !== JSON.stringify(build) || verified.approvalHtml !== approvalHtml) {
+    if (JSON.stringify(verified.build) !== JSON.stringify(build) || verified.approvalHtml !== approvalHtml ||
+        verified.progressHtml !== progressHtml) {
       throw new Error('Could not verify a stable Bridge deployment during startup. Retry after the checkout or install finishes.');
     }
     http = await startMcp({ capture: () => controller.capture(), token, port: config.port,
-      approvalHtml: browserApproval ? approvalHtml : null });
+      approvalHtml: browserApproval ? approvalHtml : null, progressHtml });
     if (shutdown) { http.close(); http.closeAllConnections(); await shutdown; return; }
     http.on('error', () => {
       process.stderr.write('Bridge loopback listener failed\n');

@@ -241,7 +241,8 @@ reader.on('line', line => {
     clients.push(client);
     await client.connect(new StreamableHTTPClientTransport(url, { requestInit: { headers: { 'x-codex-bridge-token': token } } }));
     const { tools } = await client.listTools();
-    assert.equal(tools.length, 4);
+    assert.deepEqual(tools.map(tool => tool.name).sort(),
+      ['codex_call', 'codex_progress_card', 'codex_progress_read', 'codex_query', 'codex_receive', 'codex_respond']);
     const r = await client.callTool({ name: 'codex_query', arguments: { method: 'bridge/status' } });
     assert.equal(r.structuredContent.result.ready, true);
     assert.equal(r.structuredContent.result.version, 'codex-cli 1.2.3');
@@ -388,6 +389,12 @@ for (const { sandbox, networkAccess, approvalPolicy, approvalsReviewer, defaultM
     if (defaultReasoningEffort) assert.equal(started.result.reasoningEffort, defaultReasoningEffort);
     const threadId = started.result.thread.id;
     assert.equal(typeof threadId, 'string');
+    if (sandbox === 'read-only') {
+      const progress = await call('codex_progress_card', { epoch: expectedEpoch, threadId, turnId: 'fixture-nonexistent-turn' });
+      assert.equal(progress.state, 'unavailable');
+      assert.equal(Object.hasOwn(progress, 'scope'), false);
+      t.diagnostic('Real native Thread with no matching Turn did not bind the progress card');
+    }
     const read = await call('codex_query', { method: 'thread/read', expectedEpoch, params: { threadId, includeTurns: false } });
     assert.equal(read.state, 'ok', JSON.stringify(read));
     assert.equal(read.result.thread.id, threadId);

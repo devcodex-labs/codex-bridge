@@ -70,6 +70,12 @@ Bridge 使用一个原生进程承载多个 Thread，通信记录容量有限。
 
 嵌套 wire 字段是 `reasoning_effort`。Bridge 补入 `developer_instructions: null`，由 Codex 使用内置模式指令。可用顶层 `model` 或 `effort` 补齐缺失的嵌套值，两处都传时必须一致。原生 Codex 优先采用 `collaborationMode`，因此传入模式时，Bridge 只发送归一化后的模式对象。显式使用 `mode: "default"` 退出 Plan。省略模式时，Codex 沿用当前 Thread 的模式。Plan 仍受现有沙箱和审批策略限制。
 
+### 在 Chat 中跟进 Turn
+
+`turn/start` 成功后，或通过原生历史确认已接入 Thread 中的某个 Turn 后，可按需调用 `codex_progress_card`，传入准确的 `epoch`、`threadId` 和 `turnId`。Turn ID 取自 `turn/start` 或其最终 RPC 回执中的原生 `result.turn.id`。开卡和刷新都是只读操作。卡片只绑定一次，点击刷新时推进自己的事件游标。Chat 或 Work 仍可直接用 `codex_receive`。
+
+卡片显示已核实的原生状态、观察到的真实计划步骤、最近原生事件、待审批数和可用的原生耗时。原生终态可附带简短的最终回答片段和安全错误提示。审批仍使用独立的审批卡。无法确认的 Turn、事件缺口、截断、待处理 RPC 或失效绑定会明确提示。需要另开卡时，先用作用域内的 `thread/turns/list`（summary，必要时缩页）及指定准确 Turn ID 的 `thread/items/list` 核对。卡片只按需刷新。真实 ChatGPT 宿主端到端使用尚未验收。[架构](docs/architecture.zh-CN.md#chat-只读进度)
+
 ### 工具和状态
 
 | 工具 | 用途 |
@@ -78,6 +84,7 @@ Bridge 使用一个原生进程承载多个 Thread，通信记录容量有限。
 | `codex_call` | 携带 `expectedEpoch`、`requestKey`、method、params 派发允许的原生写入。 |
 | `codex_receive` | 带 `epoch`，选择 `threadId` 和可选事件 `cursor`，或传入 `rpcId`。waitMs 为 0–30,000，轮询不会启动或取消 Turn。 |
 | `codex_respond` | 携带 `epoch`、`threadId`、`requestHandle` 和一个原生 result 或 error 回复。批准需要独立的本机人工确认。 |
+| `codex_progress_card` | 在 Chat 中按需打开已核实 Turn 的只读进度卡。App 专用的 `codex_progress_read` 只按需刷新。 |
 | `codex_approval_card` | 启用时打开待审批卡片。仅 App 可调用的 `codex_approval_detail` 和 `codex_approval_submit` 使用配对签名。 |
 
 `bridge/status` 返回就绪状态、`epoch`、可用方法、Codex 和 Bridge 版本、部署身份与原生恢复状态。以运行实例的返回值发现实际可用方法。[原生方法范围](docs/architecture.zh-CN.md)

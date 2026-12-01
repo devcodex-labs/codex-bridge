@@ -13,7 +13,7 @@ const files = [
   'src/app-server.mjs', 'src/approval.html', 'src/approvals.mjs', 'src/boundary.mjs',
   'src/bridge.mjs', 'src/browser-approval.mjs', 'src/codex-executable.mjs', 'src/deployment.mjs',
   'src/diagnostics.mjs', 'src/elicitation.mjs', 'src/index.mjs', 'src/mcp.mjs',
-  'src/messages.mjs', 'src/native-controller.mjs', 'src/protocol.mjs'
+  'src/messages.mjs', 'src/native-controller.mjs', 'src/progress.html', 'src/progress.mjs', 'src/protocol.mjs'
 ];
 const sha256 = data => createHash('sha256').update(data).digest('hex');
 const exec = promisify(execFile);
@@ -102,5 +102,6 @@ export async function readDeployment(directory = root) {
   const state = deps.state === 'mismatch' || (complete && !packageMatches) ? 'mismatch'
     : !complete || !git ? 'unknown' : git.dirty ? 'dirty' : 'clean';
   return { build: Object.freeze({ state, commit: git?.commit ?? null, sha256: sha, dependencies: deps.state }),
-    approvalHtml: snapshot.get('src/approval.html')?.toString('utf8') };
+    approvalHtml: snapshot.get('src/approval.html')?.toString('utf8'),
+    progressHtml: snapshot.get('src/progress.html')?.toString('utf8') };
 }

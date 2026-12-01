@@ -70,6 +70,12 @@ If `bridge/status.methods` includes `collaborationMode/list`, query it with empt
 
 The inner wire key is `reasoning_effort`. Bridge supplies `developer_instructions: null` for Codex's built-in instructions. A top-level `model` or `effort` can fill a missing nested value. Duplicate values must match. Bridge sends only the normalized `collaborationMode` when a mode is supplied because native Codex gives that object precedence. Use explicit `mode: "default"` to leave Plan. With no mode field, native Codex uses the Thread's current mode. Plan leaves the existing sandbox and approval policy in force.
 
+### Follow a Turn in Chat
+
+After a successful `turn/start`, or once native history has identified a Turn in an admitted Thread, optionally open `codex_progress_card` with its exact `epoch`, `threadId` and `turnId`. Use the native `result.turn.id` from `turn/start` or its finalized RPC receipt. Opening and refreshing are read-only. The card binds once to that Turn, and its Refresh button advances its own event cursor. Chat and Work can keep using `codex_receive` directly.
+
+The card shows verified native status, actual plan steps when observed, recent native events, pending approval count, and native elapsed time when available. A terminal state can include a short excerpt of a native final answer and a safe error indicator. Approvals still use the separate approval card. A missing Turn, event gap, truncated read, pending RPC, or stale binding is called out. Reconcile with scoped `thread/turns/list` (summary and smaller pages if needed) and `thread/items/list` for the exact Turn before opening another card. The card refreshes only on demand. ChatGPT Host end-to-end use is unverified. [Architecture](docs/architecture.md#read-only-chat-progress)
+
 ### Tools and status
 
 | Tool | Use |
@@ -78,6 +84,7 @@ The inner wire key is `reasoning_effort`. Bridge supplies `developer_instruction
 | `codex_call` | Dispatch an allowed native write with `expectedEpoch`, `requestKey`, `method` and `params`. |
 | `codex_receive` | With `epoch`, choose either `threadId` and optional event `cursor`, or `rpcId`. `waitMs` accepts 0–30,000. Polling never starts or cancels a Turn. |
 | `codex_respond` | Reply with `epoch`, `threadId`, `requestHandle` and one native result or error. Acceptance requires independent local human confirmation. |
+| `codex_progress_card` | In Chat, optionally open a read-only card for one verified Turn. Its app-only `codex_progress_read` tool refreshes on demand. |
 | `codex_approval_card` | When enabled, open the card for a pending request. The app-only `codex_approval_detail` and `codex_approval_submit` use the paired proof. |
 
 `bridge/status` reports readiness, epoch, methods, installed Codex and Bridge versions, deployment identity, and native recovery. For method discovery use the status from the running process. The supported native subset is also described in the [architecture](docs/architecture.md).

@@ -7,6 +7,7 @@ import { BridgeRequestError, queryMethods, callMethods } from './boundary.mjs';
 import { validApprovalContent } from './elicitation.mjs';
 import { NativeCapacityError, NativeWriteSkipped } from './app-server.mjs';
 import { nativeFault } from './diagnostics.mjs';
+import { readProgress } from './progress.mjs';
 
 const object = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const rpcError = (code, message) => ({ state: 'error', error: { code, message } });
@@ -691,7 +692,7 @@ export class Bridge {
       release();
     }
   }
-  async query(args) {
+  async query(args, { waitMs } = {}) {
     fields(args, ['method', 'params', 'expectedEpoch']);
     if (args.method === 'bridge/status') {
       if (args.expectedEpoch !== undefined && args.expectedEpoch !== this.epoch) throw scopeError('Stale epoch');
@@ -718,7 +719,7 @@ export class Bridge {
     return this.#submit({ epoch: this.epoch, method: args.method, params },
       context => this.#run('query', args.method, params, context), (_, reason) => error(reason === 'native-frame-too-large'
         ? 'Native frame exceeded the transport limit. Get the current epoch from bridge/status and retry the original read with less detail or a smaller page. A single oversized item requires local access.'
-        : 'Native connection closed before the read could be verified. Get the current epoch from bridge/status before retrying.'));
+        : 'Native connection closed before the read could be verified. Get the current epoch from bridge/status before retrying.'), waitMs);
   }
   async call(args) {
     fields(args, ['method', 'params', 'expectedEpoch', 'requestKey']);
@@ -730,10 +731,10 @@ export class Bridge {
       context => this.#run('call', args.method, args.params, context), dispatched => dispatched ? unknownWrite()
         : error('Native connection closed before the write was dispatched'));
   }
-  async #submit(args, run, onDisconnect) {
+  async #submit(args, run, onDisconnect, waitMs = this.waitMs) {
     try {
       const id = this.ledger.submit(args, run, onDisconnect);
-      const receipt = await this.ledger.receive({ epoch: this.epoch, rpcId: id, waitMs: this.waitMs }, { returnPendingAtCapacity: true });
+      const receipt = await this.ledger.receive({ epoch: this.epoch, rpcId: id, waitMs }, { returnPendingAtCapacity: true });
       if (this.#accountRouting) await this.verifyAccountRouting();
       if (this.#accountScopeChanged && args.requestKey !== undefined &&
           (receipt.state !== 'error' || (receipt.error?.category === 'nativeError' && receipt.error.stage !== 'preflight'))) {
@@ -770,6 +771,29 @@ export class Bridge {
     this.#checkAccountScope();
     if (cwd !== t.cwd || this.#threads.get(args.threadId) !== t) throw scopeError('Thread not admitted');
     return { ...r, ...eventScope(t.releaseRisk), pendingRequests: this.pending.list(args.threadId), threadFault: t.isolation ?? null };
+  }
+  async progress(args) {
+    fields(args, ['epoch', 'threadId', 'turnId', 'cursor']);
+    const scope = { epoch: identifier(args.epoch), threadId: identifier(args.threadId), turnId: identifier(args.turnId) };
+    const { epoch, threadId, turnId } = scope;
+    const admission = this.#threads.get(threadId);
+    const view = await readProgress(scope, args.cursor, {
+      receive: options => this.receive(options),
+      query: (method, params) => this.query({ method, expectedEpoch: epoch, params }, { waitMs: Math.min(this.waitMs, 1500) }),
+      supports: (method, field) => this.boundary.methods.includes(method) &&
+        (field === undefined || this.protocol.fields.get(method)?.has(field)),
+      active: () => !!admission && this.#threads.get(threadId) === admission && !admission.isolation &&
+        !admission.releasing && !admission.uncertain && admission.active === turnId && admission.verifiedTurn === turnId
+    });
+    this.#check(epoch);
+    if (this.#threads.get(threadId) !== admission || admission?.releasing || admission?.releaseUnknown) {
+      throw scopeError('Thread admission changed');
+    }
+    if (admission?.isolation) {
+      if (!view.notices.includes('threadFault')) view.notices.push('threadFault');
+      if (view.status === 'inProgress') view.status = 'unknown';
+    }
+    return view;
   }
   async #checkApprovalScope({ epoch, threadId, requestHandle }) {
     if (epoch !== this.epoch || this.#accountScopeChanged) return false;

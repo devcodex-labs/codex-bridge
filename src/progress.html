@@ -1,0 +1,347 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Codex progress</title>
+<style>
+  :root { color-scheme: light dark; --ink: #182526; --muted: #526260; --line: #c7d3d0; --surface: #f6faf8; --accent: #006754; }
+  @media (prefers-color-scheme: dark) {
+    :root { --ink: #e6f0ed; --muted: #aabeb8; --line: #435c56; --surface: #152621; --accent: #86dbc4; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 12px; color: var(--ink); font: 14px/1.5 system-ui, sans-serif; overflow-wrap: anywhere; }
+  main { max-width: 660px; margin-inline: auto; padding: 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
+  header, .controls, dl { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
+  header { justify-content: space-between; align-items: flex-start; }
+  h1, h2, p, dl, ol, ul { margin: 0; }
+  h1 { font-size: 1.2rem; }
+  h2 { margin-block-end: 4px; font-size: 1rem; }
+  #status { font-weight: 600; color: var(--accent); }
+  dt, #notices, #history, .empty { color: var(--muted); }
+  dd { margin: 0; font-weight: 600; }
+  section, dl, #notices, #history { margin-top: 12px; }
+  ul, ol { padding-inline-start: 1.35em; }
+  pre { margin: 0; font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; }
+  button, select { min-height: 36px; padding: 4px 8px; border: 1px solid var(--line); border-radius: 6px; font: inherit; }
+  button:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  @media (max-width: 360px) { body { padding: 6px; } main { padding: 12px; } }
+</style>
+</head>
+<body>
+<main aria-labelledby="title">
+  <header>
+    <div>
+      <h1 id="title">Codex progress</h1>
+      <p id="status" role="status" aria-live="polite">Connecting to Chat…</p>
+    </div>
+    <div class="controls">
+      <select id="language" aria-label="Language">
+        <option value="en">English</option>
+        <option value="zh-CN" lang="zh-CN">简体中文</option>
+      </select>
+      <button id="refresh" type="button" disabled>Refresh</button>
+    </div>
+  </header>
+  <div id="view" hidden>
+    <details>
+      <summary id="scopeLabel">Turn scope</summary>
+      <dl>
+        <div><dt>Turn</dt><dd><code id="turnId"></code></dd></div>
+        <div><dt>Thread</dt><dd><code id="threadId"></code></dd></div>
+        <div><dt>Epoch</dt><dd><code id="epoch"></code></dd></div>
+      </dl>
+    </details>
+    <dl>
+      <div><dt id="elapsedLabel">Elapsed</dt><dd id="elapsed"></dd></div>
+      <div><dt id="pendingLabel">Pending approvals</dt><dd id="pending"></dd></div>
+    </dl>
+    <section id="planSection" aria-labelledby="planLabel" hidden>
+      <h2 id="planLabel">Native plan</h2>
+      <ol id="plan"></ol>
+    </section>
+    <section aria-labelledby="eventsLabel">
+      <h2 id="eventsLabel">Recent native events</h2>
+      <p id="noEvents" class="empty"></p>
+      <ul id="events"></ul>
+    </section>
+    <section id="resultSection" aria-labelledby="resultLabel" hidden>
+      <h2 id="resultLabel">Final result</h2>
+      <pre id="result"></pre>
+    </section>
+  </div>
+  <ul id="notices" aria-live="polite" hidden></ul>
+  <p id="history" hidden></p>
+</main>
+<script type="module">
+  const elements = Object.fromEntries([
+    'title', 'status', 'language', 'refresh', 'view', 'scopeLabel', 'turnId', 'threadId', 'epoch', 'elapsedLabel', 'elapsed', 'pendingLabel', 'pending',
+    'planSection', 'planLabel', 'plan', 'eventsLabel', 'noEvents', 'events', 'resultSection', 'resultLabel', 'result',
+    'notices', 'history'
+  ].map(id => [id, document.getElementById(id)]));
+  const strings = {
+    title: ['Codex progress', 'Codex 进度'], language: ['Language', '语言'], refresh: ['Refresh', '刷新'], scopeLabel: ['Turn scope', 'Turn 作用域'],
+    elapsedLabel: ['Elapsed', '耗时'], pendingLabel: ['Pending approvals', '待审批'],
+    planLabel: ['Native plan', '原生计划'], eventsLabel: ['Recent native events', '最近原生事件'],
+    resultLabel: ['Final result', '最终结果'], noResult: ['No verified final message in this view.', '本视图暂无可核实的最终消息。'],
+    noEvents: ['No events for this Turn in the observed window.', '已读取的窗口中暂无此 Turn 的事件。'],
+    connecting: ['Connecting to Chat…', '正在连接 Chat…'], waiting: ['Waiting for a verified Turn…', '正在等待已核实的 Turn…'],
+    unavailable: ['Turn unavailable', '无法确认此 Turn'], hostUnavailable: ['Chat card connection unavailable', '无法连接 Chat 卡片'],
+    refreshing: ['Refreshing…', '正在刷新…'], closed: ['Card closed', '卡片已关闭'],
+    unknown: ['Status unknown', '状态未知'], inProgress: ['In progress', '执行中'], completed: ['Completed', '已完成'],
+    interrupted: ['Interrupted', '已中断'], failed: ['Failed', '失败'], pending: ['Pending', '待处理'],
+    declined: ['Declined', '已拒绝'], notAvailable: ['Unavailable', '不可用'],
+    turnStarted: ['Turn started', 'Turn 已开始'], turnCompleted: ['Turn ended', 'Turn 已结束'],
+    planUpdated: ['Plan updated', '计划已更新'], agentMessage: ['Agent message', 'Agent 消息'], commandExecution: ['Command', '命令'],
+    fileChange: ['File change', '文件变更'], mcpToolCall: ['MCP tool', 'MCP 工具'], dynamicToolCall: ['Tool', '工具'],
+    started: ['Started', '已开始'], finished: ['Finished', '已结束'],
+    nativeError: ['Codex reported an error for this Turn.', 'Codex 报告此 Turn 出现错误。'],
+    resultTruncated: ['Final message excerpt is shortened.', '最终消息仅显示截取片段。'],
+    gap: ['The event window has a gap.', '事件窗口存在缺口。'],
+    eventTruncated: ['Some event details were truncated.', '部分事件详情已截断。'],
+    eventMore: ['More events are available. Refresh to read the next window.', '还有事件可读。刷新可读取下一个窗口。'],
+    planTruncated: ['Only part of this native plan is shown.', '仅展示此原生计划的一部分。'],
+    historyPending: ['A native history query is pending. Wait and refresh manually.', '原生历史查询仍在等待。稍后手动刷新。'],
+    historyPartial: ['A history page was truncated.', '一页历史已截断。'],
+    historyMore: ['More history exists beyond this read limit.', '本次读取上限之外还有历史。'],
+    historyUnavailable: ['A history read could not be verified.', '有一项历史读取无法核实。'],
+    threadFault: ['Bridge marked the Thread uncertain. Reconcile native history.', 'Bridge 将此 Thread 标记为不确定。请核对原生历史。'],
+    conflictingStatus: ['Native terminal states disagree. Reconcile history.', '原生终态不一致。请核对历史。'],
+    stale: ['This epoch is stale. Open a new card only after verifying the Turn scope.', '此 epoch 已失效。核对 Turn 作用域后另开卡片。'],
+    cursorInvalid: ['The event cursor is no longer valid for this Thread. Recheck history before opening another card.', '此事件游标已不适用于该 Thread。请先核对历史再另开卡片。'],
+    scopeChanged: ['Turn or Thread scope could not be verified. Reopen only with verified IDs.', '无法核实 Turn 或 Thread 作用域。请用已验证的 ID 另开卡片。'],
+    disconnected: ['Native connection is unavailable.', '原生连接不可用。'],
+    readFailed: ['Refresh returned no verified snapshot. Any displayed details are from earlier reads.', '刷新未取得已核实的快照。已显示内容来自此前读取。'],
+    timedOut: ['The read timed out. Refresh manually to try again.', '读取超时。可手动刷新重试。'],
+    history: ['In Chat, use thread/turns/list (summary, smaller pages if needed) and thread/items/list with the exact Turn ID to verify history. Open a new card if the binding is stale.',
+      '可在 Chat 中用 thread/turns/list（summary，必要时缩页）及指定准确 Turn ID 的 thread/items/list 核对历史。绑定失效时另开卡片。']
+  };
+  const serverNotices = new Set(['gap', 'eventTruncated', 'eventMore', 'planTruncated', 'historyPending',
+    'historyPartial', 'historyMore', 'historyUnavailable', 'threadFault', 'conflictingStatus']);
+  const kinds = new Set(['turnStarted', 'turnCompleted', 'planUpdated', 'agentMessage', 'commandExecution',
+    'fileChange', 'mcpToolCall', 'dynamicToolCall', 'nativeError']);
+  const terminal = new Set(['completed', 'failed', 'interrupted']);
+  const statuses = new Set(['unknown', 'inProgress', ...terminal]);
+  const scopeKeys = ['epoch', 'threadId', 'turnId'];
+  const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+  const id = value => typeof value === 'string' && value.length > 0 && value.length <= 512;
+  const validScope = value => record(value) && Object.keys(value).length === scopeKeys.length && scopeKeys.every(key => id(value[key]));
+  const sameScope = value => validScope(value) && scopeKeys.every(key => value[key] === scope[key]);
+  const number = value => Number.isSafeInteger(value) && value >= 0;
+  const label = key => strings[key][language === 'zh-CN' ? 1 : 0];
+  function locale(value) {
+    if (typeof value !== 'string' || !value) return undefined;
+    try { return new Intl.Locale(value).language === 'zh' ? 'zh-CN' : 'en'; } catch { return undefined; }
+  }
+  let language = locale(navigator.language) ?? 'en';
+  let pickedLanguage = false;
+  const parent = window.parent;
+  const protocolVersion = '2026-01-26';
+  let hostOrigin, initialized = false, closed = false, blocked = false, busy = false;
+  let sequence = 0, request, observer, scope, cursor;
+  let screen = 'connecting', view, issues = [];
+  const eventHistory = new Map();
+
+  function row(text) {
+    const item = document.createElement('li');
+    item.textContent = text;
+    return item;
+  }
+  function render() {
+    document.documentElement.lang = language;
+    document.title = label('title');
+    for (const key of ['title', 'refresh', 'scopeLabel', 'elapsedLabel', 'pendingLabel', 'planLabel', 'eventsLabel', 'resultLabel', 'noEvents', 'history']) {
+      elements[key].textContent = label(key);
+    }
+    elements.language.value = language;
+    elements.language.setAttribute('aria-label', label('language'));
+    elements.status.textContent = label(closed ? 'closed' : busy ? 'refreshing' : view && issues.length ? 'unknown' : view?.status ?? screen);
+    elements.refresh.disabled = !scope || blocked || busy || closed;
+    elements.view.hidden = !view;
+    if (view) {
+      for (const key of scopeKeys) elements[key].textContent = scope[key];
+      elements.elapsed.textContent = number(view.durationMs)
+        ? new Intl.NumberFormat(language, { maximumFractionDigits: 3 }).format(view.durationMs / 1000) + (language === 'zh-CN' ? ' 秒' : ' s')
+        : label('notAvailable');
+      elements.pending.textContent = number(view.pendingApprovals) ? String(view.pendingApprovals) : label('notAvailable');
+      elements.planSection.hidden = !view.plan?.length;
+      elements.plan.replaceChildren(...(view.plan ?? []).map(s => row(s.step + ' · ' + label(s.status))));
+      const entries = [...eventHistory.values()];
+      elements.noEvents.hidden = entries.length > 0;
+      elements.events.replaceChildren(...entries.map(e => row([e.kind, e.phase, e.status].filter(Boolean).map(label).join(' · '))));
+      elements.resultSection.hidden = !terminal.has(view.status);
+      elements.result.textContent = view.result?.text ?? label('noResult');
+    }
+    const notes = [...new Set([...issues, ...(view?.notices ?? []),
+      ...(view?.nativeError ? ['nativeError'] : []), ...(view?.result?.truncated ? ['resultTruncated'] : [])])];
+    elements.notices.replaceChildren(...notes.map(k => row(label(k))));
+    elements.notices.hidden = !notes.length;
+    elements.history.hidden = !notes.length && screen !== 'unavailable';
+  }
+  elements.language.addEventListener('change', () => {
+    language = locale(elements.language.value) ?? 'en';
+    pickedLanguage = true;
+    render();
+  });
+
+  function post(message) {
+    // An opaque sandbox origin requires '*' as the target, with Window and received origin still pinned.
+    parent.postMessage({ jsonrpc: '2.0', ...message }, !hostOrigin || hostOrigin === 'null' ? '*' : hostOrigin);
+  }
+  function settle() {
+    const pending = request;
+    request = undefined;
+    if (pending) clearTimeout(pending.timer);
+    return pending;
+  }
+  function ask(method, params) {
+    return new Promise((resolve, reject) => {
+      if (closed || request || parent === window || (!initialized && method !== 'ui/initialize')) {
+        reject(new Error('hostUnavailable'));
+        return;
+      }
+      const requestId = ++sequence;
+      const timer = setTimeout(() => {
+        if (request?.id === requestId) settle().reject(new Error('timedOut'));
+      }, 25000);
+      request = { id: requestId, method, resolve, reject, timer };
+      try { post({ id: requestId, method, params }); }
+      catch { settle()?.reject(new Error('hostUnavailable')); }
+    });
+  }
+  function close() {
+    if (closed) return;
+    closed = true;
+    settle()?.reject(new Error('closed'));
+    observer?.disconnect();
+    window.removeEventListener('message', onMessage);
+    window.removeEventListener('pagehide', close);
+    render();
+  }
+  function validInitialization(data) {
+    return record(data) && data.protocolVersion === protocolVersion && record(data.hostInfo) &&
+      typeof data.hostInfo.name === 'string' && typeof data.hostInfo.version === 'string' &&
+      record(data.hostCapabilities) && record(data.hostContext);
+  }
+  function validOrigin(origin) {
+    if (origin === 'null') return true;
+    try { const url = new URL(origin); return /^https?:$/.test(url.protocol) && origin === url.origin; } catch { return false; }
+  }
+
+  function apply(data) {
+    cursor = id(data.cursor) ? data.cursor : cursor;
+    const facts = Array.isArray(data.notices) ? data.notices.filter(n => serverNotices.has(n)) : [];
+    const notices = new Set([...(view?.notices ?? []).filter(n => n === 'gap' || n === 'eventTruncated' ||
+      n === 'conflictingStatus' || (n === 'planTruncated' && !Array.isArray(data.plan))), ...facts]);
+    if (terminal.has(view?.status) && terminal.has(data.status) && view.status !== data.status) notices.add('conflictingStatus');
+    const status = notices.has('conflictingStatus') ? 'unknown' : terminal.has(view?.status) ? view.status : data.status;
+    const result = typeof data.result?.text === 'string'
+      ? { text: data.result.text.slice(0, 1000), truncated: data.result.truncated === true || data.result.text.length > 1000 }
+      : view?.result;
+    const plan = Array.isArray(data.plan) ? data.plan.slice(0, 8).filter(s => typeof s?.step === 'string' &&
+      ['pending', 'inProgress', 'completed'].includes(s.status)).map(s => ({ step: s.step.slice(0, 180), status: s.status })) : view?.plan;
+    if (Array.isArray(data.events)) {
+      for (const e of data.events.slice(0, 8)) if (number(e?.sequence) && kinds.has(e.kind) && !eventHistory.has(e.sequence)) {
+        eventHistory.set(e.sequence, { kind: e.kind, phase: ['started', 'finished'].includes(e.phase) ? e.phase : undefined,
+          status: ['inProgress', 'completed', 'failed', 'declined'].includes(e.status) ? e.status : undefined });
+      }
+      const ordered = [...eventHistory].sort(([a], [b]) => a - b).slice(-8);
+      eventHistory.clear();
+      for (const [seq, event] of ordered) eventHistory.set(seq, event);
+    }
+    view = { status, plan, notices: [...notices], result: terminal.has(status) ? result : undefined,
+      durationMs: number(data.durationMs) ? data.durationMs : view?.durationMs, pendingApprovals: data.pendingApprovals,
+      nativeError: view?.nativeError || data.nativeError === true };
+    issues = [];
+  }
+
+  function readFailure(result) {
+    const data = result?.structuredContent;
+    const message = data?.error?.message;
+    let key = 'readFailed';
+    if (['Invalid cursor', 'Cursor scope mismatch', 'Cursor beyond event window'].includes(message)) key = 'cursorInvalid';
+    else if (message === 'Stale epoch') key = 'stale';
+    else if (data?.error?.code === 'scopeRejected') key = 'scopeChanged';
+    else if (message === 'Native connection not ready') key = 'disconnected';
+    blocked = ['cursorInvalid', 'stale', 'scopeChanged'].includes(key);
+    const notes = Array.isArray(data?.notices) ? data.notices.filter(n => serverNotices.has(n)) : [];
+    issues = [key, ...notes];
+  }
+  function open(result) {
+    if (scope) return;
+    const data = result?.structuredContent;
+    if (result?.isError || data?.state !== 'ready' || !validScope(data.scope) || !statuses.has(data.status)) {
+      screen = 'unavailable';
+      readFailure(result);
+    } else {
+      scope = Object.freeze({ ...data.scope });
+      blocked = false;
+      apply(data);
+    }
+    render();
+  }
+  elements.refresh.addEventListener('click', async event => {
+    if (!event.isTrusted || !scope || busy || blocked || closed) return;
+    busy = true;
+    render();
+    try {
+      const result = await ask('tools/call', { name: 'codex_progress_read', arguments: { ...scope, ...(cursor && { cursor }) } });
+      if (closed) return;
+      const data = result?.structuredContent;
+      if (result?.isError || data?.state !== 'ready') readFailure(result);
+      else if (!sameScope(data.scope) || !statuses.has(data.status)) issues = ['scopeChanged'];
+      else apply(data);
+    } catch (error) {
+      if (!closed) issues = [error.message === 'timedOut' ? 'timedOut' : 'readFailed'];
+    } finally {
+      busy = false;
+      if (!closed) render();
+    }
+  });
+
+  function onMessage(event) {
+    const data = event.data;
+    if (closed || parent === window || event.source !== parent || !record(data) || data.jsonrpc !== '2.0' ||
+        (hostOrigin !== undefined && event.origin !== hostOrigin)) return;
+    if (data.method === undefined && request && data.id === request.id) {
+      if (Object.hasOwn(data, 'result') === Object.hasOwn(data, 'error')) return;
+      const pending = settle();
+      if (Object.hasOwn(data, 'error') || (pending.method === 'ui/initialize' &&
+          (!validInitialization(data.result) || !validOrigin(event.origin)))) {
+        pending.reject(new Error('hostUnavailable'));
+      } else {
+        if (pending.method === 'ui/initialize') hostOrigin = event.origin;
+        pending.resolve(data.result);
+      }
+      return;
+    }
+    if (!initialized) return;
+    if (data.method === 'ui/notifications/tool-result' && !Object.hasOwn(data, 'id')) open(data.params);
+    if (data.method === 'ui/resource-teardown' && (id(data.id) || number(data.id))) {
+      try { post({ id: data.id, result: {} }); } finally { close(); }
+    }
+  }
+  window.addEventListener('message', onMessage);
+  window.addEventListener('pagehide', close);
+  render();
+  ask('ui/initialize', { appInfo: { name: 'codex-progress', version: '0.1.0' }, appCapabilities: {}, protocolVersion }).then(data => {
+    if (closed) return;
+    if (!pickedLanguage) language = locale(data.hostContext.locale) ?? language;
+    initialized = true;
+    screen = 'waiting';
+    render();
+    post({ method: 'ui/notifications/initialized', params: {} });
+    if (!window.ResizeObserver || closed) return;
+    let height;
+    observer = new window.ResizeObserver(() => {
+      const measured = Math.ceil(document.body.getBoundingClientRect().height);
+      if (closed || measured === height) return;
+      height = measured;
+      post({ method: 'ui/notifications/size-changed', params: { height } });
+    });
+    observer.observe(document.body, { box: 'border-box' });
+  }).catch(() => { if (!closed) { screen = 'hostUnavailable'; render(); } });
+</script>
+</body>
+</html>

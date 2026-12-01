@@ -9,6 +9,7 @@ import { runInNewContext } from 'node:vm';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { startMcp } from '../src/mcp.mjs';
+import { readDeployment } from '../src/deployment.mjs';
 import { loadProtocol } from '../src/protocol.mjs';
 import { canonicalJson, createBrowserApproval } from '../src/browser-approval.mjs';
 import Ajv from 'ajv';
@@ -65,7 +66,8 @@ test('MCP Apps card resource and UI-only submit tool are available in browser mo
   };
   const token = randomBytes(32).toString('base64url');
   const approvalHtml = await readFile(new URL('../src/approval.html', import.meta.url), 'utf8');
-  const http = await startMcp({ bridge, token, port: 0, approvalHtml });
+  const progressHtml = await readFile(new URL('../src/progress.html', import.meta.url), 'utf8');
+  const http = await startMcp({ bridge, token, port: 0, approvalHtml, progressHtml });
   const client = new Client({ name: 'browser-approval-integration', version: '1.0.0' });
   t.after(async () => { await client.close(); await new Promise(resolve => http.close(resolve)); });
   const endpoint = new URL('http://127.0.0.1:' + http.address().port + '/mcp');
@@ -82,6 +84,7 @@ test('MCP Apps card resource and UI-only submit tool are available in browser mo
   assert.deepEqual(submit._meta.ui.visibility, ['app']);
   assert.equal(submit.annotations.idempotentHint, false);
   assert.ok((await client.listResources()).resources.some(item => item.uri === card._meta.ui.resourceUri));
+  assert.equal((await client.readResource({ uri: 'ui://codex-bridge/progress.html' })).contents[0].text, progressHtml);
   const resource = await client.readResource({ uri: card._meta.ui.resourceUri });
   assert.equal(resource.contents[0].mimeType, 'text/html;profile=mcp-app');
   const html = resource.contents[0].text;
@@ -114,8 +117,59 @@ test('MCP Apps card resource and UI-only submit tool are available in browser mo
   assert.deepEqual(seen, accepted);
 });
 
-async function approvalHost(t, origin, { language = 'zh-CN' } = {}) {
-  const html = await readFile(new URL('../src/approval.html', import.meta.url), 'utf8');
+test('MCP progress resource opens and refreshes only through read-only tools', async t => {
+  const token = randomBytes(32).toString('base64url');
+  const seen = [];
+  const bridge = { progress: args => { seen.push(args); return { state: 'ready', scope: args, status: 'inProgress' }; } };
+  const progressHtml = await readFile(new URL('../src/progress.html', import.meta.url), 'utf8');
+  const http = await startMcp({ bridge, token, port: 0, progressHtml });
+  const client = new Client({ name: 'progress-integration', version: '1.0.0' });
+  t.after(async () => { await client.close(); await new Promise(resolve => http.close(resolve)); });
+  await client.connect(new StreamableHTTPClientTransport(new URL('http://127.0.0.1:' + http.address().port + '/mcp'), {
+    requestInit: { headers: { 'x-codex-bridge-token': token } }
+  }));
+  const { tools } = await client.listTools();
+  const card = tools.find(tool => tool.name === 'codex_progress_card');
+  const refresh = tools.find(tool => tool.name === 'codex_progress_read');
+  assert.equal(card?._meta.ui.resourceUri, 'ui://codex-bridge/progress.html');
+  assert.deepEqual(refresh._meta.ui, { visibility: ['app'] });
+  for (const tool of [card, refresh]) {
+    assert.equal(tool.annotations.readOnlyHint, true);
+    assert.equal(tool.annotations.destructiveHint, false);
+  }
+  const resource = await client.readResource({ uri: card._meta.ui.resourceUri });
+  assert.equal(resource.contents[0].mimeType, 'text/html;profile=mcp-app');
+  assert.equal(resource.contents[0].text, progressHtml);
+  assert.doesNotMatch(resource.contents[0].text, /\bfetch\s*\(|\b(?:WebSocket|XMLHttpRequest|innerHTML|localStorage|indexedDB|codex_approval_submit)\b/);
+  const scope = { epoch: 'fixture', threadId: 'thread', turnId: 'turn' };
+  for (const args of [{ epoch: scope.epoch, threadId: scope.threadId }, { ...scope, cursor: 'unexpected' }, { ...scope, method: 'turn/start' }]) {
+    assert.equal((await client.callTool({ name: card.name, arguments: args })).isError, true);
+  }
+  assert.deepEqual((await client.callTool({ name: card.name, arguments: scope })).structuredContent.scope, scope);
+  await client.callTool({ name: refresh.name, arguments: { ...scope, cursor: 'fixture-cursor' } });
+  assert.deepEqual(seen, [scope, { ...scope, cursor: 'fixture-cursor' }]);
+  assert.equal(tools.some(t => t.name === 'codex_approval_card'), false);
+});
+
+test('deployment fingerprint includes the progress resource and its runtime code', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'codex-progress-deployment-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await mkdir(join(dir, 'src'));
+  const resource = join(dir, 'src', 'progress.html'), runtime = join(dir, 'src', 'progress.mjs');
+  await writeFile(resource, '<title>First snapshot</title>');
+  await writeFile(runtime, 'export const fixture = 1;');
+  const first = await readDeployment(dir);
+  await writeFile(resource, '<title>Next snapshot</title>');
+  const second = await readDeployment(dir);
+  assert.notEqual(first.build.sha256, second.build.sha256);
+  assert.equal(first.progressHtml, '<title>First snapshot</title>');
+  assert.equal(second.progressHtml, '<title>Next snapshot</title>');
+  await writeFile(runtime, 'export const fixture = 2;');
+  assert.notEqual((await readDeployment(dir)).build.sha256, second.build.sha256);
+});
+
+async function approvalHost(t, origin, { language = 'zh-CN', resource = 'approval' } = {}) {
+  const html = await readFile(new URL('../src/' + resource + '.html', import.meta.url), 'utf8');
   const script = html.match(/<script type="module">([\s\S]*?)<\/script>/)[1];
   const sent = [];
   const outgoing = new EventEmitter();
@@ -134,7 +188,7 @@ async function approvalHost(t, origin, { language = 'zh-CN' } = {}) {
     focus() {},
     addEventListener(type, handler) { this.handlers.set(type, handler); }
   });
-  const markupNodes = [...html.matchAll(/<([a-z]+)\b[^>]*>/g)].map(([markup, tag]) => [markup, node(tag, markup)]);
+  const markupNodes = [...html.matchAll(/<([a-z][a-z0-9]*)\b[^>]*>/g)].map(([markup, tag]) => [markup, node(tag, markup)]);
   const nodes = new Map(markupNodes.flatMap(([markup, item]) => {
     const id = markup.match(/\bid="([^"]+)"/)?.[1];
     return id ? [[id, item]] : [];
@@ -142,10 +196,11 @@ async function approvalHost(t, origin, { language = 'zh-CN' } = {}) {
   const document = { documentElement: {}, getElementById: id => nodes.get(id), createElement: tag => node(tag),
     querySelectorAll: selector => markupNodes.map(([, item]) => item).filter(item =>
       selector === '[data-i18n]' ? item.dataset.i18n : item.dataset.i18nAria) };
-  let receive;
+  const listeners = new Map();
   const window = { parent, crypto: webcrypto, addEventListener(type, handler) {
-    assert.equal(type, 'message');
-    receive = handler;
+    listeners.set(type, handler);
+  }, removeEventListener(type, handler) {
+    if (listeners.get(type) === handler) listeners.delete(type);
   } };
   const timers = new Map();
   t.after(() => { for (const timer of timers.keys()) clearTimeout(timer); });
@@ -160,6 +215,8 @@ async function approvalHost(t, origin, { language = 'zh-CN' } = {}) {
   });
   return {
     sent, nodes, document, next: async () => (await once(outgoing, 'message'))[0],
+    get waiterCount() { return timers.size; },
+    hide() { listeners.get('pagehide')?.(); },
     expireTimer(ms) {
       const matching = [...timers].filter(([, pending]) => pending.ms === ms);
       assert.equal(matching.length, 1, 'expected one timer for ' + ms + ' ms');
@@ -169,7 +226,7 @@ async function approvalHost(t, origin, { language = 'zh-CN' } = {}) {
       handler();
     },
     receive(data, { source = parent, from = origin } = {}) {
-      receive({ source, origin: from, data: { jsonrpc: '2.0', ...data } });
+      listeners.get('message')?.({ source, origin: from, data: { jsonrpc: '2.0', ...data } });
     },
     selectLanguage(locale) {
       const picker = nodes.get('language');
@@ -187,6 +244,116 @@ const uiScope = { epoch: 'fixture', threadId: 'thread', requestHandle: 'request'
 const uiInit = { protocolVersion: '2026-01-26', hostInfo: { name: 'fixture-host', version: '1' }, hostCapabilities: {}, hostContext: {} };
 const uiSummary = { method: 'ui/notifications/tool-result', params: { structuredContent: { ...uiScope, state: 'ready' } } };
 const uiTick = () => new Promise(resolve => setImmediate(resolve));
+
+const progressScope = { epoch: 'fixture', threadId: 'thread', turnId: 'turn' };
+const progressResult = (overrides = {}) => ({ structuredContent: { state: 'ready', scope: progressScope, status: 'inProgress',
+  pendingApprovals: 1, cursor: 'first-cursor', events: [], notices: [], ...overrides } });
+const progressNotification = result => ({ method: 'ui/notifications/tool-result', params: result });
+
+async function openProgress(t, origin = 'https://fixture.invalid') {
+  const host = await approvalHost(t, origin, { language: 'en', resource: 'progress' });
+  const init = host.sent[0].message;
+  assert.equal(init.method, 'ui/initialize');
+  host.receive(progressNotification(progressResult()));
+  assert.equal(host.nodes.get('view').hidden, true);
+  host.receive({ id: init.id, result: uiInit }, { source: {} });
+  assert.equal(host.sent.length, 1);
+  host.receive({ id: init.id, result: { ...uiInit, hostContext: { locale: 'zh-CN' } } });
+  await uiTick();
+  assert.equal(host.sent[1].message.method, 'ui/notifications/initialized');
+  assert.equal(host.document.documentElement.lang, 'zh-CN');
+  host.receive({ method: 'ui/notifications/tool-input', params: { arguments: progressScope } });
+  host.receive(progressNotification(progressResult()), { from: 'https://other.invalid' });
+  assert.equal(host.nodes.get('refresh').disabled, true);
+  host.receive(progressNotification(progressResult()));
+  assert.equal(host.nodes.get('refresh').disabled, false);
+  return host;
+}
+
+test('progress UI binds once, refreshes with its own cursor, and renders safe bilingual native results', async t => {
+  for (const origin of ['https://fixture.invalid', 'null']) {
+    const host = await openProgress(t, origin);
+    assert.equal(host.nodes.get('status').textContent, '执行中');
+    assert.equal(host.nodes.get('elapsed').textContent, '不可用');
+    assert.equal(host.nodes.get('planSection').hidden, true);
+    host.receive(progressNotification(progressResult({ scope: { ...progressScope, turnId: 'other' }, status: 'failed' })));
+    await host.click('refresh', false);
+    assert.equal(host.sent.length, 2);
+    const refreshing = host.click('refresh');
+    await host.click('refresh');
+    assert.equal(host.sent.length, 3);
+    const { message, target } = host.sent.at(-1);
+    assert.equal(target, origin === 'null' ? '*' : origin);
+    assert.deepEqual(JSON.parse(JSON.stringify(message.params)), {
+      name: 'codex_progress_read', arguments: { ...progressScope, cursor: 'first-cursor' }
+    });
+    host.receive({ id: message.id + 1, result: progressResult({ status: 'failed' }) });
+    host.receive({ id: message.id, result: progressResult({ status: 'failed' }) }, { from: 'https://other.invalid' });
+    const literal = '<img src=x onerror=alert(1)>';
+    host.receive({ id: message.id, result: progressResult({ status: 'completed', durationMs: 4300, pendingApprovals: 0,
+      plan: [{ step: '<b>Plan</b>', status: 'completed' }], result: { text: literal, truncated: true },
+      events: [{ sequence: 8, kind: 'commandExecution', phase: 'finished', command: 'private command' }],
+      notices: ['gap', 'threadFault', 'historyMore'], cursor: 'next-cursor' }) });
+    await refreshing;
+    host.receive({ id: message.id, result: progressResult({ status: 'failed' }) });
+    assert.equal(host.nodes.get('status').textContent, '已完成');
+    assert.equal(host.nodes.get('result').textContent, literal);
+    assert.equal(host.nodes.get('result').children.length, 0);
+    assert.equal(host.nodes.get('plan').children[0].textContent, '<b>Plan</b> · 已完成');
+    assert.doesNotMatch(host.nodes.get('events').children[0].textContent, /private command/);
+    assert.match(host.nodes.get('notices').children.map(n => n.textContent).join(' '), /缺口.*不确定.*截取/);
+    host.selectLanguage('en');
+    assert.equal(host.document.documentElement.lang, 'en');
+    assert.equal(host.nodes.get('status').textContent, 'Completed');
+    assert.equal(host.nodes.get('elapsed').textContent, '4.3 s');
+    assert.equal(host.nodes.get('turnId').textContent, progressScope.turnId);
+    const next = host.click('refresh');
+    assert.equal(host.sent.at(-1).message.params.arguments.cursor, 'next-cursor');
+    host.receive({ id: host.sent.at(-1).message.id, result: progressResult({ cursor: 'later-cursor' }) });
+    await next;
+    assert.equal(host.nodes.get('status').textContent, 'Completed');
+    assert.match(host.nodes.get('notices').children[0].textContent, /gap/);
+    host.hide();
+  }
+});
+
+test('progress UI clears waiters on timeout and teardown, and rejects cross-scope or stale replies', async t => {
+  const host = await openProgress(t);
+  const expired = host.click('refresh');
+  const first = host.sent.at(-1).message.id;
+  host.expireTimer(25000);
+  await expired;
+  assert.equal(host.nodes.get('refresh').disabled, false);
+  assert.match(host.nodes.get('notices').children[0].textContent, /超时/);
+  const cross = host.click('refresh');
+  const second = host.sent.at(-1).message.id;
+  host.receive({ id: first, result: progressResult({ status: 'completed' }) });
+  host.receive({ id: second, result: progressResult({ scope: { ...progressScope, threadId: 'different' }, cursor: 'bad' }) });
+  await cross;
+  assert.equal(host.nodes.get('threadId').textContent, progressScope.threadId);
+  assert.equal(host.nodes.get('resultSection').hidden, true);
+  const stale = host.click('refresh');
+  assert.equal(host.sent.at(-1).message.params.arguments.cursor, 'first-cursor');
+  host.receive({ id: host.sent.at(-1).message.id, result: { isError: true, structuredContent: {
+    state: 'error', error: { code: 'scopeRejected', message: 'Stale epoch' }
+  } } });
+  await stale;
+  assert.match(host.nodes.get('notices').children[0].textContent, /epoch 已失效/);
+  assert.equal(host.nodes.get('refresh').disabled, true);
+  assert.equal(host.waiterCount, 0);
+
+  const open = await openProgress(t);
+  const pending = open.click('refresh');
+  const id = open.sent.at(-1).message.id;
+  open.receive({ id: 'teardown', method: 'ui/resource-teardown' });
+  await pending;
+  assert.equal(open.sent.at(-1).message.id, 'teardown');
+  assert.equal(open.waiterCount, 0);
+  open.receive({ id, result: progressResult({ status: 'completed' }) });
+  await open.click('refresh');
+  assert.equal(open.sent.at(-1).message.id, 'teardown');
+  assert.equal(open.nodes.get('status').textContent, '卡片已关闭');
+});
 
 function uiDetailResult(approvalCard) {
   return { content: [], _meta: { approvalCard } };
