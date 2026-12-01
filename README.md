@@ -156,3 +156,9 @@ On Windows, also run the launcher checks described in [CONTRIBUTING](CONTRIBUTIN
 ## Maintainer-only G01 POC
 
 The [G01 marker probe](docs/maintainers/g01-poc.md) is a historical feasibility procedure. The probe is separate from Bridge and does not establish real ChatGPT host or Runtime-only deployment acceptance.
+
+## License
+
+Codex Bridge source code is licensed under the [MIT License](LICENSE).
+
+The official [Tunnel Runtime-only binary](https://github.com/openai/tunnel-client/releases/tag/v0.0.21) is a separate upstream download and retains its [Apache-2.0 license](https://www.apache.org/licenses/LICENSE-2.0).
