@@ -396,7 +396,8 @@ export class Bridge {
     let cursor;
     for (let page = 0; page < maxPages; page++) {
       const list = await this.#rpc('thread/list', cursor ? { ...filters, cursor } : filters, rpc);
-      if (Object.hasOwn(list, 'error')) break;
+      // This lookup is itself proving the caller's scope, so its code is not yet safe to disclose.
+      if (Object.hasOwn(list, 'error')) throw new NativePreflightError();
       const match = list.result.data.find(entry => entry.id === id);
       if (match && await this.boundary.scope(match, id) === cwd) return;
       const nextCursor = list.result.nextCursor;

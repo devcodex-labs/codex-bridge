@@ -1131,11 +1131,11 @@ test('R21 public errors separate scope, pre-dispatch, native failure and private
 });
 
 test('B2-R2 keeps scoped native preflight errors and masks unverified Thread existence', async t => {
-  const { bridge, connection, a, b, start } = await fixture(t);
+  const { bridge, connection, a, b, outside, start } = await fixture(t);
   const id = await start(a), marker = 'synthetic private error command and token';
   const before = connection.request.bind(connection);
   const nativeFailure = code => ({ error: { code, message: marker, data: { command: marker } } });
-  let knownReply, held, listFailure;
+  let knownReply, held, listFailure, listPending;
   const sent = [];
   t.mock.method(connection, 'request', (method, params, guard) => {
     sent.push(method);
@@ -1144,6 +1144,10 @@ test('B2-R2 keeps scoped native preflight errors and masks unverified Thread exi
       if (knownReply) return { promise: Promise.resolve(knownReply) };
     }
     if (method === 'thread/list' && listFailure) return { promise: Promise.resolve(listFailure) };
+    if (method === 'thread/list' && listPending) {
+      listPending.dispatched.resolve();
+      return { promise: listPending.reply.promise };
+    }
     return before(method, params, guard);
   });
   const server = buildMcp(bridge), client = new Client({ name: 'metadata-preflight-fixture', version: '1.0.0' });
@@ -1157,6 +1161,7 @@ test('B2-R2 keeps scoped native preflight errors and masks unverified Thread exi
     return result.structuredContent;
   };
   const read = threadId => tool('codex_query', { method: 'thread/read', expectedEpoch: 'e', params: { threadId } });
+  const list = cwd => tool('codex_query', { method: 'thread/list', expectedEpoch: 'e', params: { cwd } });
   for (const code of [-32602, -32603]) {
     knownReply = nativeFailure(code);
     const result = await read(id);
@@ -1170,12 +1175,28 @@ test('B2-R2 keeps scoped native preflight errors and masks unverified Thread exi
   knownReply = { result: { thread: { id, cwd: b, status: { type: 'idle' } } } };
   assert.equal((await read(id)).error.code, 'scopeRejected');
   knownReply = undefined;
+  sent.length = 0;
+  assert.equal((await list(outside)).error.code, 'scopeRejected');
+  assert.deepEqual(sent, []);
+  listFailure = nativeFailure(-32603);
+  const scopedListFailure = await list(a);
+  assert.equal(scopedListFailure.state, 'error');
+  assert.deepEqual(scopedListFailure.error, { category: 'nativeError', code: -32603, message: 'Native request failed' });
+  assert.match(scopedListFailure.rpcId, /^[a-f0-9-]{36}$/);
+  assert.deepEqual(sent.splice(0), ['thread/list']);
+  listFailure = undefined;
+  const empty = await list(b);
+  assert.equal(empty.state, 'ok');
+  assert.deepEqual(empty.result.data, []);
+  assert.deepEqual(sent.splice(0), ['thread/list']);
   connection.threads.set('foreign', { id: 'foreign', cwd: a, otherAccount: true, status: { type: 'idle' } });
   const absent = (await read('absent')).error;
   assert.deepEqual(absent, { category: 'nativeError', stage: 'preflight', message: 'Native Thread scope could not be verified' });
   assert.deepEqual((await read('foreign')).error, absent);
+  sent.length = 0;
   listFailure = nativeFailure(-32603);
   assert.deepEqual((await read('foreign')).error, absent);
+  assert.deepEqual(sent.splice(0), ['thread/read', 'thread/list']);
   listFailure = undefined;
   bridge.waitMs = 20;
   const parked = Promise.withResolvers();
@@ -1193,13 +1214,24 @@ test('B2-R2 keeps scoped native preflight errors and masks unverified Thread exi
   const args = { method: 'turn/start', expectedEpoch: 'e', requestKey: 'preflight', params: { threadId: id, input: turnInput } };
   const waiting = await tool('codex_call', args);
   assert.equal(waiting.state, 'pending');
+  listPending = { dispatched: Promise.withResolvers(), reply: Promise.withResolvers() };
+  const resume = tool('codex_call', { method: 'thread/resume', expectedEpoch: 'e', requestKey: 'list-preflight',
+    params: { threadId: 'foreign' } });
+  await listPending.dispatched.promise;
+  const waitingList = await resume;
+  assert.equal(waitingList.state, 'pending');
   connection.close();
   const unsent = await tool('codex_receive', { epoch: 'e', rpcId: waiting.rpcId, waitMs: 0 });
   assert.equal(unsent.state, 'error');
   assert.equal(unsent.error.code, 'requestRejected');
   assert.equal(unsent.rpcId, waiting.rpcId);
+  const unsentList = await tool('codex_receive', { epoch: 'e', rpcId: waitingList.rpcId, waitMs: 0 });
+  assert.equal(unsentList.state, 'error');
+  assert.equal(unsentList.error.code, 'requestRejected');
+  assert.equal(unsentList.rpcId, waitingList.rpcId);
   assert.equal((await read(id)).error.code, 'requestRejected');
   assert.ok(!sent.includes('turn/start'));
+  assert.ok(!sent.includes('thread/resume'));
 
   const fresh = await fixture(t);
   const threadId = await fresh.start(fresh.a), request = fresh.connection.request.bind(fresh.connection);
