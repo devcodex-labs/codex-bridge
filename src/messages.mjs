@@ -3,6 +3,8 @@ import { BridgeRequestError } from './boundary.mjs';
 
 const size = value => Buffer.byteLength(JSON.stringify(value));
 const fail = (message, code) => { throw new BridgeRequestError(message, code); };
+const fingerprintOf = (method, params) => createHash('sha256').update(JSON.stringify(stable({ method, params }))).digest('hex');
+const sameProgressScope = (a, b) => !!a && a.admission === b.admission && a.turnId === b.turnId;
 function stable(value) {
   if (Array.isArray(value)) return value.map(stable);
   if (value && typeof value === 'object') {
@@ -54,7 +56,7 @@ export class RpcLedger {
       pendingQueries: this.#queryPending, pendingQueryLimit: this.queryPendingCapacity,
       writes: this.#writes.size, writeLimit: this.capacity, associationMs: this.associationMs };
   }
-  submit({ epoch, requestKey, method, params }, run, onDisconnect) {
+  submit({ epoch, requestKey, method, params, progress }, run, onDisconnect) {
     this.#check(epoch);
     if (this.#closed) fail('Native connection closed');
     this.#prune();
@@ -63,13 +65,22 @@ export class RpcLedger {
     if (!params || typeof params !== 'object' || Array.isArray(params)) fail('Invalid RPC parameters');
     if (size(params) > 256 * 1024) fail('RPC input too large');
     const query = requestKey === undefined;
-    const fingerprint = query ? undefined : createHash('sha256').update(JSON.stringify(stable({ method, params }))).digest('hex');
+    if (progress && (!query || !['thread/turns/list', 'thread/items/list'].includes(method))) {
+      fail('Invalid progress history query', 'scopeRejected');
+    }
+    const fingerprint = !query || progress ? fingerprintOf(method, params) : undefined;
     if (!query && this.#keys.has(requestKey)) {
       const existing = this.#writes.get(this.#keys.get(requestKey));
       if (existing.fingerprint !== fingerprint) fail('Request key conflict');
       return existing.id;
     }
     if (query) {
+      if (progress) {
+        const existing = [...this.#queries.values()].find(r => sameProgressScope(r.progress, progress) &&
+          r.fingerprint === fingerprint && (r.finishedAt === null ||
+            (progress.fromReceipt && r.progress.fromReceipt === progress.fromReceipt && r.value.error?.code !== 'rpcAssociationExpired')));
+        if (existing) return existing.id;
+      }
       if (this.#queryPending >= this.queryPendingCapacity) throw new RpcCapacityError('Pending query capacity exhausted; retry the read later');
       if (this.#queries.size >= this.queryCapacity) {
         const evictable = [...this.#queries.values()].find(r => r.delivered);
@@ -81,7 +92,7 @@ export class RpcLedger {
     }
     const id = randomUUID();
     const controller = new AbortController();
-    const r = { id, key: requestKey, fingerprint, onDisconnect, dispatched: false, controller,
+    const r = { id, key: requestKey, fingerprint, progress, onDisconnect, dispatched: false, controller,
       retentionMs: query ? this.queryRetentionMs : this.retentionMs,
       waiters: new Set(), finishedAt: null, value: { state: 'pending' } };
     (query ? this.#queries : this.#writes).set(id, r);
@@ -128,6 +139,20 @@ export class RpcLedger {
     this.#finish(r, value);
   }
   #envelope(r, value) { return { epoch: this.epoch, rpcId: r.id, ...value, retentionMs: r.retentionMs }; }
+  #received(r) {
+    if (r.key === undefined && r.finishedAt !== null) r.delivered = true;
+    return this.#envelope(r, r.value);
+  }
+  receiveProgress({ epoch, rpcId, method, params }, progress) {
+    this.#check(epoch);
+    this.#prune();
+    const r = this.#queries.get(rpcId);
+    if (!r && !this.#writes.has(rpcId)) return null;
+    if (!r?.progress || !sameProgressScope(r.progress, progress) || r.fingerprint !== fingerprintOf(method, params)) {
+      fail('Invalid progress history receipt', 'scopeRejected');
+    }
+    return this.#received(r);
+  }
   async receive({ epoch, rpcId, waitMs = 15000 }, { returnPendingAtCapacity = false } = {}) {
     this.#check(epoch); this.#prune(); bound(waitMs, 0, 30000);
     const r = this.#queries.get(rpcId) ?? this.#writes.get(rpcId);
@@ -151,8 +176,7 @@ export class RpcLedger {
         this.#waiters--;
       }
     }
-    if (r.key === undefined && r.finishedAt !== null) r.delivered = true;
-    return this.#envelope(r, r.value);
+    return this.#received(r);
   }
   disconnect(reason) {
     this.#closed = true;

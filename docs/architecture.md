@@ -46,9 +46,11 @@ Approval handles associate a native request with its `epoch` and Thread. The pai
 
 ## Read-only Chat progress
 
-The progress resource is captured at startup and included in deployment identity. Opening and refreshing use the same scoped event and history reads as other Bridge clients. The card fixes its epoch, Thread and Turn after a verified open. It renders the existing snapshot on open and makes one app-only tool call per manual refresh. The host handshake pins the parent and origin, and teardown clears timers and the layout observer.
+The progress resource is captured at startup and included in deployment identity. Opening and refreshing use the same scoped event and history reads as other Bridge clients. The card fixes the epoch, Thread and requested Turn once the Thread scope passes verification. It shows the Turn as unverified until native evidence is available. An event page without evidence for that Turn can still advance the card's cursor. It renders the existing snapshot on open and makes one app-only tool call per manual refresh. The host handshake pins the parent and origin, and teardown clears timers and the layout observer.
 
 Each snapshot reads up to 16 event entries (24 KiB), up to two Turn history pages of eight with a smaller page at the same position if truncated, and up to one page of eight final-result items. History reads use the existing Bridge envelope limit and wait up to 1.5 seconds per read for the RPC receipt. The rendered card keeps eight projected events, at most eight actual plan steps of 180 characters each, and up to 1,000 characters from a verified final answer. It displays timing supplied by the native Turn and labels unavailable timing as such. The host call times out after 25 seconds. Use direct scoped history when the event window has gaps or the Turn falls outside these read limits.
+
+A pending history read returns a signed continuation bound to the exact scope, signed event cursor and admission generation, original history parameters, remaining page budget and read receipt. The card keeps it in memory for manual refresh. Each continuation is capped at 16 KiB and valid for up to five minutes. Refresh first polls the same read receipt without waiting. If that verified receipt is no longer retained, Bridge can retry the original bounded read. A stale or unverified continuation requires reopening the card after scope verification. Pending reads share the existing bounded ledger.
 
 ## Receipts and recovery
 

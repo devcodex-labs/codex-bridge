@@ -1,10 +1,39 @@
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { BridgeRequestError } from './boundary.mjs';
+
 const terminal = new Set(['completed', 'interrupted', 'failed']);
+const turns = 'thread/turns/list', items = 'thread/items/list';
 const itemKinds = new Set(['agentMessage', 'commandExecution', 'fileChange', 'mcpToolCall', 'dynamicToolCall']);
 const itemStatuses = new Set(['inProgress', 'completed', 'failed', 'declined']);
 const planStatuses = new Set(['pending', 'inProgress', 'completed']);
 const own = (value, key) => Object.hasOwn(value, key);
 const clip = (value, limit) => value.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/gu, '').slice(0, limit);
 const time = value => Number.isSafeInteger(value) && value >= 0;
+export const progressContinuationLimit = 16 * 1024;
+
+// The signed event cursor is the admission-generation anchor. Never accept a
+// continuation without validating that exact cursor through the normal receive.
+export function progressContinuations() {
+  const key = randomBytes(32);
+  const mac = body => createHmac('sha256', key).update('codex-progress-history-v1\0').update(body).digest('base64url');
+  return {
+    seal(scope, cursor, history) {
+      const body = Buffer.from(JSON.stringify({ scope, cursor, history, expires: Date.now() + 300000 })).toString('base64url');
+      if (body.length + 44 <= progressContinuationLimit) return body + '.' + mac(body);
+    },
+    open(token, scope, cursor) {
+      if (typeof token !== 'string' || token.length > progressContinuationLimit ||
+          !/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{43}$/.test(token)) return;
+      const [body, tag] = token.split('.');
+      if (!timingSafeEqual(Buffer.from(tag), Buffer.from(mac(body)))) return;
+      const value = JSON.parse(Buffer.from(body, 'base64url').toString('utf8'));
+      if (typeof cursor !== 'string' || value.cursor !== cursor ||
+          !Object.keys(scope).every(k => value.scope[k] === scope[k])) return;
+      if (value.expires <= Date.now()) throw new BridgeRequestError('Progress continuation expired', 'scopeRejected');
+      return value.history;
+    }
+  };
+}
 
 function elapsed(turn) {
   if (time(turn.durationMs)) return turn.durationMs;
@@ -82,17 +111,18 @@ function historyPage(receipt, notices) {
   else return receipt.result;
 }
 
-async function historyTurn({ threadId, turnId }, { query, supports }, notices) {
-  const method = 'thread/turns/list';
+async function historyTurn({ threadId, turnId }, { query, supports }, notices, resume) {
+  const method = turns;
   if (!supports(method) || !supports(method, 'limit')) {
     notices.add('historyUnavailable');
     return;
   }
-  const params = { threadId, limit: 8, ...(supports(method, 'itemsView') && { itemsView: 'summary' }),
+  const initial = { threadId, limit: 8, ...(supports(method, 'itemsView') && { itemsView: 'summary' }),
     ...(supports(method, 'sortDirection') && { sortDirection: 'desc' }) };
+  const params = { ...(resume?.params ?? initial) };
   // At most two reads, including a smaller read at the same position if the first was truncated.
-  for (let page = 0; page < 2; page++) {
-    const receipt = await query(method, params);
+  for (let remaining = resume?.remaining ?? 2; remaining > 0; remaining--) {
+    const receipt = await query(method, params, remaining);
     const result = historyPage(receipt, notices);
     if (!result) {
       if (receipt.state !== 'partial' || params.limit === 1) return;
@@ -103,7 +133,7 @@ async function historyTurn({ threadId, turnId }, { query, supports }, notices) {
     if (match) return match;
     const cursor = result.nextCursor;
     if (!cursor) return;
-    if (page === 1 || !supports(method, 'cursor') || typeof cursor !== 'string' || cursor === params.cursor) {
+    if (remaining === 1 || !supports(method, 'cursor') || typeof cursor !== 'string' || cursor === params.cursor) {
       notices.add('historyMore');
       return;
     }
@@ -111,18 +141,19 @@ async function historyTurn({ threadId, turnId }, { query, supports }, notices) {
   }
 }
 
-async function historyResult({ threadId, turnId }, { query, supports }, notices) {
-  const method = 'thread/items/list';
+async function historyResult({ threadId, turnId }, { query, supports }, notices, resume) {
+  const method = items;
   if (!supports(method) || !supports(method, 'turnId') || !supports(method, 'limit')) {
     notices.add('historyUnavailable');
     return;
   }
   const latestFirst = supports(method, 'sortDirection');
-  const receipt = await query(method, { threadId, turnId, limit: 8, ...(latestFirst && { sortDirection: 'desc' }) });
+  const params = resume?.params ?? { threadId, turnId, limit: 8, ...(latestFirst && { sortDirection: 'desc' }) };
+  const receipt = await query(method, params, 1);
   const page = historyPage(receipt, notices);
   if (!page) return;
-  const items = latestFirst ? page.data : page.data.slice().reverse();
-  for (const entry of items) {
+  const entries = latestFirst ? page.data : page.data.slice().reverse();
+  for (const entry of entries) {
     if (entry.turnId !== turnId) continue;
     const result = finalMessage(entry.item);
     if (result) return result;
@@ -131,7 +162,7 @@ async function historyResult({ threadId, turnId }, { query, supports }, notices)
 }
 
 // A bounded projection of the existing event window and history. It owns no Turn or cursor storage.
-export async function readProgress(scope, cursor, reads) {
+export async function readProgress(scope, cursor, reads, resume) {
   const { epoch, threadId, turnId } = scope;
   const page = await reads.receive({ epoch, threadId, cursor, limit: 16, waitMs: 0, detail: 'key' });
   const view = { state: 'ready', scope, status: 'unknown', events: [], cursor: page.nextCursor,
@@ -140,9 +171,23 @@ export async function readProgress(scope, cursor, reads) {
   if (page.gap) notices.add('gap');
   if (page.hasMore) notices.add('eventMore');
   if (page.threadFault) notices.add('threadFault');
-  let verified = eventEvidence(page, scope, view, notices);
-  if (!terminal.has(view.status) && !reads.active()) {
-    const turn = await historyTurn(scope, reads, notices);
+  let pending, collecting = resume;
+  const history = { supports: reads.supports, async query(method, params, remaining) {
+    const continuing = collecting?.method === method ? collecting : undefined;
+    collecting = undefined;
+    let receipt = continuing && await reads.resume(continuing);
+    if (continuing && (!receipt || receipt.error?.code === 'rpcAssociationExpired')) {
+      notices.add('historyExpired');
+      receipt = undefined;
+    }
+    receipt ??= await reads.query(method, params);
+    if (receipt.state === 'pending') pending = { method, params: { ...params }, remaining, rpcId: receipt.rpcId };
+    return receipt;
+  } };
+  if (resume?.terminal) turnEvidence(resume.terminal, view, notices);
+  let verified = eventEvidence(page, scope, view, notices) || !!resume?.terminal;
+  if (resume?.method === turns || (!resume && !terminal.has(view.status) && !reads.active())) {
+    const turn = await historyTurn(scope, history, notices, resume);
     if (turn) {
       verified = true;
       turnEvidence(turn, view, notices);
@@ -152,9 +197,21 @@ export async function readProgress(scope, cursor, reads) {
     verified = true;
     if (!terminal.has(view.status) && !notices.has('conflictingStatus')) view.status = 'inProgress';
   }
-  if (!verified) return { state: 'unavailable', notices: [...notices] };
-  if (terminal.has(view.status)) {
-    view.result ??= await historyResult(scope, reads, notices);
-  } else delete view.result;
+  if (!pending && (resume?.method === items || (terminal.has(view.status) && !view.result))) {
+    const result = await historyResult(scope, history, notices, resume?.method === items ? resume : undefined);
+    view.result ??= result;
+  }
+  if (!terminal.has(view.status)) delete view.result;
+  if (pending) {
+    if (terminal.has(view.status)) pending.terminal = { status: view.status, durationMs: view.durationMs,
+      error: view.nativeError === true };
+    const continuation = reads.seal(page.nextCursor, pending);
+    if (continuation) view.continuation = continuation;
+    else notices.add('historyUnavailable');
+  }
+  if (!verified) {
+    if (!cursor && !page.hasMore && !view.continuation) return { state: 'unavailable', notices: [...notices] };
+    view.state = 'unverified';
+  }
   return { ...view, notices: [...notices] };
 }

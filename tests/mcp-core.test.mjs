@@ -10,6 +10,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { startMcp } from '../src/mcp.mjs';
 import { readDeployment } from '../src/deployment.mjs';
+import { progressContinuations, readProgress } from '../src/progress.mjs';
 import { loadProtocol } from '../src/protocol.mjs';
 import { canonicalJson, createBrowserApproval } from '../src/browser-approval.mjs';
 import Ajv from 'ajv';
@@ -147,6 +148,9 @@ test('MCP progress resource opens and refreshes only through read-only tools', a
   }
   assert.deepEqual((await client.callTool({ name: card.name, arguments: scope })).structuredContent.scope, scope);
   await client.callTool({ name: refresh.name, arguments: { ...scope, cursor: 'fixture-cursor' } });
+  for (const args of [{ ...scope, rpcId: 'unsolicited' }, { ...scope, continuation: 'x'.repeat(16385) }]) {
+    assert.equal((await client.callTool({ name: refresh.name, arguments: args })).isError, true);
+  }
   assert.deepEqual(seen, [scope, { ...scope, cursor: 'fixture-cursor' }]);
   assert.equal(tools.some(t => t.name === 'codex_approval_card'), false);
 });
@@ -250,7 +254,7 @@ const progressResult = (overrides = {}) => ({ structuredContent: { state: 'ready
   pendingApprovals: 1, cursor: 'first-cursor', events: [], notices: [], ...overrides } });
 const progressNotification = result => ({ method: 'ui/notifications/tool-result', params: result });
 
-async function openProgress(t, origin = 'https://fixture.invalid') {
+async function openProgress(t, origin = 'https://fixture.invalid', initial = progressResult()) {
   const host = await approvalHost(t, origin, { language: 'en', resource: 'progress' });
   const init = host.sent[0].message;
   assert.equal(init.method, 'ui/initialize');
@@ -265,10 +269,59 @@ async function openProgress(t, origin = 'https://fixture.invalid') {
   host.receive({ method: 'ui/notifications/tool-input', params: { arguments: progressScope } });
   host.receive(progressNotification(progressResult()), { from: 'https://other.invalid' });
   assert.equal(host.nodes.get('refresh').disabled, true);
-  host.receive(progressNotification(progressResult()));
+  host.receive(progressNotification(initial));
   assert.equal(host.nodes.get('refresh').disabled, false);
   return host;
 }
+
+test('F01-R01 progress UI follows the actual unverified cursor from open or an existing binding', async t => {
+  for (const alreadyBound of [false, true]) {
+    const codec = progressContinuations();
+    let dispatched = 0;
+    const reads = {
+      receive: ({ cursor }) => cursor === 'C1' ? {
+        nextCursor: 'C2', pendingRequests: [], messages: [{ sequence: 17, message: {
+          method: 'turn/completed', params: { threadId: progressScope.threadId, turn: { id: progressScope.turnId, status: 'completed' } }
+        } }]
+      } : { nextCursor: 'C1', pendingRequests: [], hasMore: true, messages: Array.from({ length: 16 }, (_, i) => ({
+        sequence: i + 1, message: { method: 'item/completed', params: { threadId: progressScope.threadId, turnId: 'other',
+          item: { type: 'commandExecution', status: 'completed' } } }
+      })) },
+      active: () => false,
+      supports: () => true,
+      query(method) {
+        if (method === 'thread/turns/list') { dispatched++; return { state: 'pending', rpcId: 'history-A' }; }
+        return { state: 'ok', result: { data: [] } };
+      },
+      resume(history) {
+        assert.equal(history.rpcId, 'history-A');
+        return { state: 'ok', result: { data: [] } };
+      },
+      seal: (cursor, history) => codec.seal(progressScope, cursor, history)
+    };
+    const read = ({ cursor, continuation }) => readProgress(progressScope, cursor, reads,
+      continuation && codec.open(continuation, progressScope, cursor));
+    const initial = await read({});
+    assert.equal(initial.state, 'unverified');
+    const host = await openProgress(t, undefined, alreadyBound ? progressResult({ cursor: 'C0' }) : { structuredContent: initial });
+    const refresh = async () => {
+      const done = host.click('refresh');
+      const { message } = host.sent.at(-1);
+      assert.equal(message.params.name, 'codex_progress_read');
+      const data = await read(message.params.arguments);
+      host.receive({ id: message.id, result: { structuredContent: data } });
+      await done;
+      return message.params.arguments.cursor;
+    };
+    if (alreadyBound) assert.equal(await refresh(), 'C0');
+    assert.equal(host.nodes.get('status').textContent, '状态未知');
+    assert.equal(host.nodes.get('events').children.length, 0);
+    assert.equal(await refresh(), 'C1');
+    assert.equal(host.nodes.get('status').textContent, '已完成');
+    assert.equal(dispatched, alreadyBound ? 2 : 1);
+    host.hide();
+  }
+});
 
 test('progress UI binds once, refreshes with its own cursor, and renders safe bilingual native results', async t => {
   for (const origin of ['https://fixture.invalid', 'null']) {

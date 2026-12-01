@@ -2,6 +2,7 @@ import { createServer } from 'node:http';
 import { timingSafeEqual } from 'node:crypto';
 import { bridgeVersion } from './deployment.mjs';
 import { BridgeRequestError } from './boundary.mjs';
+import { progressContinuationLimit } from './progress.mjs';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z } from 'zod';
@@ -50,7 +51,8 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml) {
         z.object(progressScope).strict(), { ui: { resourceUri: progressUi } }],
       ['codex_progress_read', 'progress', true,
         'Refresh one scoped read-only progress snapshot from native events and bounded history.',
-        z.object({ ...progressScope, cursor: id.optional() }).strict(), { ui: { visibility: ['app'] } }]
+        z.object({ ...progressScope, cursor: id.optional(),
+          continuation: z.string().min(1).max(progressContinuationLimit).optional() }).strict(), { ui: { visibility: ['app'] } }]
     );
   }
   if (bridge.verifyBrowserApproval) {

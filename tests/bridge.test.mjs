@@ -832,10 +832,182 @@ test('progress reports incremental windows, truncation, partial and pending read
   pending = true;
   bridge.waitMs = 20;
   const receipt = await bridge.progress({ ...scope, turnId: 'unseen' });
-  assert.deepEqual(receipt, { state: 'unavailable', notices: ['gap', 'eventMore', 'eventTruncated', 'historyPending'] });
+  assert.equal(receipt.state, 'unverified');
+  assert.equal(receipt.status, 'unknown');
+  assert.deepEqual(receipt.notices, ['gap', 'eventMore', 'eventTruncated', 'historyPending']);
+  assert.equal(typeof receipt.continuation, 'string');
   hold.resolve({ result: { data: [] } });
   connection.close('fixture-native-disconnect');
   await assert.rejects(bridge.progress(scope), /Native connection not ready/);
+});
+
+test('F01-R01 progress advances past a page without the scoped Turn', async t => {
+  const { bridge, connection, a, call, start } = await fixture(t);
+  const threadId = await start(a);
+  const first = await call('turn/start', { threadId, input: turnInput });
+  const scope = { epoch: 'e', threadId, turnId: first.result.turn.id };
+  const opened = await bridge.progress(scope);
+  const hold = Promise.withResolvers(), final = Promise.withResolvers();
+  const request = connection.request.bind(connection);
+  let itemReads = 0;
+  connection.request = (method, params, guard) => {
+    if (method === 'thread/turns/list') return { promise: hold.promise };
+    if (method === 'thread/items/list') { itemReads++; return { promise: final.promise }; }
+    return request(method, params, guard);
+  };
+  bridge.waitMs = 15;
+  for (let i = 0; i < 16; i++) connection.emit('notification', { method: 'item/completed', params: {
+    threadId, turnId: 'unrelated', item: { type: 'commandExecution', status: 'completed' }
+  } });
+  connection.complete(threadId, scope.turnId);
+  const firstPage = await bridge.receive({ epoch: 'e', threadId, cursor: opened.cursor, limit: 16, waitMs: 0 });
+  const repeated = await bridge.progress({ ...scope, cursor: opened.cursor });
+  assert.equal(repeated.cursor, firstPage.nextCursor);
+  assert.equal(repeated.state, 'unverified');
+  assert.equal(repeated.status, 'unknown');
+  assert.ok(repeated.notices.includes('historyPending'));
+  hold.resolve({ result: { data: [] } });
+  const second = await bridge.progress({ ...scope, cursor: repeated.cursor, continuation: repeated.continuation });
+  assert.equal(second.status, 'completed');
+  assert.ok(second.notices.includes('historyPending'));
+  assert.equal(itemReads, 1);
+  final.resolve({ result: { data: [{ turnId: scope.turnId, item: { type: 'agentMessage', phase: 'final_answer', text: 'done' } }] } });
+  await new Promise(resolve => setImmediate(resolve));
+  const next = await bridge.progress({ ...scope, cursor: second.cursor, continuation: second.continuation });
+  assert.equal(next.status, 'completed');
+  assert.deepEqual(next.events, []);
+  assert.equal(next.result.text, 'done');
+  assert.equal(itemReads, 1);
+});
+
+test('F01-R02 progress collects the original admitted history receipt without dispatching a replacement', async t => {
+  const { bridge, connection, a, start } = await fixture(t);
+  const threadId = await start(a);
+  const scope = { epoch: 'e', threadId, turnId: 'late-turn' };
+  const holds = [];
+  const request = connection.request.bind(connection);
+  connection.request = (method, params, guard) => {
+    if (method === 'thread/items/list') return { promise: Promise.resolve({ result: { data: [] } }) };
+    if (method !== 'thread/turns/list') return request(method, params, guard);
+    const next = Promise.withResolvers();
+    holds.push(next);
+    return { promise: next.promise };
+  };
+  bridge.waitMs = 15;
+  const first = await bridge.progress(scope);
+  assert.ok(first.notices.includes('historyPending'));
+  holds[0].resolve({ result: { data: [{ id: scope.turnId, status: 'completed' }] } });
+  await new Promise(resolve => setImmediate(resolve));
+  const second = await bridge.progress({ ...scope, ...(first.cursor && { cursor: first.cursor }),
+    ...(first.continuation && { continuation: first.continuation }) });
+  assert.equal(holds.length, 1);
+  assert.equal(second.status, 'completed');
+});
+
+test('F01-R02 concurrent history continuations resume the second or smaller page at its original position', async t => {
+  for (const smaller of [false, true]) {
+    const { bridge, connection, a, start } = await fixture(t);
+    const threadId = await start(a);
+    const scope = { epoch: 'e', threadId, turnId: 'historical' };
+    const page = Promise.withResolvers(), final = Promise.withResolvers(), reads = [];
+    const request = connection.request.bind(connection);
+    connection.request = (method, params, guard) => {
+      if (method !== 'thread/turns/list' && method !== 'thread/items/list') return request(method, params, guard);
+      reads.push({ method, ...params });
+      if (method === 'thread/items/list') return { promise: final.promise };
+      if (params.cursor || params.limit === 1) return { promise: page.promise };
+      return { promise: Promise.resolve({ result: smaller
+        ? { data: [{ id: 'large', status: 'completed', extra: 'x'.repeat(140_000) }], nextCursor: null }
+        : { data: [{ id: 'different', status: 'completed' }], nextCursor: 'p2' } }) };
+    };
+    bridge.waitMs = 15;
+    const first = await bridge.progress(scope);
+    assert.equal(first.status, 'unknown');
+    assert.equal(first.state, 'unverified');
+    assert.equal(first.notices.includes('historyPartial'), smaller);
+    assert.deepEqual(reads.map(p => [p.limit, p.cursor]), [[8, undefined], smaller ? [1, undefined] : [8, 'p2']]);
+    const args = { ...scope, cursor: first.cursor, continuation: first.continuation };
+    const stillPending = await Promise.all([bridge.progress(args), bridge.progress(args)]);
+    assert.ok(stillPending.every(x => x.notices.includes('historyPending')));
+    assert.equal(reads.length, 2);
+    page.resolve({ result: { data: [{ id: scope.turnId, status: 'failed' }], nextCursor: null } });
+    await new Promise(resolve => setImmediate(resolve));
+    const [second, duplicate] = await Promise.all([bridge.progress(args), bridge.progress(args)]);
+    assert.equal(second.status, 'failed');
+    assert.equal(duplicate.status, 'failed');
+    assert.equal(reads.length, 3);
+    assert.equal(reads.at(-1).turnId, scope.turnId);
+    final.resolve({ result: { data: [] } });
+    await new Promise(resolve => setImmediate(resolve));
+    for (const card of [second, duplicate]) {
+      const third = await bridge.progress({ ...scope, cursor: card.cursor, continuation: card.continuation });
+      assert.equal(third.status, 'failed');
+      assert.ok(!third.notices.includes('historyPending'));
+    }
+    assert.equal(reads.length, 3);
+  }
+});
+
+test('F01-R02 rejects forged, wrong-scope and stale-generation continuations and raw receipt IDs', async t => {
+  const { bridge, connection, a, b, call, start } = await fixture(t, { nativeProtocol: releaseProtocol() });
+  const threadId = await start(a), otherThread = await start(b);
+  const write = await call('turn/start', { threadId: otherThread, input: turnInput });
+  const scope = { epoch: 'e', threadId, turnId: 'historical' };
+  const hold = Promise.withResolvers(), request = connection.request.bind(connection);
+  let reads = 0;
+  connection.request = (method, params, guard) => {
+    if (method === 'thread/turns/list') { reads++; return { promise: hold.promise }; }
+    return request(method, params, guard);
+  };
+  bridge.waitMs = 15;
+  const card = await bridge.progress(scope);
+  const args = { ...scope, cursor: card.cursor, continuation: card.continuation };
+  const [body, tag] = card.continuation.split('.');
+  const forged = JSON.parse(Buffer.from(body, 'base64url'));
+  forged.history.rpcId = write.rpcId;
+  for (const invalid of [
+    { ...args, continuation: Buffer.from(JSON.stringify(forged)).toString('base64url') + '.' + tag },
+    { ...args, continuation: write.rpcId },
+    { ...args, continuation: 'b'.repeat(16385) },
+    { ...args, epoch: 'obsolete' }, { ...args, turnId: 'other' }, { ...args, threadId: otherThread },
+    { ...args, cursor: undefined }
+  ]) await assert.rejects(bridge.progress(invalid), { code: 'scopeRejected' });
+  await assert.rejects(bridge.progress({ ...scope, rpcId: write.rpcId }), /Unsupported Bridge parameter/);
+  assert.throws(() => bridge.ledger.receiveProgress({ epoch: 'e', rpcId: write.rpcId, method: 'thread/turns/list',
+    params: { threadId, limit: 8 } }, { turnId: scope.turnId }), /Invalid progress history receipt/);
+  assert.equal(reads, 1);
+  hold.resolve({ result: { data: [] } });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal((await call('thread/unsubscribe', { threadId })).state, 'ok');
+  assert.equal((await call('thread/resume', { threadId })).state, 'ok');
+  await assert.rejects(bridge.progress(args), /Cursor scope mismatch/);
+  assert.equal(reads, 1);
+});
+
+test('F01-R02 a verified evicted receipt retries exactly its original bounded query', async t => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const { bridge, connection, a, start } = await fixture(t, { rpcLedgerOptions: { queryRetentionMs: 20 } });
+  const scope = { epoch: 'e', threadId: await start(a), turnId: 'historical' };
+  const hold = Promise.withResolvers(), request = connection.request.bind(connection), reads = [];
+  connection.request = (method, params, guard) => {
+    if (method !== 'thread/turns/list') return request(method, params, guard);
+    reads.push({ ...params });
+    return { promise: reads.length === 1 ? hold.promise : Promise.resolve({ result: { data: [] } }) };
+  };
+  bridge.waitMs = 15;
+  const first = await bridge.progress(scope);
+  hold.resolve({ result: { data: [] } });
+  await new Promise(resolve => setImmediate(resolve));
+  now += 21;
+  const args = { ...scope, cursor: first.cursor, continuation: first.continuation };
+  const expired = await Promise.all([bridge.progress(args), bridge.progress(args)]);
+  assert.ok(expired.every(view => view.notices.includes('historyExpired') && !view.notices.includes('historyPending')));
+  assert.ok(expired.every(view => view.state === 'unverified' && !view.continuation && !view.notices.includes('eventMore')));
+  assert.deepEqual(reads, [reads[0], reads[0]]);
+  now += 300001;
+  await assert.rejects(bridge.progress(args), /Progress continuation expired/);
+  assert.equal(reads.length, 2);
 });
 
 test('Turn dispatch validates task settings and sends only the normalized Plan override', async t => {

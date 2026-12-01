@@ -72,7 +72,7 @@ Bridge 使用一个原生进程承载多个 Thread，通信记录容量有限。
 
 ### 在 Chat 中跟进 Turn
 
-`turn/start` 成功后，或通过原生历史确认已接入 Thread 中的某个 Turn 后，可按需调用 `codex_progress_card`，传入准确的 `epoch`、`threadId` 和 `turnId`。Turn ID 取自 `turn/start` 或其最终 RPC 回执中的原生 `result.turn.id`。开卡和刷新都是只读操作。卡片只绑定一次，点击刷新时推进自己的事件游标。Chat 或 Work 仍可直接用 `codex_receive`。
+`turn/start` 成功后，或通过原生历史确认已接入 Thread 中的某个 Turn 后，可按需调用 `codex_progress_card`，传入准确的 `epoch`、`threadId` 和 `turnId`。Turn ID 取自 `turn/start` 或其最终 RPC 回执中的原生 `result.turn.id`。开卡和刷新都是只读操作。开卡后 ID 固定，Turn 以原生证据核验。证据仍在等待或位于后续事件页时，状态显示未知，可手动刷新续读。Chat 或 Work 仍可直接用 `codex_receive`。
 
 卡片显示已核实的原生状态、观察到的真实计划步骤、最近原生事件、待审批数和可用的原生耗时。原生终态可附带简短的最终回答片段和安全错误提示。审批仍使用独立的审批卡。无法确认的 Turn、事件缺口、截断、待处理 RPC 或失效绑定会明确提示。需要另开卡时，先用作用域内的 `thread/turns/list`（summary，必要时缩页）及指定准确 Turn ID 的 `thread/items/list` 核对。卡片只按需刷新。真实 ChatGPT 宿主端到端使用尚未验收。[架构](docs/architecture.zh-CN.md#chat-只读进度)
 

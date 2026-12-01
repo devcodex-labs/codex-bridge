@@ -7,7 +7,7 @@ import { BridgeRequestError, queryMethods, callMethods } from './boundary.mjs';
 import { validApprovalContent } from './elicitation.mjs';
 import { NativeCapacityError, NativeWriteSkipped } from './app-server.mjs';
 import { nativeFault } from './diagnostics.mjs';
-import { readProgress } from './progress.mjs';
+import { progressContinuations, readProgress } from './progress.mjs';
 
 const object = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const rpcError = (code, message) => ({ state: 'error', error: { code, message } });
@@ -142,6 +142,7 @@ export class Bridge {
   #unconfirmedStarts = 0;
   #unconfirmedResumes = new Set();
   #scoped = new Map();
+  #progressContinuations = progressContinuations();
   #releaseEnabled;
   #releasedThreads;
   #accountScopeChanged = false;
@@ -692,7 +693,7 @@ export class Bridge {
       release();
     }
   }
-  async query(args, { waitMs } = {}) {
+  async query(args, { waitMs, progress } = {}) {
     fields(args, ['method', 'params', 'expectedEpoch']);
     if (args.method === 'bridge/status') {
       if (args.expectedEpoch !== undefined && args.expectedEpoch !== this.epoch) throw scopeError('Stale epoch');
@@ -716,7 +717,7 @@ export class Bridge {
     this.#check(args.expectedEpoch);
     if (!queryMethods.includes(args.method) || !this.boundary.methods.includes(args.method)) throw new BridgeRequestError('Method not allowed');
     const params = args.params ?? {};
-    return this.#submit({ epoch: this.epoch, method: args.method, params },
+    return this.#submit({ epoch: this.epoch, method: args.method, params, progress },
       context => this.#run('query', args.method, params, context), (_, reason) => error(reason === 'native-frame-too-large'
         ? 'Native frame exceeded the transport limit. Get the current epoch from bridge/status and retry the original read with less detail or a smaller page. A single oversized item requires local access.'
         : 'Native connection closed before the read could be verified. Get the current epoch from bridge/status before retrying.'), waitMs);
@@ -773,22 +774,37 @@ export class Bridge {
     return { ...r, ...eventScope(t.releaseRisk), pendingRequests: this.pending.list(args.threadId), threadFault: t.isolation ?? null };
   }
   async progress(args) {
-    fields(args, ['epoch', 'threadId', 'turnId', 'cursor']);
+    fields(args, ['epoch', 'threadId', 'turnId', 'cursor', 'continuation']);
     const scope = { epoch: identifier(args.epoch), threadId: identifier(args.threadId), turnId: identifier(args.turnId) };
     const { epoch, threadId, turnId } = scope;
+    if (epoch !== this.epoch) throw scopeError('Stale epoch');
+    const resume = args.continuation === undefined ? undefined : this.#progressContinuations.open(args.continuation, scope, args.cursor);
+    if (args.continuation !== undefined && !resume) throw scopeError('Invalid progress continuation');
     const admission = this.#threads.get(threadId);
+    const progress = { admission, turnId, fromReceipt: resume?.rpcId };
+    const checkBinding = () => {
+      this.#check(epoch);
+      if (!admission || this.#threads.get(threadId) !== admission || admission.releasing || admission.releaseUnknown) {
+        throw scopeError('Thread admission changed');
+      }
+    };
     const view = await readProgress(scope, args.cursor, {
       receive: options => this.receive(options),
-      query: (method, params) => this.query({ method, expectedEpoch: epoch, params }, { waitMs: Math.min(this.waitMs, 1500) }),
+      query: (method, params) => {
+        checkBinding();
+        return this.query({ method, expectedEpoch: epoch, params }, { waitMs: Math.min(this.waitMs, 1500), progress });
+      },
+      resume: history => {
+        checkBinding();
+        return this.ledger.receiveProgress({ epoch, ...history }, progress);
+      },
+      seal: (cursor, history) => this.#progressContinuations.seal(scope, cursor, history),
       supports: (method, field) => this.boundary.methods.includes(method) &&
         (field === undefined || this.protocol.fields.get(method)?.has(field)),
       active: () => !!admission && this.#threads.get(threadId) === admission && !admission.isolation &&
         !admission.releasing && !admission.uncertain && admission.active === turnId && admission.verifiedTurn === turnId
-    });
-    this.#check(epoch);
-    if (this.#threads.get(threadId) !== admission || admission?.releasing || admission?.releaseUnknown) {
-      throw scopeError('Thread admission changed');
-    }
+    }, resume);
+    checkBinding();
     if (admission?.isolation) {
       if (!view.notices.includes('threadFault')) view.notices.push('threadFault');
       if (view.status === 'inProgress') view.status = 'unknown';

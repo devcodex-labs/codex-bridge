@@ -103,12 +103,15 @@
     eventMore: ['More events are available. Refresh to read the next window.', '还有事件可读。刷新可读取下一个窗口。'],
     planTruncated: ['Only part of this native plan is shown.', '仅展示此原生计划的一部分。'],
     historyPending: ['A native history query is pending. Wait and refresh manually.', '原生历史查询仍在等待。稍后手动刷新。'],
+    historyExpired: ['The prior history receipt is no longer retained. Retried the same scoped read.', '先前的历史回执已不再保留。已尝试重试相同的作用域读取。'],
     historyPartial: ['A history page was truncated.', '一页历史已截断。'],
     historyMore: ['More history exists beyond this read limit.', '本次读取上限之外还有历史。'],
     historyUnavailable: ['A history read could not be verified.', '有一项历史读取无法核实。'],
     threadFault: ['Bridge marked the Thread uncertain. Reconcile native history.', 'Bridge 将此 Thread 标记为不确定。请核对原生历史。'],
     conflictingStatus: ['Native terminal states disagree. Reconcile history.', '原生终态不一致。请核对历史。'],
+    unverifiedTurn: ['The Thread scope was checked. This Turn has yet to be verified.', '已核验 Thread 作用域，尚无可核实的 Turn 证据。'],
     stale: ['This epoch is stale. Open a new card only after verifying the Turn scope.', '此 epoch 已失效。核对 Turn 作用域后另开卡片。'],
+    continuationExpired: ['This history continuation expired. Verify the Turn scope before opening a new card.', '此历史续接已过期。请核对 Turn 作用域后另开卡片。'],
     cursorInvalid: ['The event cursor is no longer valid for this Thread. Recheck history before opening another card.', '此事件游标已不适用于该 Thread。请先核对历史再另开卡片。'],
     scopeChanged: ['Turn or Thread scope could not be verified. Reopen only with verified IDs.', '无法核实 Turn 或 Thread 作用域。请用已验证的 ID 另开卡片。'],
     disconnected: ['Native connection is unavailable.', '原生连接不可用。'],
@@ -117,7 +120,7 @@
     history: ['In Chat, use thread/turns/list (summary, smaller pages if needed) and thread/items/list with the exact Turn ID to verify history. Open a new card if the binding is stale.',
       '可在 Chat 中用 thread/turns/list（summary，必要时缩页）及指定准确 Turn ID 的 thread/items/list 核对历史。绑定失效时另开卡片。']
   };
-  const serverNotices = new Set(['gap', 'eventTruncated', 'eventMore', 'planTruncated', 'historyPending',
+  const serverNotices = new Set(['gap', 'eventTruncated', 'eventMore', 'planTruncated', 'historyPending', 'historyExpired',
     'historyPartial', 'historyMore', 'historyUnavailable', 'threadFault', 'conflictingStatus']);
   const kinds = new Set(['turnStarted', 'turnCompleted', 'planUpdated', 'agentMessage', 'commandExecution',
     'fileChange', 'mcpToolCall', 'dynamicToolCall', 'nativeError']);
@@ -128,6 +131,8 @@
   const id = value => typeof value === 'string' && value.length > 0 && value.length <= 512;
   const validScope = value => record(value) && Object.keys(value).length === scopeKeys.length && scopeKeys.every(key => id(value[key]));
   const sameScope = value => validScope(value) && scopeKeys.every(key => value[key] === scope[key]);
+  const snapshot = data => validScope(data?.scope) &&
+    (data.state === 'ready' && statuses.has(data.status) || data.state === 'unverified' && data.status === 'unknown');
   const number = value => Number.isSafeInteger(value) && value >= 0;
   const label = key => strings[key][language === 'zh-CN' ? 1 : 0];
   function locale(value) {
@@ -139,7 +144,7 @@
   const parent = window.parent;
   const protocolVersion = '2026-01-26';
   let hostOrigin, initialized = false, closed = false, blocked = false, busy = false;
-  let sequence = 0, request, observer, scope, cursor;
+  let sequence = 0, request, observer, scope, cursor, continuation;
   let screen = 'connecting', view, issues = [];
   const eventHistory = new Map();
 
@@ -156,7 +161,8 @@
     }
     elements.language.value = language;
     elements.language.setAttribute('aria-label', label('language'));
-    elements.status.textContent = label(closed ? 'closed' : busy ? 'refreshing' : view && issues.length ? 'unknown' : view?.status ?? screen);
+    elements.status.textContent = label(closed ? 'closed' : busy ? 'refreshing'
+      : view && (issues.length || view.unverified) ? 'unknown' : view?.status ?? screen);
     elements.refresh.disabled = !scope || blocked || busy || closed;
     elements.view.hidden = !view;
     if (view) {
@@ -170,10 +176,10 @@
       const entries = [...eventHistory.values()];
       elements.noEvents.hidden = entries.length > 0;
       elements.events.replaceChildren(...entries.map(e => row([e.kind, e.phase, e.status].filter(Boolean).map(label).join(' · '))));
-      elements.resultSection.hidden = !terminal.has(view.status);
+      elements.resultSection.hidden = view.unverified || !terminal.has(view.status);
       elements.result.textContent = view.result?.text ?? label('noResult');
     }
-    const notes = [...new Set([...issues, ...(view?.notices ?? []),
+    const notes = [...new Set([...issues, ...(view?.notices ?? []), ...(view?.unverified ? ['unverifiedTurn'] : []),
       ...(view?.nativeError ? ['nativeError'] : []), ...(view?.result?.truncated ? ['resultTruncated'] : [])])];
     elements.notices.replaceChildren(...notes.map(k => row(label(k))));
     elements.notices.hidden = !notes.length;
@@ -213,6 +219,7 @@
   function close() {
     if (closed) return;
     closed = true;
+    continuation = undefined;
     settle()?.reject(new Error('closed'));
     observer?.disconnect();
     window.removeEventListener('message', onMessage);
@@ -230,7 +237,11 @@
   }
 
   function apply(data) {
-    cursor = id(data.cursor) ? data.cursor : cursor;
+    if (id(data.cursor)) {
+      cursor = data.cursor;
+      continuation = typeof data.continuation === 'string' && data.continuation.length <= 16 * 1024 &&
+        /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{43}$/.test(data.continuation) ? data.continuation : undefined;
+    }
     const facts = Array.isArray(data.notices) ? data.notices.filter(n => serverNotices.has(n)) : [];
     const notices = new Set([...(view?.notices ?? []).filter(n => n === 'gap' || n === 'eventTruncated' ||
       n === 'conflictingStatus' || (n === 'planTruncated' && !Array.isArray(data.plan))), ...facts]);
@@ -250,7 +261,7 @@
       eventHistory.clear();
       for (const [seq, event] of ordered) eventHistory.set(seq, event);
     }
-    view = { status, plan, notices: [...notices], result: terminal.has(status) ? result : undefined,
+    view = { status, unverified: data.state === 'unverified', plan, notices: [...notices], result: terminal.has(status) ? result : undefined,
       durationMs: number(data.durationMs) ? data.durationMs : view?.durationMs, pendingApprovals: data.pendingApprovals,
       nativeError: view?.nativeError || data.nativeError === true };
     issues = [];
@@ -262,16 +273,17 @@
     let key = 'readFailed';
     if (['Invalid cursor', 'Cursor scope mismatch', 'Cursor beyond event window'].includes(message)) key = 'cursorInvalid';
     else if (message === 'Stale epoch') key = 'stale';
+    else if (message === 'Progress continuation expired') key = 'continuationExpired';
     else if (data?.error?.code === 'scopeRejected') key = 'scopeChanged';
     else if (message === 'Native connection not ready') key = 'disconnected';
-    blocked = ['cursorInvalid', 'stale', 'scopeChanged'].includes(key);
+    blocked = ['cursorInvalid', 'stale', 'scopeChanged', 'continuationExpired'].includes(key);
     const notes = Array.isArray(data?.notices) ? data.notices.filter(n => serverNotices.has(n)) : [];
     issues = [key, ...notes];
   }
   function open(result) {
     if (scope) return;
     const data = result?.structuredContent;
-    if (result?.isError || data?.state !== 'ready' || !validScope(data.scope) || !statuses.has(data.status)) {
+    if (result?.isError || !snapshot(data)) {
       screen = 'unavailable';
       readFailure(result);
     } else {
@@ -286,11 +298,12 @@
     busy = true;
     render();
     try {
-      const result = await ask('tools/call', { name: 'codex_progress_read', arguments: { ...scope, ...(cursor && { cursor }) } });
+      const result = await ask('tools/call', { name: 'codex_progress_read',
+        arguments: { ...scope, ...(cursor && { cursor }), ...(continuation && { continuation }) } });
       if (closed) return;
       const data = result?.structuredContent;
-      if (result?.isError || data?.state !== 'ready') readFailure(result);
-      else if (!sameScope(data.scope) || !statuses.has(data.status)) issues = ['scopeChanged'];
+      if (result?.isError || !snapshot(data)) readFailure(result);
+      else if (!sameScope(data.scope)) issues = ['scopeChanged'];
       else apply(data);
     } catch (error) {
       if (!closed) issues = [error.message === 'timedOut' ? 'timedOut' : 'readFailed'];

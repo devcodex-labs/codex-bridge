@@ -391,9 +391,10 @@ for (const { sandbox, networkAccess, approvalPolicy, approvalsReviewer, defaultM
     assert.equal(typeof threadId, 'string');
     if (sandbox === 'read-only') {
       const progress = await call('codex_progress_card', { epoch: expectedEpoch, threadId, turnId: 'fixture-nonexistent-turn' });
-      assert.equal(progress.state, 'unavailable');
-      assert.equal(Object.hasOwn(progress, 'scope'), false);
-      t.diagnostic('Real native Thread with no matching Turn did not bind the progress card');
+      assert.ok(['unavailable', 'unverified'].includes(progress.state));
+      if (progress.state === 'unavailable') assert.equal(Object.hasOwn(progress, 'scope'), false);
+      else assert.equal(progress.status, 'unknown');
+      t.diagnostic('Real native Thread with no matching Turn did not verify the progress card');
     }
     const read = await call('codex_query', { method: 'thread/read', expectedEpoch, params: { threadId, includeTurns: false } });
     assert.equal(read.state, 'ok', JSON.stringify(read));
