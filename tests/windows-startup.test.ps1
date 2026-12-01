@@ -130,6 +130,11 @@ server.listen(0, '127.0.0.1', () => {
     $running.build = @{ state = 'dirty'; commit = $expected.build.commit; sha256 = $expected.build.sha256 }
     if (Show-BridgeDeployment $running $expected 3>$null) { throw 'A dirty runtime must report an unverifiable deployment.' }
     Write-Output 'Windows identity check distinguishes matching, legacy, dirty and same-version native drift.'
+    $legacy = & $node (Join-Path $PSScriptRoot '../scripts/start.mjs') --web-approvals 2>&1
+    if ($LASTEXITCODE -ne 1 -or ($legacy -join "`n") -notmatch '--web-approvals is no longer supported') {
+        throw 'Windows launcher did not reject the obsolete approval flag.'
+    }
+    Write-Output 'Windows launcher rejects the obsolete approval flag before probing or starting a Bridge.'
 } finally {
     if ($listener -and !$listener.HasExited) { $listener.Kill(); $null = $listener.WaitForExit(5000) }
     if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force }

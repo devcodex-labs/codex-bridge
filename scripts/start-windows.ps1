@@ -261,6 +261,9 @@ function Invoke-BridgeDoctor([string]$Node, [string]$Project, [string]$Directory
 }
 
 if ($InitializeFunctionsOnly) { return }
+if ($WebApprovals) {
+    throw 'Usage: --web-approvals is no longer supported. Set approvalPolicy and approvalsReviewer in config.local.json.'
+}
 if ($Help) {
     Write-Output 'Usage: npm run start, npm run start:configure, or npm run doctor'
     return
@@ -303,7 +306,6 @@ try {
         # A separate console keeps the Bridge and its local approval prompt alive when the Tunnel stops.
         $shell = (Get-Process -Id $PID).Path
         $bridgeArgs = '-NoLogo -NoProfile -NoExit -Command node.exe src/index.mjs'
-        if ($WebApprovals) { $bridgeArgs += ' --web-approvals' }
         $bridge = Start-Process -FilePath $shell -ArgumentList $bridgeArgs -WorkingDirectory $project -PassThru
         $deadline = [DateTime]::UtcNow.AddSeconds(90)
         do {
@@ -314,9 +316,6 @@ try {
     if ($status) { $null = Show-BridgeDeployment $status (Get-DeploymentProbe $node $config) }
     if (!$status.ready) {
         throw 'Bridge did not become ready. Check the other PowerShell window for the Codex startup error, then close it after reading the error.'
-    }
-    if ($WebApprovals -and (!$status.browserApprovals -or $status.approvalsReviewer -ne 'user')) {
-        throw 'The running Bridge does not use interactive browser approvals. Stop it in its own window before starting with the deprecated override.'
     }
     Write-Host 'Bridge ready. The Bridge window stays open when the Tunnel stops.'
     $credentials = Get-TunnelCredentials $stateDirectory $suppliedTunnelId $suppliedKey -Configure:$Configure

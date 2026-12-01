@@ -111,17 +111,15 @@
 | `defaultModel` | 可选，只用于新建会话。使用 `model/list` 返回的 `model` 值。省略时由原生 Codex 选择。 |
 | `defaultReasoningEffort` | 可选，只用于新建会话。选择对应模型在 `model/list` 中的 `supportedReasoningEfforts[].reasoningEffort`。省略时由 Codex 选择。 |
 
-以下示例启用原生自动审查，允许工作区任务联网，并指定新会话模型和推理等级。
+以下示例启用原生自动审查并允许工作区任务联网。请替换占位目录。模型和推理等级仍由 Codex 选择。
 
 ```json
 {
-  "allowedRoots": ["D:/Worker"],
+  "allowedRoots": ["D:/path/to/project"],
   "sandbox": "workspace-write",
   "approvalPolicy": "on-request",
   "approvalsReviewer": "auto_review",
-  "workspaceWrite": { "networkAccess": true },
-  "defaultModel": "gpt-6.2-sol",
-  "defaultReasoningEffort": "high"
+  "workspaceWrite": { "networkAccess": true }
 }
 ```
 
@@ -133,7 +131,7 @@ Windows 上使用 `workspace-write` 时，先在 Codex 原生配置中启用[受
 
 ## 在 ChatGPT 会话里处理审批
 
-1. 关闭现有的启动器和 Bridge 窗口，在仓库根目录运行 `npm run start`。交互式启动默认提供网页审批，沿用本机配置的沙箱和审批人。`auto_review` 继续自动处理符合条件的请求，剩余的人工请求仍可用网页审批。`approvalPolicy: never` 时关闭网页审批。旧参数 `--web-approvals` 暂时兼容，仍会将本次进程切换为 `on-request` 和 `user`。
+1. 关闭现有的启动器和 Bridge 窗口，在仓库根目录运行 `npm run start`。交互式启动默认提供网页审批，沿用本机配置的沙箱和审批人。`auto_review` 继续自动处理符合条件的请求，剩余的人工请求仍可用网页审批。`approvalPolicy: never` 时关闭网页审批。启动器和手工入口均拒绝已停用的 `--web-approvals` 参数。审批策略由本机配置控制。
 2. Runtime 就绪后，在 ChatGPT 刷新现有的私有连接，让 ChatGPT 发现 `codex_approval_card` 及其界面。用 `bridge/status` 核对 `browserApprovals: true`。
 3. 启动一项会触发原生审批的任务。ChatGPT 调用 `codex_receive` 获取待审批请求，再用对应的 epoch、Thread ID 和句柄调用 `codex_approval_card`。
 4. 填入 Bridge 终端显示的配对码，点击「查看审批详情」。卡片使用 Web Crypto 签名读取详情，核对内容后再提交决定。卡片对展示内容计算摘要，提交签名绑定该摘要、请求作用域、决定及表单内容。Bridge 校验本次原生请求和最新预览。浏览器允许存储时，同一 Bridge 进程内可复用该密钥。

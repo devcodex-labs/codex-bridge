@@ -112,6 +112,24 @@ test('native executable identity rejects changed bytes and a missing executable'
   await assert.rejects(verifyNativeExecutable(file, pinned, { cwd: root }, true), { reason: 'native-identity-unavailable' });
 });
 
+test('legacy web approval flag is rejected before loading explicit local policies', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'bridge-startup-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const config = join(root, 'config.json');
+  for (const policy of [
+    { approvalPolicy: 'never', approvalsReviewer: 'user' },
+    { approvalPolicy: 'on-request', approvalsReviewer: 'auto_review' }
+  ]) {
+    const bytes = JSON.stringify(policy);
+    await writeFile(config, bytes);
+    const rejected = await launch(config, {}, ['--web-approvals']).closed;
+    assert.equal(rejected.code, 1);
+    assert.match(rejected.stderr, /--web-approvals is no longer supported/);
+    assert.equal(rejected.stdout, '');
+    assert.equal(await readFile(config, 'utf8'), bytes);
+  }
+});
+
 test('CLI rejects invalid host, missing token and non-native executable before listening', async t => {
   const root = await mkdtemp(join(tmpdir(), 'bridge-startup-'));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -130,10 +148,6 @@ test('CLI rejects invalid host, missing token and non-native executable before l
   assert.match(executable.stderr, /must resolve to the native executable/);
   assert.equal(executable.stdout, '');
   assert.doesNotMatch(executable.stderr, new RegExp(token));
-  const browserMode = await launch(config, {}, ['--web-approvals']).closed;
-  assert.equal(browserMode.code, 1);
-  assert.match(browserMode.stderr, /local interactive terminal/);
-  assert.doesNotMatch(browserMode.stderr, /pairing code for this Bridge process/);
   await writeFile(config, JSON.stringify({ sandbox: 'workspace-write' }));
   const writeScope = await launch(config).closed;
   assert.equal(writeScope.code, 1);

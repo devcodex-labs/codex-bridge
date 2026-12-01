@@ -108,6 +108,34 @@ test('unknown methods, capacity and expiration fail closed without approval', as
   assert.equal((await p.respond(replyArgs(h))).state, 'stale'); assert.equal(sent.length, 3); assert.ok(sent.every(s => s.payload.error));
 });
 
+test('approval expiry refuses once and aborts a local confirmation that arrives late', async t => {
+  let now = 1000, finishConfirmation, signal;
+  const { p, sent } = pendingFixture(t, { now: () => now, confirmLocal: confirmation => {
+    signal = confirmation.signal;
+    return new Promise(resolve => { finishConfirmation = resolve; });
+  } });
+  await p.ingest(nativeRequest(1));
+  const { requestHandle, expiresAt } = p.list('a')[0];
+  assert.equal(expiresAt - now, 120000);
+  const approval = p.respond(replyArgs(requestHandle, 'accept'));
+  assert.equal(signal.aborted, false);
+  now = expiresAt;
+  assert.deepEqual(p.list('a'), []);
+  const expired = { state: 'stale', reason: 'expired' };
+  assert.deepEqual(await p.respond(replyArgs(requestHandle)), expired);
+  assert.equal(signal.aborted, true);
+  finishConfirmation(true);
+  assert.deepEqual(await approval, { state: 'stale' });
+  assert.equal(p.hasOutstanding('a'), true);
+  assert.deepEqual(await p.respond(replyArgs(requestHandle, 'accept')), expired);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].id, 1);
+  assert.equal(sent[0].payload.error.code, -32000);
+  p.resolved('a', 1);
+  assert.equal(p.hasOutstanding('a'), false);
+  assert.equal(sent.length, 1);
+});
+
 test('reply transport failure yields unknown and never retries', async t => {
   let count = 0, failed = false; const { p } = pendingFixture(t, { send: async () => { count++; throw new Error('pipe'); } });
   p.onFailure = () => { failed = true; }; await p.ingest(nativeRequest(1)); const h = p.list('a')[0].requestHandle;

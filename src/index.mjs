@@ -147,9 +147,11 @@ function localConfirmation(sanitize) {
 }
 
 async function main() {
-  const legacyBrowserOption = process.argv[2] === '--web-approvals';
-  if (process.argv.length > (legacyBrowserOption ? 4 : 3)) throw new Error('Usage: node src/index.mjs [--web-approvals] [local-configuration.json]');
-  const configArgument = process.argv[legacyBrowserOption ? 3 : 2];
+  if (process.argv[2] === '--web-approvals') {
+    throw new Error('Usage: --web-approvals is no longer supported. Set approvalPolicy and approvalsReviewer in config.local.json.');
+  }
+  if (process.argv.length > 3) throw new Error('Usage: node src/index.mjs [local-configuration.json]');
+  const configArgument = process.argv[2];
   const configPath = path.resolve(configArgument ?? 'config.local.json');
   const token = process.env.CODEX_BRIDGE_TOKEN;
   if (!tokenPattern.test(token ?? '')) throw new Error('Set CODEX_BRIDGE_TOKEN to an independent random base64url token');
@@ -168,13 +170,6 @@ async function main() {
   const { NativeController } = controllerModule;
   const config = await readConfig(configPath, configArgument === undefined, boundaryModule);
   const interactive = process.stdin.isTTY && process.stderr.isTTY;
-  if (legacyBrowserOption && !interactive) {
-    throw new Error('Configure browser approvals from a local interactive terminal');
-  }
-  if (legacyBrowserOption) {
-    process.stderr.write('The --web-approvals flag is deprecated. Use npm run start with approvalPolicy and approvalsReviewer in config.local.json.\n');
-    Object.assign(config, { approvalPolicy: 'on-request', approvalsReviewer: 'user' });
-  }
   const browserApproval = interactive && config.approvalPolicy !== 'never' ? createBrowserApproval() : undefined;
   if (browserApproval && !approvalHtml?.trim()) throw new Error('Cannot read the browser approval resource at startup');
   const executable = await resolveCodexExecutable(config.codexExecutable);
