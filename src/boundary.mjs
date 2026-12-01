@@ -6,12 +6,13 @@ const queryFields = {
   'thread/read': ['threadId', 'includeTurns'],
   'thread/loaded/list': ['cursor', 'limit'],
   'model/list': ['cursor', 'limit'],
-  'thread/turns/list': ['threadId', 'cursor', 'limit', 'sortDirection'],
+  'thread/turns/list': ['threadId', 'cursor', 'limit', 'sortDirection', 'itemsView'],
   'thread/items/list': ['threadId', 'turnId', 'cursor', 'limit', 'sortDirection']
 };
 const callFields = {
   'thread/start': ['cwd', 'ephemeral'],
   'thread/resume': ['threadId'],
+  'thread/unsubscribe': ['threadId'],
   'turn/start': ['threadId', 'input'],
   'turn/steer': ['threadId', 'expectedTurnId', 'input'],
   'turn/interrupt': ['threadId', 'turnId']
@@ -24,7 +25,14 @@ const nativeSandboxTypes = new Map([
   ['danger-full-access', 'dangerFullAccess']
 ]);
 export const isSandboxMode = mode => nativeSandboxTypes.has(mode);
-const fail = message => { throw new Error(message); };
+// Only throw this with Bridge-owned text suitable for public tool errors.
+export class BridgeRequestError extends Error {
+  constructor(message, code = 'requestRejected') {
+    super(message);
+    this.code = code;
+  }
+}
+const fail = (message, code) => { throw new BridgeRequestError(message, code); };
 function object(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value) &&
     (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null);
@@ -85,12 +93,12 @@ export async function createBoundary({ allowedRoots, nativeFields, sandbox = 're
   const roots = new Set(await Promise.all(allowedRoots.map(canonicalDirectory)));
   async function directory(value) {
     let canonical;
-    try { canonical = await canonicalDirectory(value); } catch { fail('Directory not authorized'); }
-    if (!roots.has(canonical)) fail('Directory not authorized');
+    try { canonical = await canonicalDirectory(value); } catch { fail('Directory not authorized', 'scopeRejected'); }
+    if (!roots.has(canonical)) fail('Directory not authorized', 'scopeRejected');
     return canonical;
   }
   async function scope(thread, expectedId) {
-    if (!object(thread) || thread.id !== expectedId || thread.ephemeral === true) fail('Thread not authorized');
+    if (!object(thread) || thread.id !== expectedId || thread.ephemeral === true) fail('Thread not authorized', 'scopeRejected');
     return directory(thread.cwd);
   }
   const native = (method, params) => {
@@ -107,6 +115,7 @@ export async function createBoundary({ allowedRoots, nativeFields, sandbox = 're
     'thread/items/list': ['threadId', 'turnId'],
     'thread/start': ['cwd', 'ephemeral', 'sandbox', 'approvalPolicy'],
     'thread/resume': ['threadId', 'cwd', 'sandbox', 'approvalPolicy'],
+    'thread/unsubscribe': ['threadId'],
     'turn/start': ['threadId', 'input', 'cwd', 'sandboxPolicy', 'approvalPolicy'],
     'turn/steer': ['threadId', 'expectedTurnId', 'input'],
     'turn/interrupt': ['threadId', 'turnId']
@@ -135,7 +144,6 @@ export async function createBoundary({ allowedRoots, nativeFields, sandbox = 're
     const p = { ...params };
     if (Object.hasOwn(p, 'cursor')) text(p.cursor, 4096);
     if (Object.hasOwn(p, 'limit') && (!Number.isInteger(p.limit) || p.limit < 1 || p.limit > 100)) fail('Invalid limit');
-    if (Object.hasOwn(p, 'sortDirection') && !['ascending', 'descending'].includes(p.sortDirection)) fail('Invalid sort direction');
     if (Object.hasOwn(p, 'includeTurns') && typeof p.includeTurns !== 'boolean') fail('Invalid includeTurns');
     if (Object.hasOwn(p, 'turnId')) text(p.turnId);
     if (method === 'thread/start') {
@@ -155,7 +163,12 @@ export async function createBoundary({ allowedRoots, nativeFields, sandbox = 're
     text(p.threadId);
     if (typeof resolveThread !== 'function') fail('Scoped thread metadata required');
     const cwd = await scope(await resolveThread(p.threadId), p.threadId);
-    if (method === 'thread/resume') return native(method, { threadId: p.threadId, cwd, ...policy(method) });
+    if (method === 'thread/read') return native(method, { ...p, includeTurns: p.includeTurns ?? false });
+    if (method === 'thread/resume') return native(method, { threadId: p.threadId, cwd, ...policy(method),
+      ...(nativeFields.get(method).has('excludeTurns') && { excludeTurns: true }) });
+    if (method === 'thread/turns/list' && nativeFields.get(method).has('itemsView') && !Object.hasOwn(p, 'itemsView')) {
+      p.itemsView = 'summary';
+    }
     if (method === 'turn/start') {
       return native(method, { threadId: p.threadId, input: input(p.input), cwd, sandboxPolicy: turnPolicy(), approvalPolicy, ...reviewer(method) });
     }
@@ -185,6 +198,9 @@ export async function createBoundary({ allowedRoots, nativeFields, sandbox = 're
       const expected = method === 'thread/start' ? text(result?.thread?.id) : params.threadId;
       const cwd = await scope(result?.thread, expected);
       if (expectedCwd !== undefined && cwd !== expectedCwd) fail('Native Thread scope mismatch');
+    }
+    if (method === 'thread/items/list' && params.turnId !== undefined && result.data.some(entry => entry.turnId !== params.turnId)) {
+      fail('Native Turn scope mismatch');
     }
     return result;
   }

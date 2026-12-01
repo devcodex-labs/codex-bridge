@@ -1,6 +1,7 @@
 import { createServer } from 'node:http';
 import { timingSafeEqual } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { bridgeVersion } from './deployment.mjs';
+import { BridgeRequestError } from './boundary.mjs';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z } from 'zod';
@@ -13,25 +14,28 @@ const approvalUi = 'ui://codex-bridge/approval.html';
 const tools = [
   ['codex_query', 'query', true,
     'Read native scoped state. First call bridge/status for the current epoch and configured tempArtifactsDir root. ' +
-    'Use thread/read with includeTurns:false for an existing Thread. Its successful RPC envelope can include the read-only artifactDirectory when configured.',
+    'thread/read defaults to metadata only and can include the read-only artifactDirectory. ' +
+    'Page native history with thread/turns/list or thread/items/list. For a partial result, follow recovery using the original native page position.',
     z.object({ method: id, params: params.optional(), expectedEpoch: id.optional() }).strict()],
   ['codex_call', 'call', false,
-    'Execute an allowed native request. Use an explicit epoch and unique requestKey. Never replay an expired or unknown write. ' +
+    'Execute an allowed native request. Use an explicit epoch and unique requestKey. Accepted write receipts are retained for 30 minutes after completion. Reconcile an expired or unknown write before taking another action. ' +
+    'Use thread/unsubscribe with threadId only when the person explicitly asks to release the idle Thread for all Chats on this Bridge connection. ' +
     'Successful thread/start and thread/resume RPC envelopes can include the read-only artifactDirectory when configured. ' +
     'Turn input is forwarded as supplied. For tasks that need temporary files, specify the user’s destination or use artifactDirectory in the task itself. Existing write permissions apply.',
     z.object({ method: id, params, expectedEpoch: id, requestKey: z.string().min(1).max(128) }).strict()],
   ['codex_receive', 'receive', true,
-    'Read one Thread event window or one pending RPC. Completed RPC envelopes include the original Bridge metadata when available. Polling never starts or cancels a Turn.',
+    'Read one Thread event window or an RPC receipt. A pending RPC can be polled with the same ID. If a query receipt expired, retry the scoped read. Polling never starts or cancels a Turn.',
     z.object({ epoch: id, threadId: id.optional(), rpcId: id.optional(), cursor: id.optional(), waitMs: z.number().int().min(0).max(30000).optional(), limit: z.number().int().min(1).max(100).optional(), detail: z.enum(['key', 'all']).optional() }).strict()],
   ['codex_respond', 'respond', false, 'Reply to one pending native approval. Accept requires independent local human confirmation. No persistent or elevated permission grants.', z.object({ epoch: id, threadId: id, requestHandle: id, result: params.optional(), error: params.optional() }).strict()]
 ];
-export function buildMcp(bridge, queryStatus) {
-  const mcp = new McpServer({ name: 'codex-bridge', version: '0.1.0' });
+export function buildMcp(bridge, queryStatus, approvalHtml) {
+  const mcp = new McpServer({ name: 'codex-bridge', version: bridgeVersion });
   const exposedTools = [...tools];
   if (bridge.verifyBrowserApproval) {
+    if (!approvalHtml?.trim()) throw new Error('Cannot read the browser approval resource at startup');
     const mimeType = 'text/html;profile=mcp-app';
     mcp.registerResource('codex-approval-card', approvalUi, { mimeType }, async () => ({
-      contents: [{ uri: approvalUi, mimeType, text: await readFile(new URL('./approval.html', import.meta.url), 'utf8') }]
+      contents: [{ uri: approvalUi, mimeType, text: approvalHtml }]
     }));
     exposedTools.push(
       ['codex_approval_card', 'browserApprovalCard', true,
@@ -55,7 +59,9 @@ export function buildMcp(bridge, queryStatus) {
         return { content: [{ type: 'text', text: JSON.stringify(result) }], structuredContent: result };
       } catch (e) {
         if (method === 'browserApprovalDetail') return { isError: true, content: [] };
-        const result = { state: 'error', error: { message: bridge.sanitize(e.message ?? 'Bridge request rejected') } };
+        const result = { state: 'error', error: e instanceof BridgeRequestError
+          ? { code: e.code, message: e.message }
+          : { code: 'bridgeError', message: 'Bridge request failed' } };
         return { isError: true, content: [{ type: 'text', text: JSON.stringify(result) }], structuredContent: result };
       }
     });
@@ -77,7 +83,7 @@ async function body(req) {
   return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks, size)));
 }
 // MCP exchanges own only their SDK transport, never the native connection or Thread.
-export async function startMcp({ bridge, capture = () => ({ bridge }), token, port = 8765 }) {
+export async function startMcp({ bridge, capture = () => ({ bridge }), token, port = 8765, approvalHtml }) {
   if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{32,128}$/.test(token)) throw new Error('Independent random loopback token required');
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('Invalid port');
   let active = 0;
@@ -100,7 +106,7 @@ export async function startMcp({ bridge, capture = () => ({ bridge }), token, po
       const generation = capture();
       const parsed = await body(req);
       if (res.destroyed) return;
-      mcp = buildMcp(generation.bridge, generation.queryStatus);
+      mcp = buildMcp(generation.bridge, generation.queryStatus, approvalHtml);
       const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
       await mcp.connect(transport);
       if (res.destroyed) { await mcp.close(); return; }

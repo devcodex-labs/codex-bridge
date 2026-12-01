@@ -168,30 +168,66 @@ function Get-TunnelReadiness([string]$HealthFile) {
     } catch { return @{ ready = $false; detail = 'Tunnel health endpoint is unreachable. Check the Tunnel window.' } }
 }
 
-function Invoke-BridgeDoctor([string]$Node, [string]$Project, [string]$Directory, $Config) {
+function Get-DeploymentProbe([string]$Node, $Config) {
     $probeScript = @'
-import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { filteredEnvironment } from './src/app-server.mjs';
-import { resolveCodexExecutable } from './src/codex-executable.mjs';
+import { pinNativeExecutable, resolveCodexExecutable } from './src/codex-executable.mjs';
+import { bridgeVersion, readDeployment } from './src/deployment.mjs';
+
+const { build } = await readDeployment();
+let native = null;
 try {
   const configured = process.argv[2] || undefined;
   if (configured && !path.isAbsolute(configured)) throw new Error();
   const executable = await resolveCodexExecutable(configured);
-  const version = execFileSync(executable, ['--version'], { encoding: 'utf8', timeout: 5000,
-    maxBuffer: 65536, windowsHide: true, env: filteredEnvironment() }).trim();
-  if (!/^codex(?:-cli)? [\w.+-]+$/.test(version)) throw new Error();
-  console.log(version);
-} catch { process.exitCode = 1; }
+  native = await pinNativeExecutable(executable, { cwd: process.cwd(), env: filteredEnvironment() });
+} catch { /* The launcher reports local diagnostics without command stderr or paths. */ }
+console.log(JSON.stringify({ bridgeVersion, build, native }));
 '@
-    $codex = $probeScript | & $Node --input-type=module - $Config.codexExecutable 2>$null
-    $codexReady = $LASTEXITCODE -eq 0 -and [bool]$codex
-    if ($codexReady) { Write-Host "[OK] Codex: $codex" }
-    else { Write-Host '[FAIL] Codex: cannot verify the native CLI. Check PATH or codexExecutable.' }
+    $json = $probeScript | & $Node --input-type=module - $Config.codexExecutable 2>$null
+    if ($LASTEXITCODE -ne 0 -or !$json) { return $null }
+    try { return ($json | ConvertFrom-Json) } catch { return $null }
+}
 
+function Show-BridgeDeployment($Running, $Expected) {
+    Write-Host "  Running Bridge: $($Running.bridgeVersion ?? 'unknown'), Codex: $($Running.codexVersion ?? $Running.version ?? 'unknown')"
+    Write-Host "  Running build: $($Running.build.state ?? 'unknown') $($Running.build.commit ?? '-') $($Running.build.sha256 ?? '-')"
+    Write-Host "  Expected Bridge: $($Expected.bridgeVersion ?? 'unknown'), Codex: $($Expected.native.version ?? 'unknown')"
+    Write-Host "  Expected build: $($Expected.build.state ?? 'unknown') $($Expected.build.commit ?? '-') $($Expected.build.sha256 ?? '-')"
+    $comparable = $Running.bridgeVersion -and $Running.build.sha256 -and $Expected.build.sha256
+    $localMismatch = ($Running.bridgeVersion -and $Expected.bridgeVersion -and
+        $Running.bridgeVersion -cne $Expected.bridgeVersion) -or ($comparable -and
+        ($Running.build.sha256 -cne $Expected.build.sha256 -or ($Running.build.commit -and $Expected.build.commit -and
+        $Running.build.commit -cne $Expected.build.commit)))
+    $nativeComparable = $Running.nativeIdentity.sha256 -and $Expected.native.sha256
+    $runningCodex = $Running.codexVersion ?? $Running.version
+    $nativeMismatch = ($runningCodex -and $Expected.native.version -and $runningCodex -cne $Expected.native.version) -or
+        ($nativeComparable -and $Running.nativeIdentity.sha256 -cne $Expected.native.sha256)
+    if ($localMismatch) { Write-Warning 'Running Bridge deployment differs from the checkout. Arrange a manual restart when safe.' }
+    if ($nativeMismatch) { Write-Warning 'Running Codex identity differs from the configured executable. Arrange a manual update when safe.' }
+    if ($Running.recovery.failure -in 'native-identity-mismatch', 'native-identity-unavailable') {
+        Write-Warning "Native recovery stopped ($($Running.recovery.failure)). Check the intended executable before restarting Bridge manually."
+    }
+    if (!$comparable -or !$nativeComparable -or $Running.build.state -eq 'unknown' -or $Expected.build.state -eq 'unknown') {
+        Write-Warning 'Deployment identity is unknown or only partly verifiable.'
+    }
+    if ($Running.build.state -in 'dirty', 'mismatch' -or $Expected.build.state -in 'dirty', 'mismatch') {
+        Write-Warning 'Deployment source or dependency metadata does not match its recorded baseline.'
+    }
+    return ($comparable -and $nativeComparable -and !$localMismatch -and !$nativeMismatch -and
+        $Running.build.state -eq 'clean' -and $Expected.build.state -eq 'clean')
+}
+
+function Invoke-BridgeDoctor([string]$Node, [string]$Project, [string]$Directory, $Config) {
+    $expected = Get-DeploymentProbe $Node $Config
+    $codexReady = [bool]$expected.native.version
+    if ($codexReady) { Write-Host "[OK] Codex: $($expected.native.version)" }
+    else { Write-Host '[FAIL] Codex: cannot verify the native CLI identity. Check PATH or codexExecutable.' }
     $port = $Config.port
     $endpoint = "http://127.0.0.1:$port/mcp"
     $bridgeReady = $false
+    $identityReady = $false
     try {
         $token = $env:CODEX_BRIDGE_TOKEN
         if (!$token) { $token = Get-LoopbackToken $Directory $Project $port -ReadOnly }
@@ -200,8 +236,9 @@ try {
         } else {
             $probe = Get-BridgeProbe $endpoint $token
             $bridgeReady = $probe.status.ready -eq $true
+            if ($probe.status) { $identityReady = Show-BridgeDeployment $probe.status $expected }
             if ($bridgeReady) {
-                Write-Host "[OK] Bridge: $endpoint ($($probe.status.version))"
+                Write-Host "[OK] Bridge: $endpoint"
                 Write-Host "  Sandbox: $($probe.status.sandbox)"
                 Write-Host "  Default model: $($probe.status.defaultModel ?? 'Codex-managed')"
                 Write-Host "  Default reasoning effort: $($probe.status.defaultReasoningEffort ?? 'Codex-managed')"
@@ -219,11 +256,14 @@ try {
     $tunnel = Get-TunnelReadiness $healthFile
     $label = if ($tunnel.ready) { 'OK' } else { 'FAIL' }
     Write-Host "[$label] Tunnel Runtime: $($tunnel.detail)"
-    if ($codexReady -and $bridgeReady -and $tunnel.ready) { return 0 }
+    if ($codexReady -and $bridgeReady -and $tunnel.ready -and $identityReady) { return 0 }
     return 1
 }
 
 if ($InitializeFunctionsOnly) { return }
+if ($WebApprovals) {
+    throw 'Usage: --web-approvals is no longer supported. Set approvalPolicy and approvalsReviewer in config.local.json.'
+}
 if ($Help) {
     Write-Output 'Usage: npm run start, npm run start:configure, or npm run doctor'
     return
@@ -244,29 +284,28 @@ try {
     $config = Get-LauncherConfig
     if ($Doctor) { exit (Invoke-BridgeDoctor $node $project $stateDirectory $config) }
     $port = $config.port
-    $credentials = Get-TunnelCredentials $stateDirectory $suppliedTunnelId $suppliedKey -Configure:$Configure
-    $stamp = 'node_modules/.codex-bridge-lock'
-    $lockHash = (Get-FileHash -Algorithm SHA256 -LiteralPath 'package-lock.json').Hash
-    if (!(Test-Path -LiteralPath $stamp -PathType Leaf) -or
-        !(Test-Path -LiteralPath 'node_modules/@modelcontextprotocol/sdk/package.json' -PathType Leaf) -or
-        (Get-Content -LiteralPath $stamp -Raw).Trim() -ne $lockHash) {
-        $npm = (Get-Command npm.cmd -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
-        & $npm ci --ignore-scripts --no-audit --no-fund
-        if ($LASTEXITCODE -ne 0) { throw 'Could not install the locked Bridge dependencies.' }
-        Set-Content -LiteralPath $stamp -Value $lockHash
-    }
-
-    $runtime = Install-TunnelRuntime
     $endpoint = "http://127.0.0.1:$port/mcp"
     if (!$env:CODEX_BRIDGE_TOKEN) {
         $env:CODEX_BRIDGE_TOKEN = Get-LoopbackToken $stateDirectory $project $port
     }
-    $status = (Get-BridgeProbe $endpoint $env:CODEX_BRIDGE_TOKEN).status
+    $probe = Get-BridgeProbe $endpoint $env:CODEX_BRIDGE_TOKEN
+    $status = $probe.status
+    if (!$status -and $probe.http) { throw "Another loopback listener answered HTTP $($probe.http) without an authenticated Bridge status." }
     if (!$status) {
+        $stamp = 'node_modules/.codex-bridge-lock'
+        $lockHash = (Get-FileHash -Algorithm SHA256 -LiteralPath 'package-lock.json').Hash
+        if (!(Test-Path -LiteralPath $stamp -PathType Leaf) -or
+            !(Test-Path -LiteralPath 'node_modules/@modelcontextprotocol/sdk/package.json' -PathType Leaf) -or
+            (Get-Content -LiteralPath $stamp -Raw).Trim() -ne $lockHash) {
+            $npm = (Get-Command npm.cmd -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+            & $npm ci --ignore-scripts --no-audit --no-fund
+            if ($LASTEXITCODE -ne 0) { throw 'Could not install the locked Bridge dependencies.' }
+            Set-Content -LiteralPath $stamp -Value $lockHash
+        }
+
         # A separate console keeps the Bridge and its local approval prompt alive when the Tunnel stops.
         $shell = (Get-Process -Id $PID).Path
         $bridgeArgs = '-NoLogo -NoProfile -NoExit -Command node.exe src/index.mjs'
-        if ($WebApprovals) { $bridgeArgs += ' --web-approvals' }
         $bridge = Start-Process -FilePath $shell -ArgumentList $bridgeArgs -WorkingDirectory $project -PassThru
         $deadline = [DateTime]::UtcNow.AddSeconds(90)
         do {
@@ -274,13 +313,13 @@ try {
             $status = (Get-BridgeProbe $endpoint $env:CODEX_BRIDGE_TOKEN).status
         } while (!$status -and !$bridge.HasExited -and [DateTime]::UtcNow -lt $deadline)
     }
+    if ($status) { $null = Show-BridgeDeployment $status (Get-DeploymentProbe $node $config) }
     if (!$status.ready) {
         throw 'Bridge did not become ready. Check the other PowerShell window for the Codex startup error, then close it after reading the error.'
     }
-    if ($WebApprovals -and (!$status.browserApprovals -or $status.approvalsReviewer -ne 'user')) {
-        throw 'The running Bridge does not use interactive browser approvals. Stop it in its own window before starting with the deprecated override.'
-    }
-    Write-Host "Bridge ready ($($status.version)). The Bridge window stays open when the Tunnel stops."
+    Write-Host 'Bridge ready. The Bridge window stays open when the Tunnel stops.'
+    $credentials = Get-TunnelCredentials $stateDirectory $suppliedTunnelId $suppliedKey -Configure:$Configure
+    $runtime = Install-TunnelRuntime
 
     New-Item -ItemType Directory -Path $stateDirectory -Force | Out-Null
     $healthFile = Join-Path $stateDirectory ("tunnel-health-" + (Get-LaunchScope $project $port))

@@ -1,8 +1,8 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Codex Bridge 授权请求</title>
+<title>Codex Bridge approval request</title>
 <style>
   :root {
     color-scheme: light dark;
@@ -15,6 +15,8 @@
   main { max-width: 42rem; margin: 0 auto; padding: clamp(12px, 4vw, 20px); border: 1px solid var(--border);
     border-radius: 14px; background: var(--panel); }
   h2 { margin: 0; font-size: 1.15rem; }
+  .language-picker { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 8px 0; }
+  #language { width: auto; max-width: 100%; margin: 0; }
   #status { margin: 6px 0 0; line-height: 1.65; }
   dl { margin: 14px 0 8px; border-top: 1px solid var(--border); }
   dl div:not([hidden]) { display: grid; grid-template-columns: minmax(5.25rem, 1fr) minmax(0, 2fr); gap: 10px;
@@ -48,54 +50,61 @@
   }
 </style>
 <main>
-  <h2>Codex Bridge 授权请求</h2>
-  <p id="status" role="status">正在读取待确认的操作。</p>
+  <h2 data-i18n="title">Codex Bridge approval request</h2>
+  <div class="language-picker">
+    <label for="language" data-i18n="language">Language</label>
+    <select id="language">
+      <option value="en" lang="en">English</option>
+      <option value="zh-CN" lang="zh-CN">简体中文</option>
+    </select>
+  </div>
+  <p id="status" role="status">Loading the pending request.</p>
   <div id="request" hidden>
     <dl>
-      <div><dt>请求来源</dt><dd>本机 Codex</dd></div>
-      <div><dt>操作</dt><dd id="operation"></dd></div>
-      <div id="server-row" hidden><dt>MCP 服务</dt><dd id="server"></dd></div>
-      <div id="reason-row" hidden><dt>请求原因</dt><dd id="reason"></dd></div>
-      <div><dt>授权范围</dt><dd id="grant-scope"></dd></div>
-      <div><dt>有效期至</dt><dd><time id="expires"></time></dd></div>
+      <div><dt data-i18n="source">Request source</dt><dd data-i18n="localCodex">Local Codex</dd></div>
+      <div><dt data-i18n="operation">Action</dt><dd id="operation"></dd></div>
+      <div id="server-row" hidden><dt data-i18n="server">MCP server</dt><dd id="server"></dd></div>
+      <div id="reason-row" hidden><dt data-i18n="reason">Reason</dt><dd id="reason"></dd></div>
+      <div><dt data-i18n="scope">Approval scope</dt><dd id="grant-scope"></dd></div>
+      <div><dt data-i18n="expires">Expires at</dt><dd><time id="expires"></time></dd></div>
     </dl>
     <details id="command-details" open hidden>
-      <summary id="context-label">命令和工作目录</summary>
-      <pre id="command" aria-label="完整命令"></pre>
-      <pre id="cwd" aria-label="工作目录"></pre>
+      <summary id="context-label">Command and working directory</summary>
+      <pre id="command" aria-label="Full command" data-i18n-aria="command"></pre>
+      <pre id="cwd" aria-label="Working directory" data-i18n-aria="cwd"></pre>
     </details>
     <details id="network-details" open hidden>
-      <summary>网络目标</summary>
+      <summary data-i18n="network">Network target</summary>
       <pre id="network"></pre>
     </details>
     <details id="permission-details" open hidden>
-      <summary>请求的权限</summary>
+      <summary data-i18n="permissions">Requested permissions</summary>
       <pre id="permission-profile"></pre>
     </details>
     <div id="changes" hidden></div>
     <p id="message" hidden></p>
-    <fieldset id="fields" aria-label="授权表单" hidden></fieldset>
+    <fieldset id="fields" aria-label="Approval form" data-i18n-aria="form" hidden></fieldset>
     <div id="url-row" hidden>
-      <div>授权域名 <bdi id="url-host"></bdi></div>
-      <a id="open-url" target="_blank" rel="noopener noreferrer">打开授权页面</a>
-      <p>完成外部授权后，返回此卡片并点「批准」。</p>
+      <div><span data-i18n="urlDomain">Authorization domain</span> <bdi id="url-host"></bdi></div>
+      <a id="open-url" target="_blank" rel="noopener noreferrer" data-i18n="openUrl">Open authorization page</a>
+      <p data-i18n="urlInstructions">After authorizing on the external page, return here and choose Approve.</p>
     </div>
     <p id="restriction" hidden></p>
     <div id="actions">
-      <button id="decline" type="button" hidden disabled>拒绝</button>
-      <button id="cancel" type="button" hidden disabled>取消</button>
-      <button id="accept" type="button" disabled>批准一次</button>
+      <button id="decline" type="button" hidden disabled data-i18n="decline">Decline</button>
+      <button id="cancel" type="button" hidden disabled data-i18n="cancel">Cancel</button>
+      <button id="accept" type="button" disabled>Approve once</button>
     </div>
   </div>
   <div id="pair" hidden>
-    <label for="code">Bridge 窗口显示的配对码</label>
+    <label for="code" data-i18n="pairCode">Pairing code shown in the Bridge window</label>
     <input id="code" type="password" autocomplete="off" spellcheck="false" maxlength="48">
-    <button id="unlock" type="button">查看审批详情</button>
+    <button id="unlock" type="button" data-i18n="unlock">View approval details</button>
   </div>
-  <button id="refresh" type="button" hidden>重新查询状态</button>
+  <button id="refresh" type="button" hidden data-i18n="refresh">Check status again</button>
 </main>
 <script type="module">
-  const elements = Object.fromEntries(['status', 'request', 'operation', 'reason-row', 'reason', 'command-details',
+  const elements = Object.fromEntries(['language', 'status', 'request', 'operation', 'reason-row', 'reason', 'command-details',
     'context-label', 'command', 'cwd', 'network-details', 'network', 'permission-details', 'permission-profile', 'changes',
     'server-row', 'server', 'message', 'fields', 'url-row', 'url-host', 'open-url', 'restriction',
     'grant-scope', 'expires', 'pair', 'code', 'unlock', 'actions', 'accept', 'decline', 'cancel', 'refresh']
@@ -116,21 +125,148 @@
   let tornDown = false;
   const fieldReaders = [];
   const decisions = ['accept', 'decline', 'cancel'];
-  const outcomes = { accept: '已批准', decline: '已拒绝', cancel: '已取消' };
-  const restrictions = {
-    missingPatch: '尚无可完整核对的文件补丁。可重新查询、拒绝或取消。',
-    closedPatch: '原生文件变更已结束。此卡片无法批准。',
-    fileGrantRoot: '原生请求包含会话级写入范围。本机策略禁止授予。',
-    redacted: '请求包含已隐藏的内容。此卡片无法批准。',
-    permissionPolicy: '本机 V1 策略禁止额外授权。可以拒绝此请求。',
-    networkPolicy: '本机策略未开放此网络审批。可以拒绝或取消。',
-    unsafeCommand: '无法完整核对原生命令、工作目录或网络目标。此卡片无法批准。',
-    stdinUnavailable: '原生协议未提供可核验的完整终端输入。此卡片无法批准。',
-    humanApprovalCapability: '当前 Bridge 未启用此人工确认所需的原生能力。',
-    unknownKind: '当前 Bridge 无法确认此原生审批类型。',
-    unknownEnvironment: '当前 Bridge 无法确认原生执行环境属于本机策略范围。',
-    nativeDecisions: '原生请求未提供本机策略允许的批准决定。'
+  const strings = {
+    source: ["Request source","请求来源"],
+    localCodex: ["Local Codex","本机 Codex"],
+    operation: ["Action","操作"],
+    server: ["MCP server","MCP 服务"],
+    reason: ["Reason","请求原因"],
+    scope: ["Approval scope","授权范围"],
+    expires: ["Expires at","有效期至"],
+    network: ["Network target","网络目标"],
+    permissions: ["Requested permissions","请求的权限"],
+    openUrl: ["Open authorization page","打开授权页面"],
+    urlInstructions: ["After authorizing on the external page, return here and choose Approve.","完成外部授权后，返回此卡片并点「批准」。"],
+    decline: ["Decline","拒绝"],
+    cancel: ["Cancel","取消"],
+    pairCode: ["Pairing code shown in the Bridge window","Bridge 窗口显示的配对码"],
+    unlock: ["View approval details","查看审批详情"],
+    refresh: ["Check status again","重新查询状态"],
+    title: ["Codex Bridge approval request","Codex Bridge 授权请求"],
+    language: ["Language","语言"],
+    loading: ["Loading the pending request.","正在读取待确认的操作。"],
+    command: ["Full command","完整命令"],
+    cwd: ["Working directory","工作目录"],
+    form: ["Approval form","授权表单"],
+    urlDomain: ["Authorization domain","授权域名"],
+    commandContext: ["Command and working directory","命令和工作目录"],
+    nativeContext: ["Native request context","原生请求上下文"],
+    accept: ["Approve","批准"],
+    acceptOnce: ["Approve once","批准一次"],
+    turnScope: ["Current turn","当前轮次"],
+    onceScope: ["This request only","仅本次"],
+    opNetwork: ["Access the network","访问网络"],
+    opCommand: ["Run a local command","执行本机命令"],
+    opStdin: ["Send input to the terminal","向终端写入输入"],
+    opHuman: ["Confirm a command manually","人工确认命令"],
+    opNative: ["Native command approval","原生命令审批"],
+    opPermissions: ["Request additional permissions","申请额外权限"],
+    opFile: ["Change files","变更文件"],
+    opUrl: ["External authorization","外部授权"],
+    opForm: ["Confirm an MCP request","确认 MCP 请求"],
+    changeType: ["Change type","变更类型"],
+    fullPatch: ["Full patch","完整补丁"],
+    emptyPatch: ["Empty file. No content changes.","空文件，无内容变更。"],
+    required: [" (required)","（必填）"],
+    include: ["Fill in this field","填写此项"],
+    choose: ["Select an option","请选择"],
+    yes: ["Yes","是"],
+    no: ["No","否"],
+    optionCount: ["The number of selections for {0} is outside the allowed range.","{0}的选项数量超出允许范围。"],
+    chooseField: ["Select an option for {0}.","请选择{0}。"],
+    invalidNumber: ["Enter a valid number for {0}.","{0}需要符合要求的数字。"],
+    invalidLength: ["The length of {0} is outside the allowed range.","{0}的长度超出允许范围。"],
+    missingPatch: ["A complete file patch is unavailable. Check again, decline, or cancel.","尚无可完整核对的文件补丁。可重新查询、拒绝或取消。"],
+    closedPatch: ["The native file change has ended. This card cannot approve it.","原生文件变更已结束。此卡片无法批准。"],
+    fileGrantRoot: ["The native request includes session-wide write access. Local policy prohibits granting it.","原生请求包含会话级写入范围。本机策略禁止授予。"],
+    redacted: ["The request contains redacted content. This card cannot approve it.","请求包含已隐藏的内容。此卡片无法批准。"],
+    permissionPolicy: ["Local V1 policy prohibits granting additional permissions. You can decline the request.","本机 V1 策略禁止额外授权。可以拒绝此请求。"],
+    networkPolicy: ["Local policy does not allow approval of this network request. You can decline or cancel.","本机策略未开放此网络审批。可以拒绝或取消。"],
+    unsafeCommand: ["The full native command, working directory, or network target could not be verified. This card cannot approve it.","无法完整核对原生命令、工作目录或网络目标。此卡片无法批准。"],
+    stdinUnavailable: ["The native protocol does not supply the full terminal input for verification. This card cannot approve it.","原生协议未提供可核验的完整终端输入。此卡片无法批准。"],
+    humanApprovalCapability: ["This Bridge has not enabled the native capability required for this confirmation.","当前 Bridge 未启用此人工确认所需的原生能力。"],
+    unknownKind: ["This Bridge could not verify the type of native approval.","当前 Bridge 无法确认此原生审批类型。"],
+    unknownEnvironment: ["This Bridge could not verify that the execution environment is within local policy.","当前 Bridge 无法确认原生执行环境属于本机策略范围。"],
+    nativeDecisions: ["The native request offers no approval allowed by local policy.","原生请求未提供本机策略允许的批准决定。"],
+    unsafeUrl: ["This authorization link does not meet safety requirements. Decline or cancel.","此授权链接不符合安全要求。请选择拒绝或取消。"],
+    unsupportedForm: ["This form is outside the supported range. You can decline or cancel.","此表单超出支持范围。可以拒绝或取消。"],
+    detailUnavailable: ["Approval details could not be loaded. No decision was submitted. Check the ChatGPT connection and try again.","未加载审批详情，本次尚未提交批准或拒绝。检查 ChatGPT 连接后重新查询。"],
+    integrityError: ["Approval details could not be verified. No decision was submitted. Check the connection and try again.","审批详情校验失败。未加载审批详情，本次尚未提交批准或拒绝。检查 ChatGPT 连接后重新查询。"],
+    checkUnknown: ["Could not check submission status. The write is unconfirmed. Do not submit again. Check the ChatGPT connection and try again.","未能查询提交状态。未确认是否写入，禁止重复提交。检查 ChatGPT 连接后重新查询。"],
+    submitUnknown: ["Submission outcome unknown. The write is unconfirmed. Do not submit again. Check the status or return to the conversation to check native state.","提交结果未知。未确认是否写入，禁止重复提交。请重新查询状态，或回到会话查询原生状态。"],
+    outcomeAccept: ["Approved","已批准"],
+    outcomeDecline: ["Declined","已拒绝"],
+    outcomeCancel: ["Cancelled","已取消"],
+    handledOutcome: ["This request was handled ({0}). The reply was forwarded to Codex.","此请求已处理（{0}）。回复已转发给 Codex。"],
+    handled: ["This request was handled. Check native state in the conversation.","此请求已处理。请在会话里查询原生状态。"],
+    pendingUnknown: ["The request is being handled. The write is unconfirmed. Do not submit again. Check the status.","请求正在处理。未确认是否写入，禁止重复提交。请重新查询状态。"],
+    pending: ["The request is being handled. Check the status.","请求正在处理。请重新查询状态。"],
+    expired: ["This request has expired. Check again in the conversation.","已过期。请在会话里重新查询。"],
+    stale: ["This request is no longer valid. Check again in the conversation.","此请求已失效。请在会话里重新查询。"],
+    noCrypto: ["This view cannot sign approval requests. Use the Bridge terminal.","此界面缺少浏览器签名能力，请使用 Bridge 终端处理。"],
+    pairPrompt: ["Enter the pairing code from the current Bridge window to view the request.","请输入当前 Bridge 窗口显示的配对码以查看请求。"],
+    invalidProof: ["The pairing code is invalid. Enter the code shown by this Bridge session.","配对码无效，请输入本次 Bridge 启动显示的配对码。"],
+    confirm: ["Waiting for confirmation. Review the request details.","等待确认。请核对请求内容。"],
+    pairFormat: ["Enter the 48-character pairing code shown in the Bridge window.","请输入 Bridge 窗口显示的 48 位配对码。"],
+    submitting: ["Submitting the reply.","正在提交回复。"],
+    invalidContent: ["The form does not meet the requirements or exceeds the size limit. Fix the input before submitting again.","表单内容不符合要求或超出大小限制，请修改后再提交。"],
+    previewChanged: ["The file changes were updated. Refresh and review the latest patch before approving.","文件变更已更新。重新查询并核对最新补丁后才能批准。"],
+    invalidDecision: ["The native request does not allow this action. Check again in the conversation.","原生请求不允许此操作。请在会话里重新查询。"],
+    unsent: ["No decision was submitted. Check the ChatGPT connection and try again.","本次批准或拒绝未提交。检查 ChatGPT 连接后重新查询。"],
+    hostUnavailable: ["This conversation did not establish an approval view connection.","此会话未建立审批界面连接。"]
   };
+  const outcomes = { accept: 'outcomeAccept', decline: 'outcomeDecline', cancel: 'outcomeCancel' };
+  const restrictionKeys = new Set(['missingPatch', 'closedPatch', 'fileGrantRoot', 'redacted', 'permissionPolicy',
+    'networkPolicy', 'unsafeCommand', 'stdinUnavailable', 'humanApprovalCapability', 'unknownKind', 'unknownEnvironment', 'nativeDecisions']);
+
+  function supportedLanguage(locale) {
+    if (typeof locale !== 'string') return undefined;
+    try {
+      return new Intl.Locale(locale).language === 'zh' ? 'zh-CN' : 'en';
+    } catch { return undefined; }
+  }
+
+  let language = supportedLanguage(navigator.language) ?? 'en';
+  let languageOverride = false;
+  let statusLabel = () => translate('loading');
+  const cardLabels = new Map();
+
+  function translate(key, ...args) {
+    return strings[key][language === 'zh-CN' ? 1 : 0].replace(/\{(\d+)\}/g, (_, i) => args[i]);
+  }
+
+  function setStatus(key, ...args) {
+    statusLabel = () => translate(key, ...args.map(arg => typeof arg === 'function' ? arg() : arg));
+    elements.status.textContent = statusLabel();
+  }
+
+  function localize(node, text, attribute) {
+    const update = () => {
+      if (attribute) node.setAttribute(attribute, text());
+      else node.textContent = text();
+    };
+    cardLabels.set(node, update);
+    update();
+    return node;
+  }
+
+  function applyLanguage() {
+    document.documentElement.lang = language;
+    elements.language.value = language;
+    document.title = translate('title');
+    for (const node of document.querySelectorAll('[data-i18n]')) node.textContent = translate(node.dataset.i18n);
+    for (const node of document.querySelectorAll('[data-i18n-aria]')) node.setAttribute('aria-label', translate(node.dataset.i18nAria));
+    elements.status.textContent = statusLabel();
+    for (const update of cardLabels.values()) update();
+  }
+
+  elements.language.addEventListener('change', () => {
+    if (elements.language.value !== 'en' && elements.language.value !== 'zh-CN') return;
+    languageOverride = true;
+    language = elements.language.value;
+    applyLanguage();
+  });
+  applyLanguage();
 
   function post(message) {
     // Opaque sandbox origins cannot be used as postMessage targets.
@@ -150,7 +286,7 @@
       const id = ++sequence;
       const timer = setTimeout(() => {
         requests.delete(id);
-        reject(new Error('ChatGPT 连接超时。请回到会话查询原生状态。'));
+        reject(new Error('Approval host timed out'));
       }, 25000);
       requests.set(id, { method, resolve, reject, timer });
       try {
@@ -184,19 +320,26 @@
     input.checked = checked;
     const wrapper = element('label');
     wrapper.className = 'choice';
-    wrapper.append(input, element('bdi', label));
+    wrapper.append(input, label);
     parent.append(wrapper);
     return input;
+  }
+
+  class FieldError extends Error {
+    constructor(key, label) {
+      super(key);
+      this.label = label;
+    }
   }
 
   function renderField(field) {
     const label = field.title || field.name;
     const group = element('fieldset');
     group.className = 'field';
-    group.append(element('legend', label + (field.required ? '（必填）' : '')));
+    group.append(localize(element('legend'), () => label + (field.required ? translate('required') : '')));
     if (field.description) group.append(element('p', field.description));
     const hasDefault = Object.hasOwn(field, 'default');
-    const include = field.required ? null : checkbox('填写此项', hasDefault, group);
+    const include = field.required ? null : checkbox(localize(element('bdi'), () => translate('include')), hasDefault, group);
     const controls = element('fieldset');
     controls.disabled = !!include && !include.checked;
     include?.addEventListener('change', () => { controls.disabled = !include.checked; });
@@ -209,24 +352,27 @@
       const ordered = [...defaults.map(value => field.options.find(option => option.value === value)),
         ...field.options.filter(option => !defaults.includes(option.value))];
       const choices = ordered.map(option => ({ value: option.value,
-        input: checkbox(option.label, defaults.includes(option.value), controls) }));
+        input: checkbox(element('bdi', option.label), defaults.includes(option.value), controls) }));
       read = () => {
         const values = choices.filter(choice => choice.input.checked).map(choice => choice.value);
         if (values.length < (field.minItems ?? 0) || values.length > (field.maxItems ?? Infinity)) {
-          throw new Error(label + '的选项数量超出允许范围。');
+          throw new FieldError('optionCount', label);
         }
         return values;
       };
     } else if (field.options || field.type === 'boolean') {
       const select = element('select');
       select.setAttribute('aria-label', label);
-      const options = field.options ?? [{ value: true, label: '是' }, { value: false, label: '否' }];
-      select.append(element('option', '请选择'));
-      for (const option of options) select.append(element('option', option.label));
+      const options = field.options ?? [{ value: true }, { value: false }];
+      select.append(localize(element('option'), () => translate('choose')));
+      for (const option of options) {
+        select.append(field.options ? element('option', option.label)
+          : localize(element('option'), () => translate(option.value ? 'yes' : 'no')));
+      }
       select.selectedIndex = hasDefault ? options.findIndex(option => option.value === field.default) + 1 : 0;
       controls.append(select);
       read = () => {
-        if (select.selectedIndex < 1) throw new Error('请选择' + label + '。');
+        if (select.selectedIndex < 1) throw new FieldError('chooseField', label);
         return options[select.selectedIndex - 1].value;
       };
     } else {
@@ -246,12 +392,12 @@
         if (numeric) {
           const value = input.valueAsNumber;
           if (!Number.isFinite(value) || (field.type === 'integer' && !Number.isSafeInteger(value)) ||
-              value < field.minimum || value > field.maximum) throw new Error(label + '需要符合要求的数字。');
+              value < field.minimum || value > field.maximum) throw new FieldError('invalidNumber', label);
           return value;
         }
         const value = input.value;
         const length = [...value].length;
-        if (length < field.minLength || length > field.maxLength) throw new Error(label + '的长度超出允许范围。');
+        if (length < field.minLength || length > field.maxLength) throw new FieldError('invalidLength', label);
         return value;
       };
     }
@@ -263,8 +409,8 @@
       .map(field => [field.name, field.read()]));
   }
 
-  function restriction(text) {
-    elements.restriction.textContent = text;
+  function restriction(key) {
+    localize(elements.restriction, () => translate(key));
     elements.restriction.hidden = false;
   }
 
@@ -281,7 +427,8 @@
   function renderCard(data) {
     for (const decision of decisions) elements[decision].hidden = !data.decisions.includes(decision);
     elements.actions.append(...data.decisions.map(decision => elements[decision]));
-    elements.accept.textContent = '批准一次';
+    cardLabels.clear();
+    localize(elements.accept, () => translate(data.mode === 'url' ? 'accept' : 'acceptOnce'));
     for (const id of ['command-details', 'network-details', 'permission-details', 'changes', 'server-row',
       'message', 'fields', 'url-row', 'restriction']) elements[id].hidden = true;
     elements.fields.replaceChildren();
@@ -289,14 +436,14 @@
     elements['open-url'].removeAttribute('href');
     fieldReaders.length = 0;
     urlOpened = false;
-    elements['grant-scope'].textContent = data.scope === 'turn' ? '当前轮次' : '仅本次';
+    localize(elements['grant-scope'], () => translate(data.scope === 'turn' ? 'turnScope' : 'onceScope'));
     elements.reason.textContent = data.reason ?? '';
     elements['reason-row'].hidden = !elements.reason.textContent;
     elements.expires.dateTime = new Date(data.expiresAt).toISOString();
-    elements.expires.textContent = new Date(data.expiresAt).toLocaleTimeString();
-    if (Object.hasOwn(restrictions, data.restriction)) restriction(restrictions[data.restriction]);
+    localize(elements.expires, () => new Date(data.expiresAt).toLocaleTimeString(language));
+    if (restrictionKeys.has(data.restriction)) restriction(data.restriction);
     if (data.command != null || data.cwd != null) {
-      elements['context-label'].textContent = data.commandKind === 'command' ? '命令和工作目录' : '原生请求上下文';
+      localize(elements['context-label'], () => translate(data.commandKind === 'command' ? 'commandContext' : 'nativeContext'));
       elements.command.textContent = data.command ?? '';
       elements.command.hidden = data.command == null;
       elements.cwd.textContent = data.cwd ?? '';
@@ -312,23 +459,23 @@
       elements['permission-details'].hidden = false;
     }
     if (data.kind === 'command') {
-      const labels = { command: data.network ? '访问网络' : '执行本机命令', writeStdin: '向终端写入输入', humanCommand: '人工确认命令' };
-      elements.operation.textContent = Object.hasOwn(labels, data.commandKind) ? labels[data.commandKind] : '原生命令审批';
+      const labels = { command: data.network ? 'opNetwork' : 'opCommand', writeStdin: 'opStdin', humanCommand: 'opHuman' };
+      localize(elements.operation, () => translate(Object.hasOwn(labels, data.commandKind) ? labels[data.commandKind] : 'opNative'));
       return;
     }
     if (data.kind === 'permissions') {
-      elements.operation.textContent = '申请额外权限';
+      localize(elements.operation, () => translate('opPermissions'));
       return;
     }
     if (data.kind === 'fileChange') {
-      elements.operation.textContent = '变更文件';
+      localize(elements.operation, () => translate('opFile'));
       for (const { path, kind, diff } of data.changes ?? []) {
         const section = element('details');
         section.open = true;
         const changeKind = element('pre', JSON.stringify(kind));
-        changeKind.setAttribute('aria-label', '变更类型');
-        const patch = diff === '' ? element('p', '空文件，无内容变更。') : element('pre', diff);
-        patch.setAttribute('aria-label', '完整补丁');
+        localize(changeKind, () => translate('changeType'), 'aria-label');
+        const patch = diff === '' ? localize(element('p'), () => translate('emptyPatch')) : element('pre', diff);
+        if (diff !== '') localize(patch, () => translate('fullPatch'), 'aria-label');
         section.append(element('summary', path), changeKind, patch);
         elements.changes.append(section);
       }
@@ -340,12 +487,11 @@
     elements.message.textContent = data.message ?? '';
     elements.message.hidden = !elements.message.textContent;
     if (data.mode === 'url') {
-      elements.operation.textContent = '外部授权';
-      elements.accept.textContent = '批准';
-      if (!renderUrl(data.url)) restriction('此授权链接不符合安全要求。请选择拒绝或取消。');
+      localize(elements.operation, () => translate('opUrl'));
+      if (!renderUrl(data.url)) restriction('unsafeUrl');
     } else if (data.mode === 'form') {
-      elements.operation.textContent = '确认 MCP 请求';
-      if (!data.fields) restriction('此表单超出支持范围。可以拒绝或取消。');
+      localize(elements.operation, () => translate('opForm'));
+      if (!data.fields) restriction('unsupportedForm');
       else {
         for (const field of data.fields) renderField(field);
         elements.fields.hidden = data.fields.length === 0;
@@ -376,25 +522,23 @@
     }
   }
 
-  function showStatus(message, canRead = false) {
+  function showStatus(key, canRead = false, ...args) {
     clearTimeout(expirationTimer);
     setActions(false);
-    elements.status.textContent = message;
+    setStatus(key, ...args);
     elements.pair.hidden = !(canRead && scope && !browserKey);
     elements.refresh.hidden = !(canRead && scope && browserKey);
   }
 
-  function detailUnavailable(prefix = '') {
+  function detailUnavailable(integrityError = false) {
     elements.request.hidden = true;
-    const message = submitUnconfirmed
-      ? '未能查询提交状态。未确认是否写入，禁止重复提交。检查 ChatGPT 连接后重新查询。'
-      : '未加载审批详情，本次尚未提交批准或拒绝。检查 ChatGPT 连接后重新查询。';
-    showStatus(prefix + message, true);
+    const key = submitUnconfirmed ? 'checkUnknown' : integrityError ? 'integrityError' : 'detailUnavailable';
+    showStatus(key, true);
   }
 
   function submitUnknown() {
     submitUnconfirmed = true;
-    showStatus('提交结果未知。未确认是否写入，禁止重复提交。请重新查询状态，或回到会话查询原生状态。', true);
+    showStatus('submitUnknown', true);
   }
 
   function report(response, unavailable = detailUnavailable) {
@@ -402,15 +546,12 @@
     switch (state) {
       case 'forwarded':
       case 'alreadyResponded':
-        return showStatus(Object.hasOwn(outcomes, decision)
-          ? '此请求已处理（' + outcomes[decision] + '）。回复已转发给 Codex。'
-          : '此请求已处理。请在会话里查询原生状态。');
+        return Object.hasOwn(outcomes, decision)
+          ? showStatus('handledOutcome', false, () => translate(outcomes[decision])) : showStatus('handled');
       case 'pending':
-        return showStatus(submitUnconfirmed
-          ? '请求正在处理。未确认是否写入，禁止重复提交。请重新查询状态。'
-          : '请求正在处理。请重新查询状态。', true);
+        return showStatus(submitUnconfirmed ? 'pendingUnknown' : 'pending', true);
       case 'stale':
-        return showStatus(reason === 'expired' ? '已过期。请在会话里重新查询。' : '此请求已失效。请在会话里重新查询。');
+        return showStatus(reason === 'expired' ? 'expired' : 'stale');
       case 'unknown':
         return submitUnknown();
       default:
@@ -418,13 +559,13 @@
     }
   }
 
-  function resumeActions(message) {
+  function resumeActions(key) {
     if (tornDown) return;
     clearTimeout(expirationTimer);
     const expire = () => report({ state: 'stale', reason: 'expired' });
     if (card.expiresAt <= Date.now()) return expire();
     expirationTimer = setTimeout(expire, card.expiresAt - Date.now());
-    elements.status.textContent = message;
+    setStatus(key);
     elements.pair.hidden = true;
     elements.refresh.hidden = card.kind !== 'fileChange';
     setActions(true);
@@ -454,19 +595,19 @@
     if (epoch && threadId && requestHandle) scope = { epoch, threadId, requestHandle };
     if (!scope || summary.state !== 'ready') return report(summary);
     if (!window.crypto?.subtle) {
-      elements.status.textContent = '此界面缺少浏览器签名能力，请使用 Bridge 终端处理。';
+      setStatus('noCrypto');
       return;
     }
     const saved = await keyStorage('get').catch(() => undefined);
     if (saved?.epoch === scope.epoch) browserKey = saved.key;
     if (browserKey) await loadDetail();
-    else promptPairing('请输入当前 Bridge 窗口显示的配对码以查看请求。');
+    else promptPairing('pairPrompt');
   }
 
-  function promptPairing(message) {
+  function promptPairing(key) {
     if (tornDown) return;
     elements.request.hidden = true;
-    showStatus(message, true);
+    showStatus(key, true);
     elements.code.focus();
   }
 
@@ -474,7 +615,7 @@
     if (tornDown) return;
     if (data?.error?.code === 'invalidProof') {
       browserKey = undefined;
-      return promptPairing('配对码无效，请输入本次 Bridge 启动显示的配对码。');
+      return promptPairing('invalidProof');
     }
     if (data?.state !== 'ready') return report(data);
     const { epoch, threadId, requestHandle, previewVersion, previewDigest, ...view } = data;
@@ -486,12 +627,12 @@
         !view.decisions.every(decision => decisions.includes(decision))) return detailUnavailable();
     const hash = hex(await crypto.subtle.digest('SHA-256', encode([previewVersion, view])));
     if (tornDown) return;
-    if (hash !== previewDigest) return detailUnavailable('审批详情校验失败。');
+    if (hash !== previewDigest) return detailUnavailable(true);
     card = { ...view, previewDigest: hash };
     renderCard(card);
     elements.request.hidden = false;
     if (submitUnconfirmed) submitUnknown();
-    else resumeActions('等待确认。请核对请求内容。');
+    else resumeActions('confirm');
     void keyStorage('put', { epoch, key: browserKey }).catch(() => {});
   }
 
@@ -556,7 +697,7 @@
     if (!event.isTrusted || elements.pair.hidden || elements.unlock.disabled || !scope || tornDown) return;
     const code = elements.code.value.trim().toLowerCase();
     elements.code.value = '';
-    if (!/^[0-9a-f]{48}$/.test(code)) return promptPairing('请输入 Bridge 窗口显示的 48 位配对码。');
+    if (!/^[0-9a-f]{48}$/.test(code)) return promptPairing('pairFormat');
     elements.unlock.disabled = true;
     try {
       const bytes = Uint8Array.from(code.match(/../g), byte => Number.parseInt(byte, 16));
@@ -576,7 +717,8 @@
     try {
       if (decision === 'accept' && card.mode === 'form') content = formContent();
     } catch (error) {
-      elements.status.textContent = error.message;
+      if (error instanceof FieldError) setStatus(error.message, error.label);
+      else setStatus('invalidContent');
       return;
     }
     clearTimeout(expirationTimer);
@@ -588,30 +730,30 @@
       const proof = await sign('submit', previewDigest, decision, content);
       if (tornDown) return;
       if (card.expiresAt <= Date.now()) return report({ state: 'stale', reason: 'expired' });
-      elements.status.textContent = '正在提交回复。';
+      setStatus('submitting');
       const result = await call('tools/call', { name: 'codex_approval_submit', arguments: { ...scope, previewDigest, decision, content, proof } },
         () => { sent = true; });
       if (tornDown) return;
       const response = result?.isError ? undefined : result?.structuredContent;
       if (response?.error?.code === 'invalidProof') {
         browserKey = undefined;
-        return promptPairing('配对码无效，请输入本次 Bridge 启动显示的配对码。');
+        return promptPairing('invalidProof');
       }
-      if (response?.error?.code === 'invalidContent') return resumeActions('表单内容不符合要求或超出大小限制，请修改后再提交。');
+      if (response?.error?.code === 'invalidContent') return resumeActions('invalidContent');
       if (response?.error?.code === 'previewChanged') {
-        resumeActions('文件变更已更新。重新查询并核对最新补丁后才能批准。');
+        resumeActions('previewChanged');
         elements.accept.disabled = true;
         return;
       }
       if (response?.error?.code === 'invalidDecision') {
-        elements.status.textContent = '原生请求不允许此操作。请在会话里重新查询。';
+        setStatus('invalidDecision');
         return;
       }
       report(response, submitUnknown);
     } catch {
       if (tornDown) return;
       if (sent) submitUnknown();
-      else showStatus('本次批准或拒绝未提交。检查 ChatGPT 连接后重新查询。', true);
+      else showStatus('unsent', true);
     }
   }
 
@@ -637,7 +779,11 @@
 
   call('ui/initialize', { appInfo: { name: 'codex-approval', version: '3.0.0' }, appCapabilities: {},
     protocolVersion })
-    .then(() => {
+    .then(result => {
+      if (!languageOverride) {
+        language = supportedLanguage(result.hostContext.locale) ?? language;
+        applyLanguage();
+      }
       send('ui/notifications/initialized', {});
       initialized = true;
       if (!window.ResizeObserver) return;
@@ -649,6 +795,6 @@
         send('ui/notifications/size-changed', { height });
       }).observe(document.body, { box: 'border-box' });
     })
-    .catch(() => { elements.status.textContent = '此会话未建立审批界面连接。'; });
+    .catch(() => setStatus('hostUnavailable'));
 </script>
 </html>

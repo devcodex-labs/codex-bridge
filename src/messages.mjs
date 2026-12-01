@@ -1,7 +1,8 @@
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { BridgeRequestError } from './boundary.mjs';
 
 const size = value => Buffer.byteLength(JSON.stringify(value));
-const fail = message => { throw new Error(message); };
+const fail = (message, code) => { throw new BridgeRequestError(message, code); };
 function stable(value) {
   if (Array.isArray(value)) return value.map(stable);
   if (value && typeof value === 'object') {
@@ -14,35 +15,46 @@ function bound(n, min, max) {
   if (!Number.isSafeInteger(n) || n < min || n > max) fail('Invalid communication limit');
   return n;
 }
-export function boundedResult(value, maxBytes = 128 * 1024) {
-  const bytes = size(value);
-  if (bytes <= maxBytes) return value;
-  return { truncated: true, originalBytes: bytes, recovery: 'Use scoped native history queries; do not replay writes.' };
-}
+export class RpcCapacityError extends Error {}
 
 // Per-connection temporary RPC records, not tasks or persistent sessions.
 export class RpcLedger {
-  #records = new Map();
+  #queries = new Map();
+  #writes = new Map();
   #keys = new Map();
+  #queryPending = 0;
   #closed = false;
   #waiters = 0;
-  constructor(epoch, { capacity = 256, retentionMs = 1800000, maxResultBytes = 128 * 1024 - 512 } = {}) {
+  constructor(epoch, { capacity = 256, retentionMs = 1800000, queryCapacity = 128, queryPendingCapacity = 64,
+    queryRetentionMs = 60000, associationMs = 120000, maxResultBytes = 128 * 1024 } = {}) {
     this.epoch = epoch;
     this.capacity = bound(capacity, 1, 4096);
     this.retentionMs = bound(retentionMs, 1, 86400000);
+    this.queryCapacity = bound(queryCapacity, 1, 4096);
+    this.queryPendingCapacity = bound(queryPendingCapacity, 1, queryCapacity);
+    this.queryRetentionMs = bound(queryRetentionMs, 1, 86400000);
+    this.associationMs = bound(associationMs, 1, 86400000);
     this.maxResultBytes = bound(maxResultBytes, 256, 1024 * 1024);
   }
-  #check(epoch) { if (epoch !== this.epoch) fail('Stale epoch'); }
+  #check(epoch) { if (epoch !== this.epoch) fail('Stale epoch', 'scopeRejected'); }
   #prune() {
     const now = Date.now();
-    for (const [id, r] of this.#records) {
-      if (r.finishedAt !== null && now - r.finishedAt >= this.retentionMs) {
-        this.#records.delete(id);
-        if (r.key !== undefined) this.#keys.delete(r.key);
+    for (const records of [this.#queries, this.#writes]) {
+      for (const [id, r] of records) {
+        if (r.finishedAt !== null && now - r.finishedAt >= r.retentionMs) {
+          records.delete(id);
+          if (r.key !== undefined) this.#keys.delete(r.key);
+        }
       }
     }
   }
-  submit({ epoch, requestKey, method, params }, run) {
+  get usage() {
+    this.#prune();
+    return { queries: this.#queries.size, queryLimit: this.queryCapacity,
+      pendingQueries: this.#queryPending, pendingQueryLimit: this.queryPendingCapacity,
+      writes: this.#writes.size, writeLimit: this.capacity, associationMs: this.associationMs };
+  }
+  submit({ epoch, requestKey, method, params }, run, onDisconnect) {
     this.#check(epoch);
     if (this.#closed) fail('Native connection closed');
     this.#prune();
@@ -50,37 +62,81 @@ export class RpcLedger {
     if (requestKey !== undefined && (typeof requestKey !== 'string' || !requestKey || requestKey.length > 128)) fail('Invalid request key');
     if (!params || typeof params !== 'object' || Array.isArray(params)) fail('Invalid RPC parameters');
     if (size(params) > 256 * 1024) fail('RPC input too large');
-    const fingerprint = createHash('sha256').update(JSON.stringify(stable({ method, params }))).digest('hex');
-    if (requestKey !== undefined && this.#keys.has(requestKey)) {
-      const existing = this.#records.get(this.#keys.get(requestKey));
+    const query = requestKey === undefined;
+    const fingerprint = query ? undefined : createHash('sha256').update(JSON.stringify(stable({ method, params }))).digest('hex');
+    if (!query && this.#keys.has(requestKey)) {
+      const existing = this.#writes.get(this.#keys.get(requestKey));
       if (existing.fingerprint !== fingerprint) fail('Request key conflict');
       return existing.id;
     }
-    if (this.#records.size >= this.capacity) fail('RPC association capacity exhausted; do not replay');
+    if (query) {
+      if (this.#queryPending >= this.queryPendingCapacity) throw new RpcCapacityError('Pending query capacity exhausted; retry the read later');
+      if (this.#queries.size >= this.queryCapacity) {
+        const evictable = [...this.#queries.values()].find(r => r.delivered);
+        if (!evictable) throw new RpcCapacityError('Query result capacity exhausted; collect pending results or retry the read later');
+        this.#queries.delete(evictable.id);
+      }
+    } else if (this.#writes.size >= this.capacity) {
+      throw new RpcCapacityError('Write receipt capacity exhausted before dispatch; active request keys are retained');
+    }
     const id = randomUUID();
-    const r = { id, key: requestKey, fingerprint, waiters: new Set(), finishedAt: null, value: { state: 'pending' } };
-    this.#records.set(id, r);
-    if (requestKey !== undefined) this.#keys.set(requestKey, id);
+    const controller = new AbortController();
+    const r = { id, key: requestKey, fingerprint, onDisconnect, dispatched: false, controller,
+      retentionMs: query ? this.queryRetentionMs : this.retentionMs,
+      waiters: new Set(), finishedAt: null, value: { state: 'pending' } };
+    (query ? this.#queries : this.#writes).set(id, r);
+    if (query) this.#queryPending++;
+    else this.#keys.set(requestKey, id);
+    r.timer = setTimeout(() => this.#stop(r, r.onExpire?.() ?? {
+      state: r.dispatched && !query ? 'unknown' : 'error',
+      error: { message: r.dispatched && !query ? 'RPC association expired; reconcile native state before any new action' : 'RPC association expired' }
+    }), this.associationMs);
+    r.timer.unref?.();
     Promise.resolve().then(() => {
-      if (this.#closed) return { state: 'unknown', error: { message: 'Connection closed' } };
-      return run();
-    }).then(value => this.#finish(r, value)).catch(() => this.#finish(r, { state: 'unknown', error: { message: 'Native outcome unknown; inspect native state before retry' } }));
+      if (!controller.signal.aborted) return run({
+        signal: controller.signal,
+        markDispatched: receipt => { r.dispatched = true; r.unknownReceipt = receipt; },
+        onExpire: handler => { r.onExpire = handler; },
+        onOversize: handler => { if (r.finishedAt === null) r.onOversize = handler; }
+      });
+    }).then(value => this.#finish(r, value)).catch(() => this.#finish(r, {
+      state: r.dispatched && !query ? 'unknown' : 'error',
+      error: { message: r.dispatched && !query ? 'Native outcome unknown; inspect native state before retry' : 'RPC failed before a result was available' }
+    }));
     return id;
   }
   #finish(r, value) {
     if (r.finishedAt !== null) return;
     if (!['ok', 'error', 'unknown'].includes(value?.state)) value = { state: 'unknown', error: { message: 'Invalid RPC completion' } };
-    r.value = size(value) <= this.maxResultBytes ? value : { state: value.state, ...boundedResult(value, this.maxResultBytes) };
+    const originalBytes = size(this.#envelope(r, value));
+    if (originalBytes > this.maxResultBytes) {
+      const reduced = r.onOversize?.(originalBytes);
+      value = reduced && size(this.#envelope(r, reduced)) <= this.maxResultBytes ? reduced : {
+        state: 'unknown', truncated: true, originalBytes, error: { message: 'Use scoped native history to reconcile; do not replay writes' }
+      };
+    }
+    r.value = value;
+    clearTimeout(r.timer);
+    r.timer = r.onExpire = r.onOversize = r.onDisconnect = r.unknownReceipt = r.controller = undefined;
+    if (r.key === undefined) this.#queryPending--;
     r.finishedAt = Date.now();
     for (const wake of r.waiters) wake();
     r.waiters.clear();
   }
-  async receive({ epoch, rpcId, waitMs = 15000 }) {
+  #stop(r, value) {
+    r.controller.abort();
+    this.#finish(r, value);
+  }
+  #envelope(r, value) { return { epoch: this.epoch, rpcId: r.id, ...value, retentionMs: r.retentionMs }; }
+  async receive({ epoch, rpcId, waitMs = 15000 }, { returnPendingAtCapacity = false } = {}) {
     this.#check(epoch); this.#prune(); bound(waitMs, 0, 30000);
-    const r = this.#records.get(rpcId);
-    if (!r) fail('Unknown or expired RPC; inspect native state before retry');
+    const r = this.#queries.get(rpcId) ?? this.#writes.get(rpcId);
+    if (!r) fail('Unknown or expired RPC. Reads can be retried. Reconcile unknown writes before taking another action.');
     if (r.finishedAt === null && waitMs) {
-      if (this.#waiters >= 64) fail('RPC wait capacity exhausted');
+      if (this.#waiters >= 64) {
+        if (returnPendingAtCapacity) return this.#envelope(r, r.value);
+        fail('RPC wait capacity exhausted; poll the same RPC ID without waiting', 'rpcBusy');
+      }
       this.#waiters++;
       let timer, wake;
       try {
@@ -95,11 +151,17 @@ export class RpcLedger {
         this.#waiters--;
       }
     }
-    return { epoch, rpcId, ...r.value, retentionMs: this.retentionMs };
+    if (r.key === undefined && r.finishedAt !== null) r.delivered = true;
+    return this.#envelope(r, r.value);
   }
-  disconnect() {
+  disconnect(reason) {
     this.#closed = true;
-    for (const r of this.#records.values()) this.#finish(r, { state: 'unknown', error: { message: 'Native connection closed; do not replay' } });
+    for (const records of [this.#queries, this.#writes]) {
+      for (const r of records.values()) {
+        if (r.finishedAt === null) this.#stop(r, r.unknownReceipt?.() ?? r.onDisconnect?.(r.dispatched, reason) ??
+          { state: 'unknown', error: { message: 'Native connection closed; do not replay' } });
+      }
+    }
   }
 }
 
@@ -110,6 +172,44 @@ export function eventThread(message) {
   if (direct !== undefined && nested !== undefined && direct !== nested) return null;
   const id = direct ?? nested;
   return typeof id === 'string' && id.length > 0 && id.length <= 512 ? id : null;
+}
+
+// Connection-local identity evidence. Moving a release out of the exact set must never make it look new.
+export class ReleasedThreads {
+  #recent = new Set();
+  #older;
+  #key = randomBytes(32);
+  #markedBits = 0;
+  constructor({ recentLimit = 64, summaryBytes = 64 * 1024 } = {}) {
+    this.recentLimit = bound(recentLimit, 1, 1024);
+    this.#older = Buffer.alloc(bound(summaryBytes, 1, 1024 * 1024));
+  }
+  #positions(id) {
+    const digest = createHmac('sha256', this.#key).update(id).digest();
+    return [0, 4, 8, 12, 16, 20].map(offset => digest.readUInt32BE(offset) % (this.#older.length * 8));
+  }
+  remember(id) {
+    this.#recent.delete(id);
+    this.#recent.add(id);
+    if (this.#recent.size <= this.recentLimit) return;
+    const oldest = this.#recent.values().next().value;
+    for (const bit of this.#positions(oldest)) {
+      const byte = bit >>> 3, mask = 1 << (bit & 7);
+      if (!(this.#older[byte] & mask)) this.#markedBits++;
+      this.#older[byte] |= mask;
+    }
+    this.#recent.delete(oldest);
+  }
+  risk(id) {
+    if (this.#recent.has(id)) return 'releasedThread';
+    if (this.#markedBits && this.#positions(id).every(bit => this.#older[bit >>> 3] & (1 << (bit & 7)))) {
+      return 'possiblePastRelease';
+    }
+    return undefined;
+  }
+  get usage() {
+    return { recent: this.#recent.size, recentLimit: this.recentLimit, summaryBytes: this.#older.length, markedBits: this.#markedBits };
+  }
 }
 
 // A bounded, non-consuming event window per Thread; unknown scopes never exposed.
@@ -132,15 +232,24 @@ export class ThreadEvents {
         if (!early) return null;
         this.#threads.delete(early[0]); this.#earlyGap = true;
       }
-      this.#threads.set(id, { admitted: false, sequence: 0, entries: [], bytes: 0, lost: this.#earlyGap, gapAt: 0, waiters: new Set() });
+      this.#threads.set(id, { admitted: false, generation: randomUUID(), sequence: 0, entries: [], bytes: 0,
+        lost: this.#earlyGap, gapAt: 0, waiters: new Set() });
     }
     return this.#threads.get(id);
   }
-  admit(id) {
+  admit(id, { retainEarly = true } = {}) {
     if (this.#closed) fail('Native connection closed');
     if (typeof id !== 'string' || !id || id.length > 512) fail('Invalid thread ID');
+    if (!retainEarly && !this.has(id)) this.#threads.delete(id);
     const t = this.#get(id); if (!t) fail('Thread event capacity exhausted');
     t.admitted = true;
+  }
+  get windowCount() { return this.#threads.size; }
+  release(id) {
+    const t = this.#threads.get(id);
+    if (!t?.admitted) return;
+    this.#threads.delete(id);
+    for (const wake of t.waiters) wake();
   }
   has(id) { return this.#threads.get(id)?.admitted === true; }
   append(message, { gap = false } = {}) {
@@ -164,28 +273,30 @@ export class ThreadEvents {
     for (const wake of t.waiters) wake();
     return true;
   }
-  #cursor(id, sequence) {
-    const tag = createHmac('sha256', this.#secret).update(JSON.stringify([this.epoch, id, sequence])).digest('base64url');
+  #cursor(id, t, sequence) {
+    const tag = createHmac('sha256', this.#secret).update(JSON.stringify([this.epoch, id, t.generation, sequence])).digest('base64url');
     return `${sequence}.${tag}`;
   }
-  #sequence(id, cursor) {
+  #sequence(id, t, cursor) {
     if (typeof cursor !== 'string' || !/^\d{1,16}\.[A-Za-z0-9_-]{43}$/.test(cursor)) fail('Invalid cursor');
     const seq = Number(cursor.split('.')[0]);
-    const expected = this.#cursor(id, seq);
-    if (!Number.isSafeInteger(seq) || expected.length !== cursor.length || !timingSafeEqual(Buffer.from(expected), Buffer.from(cursor))) fail('Cursor scope mismatch');
+    const expected = this.#cursor(id, t, seq);
+    if (!Number.isSafeInteger(seq) || expected.length !== cursor.length || !timingSafeEqual(Buffer.from(expected), Buffer.from(cursor))) {
+      fail('Cursor scope mismatch', 'scopeRejected');
+    }
     return seq;
   }
   read({ epoch, threadId, cursor, limit = 20, detail = 'key', maxBytes = 128 * 1024 }) {
-    if (epoch !== this.epoch) fail('Stale epoch');
+    if (epoch !== this.epoch) fail('Stale epoch', 'scopeRejected');
     if (this.#closed) fail('Native connection closed');
-    if (!this.has(threadId)) fail('Thread not admitted');
+    if (!this.has(threadId)) fail('Thread not admitted', 'scopeRejected');
     bound(limit, 1, 100); bound(maxBytes, 512, 1024 * 1024);
     if (!['key', 'all'].includes(detail)) fail('Invalid detail');
     const t = this.#threads.get(threadId);
     const first = t.entries[0]?.entry.sequence ?? t.sequence + 1;
-    let seq = cursor === undefined ? first - 1 : this.#sequence(threadId, cursor);
+    let seq = cursor === undefined ? first - 1 : this.#sequence(threadId, t, cursor);
     if (seq > t.sequence) fail('Cursor beyond event window');
-    const gap = seq < first - 1 || seq < t.gapAt || (cursor === undefined && t.lost);
+    let gap = seq < first - 1 || seq < t.gapAt || (cursor === undefined && t.lost);
     seq = Math.max(seq, first - 1);
     const messages = []; let bytes = 0, skipped = 0;
     for (const { entry } of t.entries) {
@@ -198,20 +309,22 @@ export class ThreadEvents {
       const n = size(output) + 1;
       if (bytes + n > maxBytes) break;
       messages.push(output); bytes += n; seq = entry.sequence;
+      if (output.truncated) gap = true;
     }
-    return { epoch, threadId, messages, nextCursor: this.#cursor(threadId, seq), hasMore: seq < t.sequence,
+    return { epoch, threadId, messages, nextCursor: this.#cursor(threadId, t, seq), hasMore: seq < t.sequence,
       gap, skipped, window: { first, last: t.sequence } };
   }
   async receive(options) {
     const waitMs = bound(options.waitMs ?? 15000, 0, 30000);
     const initial = this.read(options);
     if (!waitMs || initial.messages.length || initial.skipped || initial.gap || initial.hasMore) return initial;
-    if (this.#waiters >= 64) fail('Event wait capacity exhausted');
+    if (this.#waiters >= 64) fail('Event wait capacity exhausted', 'rpcBusy');
     const t = this.#threads.get(options.threadId);
     this.#waiters++;
     let wake, timer;
     try {
       await new Promise(resolve => { wake = resolve; t.waiters.add(wake); timer = setTimeout(resolve, waitMs); });
+      if (this.#threads.get(options.threadId) !== t) fail('Thread admission is stale', 'scopeRejected');
       return this.read({ ...options, cursor: initial.nextCursor });
     } finally { clearTimeout(timer); t.waiters.delete(wake); this.#waiters--; }
   }

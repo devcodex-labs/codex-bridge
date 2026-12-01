@@ -1,3 +1,4 @@
+import { NativeIdentityError } from './codex-executable.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
 
 // One budget across short-lived generations. A successful handshake alone does not reset it.
@@ -18,8 +19,8 @@ export class NativeController {
   #launching;
   #stopping;
 
-  constructor({ spawnConnection, makeBridge, validateInitialization, reportDisconnect = () => {}, timing = {} }) {
-    Object.assign(this, { spawnConnection, makeBridge, validateInitialization, reportDisconnect, timing: { ...defaults, ...timing } });
+  constructor({ spawnConnection, makeBridge, validateInitialization, verifyIdentity, reportDisconnect = () => {}, timing = {} }) {
+    Object.assign(this, { spawnConnection, makeBridge, validateInitialization, verifyIdentity, reportDisconnect, timing: { ...defaults, ...timing } });
   }
 
   async start() {
@@ -27,6 +28,7 @@ export class NativeController {
     this.#state = 'initializing';
     const failure = await this.#launch();
     if (!this.#shutdown.signal.aborted && failure) {
+      if (failure.identityError) throw failure.identityError;
       throw new Error(failure.reason === 'schema-mismatch'
         ? 'Invalid native initialization response or missing installed-version schema'
         : 'Native App Server failed to initialize');
@@ -129,12 +131,20 @@ export class NativeController {
       signal.throwIfAborted();
       reason = 'schema-mismatch';
       if (!this.validateInitialization(initialized)) throw new Error('Initialization schema mismatch');
+      await this.verifyIdentity?.(signal);
+      const accountVerification = bridge.verifyAccountRouting?.();
+      if (accountVerification) await accountVerification;
+      signal.throwIfAborted();
       reason = 'candidate-disconnected';
       if (connection.state !== 'ready') throw new Error('Candidate disconnected before publication');
       this.#current = { connection, bridge };
       this.#readyAt = performance.now();
       this.#state = this.#phase = 'ready';
-    } catch {
+    } catch (error) {
+      if (error instanceof NativeIdentityError) {
+        connection?.close('native-initialize-failed');
+        return { reason: error.reason, connection, identityError: error };
+      }
       connection?.close(reason === 'schema-mismatch' ? 'native-initialization-schema-mismatch' : 'native-initialize-failed');
       return { reason, connection };
     }
@@ -186,6 +196,10 @@ export class NativeController {
       const failure = await this.#launch();
       if (!failure || signal.aborted) return;
       this.#lastAttempt = failure;
+      if (failure.identityError) {
+        this.#failed(failure.reason);
+        return;
+      }
     }
   }
 

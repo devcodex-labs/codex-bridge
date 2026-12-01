@@ -1,0 +1,43 @@
+# Architecture
+
+[简体中文](architecture.zh-CN.md) · [README](../README.md) · [Support matrix](support-matrix.md)
+
+## Communication path
+
+```mermaid
+flowchart LR
+    Chat[ChatGPT and private connector] <-->|MCP| Tunnel[Tunnel Runtime]
+    Tunnel <-->|Authenticated loopback HTTP| Bridge[Codex Bridge]
+    Bridge <-->|Native JSON-RPC over stdio| Native[Owned Codex App Server]
+    Native --> Execution[Codex tools and operating system]
+```
+
+The launcher uses an independent token between the Runtime and the Bridge loopback listener. The upstream private connector controls remote access. One trusted local operator owns the deployment. Chats on that connector share the same trust boundary. Thread IDs, Turn IDs, cursors and approval handles associate operations within the connection. They convey no independent Chat identity.
+
+## Scope, policy and methods
+
+Bridge authorizes the exact canonical `cwd` against locally configured roots, and uses the native current-account history scope for unfamiliar Threads. The loaded list intersects native loaded IDs with current admissions. Bridge validates requests and replies with schemas generated from the installed executable. A method must be allowed by Bridge and supported by that schema. Account login and configuration, direct shell and filesystem operations, and history deletion or archive are outside this tool boundary.
+
+The native read methods are `thread/list`, `thread/read`, `thread/loaded/list`, `thread/turns/list`, `thread/items/list` and model/list. The native write methods are `thread/start`, `thread/resume`, `thread/unsubscribe`, `turn/start`, `turn/steer` and turn/interrupt. Status and approval tools are Bridge operations. Use `bridge/status` for the subset available in the running instance.
+
+R20-B1 covers Bridge's contract. It passes and pins supported local sandbox, approval and workspace network settings, verifies the native acknowledgements, and refuses a mismatching admission. Remote callers cannot change that policy. The configured `cwd` is the conversation's work directory; Codex controls what tools can access. R20-B2 covers Codex and the operating system. They implement the sandbox, native approval policy, Windows unelevated/elevated backends, filesystem boundaries, firewall and DNS/TCP/network enforcement. Model and tool execution live there as well. R20-C upstream key issuance and rotation remain external. Local launcher credential storage is a deployment convenience.
+
+## Threads, events and approval
+
+The admitted Thread binds a directory and native state. Turns and items carry their own native identities. The Bridge exposes scoped events and history after projecting private approval payloads, patches, MCP arguments and results, and selected command metadata out of public output. Logged command output and model text may still expose sensitive content. Treat redaction as best effort.
+
+An epoch- and Thread-bound event `cursor` reads one bounded window. A native paging `cursor` belongs to a native history query. Gaps and truncated results require reconciliation with scoped native history. Explicitly releasing an idle Thread affects every Chat sharing the subscription. Resuming rechecks scope and opens a new event window. A known or possible previously released ID can get a Turn-only window to avoid attaching late events or approvals to the wrong admission.
+
+Approval handles associate a native request with its `epoch` and Thread. The paired card and local terminal show only previews the Bridge can verify for the corresponding decision. A card proof binds the request, preview and decision to the paired secret. Codex receives one allowed reply. A forwarded receipt confirms delivery to the native connection, and native state provides the execution outcome. [Windows approval procedure](en/windows-workspace.md#handle-approvals-in-chatgpt)
+
+## Receipts and recovery
+
+Writes have a per-epoch request key. While the key is retained, identical calls reuse the same RPC ID and result, and conflicting payloads fail. After a transport failure a dispatched write can become unknown. Reconcile before taking another action. Receive waits and write association budgets do not impose a Turn duration limit.
+
+On an owned native disconnect, status remains available. Bridge waits for confirmed child close, then starts recovery with bounded retries. It verifies the pinned executable and schema before publishing a new epoch. Old cursors and approvals become stale. It does not replay writes, resume Threads automatically, or approve requests. Read new-epoch native history before explicitly resuming an eligible Thread.
+
+A corroborated workspace-routing notification can retain scope if the installed schema supports it and the native account snapshot matches. Other or unverifiable account changes retire existing scope. See the [diagnostic contract](../README.md#trust-boundary-and-public-diagnostics) and [historical acceptance evidence](evidence/R2-verification.md).
+
+## Product scope
+
+Bridge does not implement an OS sandbox, firewall, network filter, `elevated` helper, second execution engine, account or permissions system, Session Manager, task manager, workflow scheduler, Agent Loop, database, or independent background worker.

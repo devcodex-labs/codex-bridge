@@ -1,3 +1,4 @@
+import { bridgeVersion } from './deployment.mjs';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
@@ -96,10 +97,21 @@ export class NativeWriteSkipped extends Error {
   constructor() { super('Native write cancelled before dispatch'); }
 }
 
+export class NativeCapacityError extends Error {}
+
+function laneLimits(total) {
+  const control = Math.max(1, Math.floor(total / 4));
+  return { query: Math.max(1, total - control), control };
+}
+
 export class NativeConnection extends EventEmitter {
   #pending = new Map();
-  #tail = Promise.resolve();
+  // Keep only the ID and lane of abandoned, already-dispatched requests until the native reply or disconnect.
+  #abandoned = new Map();
+  #outstanding = { query: 0, control: 0 };
+  #queue = [];
   #queuedBytes = 0;
+  #laneBytes = { query: 0, control: 0 };
   #stopWrite;
   #state = 'new';
   #diagnostic = null;
@@ -116,6 +128,8 @@ export class NativeConnection extends EventEmitter {
     this.maxFrameBytes = maxFrameBytes;
     this.maxQueuedBytes = maxQueuedBytes;
     this.maxPending = maxPending;
+    this.pendingLimits = laneLimits(maxPending);
+    this.queueLimits = laneLimits(maxQueuedBytes);
     child.once('exit', (exitCode, signal) => {
       this.#processExited = true;
       this.#fail('native-process-exited', { exitCode, signal });
@@ -150,6 +164,12 @@ export class NativeConnection extends EventEmitter {
   get childExit() { return this.#childExit; }
   get childClosed() { return this.#childClosed.promise; }
   get pendingCount() { return this.#pending.size; }
+  get rpcCapacity() {
+    return { pending: this.pendingCount, abandoned: this.#abandoned.size, limit: this.maxPending,
+      query: this.#outstanding.query, queryLimit: this.pendingLimits.query,
+      control: this.#outstanding.control, controlLimit: this.pendingLimits.control,
+      queuedBytes: this.#queuedBytes, queueLimitBytes: this.maxQueuedBytes };
+  }
   async initialize(timeoutMs = 15000) {
     if (this.#state !== 'new') throw new Error('Native initialization must happen exactly once');
     if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 30000) throw new Error('Invalid initialize timeout');
@@ -157,7 +177,7 @@ export class NativeConnection extends EventEmitter {
     let timer;
     const handshake = async () => {
       const { promise } = this.#request('initialize', {
-        clientInfo: { name: 'codex-bridge', version: '0.1.0', title: 'Codex Bridge' },
+        clientInfo: { name: 'codex-bridge', version: bridgeVersion, title: 'Codex Bridge' },
         capabilities: {
           experimentalApi: false,
           // This exact opt-in is present in the installed non-experimental schema.
@@ -166,7 +186,7 @@ export class NativeConnection extends EventEmitter {
       });
       const response = await promise;
       if (own(response, 'error') || !response.result || typeof response.result !== 'object') throw new Error('Native initialization rejected');
-      await this.#write({ method: 'initialized' });
+      await this.#write({ method: 'initialized' }).promise;
       return response.result;
     };
     try {
@@ -181,39 +201,53 @@ export class NativeConnection extends EventEmitter {
       throw error;
     } finally { clearTimeout(timer); }
   }
-  request(method, params = {}, beforeWrite) {
+  request(method, params = {}, beforeWrite, lane) {
     if (this.#state !== 'ready') throw new Error('Native connection not ready');
     if (method === 'initialize' || method === 'initialized' || typeof method !== 'string' || !method) throw new Error('Invalid native request method');
-    return this.#request(method, params, beforeWrite);
+    return this.#request(method, params, beforeWrite, lane);
   }
-  #request(method, params, beforeWrite) {
-    if (this.#pending.size >= this.maxPending) throw new Error('Native request capacity exhausted');
+  #request(method, params, beforeWrite, lane) {
+    if (this.#pending.size + this.#abandoned.size >= this.maxPending ||
+        (lane !== undefined && this.#outstanding[lane] >= this.pendingLimits[lane])) {
+      throw new NativeCapacityError('Native request capacity exhausted before dispatch');
+    }
     const id = randomUUID();
     const key = idKey(id);
     let resolve, reject;
     const promise = new Promise((a, b) => { resolve = a; reject = b; });
     // A caller may retrieve the promise later; never create an unhandled rejection.
     promise.catch(() => {});
-    const record = { resolve, reject, dispatched: false };
+    const record = { resolve, reject, dispatched: false, lane };
     this.#pending.set(key, record);
+    if (lane !== undefined) this.#outstanding[lane]++;
     try {
-      this.#write({ id, method, params }, () => {
+      const write = this.#write({ id, method, params }, () => {
+        record.cancelQueued = undefined;
         if (this.#pending.get(key) !== record || (beforeWrite && !beforeWrite())) return false;
         record.dispatched = true;
         return true;
-      }).then(written => {
+      }, lane);
+      record.cancelQueued = write.cancel;
+      write.promise.then(written => {
         if (!written) this.#reject(key, new NativeWriteSkipped());
       }, error => this.#reject(key, error));
     } catch (error) { this.#reject(key, error); }
     // Cancellation releases this local association only. A dispatched request may still run.
     const cancelWait = () => this.#reject(key, record.dispatched ?
-      new Error('Native RPC abandoned locally after dispatch') : new NativeWriteSkipped());
+      new Error('Native RPC abandoned locally after dispatch') : new NativeWriteSkipped(), true);
     return { id, promise, cancelWait };
   }
-  #reject(key, error) {
+  #release(lane) {
+    if (lane !== undefined) this.#outstanding[lane]--;
+  }
+  #reject(key, error, abandon = false) {
     const record = this.#pending.get(key);
     if (!record) return;
     this.#pending.delete(key);
+    if (abandon && record.dispatched) this.#abandoned.set(key, record.lane);
+    else this.#release(record.lane);
+    record.cancelQueued?.();
+    record.cancelQueued = undefined;
     record.reject(error);
   }
   // Internal protocol primitive only. The higher layer must authorize and correlate replies.
@@ -226,54 +260,85 @@ export class NativeConnection extends EventEmitter {
     if (result) message.result = response.result;
     else message.error = response.error;
     messageKind(message);
-    return this.#write(message, beforeWrite);
+    return this.#write(message, beforeWrite).promise;
   }
   #receive(message, kind) {
     if (this.#state === 'closed') return;
     if (kind === 'response') {
       const key = idKey(message.id), record = this.#pending.get(key);
-      if (!record?.dispatched) { this.emit('unmatchedResponse', key); return; }
+      if (!record?.dispatched) {
+        if (this.#abandoned.has(key)) {
+          this.#release(this.#abandoned.get(key));
+          this.#abandoned.delete(key);
+        }
+        this.emit('unmatchedResponse', key);
+        return;
+      }
       this.#pending.delete(key);
+      this.#release(record.lane);
       record.resolve(message);
     } else this.emit(kind, message);
   }
-  #write(message, beforeWrite) {
+  #write(message, beforeWrite, lane) {
     if (this.#state === 'closed') throw new Error('Native connection closed');
-    const line = JSON.stringify(message);
-    const frame = Buffer.from(line + '\n');
+    const frame = Buffer.from(JSON.stringify(message) + '\n');
     if (frame.length - 1 > this.maxFrameBytes) throw new Error('Native frame too large');
-    if (this.#queuedBytes + frame.length > this.maxQueuedBytes) throw new Error('Native write capacity exhausted');
+    if (this.#queuedBytes + frame.length > this.maxQueuedBytes ||
+        (lane !== undefined && this.#laneBytes[lane] + frame.length > this.queueLimits[lane])) {
+      throw new NativeCapacityError('Native write buffer capacity exhausted before dispatch');
+    }
     this.#queuedBytes += frame.length;
-    const write = this.#tail.then(() => new Promise((resolve, reject) => {
-      if (this.#state === 'closed') { reject(new Error('Native connection closed')); return; }
-      if (beforeWrite) {
-        try { if (!beforeWrite()) { resolve(false); return; } } catch (error) {
-          this.#fail('native-write-guard-failed');
-          reject(error);
-          return;
-        }
+    if (lane !== undefined) this.#laneBytes[lane] += frame.length;
+    const { promise, resolve, reject } = Promise.withResolvers();
+    const job = { frame, beforeWrite, lane, resolve, reject };
+    this.#queue.push(job);
+    queueMicrotask(() => this.#drainWrites());
+    return { promise, cancel: () => {
+      const index = this.#queue.indexOf(job);
+      if (index !== -1) {
+        this.#queue.splice(index, 1);
+        this.#finishWrite(job, false);
+      }
+    } };
+  }
+  #finishWrite(job, sent, error) {
+    this.#queuedBytes -= job.frame.length;
+    if (job.lane !== undefined) this.#laneBytes[job.lane] -= job.frame.length;
+    if (error) job.reject(error);
+    else job.resolve(sent);
+  }
+  #drainWrites() {
+    if (this.#state === 'closed' || this.#stopWrite) return;
+    while (this.#queue.length) {
+      const job = this.#queue.shift();
+      try {
+        if (job.beforeWrite && !job.beforeWrite()) { this.#finishWrite(job, false); continue; }
+      } catch (error) {
+        this.#finishWrite(job, false, error);
+        this.#fail('native-write-guard-failed');
+        return;
       }
       const finish = error => {
         if (this.#stopWrite !== stop) return;
         this.#stopWrite = undefined;
-        if (error) reject(error);
-        else resolve(true);
+        this.#finishWrite(job, !error, error);
+        if (error) this.#fail('native-write-failed');
+        else queueMicrotask(() => this.#drainWrites());
       };
       const stop = () => finish(new Error('Native connection closed'));
       this.#stopWrite = stop;
-      try { this.child.stdin.write(frame, finish); } catch (error) { finish(error); }
-    })).catch(error => {
-      this.#fail('native-write-failed');
-      throw error;
-    }).finally(() => { this.#queuedBytes -= frame.length; });
-    this.#tail = write.catch(() => {});
-    return write;
+      try { this.child.stdin.write(job.frame, finish); } catch (error) { finish(error); }
+      return;
+    }
   }
   #fail(reason, details) {
     if (this.#state === 'closed') return;
     this.#state = 'closed';
     this.#diagnostic = nativeFault(reason, { exitCode: this.child.exitCode, signal: this.child.signalCode, ...details });
     for (const key of this.#pending.keys()) this.#reject(key, new Error(`Native outcome unknown: ${this.reason}`));
+    for (const lane of this.#abandoned.values()) this.#release(lane);
+    this.#abandoned.clear();
+    for (const job of this.#queue.splice(0)) this.#finishWrite(job, false, new Error('Native connection closed'));
     this.#stopWrite?.();
     // Only terminate the owned child; no process-name or process-tree kill.
     this.child.stdin.destroy();

@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, rm, symlink, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createBoundary, localPath } from '../src/boundary.mjs';
-import { RpcLedger, ThreadEvents, eventThread } from '../src/messages.mjs';
+import { ReleasedThreads, RpcLedger, ThreadEvents, eventThread } from '../src/messages.mjs';
 
 function capabilities() {
   return new Map(Object.entries({
@@ -131,6 +131,50 @@ const request = { epoch: 'e', requestKey: 'k', method: 'turn/start', params: { t
 const ok = result => ({ state: 'ok', result });
 const note = (threadId, n, method = 'turn/completed') => ({ method, params: { threadId, turn: { id: String(n), status: 'completed' } } });
 
+test('A1.2 delivered queries cannot consume keyed write retention', async () => {
+  const ledger = new RpcLedger('e');
+  const query = { epoch: 'e', method: 'model/list', params: {} };
+  const read = () => ledger.submit(query, () => ok([]));
+  let writes = 0;
+  const key = ledger.submit(request, () => { writes++; return ok('saved'); });
+  const saved = await ledger.receive({ epoch: 'e', rpcId: key });
+  const first = read();
+  await ledger.receive({ epoch: 'e', rpcId: first });
+  for (let n = 1; n < 257; n++) await ledger.receive({ epoch: 'e', rpcId: read() });
+  assert.equal(ledger.submit(request, () => { writes++; }), key);
+  assert.deepEqual(await ledger.receive({ epoch: 'e', rpcId: key }), saved);
+  assert.equal(writes, 1);
+  await assert.rejects(ledger.receive({ epoch: 'e', rpcId: first }), /expired/);
+  const last = ledger.submit({ ...request, requestKey: 'fresh' }, () => ok('fresh'));
+  assert.equal((await ledger.receive({ epoch: 'e', rpcId: last })).state, 'ok');
+});
+
+test('A1.2 undelivered read results and pending reads stay bounded independently of writes', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const ledger = new RpcLedger('e', { capacity: 1, queryCapacity: 2, queryPendingCapacity: 1,
+    queryRetentionMs: 50, associationMs: 25 });
+  const query = { epoch: 'e', method: 'model/list', params: {} };
+  const write = ledger.submit(request, () => ok('receipt'));
+  await ledger.receive({ epoch: 'e', rpcId: write });
+  assert.throws(() => ledger.submit({ ...request, requestKey: 'new' }, () => {}), /capacity/);
+  const hanging = ledger.submit(query, () => new Promise(() => {}));
+  assert.throws(() => ledger.submit(query, () => ok(2)), /capacity/);
+  assert.equal((await ledger.receive({ epoch: 'e', rpcId: hanging, waitMs: 0 })).state, 'pending');
+  t.mock.timers.tick(25);
+  const expired = await ledger.receive({ epoch: 'e', rpcId: hanging, waitMs: 0 });
+  assert.equal(expired.state, 'error');
+  assert.equal(ledger.submit(request, () => {}), write);
+  const unread = ledger.submit(query, () => ok(1));
+  await new Promise(resolve => setImmediate(resolve));
+  const alsoUnread = ledger.submit(query, () => ok(2));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.throws(() => ledger.submit(query, () => ok(2)), /capacity/);
+  t.mock.timers.tick(50);
+  await assert.rejects(ledger.receive({ epoch: 'e', rpcId: unread }), /expired/);
+  await assert.rejects(ledger.receive({ epoch: 'e', rpcId: alsoUnread }), /expired/);
+  assert.equal((await ledger.receive({ epoch: 'e', rpcId: ledger.submit(query, () => ok(3)) })).result, 3);
+});
+
 test('RPC duplicate reservation before async work, pending then late result, same key conflict', async () => {
   const l = new RpcLedger('e'); let count = 0, release;
   const id = l.submit(request, () => { count++; return new Promise(resolve => { release = resolve; }); });
@@ -214,10 +258,12 @@ test('CB-02 RPC timeout detaches the waiter and releases wait capacity', async t
   assert.equal((await active).state, 'unknown');
 });
 
-test('RPC oversized results explicitly report truncation', async () => {
+test('RPC oversized results without a scoped receipt report unknown and fit the envelope budget', async () => {
   const l = new RpcLedger('e', { maxResultBytes: 256 });
   const id = l.submit(request, () => ok('x'.repeat(2000)));
-  const r = await l.receive({ epoch: 'e', rpcId: id }); assert.equal(r.state, 'ok'); assert.equal(r.truncated, true); assert.ok(r.originalBytes > 2000);
+  const r = await l.receive({ epoch: 'e', rpcId: id });
+  assert.equal(r.state, 'unknown'); assert.equal(r.truncated, true); assert.ok(r.originalBytes > 2000);
+  assert.ok(Buffer.byteLength(JSON.stringify(r)) <= 256);
 });
 
 test('Thread early events hidden until admitted; scopes and cursors cannot mix', () => {
@@ -232,6 +278,41 @@ test('Thread early events hidden until admitted; scopes and cursors cannot mix',
   assert.throws(() => events.read({ epoch: 'old', threadId: 'a' }), /Stale/);
   assert.equal(eventThread({ method: 'thread/started', params: { threadId: 'b', thread: { id: 'a' } } }), null);
   assert.equal(events.append({ method: 'account/updated', params: {} }), false);
+});
+
+test('A1.3 event admission replacement invalidates old cursors and active long polls in the same tick', async () => {
+  const events = new ThreadEvents('e');
+  events.admit('a'); events.admit('b');
+  const a = events.read({ epoch: 'e', threadId: 'a' }), b = events.read({ epoch: 'e', threadId: 'b' });
+  const waiting = events.receive({ epoch: 'e', threadId: 'a', cursor: a.nextCursor, waitMs: 500 });
+  events.release('a');
+  events.admit('a', { retainEarly: false });
+  events.append(note('a', 1));
+  await assert.rejects(waiting, /admission is stale/);
+  assert.throws(() => events.read({ epoch: 'e', threadId: 'a', cursor: a.nextCursor }), /scope mismatch/);
+  assert.deepEqual(events.read({ epoch: 'e', threadId: 'b', cursor: b.nextCursor }), b);
+});
+
+test('R01-F01 a saturated release summary reports uncertainty and never forgets older releases', () => {
+  const index = new ReleasedThreads({ recentLimit: 2, summaryBytes: 1 });
+  index.remember('first');
+  index.remember('second');
+  assert.equal(index.risk('first'), 'releasedThread');
+  assert.equal(index.risk('not released'), undefined);
+  index.remember('third');
+  assert.equal(index.risk('first'), 'possiblePastRelease');
+  const ids = ['first', 'second', 'third'];
+  for (let n = 0; n < 128; n++) {
+    const id = 'released-' + n;
+    index.remember(id);
+    ids.push(id);
+  }
+  assert.deepEqual(index.usage, { recent: 2, recentLimit: 2, summaryBytes: 1, markedBits: 8 });
+  assert.ok(ids.every(id => index.risk(id)));
+  assert.equal(index.risk('not released'), 'possiblePastRelease');
+  index.remember('first');
+  assert.equal(index.risk('first'), 'releasedThread');
+  assert.equal(index.risk('released-126'), 'possiblePastRelease');
 });
 
 test('Thread overflow gap, bounded output, and explicit skipped delta count', () => {

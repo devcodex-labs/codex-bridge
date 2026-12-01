@@ -1,0 +1,10 @@
+# Changelog
+
+## Unreleased
+
+- Add English and Simplified Chinese approval card labels, with in-place language switching that preserves native previews and form input.
+- Run all maintained Node suites once through `npm test` in local development and CI. Keep the Windows launcher and native smoke as separate checks.
+
+- Document the Bridge and native Codex responsibilities, installation and Windows operations, supported environments, recovery, and approval behavior in English and Simplified Chinese.
+- Move the G01 marker-only procedure to maintainer documentation. Replace native correlation IDs and host paths in the current historical evidence with placeholders.
+- Add contribution and private vulnerability reporting guidance and clarify the private development package description.

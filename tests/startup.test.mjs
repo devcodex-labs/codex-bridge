@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { access, mkdir, mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
+import fs, { access, mkdir, mkdtemp, readFile, realpath, rename, writeFile, rm } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -11,7 +12,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { createServer } from 'node:net';
 import { spawnAppServer } from '../src/app-server.mjs';
-import { resolveCodexExecutable } from '../src/codex-executable.mjs';
+import { executableDigest, resolveCodexExecutable, verifyNativeExecutable } from '../src/codex-executable.mjs';
 
 const entry = fileURLToPath(new URL('../src/index.mjs', import.meta.url));
 const token = randomBytes(32).toString('base64url');
@@ -52,6 +53,83 @@ function waitUntilReady({ child, closed, output }) {
   });
 }
 
+test('native executable identity ignores incompatible pathname device metadata', async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'bridge-native-identity-')));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const file = join(root, 'codex.exe');
+  const contents = 'native identity fixture';
+  await writeFile(file, contents);
+  const stat = fs.stat;
+  // Reproduce the older Windows API discrepancy even on a host whose path stat is correct.
+  const pathnameStat = t.mock.method(fs, 'stat', async (...args) => {
+    const info = await stat(...args);
+    if (args[0] === file && args[1]?.bigint) info.dev = 0n;
+    return info;
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.equal(await executableDigest(file), createHash('sha256').update(contents).digest('hex'));
+    assert.equal(pathnameStat.mock.callCount(), 0);
+  } finally {
+    pathnameStat.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
+test('native executable identity rejects a different reopened file and closes both handles', async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'bridge-native-identity-')));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const file = join(root, 'codex.exe'), replacement = join(root, 'replacement.exe');
+  await writeFile(file, 'identical contents');
+  await writeFile(replacement, 'identical contents');
+  const open = fs.open, handles = [];
+  const reopen = t.mock.method(fs, 'open', async (pathname, ...options) => {
+    // Windows can refuse an actual rename while the first handle is open.
+    const handle = await open(handles.length === 1 ? replacement : pathname, ...options);
+    handles.push(handle);
+    return handle;
+  });
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(executableDigest(file), { reason: 'native-identity-mismatch' });
+    assert.deepEqual(handles.map(handle => handle.fd), [-1, -1]);
+  } finally {
+    reopen.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
+test('native executable identity rejects changed bytes and a missing executable', async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'bridge-native-identity-')));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const file = join(root, 'codex.exe'), replacement = join(root, 'replacement.exe');
+  await writeFile(file, 'codex-cli 1.2.3 synthetic payload A');
+  const pinned = { version: 'codex-cli 1.2.3', sha256: await executableDigest(file) };
+  await writeFile(replacement, 'codex-cli 1.2.3 synthetic payload B');
+  await rename(replacement, file);
+  await assert.rejects(verifyNativeExecutable(file, pinned, { cwd: root }, true), { reason: 'native-identity-mismatch' });
+  await rm(file);
+  await assert.rejects(verifyNativeExecutable(file, pinned, { cwd: root }, true), { reason: 'native-identity-unavailable' });
+});
+
+test('legacy web approval flag is rejected before loading explicit local policies', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'bridge-startup-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const config = join(root, 'config.json');
+  for (const policy of [
+    { approvalPolicy: 'never', approvalsReviewer: 'user' },
+    { approvalPolicy: 'on-request', approvalsReviewer: 'auto_review' }
+  ]) {
+    const bytes = JSON.stringify(policy);
+    await writeFile(config, bytes);
+    const rejected = await launch(config, {}, ['--web-approvals']).closed;
+    assert.equal(rejected.code, 1);
+    assert.match(rejected.stderr, /--web-approvals is no longer supported/);
+    assert.equal(rejected.stdout, '');
+    assert.equal(await readFile(config, 'utf8'), bytes);
+  }
+});
+
 test('CLI rejects invalid host, missing token and non-native executable before listening', async t => {
   const root = await mkdtemp(join(tmpdir(), 'bridge-startup-'));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -70,10 +148,6 @@ test('CLI rejects invalid host, missing token and non-native executable before l
   assert.match(executable.stderr, /must resolve to the native executable/);
   assert.equal(executable.stdout, '');
   assert.doesNotMatch(executable.stderr, new RegExp(token));
-  const browserMode = await launch(config, {}, ['--web-approvals']).closed;
-  assert.equal(browserMode.code, 1);
-  assert.match(browserMode.stderr, /local interactive terminal/);
-  assert.doesNotMatch(browserMode.stderr, /pairing code for this Bridge process/);
   await writeFile(config, JSON.stringify({ sandbox: 'workspace-write' }));
   const writeScope = await launch(config).closed;
   assert.equal(writeScope.code, 1);

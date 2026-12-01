@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHmac, randomBytes } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { mkdtemp, realpath, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -13,6 +13,8 @@ import { createBoundary } from '../src/boundary.mjs';
 import { Bridge } from '../src/bridge.mjs';
 import { canonicalJson, createBrowserApproval } from '../src/browser-approval.mjs';
 import { startMcp } from '../src/mcp.mjs';
+import { NativeIdentityError } from '../src/codex-executable.mjs';
+import pkg from '../package.json' with { type: 'json' };
 import { NativeController } from '../src/native-controller.mjs';
 
 const command = 'item/commandExecution/requestApproval';
@@ -34,7 +36,7 @@ const protocol = {
 };
 const input = [{ type: 'text', text: 'synthetic fixture' }];
 
-function nativeFixture(children, history, { handshake = 'ready', autoClose = false, killResult = true } = {}) {
+function nativeFixture(children, history, { handshake = 'ready', autoClose = false, killResult = true, earlyAccountUpdate } = {}) {
   const child = new EventEmitter();
   child.stdin = Object.assign(new EventEmitter(), { destroy() {} });
   child.stdout = Object.assign(new EventEmitter(), { destroy() {} });
@@ -65,6 +67,10 @@ function nativeFixture(children, history, { handshake = 'ready', autoClose = fal
     let result;
     if (rpc.method === 'initialize') {
       result = handshake === 'invalid' ? { userAgent: 7 } : { userAgent: handshake };
+    } else if (rpc.method === 'initialized' && earlyAccountUpdate) {
+      emit({ method: 'account/updated', params: earlyAccountUpdate });
+    } else if (rpc.method === 'account/read') {
+      result = fixture.accountSnapshot;
     } else if (rpc.method === 'thread/start' || rpc.method === 'thread/resume') {
       const thread = rpc.method === 'thread/resume' ? history.get(p.threadId) :
         { id: 'thread-' + (history.size + 1), cwd: p.cwd, ephemeral: false, status: { type: 'idle' }, turns: [] };
@@ -100,7 +106,8 @@ function nativeFixture(children, history, { handshake = 'ready', autoClose = fal
   return connection;
 }
 
-async function setup(t, { plans = [], timing = {}, dieDuringValidation = false, holdSpawn, autoStart = true } = {}) {
+async function setup(t, { plans = [], timing = {}, dieDuringValidation = false, holdSpawn, verifyIdentity, autoStart = true,
+  nativeProtocol = protocol, rpcWaitMs = 25 } = {}) {
   const cwd = await realpath(await mkdtemp(join(tmpdir(), 'bridge-recovery-test-')));
   const children = [];
   const history = new Map([['saved', { id: 'saved', cwd, ephemeral: false, status: { type: 'notLoaded' }, turns: [] }]]);
@@ -112,11 +119,12 @@ async function setup(t, { plans = [], timing = {}, dieDuringValidation = false, 
       if (holdSpawn) await holdSpawn(children.length);
       return nativeFixture(children, history, plans[children.length]);
     },
-    makeBridge: connection => new Bridge({ connection, protocol, boundary, idKey, waitMs: 25, verifyBrowserApproval: pairing.verify }),
+    makeBridge: connection => new Bridge({ connection, protocol: nativeProtocol, boundary, idKey, waitMs: rpcWaitMs, verifyBrowserApproval: pairing.verify }),
     validateInitialization: result => {
       if (dieDuringValidation && result?.userAgent === 'die') children.at(-1).eof();
       return typeof result?.userAgent === 'string';
     },
+    verifyIdentity,
     timing: { backoffMs: [2, 4, 8], closeMs: 600, initializeMs: 500, ...timing }
   });
   t.after(async () => {
@@ -142,8 +150,118 @@ const recovery = response => response.result.recovery;
 const atPhase = (status, phase) => until(status, value => recovery(value).phase === phase);
 const atState = (status, state) => until(status, value => recovery(value).state === state);
 
-async function rpcResult(location, initial, receive) {
-  const states = ['ok', 'pending', 'error', 'unknown', 'stale'];
+const routingReady = { authMode: 'chatgpt', planType: 'plus', reason: 'workspaceRoutingReady' };
+const accountSnapshot = { account: { type: 'chatgpt', planType: 'plus', email: null }, userId: 'synthetic-owner',
+  requiresOpenaiAuth: true };
+const routingProtocol = { ...protocol, supportsWorkspaceRoutingReady: true, events: [...events, 'account/updated'],
+  params: (method, params) => method === 'account/read' ? params.refreshToken === false : protocol.params(method, params),
+  notification: (method, params) => method === 'account/updated'
+    ? [undefined, null, 'unknown', 'workspaceRoutingReady'].includes(params.reason) : protocol.notification(method, params) };
+const accountNotice = (fixture, params = routingReady) => fixture.emit({ method: 'account/updated', params });
+
+test('B2-R2 confirms startup routing readiness before publishing the same native generation', async t => {
+  const { controller, children } = await setup(t, { nativeProtocol: routingProtocol, autoStart: false,
+    plans: [{ earlyAccountUpdate: routingReady, autoClose: true }] });
+  const starting = controller.start();
+  const frame = await until(() => children[0]?.frames.find(frame => frame.method === 'account/read'), Boolean);
+  assert.throws(() => controller.capture(), /unavailable/);
+  children[0].emit({ id: frame.id, result: accountSnapshot });
+  await starting;
+  assert.equal(controller.capture().bridge.epoch, children[0].connection.epoch);
+  assert.equal(children.length, 1);
+  assert.deepEqual(children[0].signals, []);
+});
+
+test('B2-R2 keeps two active Thread scopes and their approval across verified routing readiness', async t => {
+  const { controller, children, cwd, status } = await setup(t, { nativeProtocol: routingProtocol, rpcWaitMs: 1000 });
+  const { bridge } = controller.capture(), epoch = bridge.epoch, first = children[0];
+  const call = (method, params, requestKey) => bridge.call({ method, params, requestKey, expectedEpoch: epoch });
+  const makeActive = async key => {
+    const thread = (await call('thread/start', { cwd }, 'thread-' + key)).result.thread;
+    const { result: { turn } } = await call('turn/start', { threadId: thread.id, input }, 'turn-' + key);
+    return { threadId: thread.id, turnId: turn.id };
+  };
+  const a = await makeActive('a'), b = await makeActive('b');
+  first.emit({ method: command, id: 77, params: { ...b, command: 'synthetic command' } });
+  const read = ({ threadId }, cursor) => bridge.receive({ epoch, threadId, cursor, waitMs: 0 });
+  const aBefore = await read(a), bBefore = await read(b);
+  const approval = { epoch, threadId: b.threadId, requestHandle: bBefore.pendingRequests[0].requestHandle,
+    result: { decision: 'decline' } };
+  accountNotice(first);
+  accountNotice(first); // Identical notices share the pending corroboration.
+  await until(() => first.frames.some(frame => frame.method === 'account/read'), Boolean);
+  const reads = first.frames.filter(frame => frame.method === 'account/read');
+  assert.equal(reads.length, 1);
+  assert.deepEqual(reads[0].params, { refreshToken: false });
+  const eventRead = read(a, aBefore.nextCursor);
+  const responding = bridge.respond(approval);
+  assert.equal(first.frames.some(frame => frame.id === 77), false);
+  first.emit({ id: reads[0].id, result: accountSnapshot });
+  assert.equal((await eventRead).epoch, epoch);
+  assert.equal((await responding).state, 'forwarded');
+  assert.equal((await read(b, bBefore.nextCursor)).epoch, epoch);
+  assert.equal((await bridge.respond(approval)).state, 'alreadyResponded');
+  for (const active of [a, b]) {
+    const result = await bridge.query({ expectedEpoch: epoch, method: 'thread/read', params: { threadId: active.threadId } });
+    assert.equal(result.result.thread.status.type, 'active');
+  }
+  assert.equal((await status()).result.recovery.attempts, 0);
+  assert.ok(!JSON.stringify(await status()).includes(accountSnapshot.userId));
+  await assert.rejects(bridge.query({ expectedEpoch: epoch, method: 'account/read', params: {} }), { code: 'requestRejected' });
+  assert.equal(children.length, 1);
+  assert.equal(first.frames.filter(frame => frame.id === 77).length, 1);
+  assert.deepEqual(first.signals, []);
+});
+
+test('B2-R2 retires unproved account notices, revokes old scope and never replays a dispatched write', async t => {
+  const cases = [
+    { label: 'old schema without reason', legacy: true, notice: { authMode: null, planType: null } },
+    { label: 'old permissive schema with extra reason', legacy: true },
+    { label: 'missing reason', notice: { authMode: 'chatgpt', planType: 'plus' } },
+    { label: 'unknown', notice: { ...routingReady, reason: 'unknown' } },
+    { label: 'invalid enum', notice: { ...routingReady, reason: 'future' } },
+    { label: 'inconsistent mode', notice: { ...routingReady, authMode: 'apikey' } },
+    { label: 'inconsistent plan', snapshot: { ...accountSnapshot, account: { ...accountSnapshot.account, planType: 'free' } } },
+    { label: 'missing owner', snapshot: { ...accountSnapshot, userId: null } },
+    { label: 'changed owner', snapshot: { ...accountSnapshot, userId: 'new-owner' }, verified: true }
+  ];
+  for (const { label, legacy, notice, snapshot, verified } of cases) await t.test(label, async t => {
+    const { controller, children, cwd, status } = await setup(t, { rpcWaitMs: 1000,
+      nativeProtocol: legacy ? { ...routingProtocol, supportsWorkspaceRoutingReady: false } : routingProtocol,
+      plans: [{ autoClose: true }, { autoClose: true }] });
+    const { bridge } = controller.capture(), epoch = bridge.epoch, first = children[0];
+    const call = (method, params, requestKey) => bridge.call({ method, params, requestKey, expectedEpoch: epoch });
+    const threadId = (await call('thread/start', { cwd }, 'thread')).result.thread.id;
+    const turnId = (await call('turn/start', { threadId, input }, 'turn')).result.turn.id;
+    first.emit({ method: command, id: 79, params: { threadId, turnId, command: 'synthetic' } });
+    const before = await bridge.receive({ epoch, threadId, waitMs: 0 });
+    if (verified) {
+      first.accountSnapshot = accountSnapshot;
+      accountNotice(first);
+      await bridge.verifyAccountRouting();
+    }
+    first.accountSnapshot = snapshot;
+    const pending = Promise.withResolvers();
+    first.sent.on('frame', frame => { if (frame.method === 'turn/steer') pending.resolve(); });
+    const writing = call('turn/steer', { threadId, expectedTurnId: turnId, input }, 'held');
+    await pending.promise;
+    accountNotice(first, notice);
+    const receipt = await writing;
+    assert.equal(receipt.state, 'unknown');
+    assert.ok(receipt.rpcId);
+    await assert.rejects(bridge.receive({ epoch, threadId, cursor: before.nextCursor, waitMs: 0 }), { code: 'scopeRejected' });
+    assert.equal((await bridge.respond({ epoch, threadId, requestHandle: before.pendingRequests[0].requestHandle,
+      result: { decision: 'decline' } })).state, 'stale');
+    const next = await until(status, response => response.result.ready && response.epoch !== epoch);
+    assert.equal(next.result.recovery.previousEpoch, epoch);
+    assert.equal(next.result.rpcCapacity.threads.admitted, 0);
+    assert.deepEqual(first.signals, ['SIGTERM']);
+    assert.equal(children[1].frames.filter(frame => frame.method?.startsWith('turn/')).length, 0);
+  });
+});
+
+async function rpcResult(location, initial, receive, expectedState = 'ok') {
+  const states = ['ok', 'pending', 'partial', 'error', 'unknown', 'stale'];
   const safeId = id => typeof id === 'string' && /^[0-9a-f-]{36}$/i.test(id) ? id : '<unavailable>';
   let response, epoch, rpcId;
   const fail = reason => {
@@ -162,8 +280,8 @@ async function rpcResult(location, initial, receive) {
     catch { fail(signal.aborted ? 'RPC polling deadline reached' : 'codex_receive failed'); }
     if (response?.epoch !== epoch || response?.rpcId !== rpcId) fail('RPC correlation changed');
   }
-  if (response?.state !== 'ok') fail(response?.state === 'pending' ? 'RPC still pending after 8 polls' : 'expected terminal ok');
-  if (!response.result) fail('ok response did not contain a result');
+  if (response?.state !== expectedState) fail(response?.state === 'pending' ? 'RPC still pending after 8 polls' : `expected terminal ${expectedState}`);
+  if (expectedState === 'ok' && !response.result) fail('ok response did not contain a result');
   return response.result;
 }
 
@@ -172,12 +290,13 @@ test('same MCP listener pins exchanges to their original native generation throu
     timing: { closeMs: 2000, initializeMs: 3000 } });
   const token = randomBytes(32).toString('base64url');
   let observeCapture;
+  const approvalHtml = await readFile(new URL('../src/approval.html', import.meta.url), 'utf8');
   const server = await startMcp({ capture: () => {
     const captured = controller.capture();
     observeCapture?.(captured);
     observeCapture = undefined;
     return captured;
-  }, token, port: 0 });
+  }, token, port: 0, approvalHtml });
   t.after(() => { server.closeAllConnections(); server.close(); });
   const url = new URL(`http://127.0.0.1:${server.address().port}/mcp`);
   const headers = {
@@ -308,7 +427,7 @@ test('same MCP listener pins exchanges to their original native generation throu
   };
   assert.equal((await detail(epoch)).error.code, 'invalidProof');
   assert.equal((await detail(next)).state, 'stale');
-  assert.equal((await call(next, 'thread/resume', { threadId })).state, 'error');
+  await rpcResult('retired thread/resume', call(next, 'thread/resume', { threadId }), receive, 'error');
   assert.ok(replacement.frames.every(frame => frame.method !== 'thread/resume'));
   const saved = await rpcResult('saved thread/read',
     tool('codex_query', { method: 'thread/read', expectedEpoch: next, params: { threadId: 'saved' } }), receive);
@@ -318,6 +437,46 @@ test('same MCP listener pins exchanges to their original native generation throu
   assert.notEqual(fresh.thread.id, threadId);
   assert.equal((await receive({ epoch: next, threadId: fresh.thread.id, cursor: before.nextCursor, waitMs: 0 })).state, 'error');
   assert.equal(replacement.frames.filter(frame => frame.method === 'thread/resume').length, 1);
+});
+
+test('native identity veto before spawn or after initialize cannot publish a new generation', async t => {
+  for (const afterInitialize of [false, true]) {
+    let replaced = false;
+    const drift = () => { if (replaced) throw new NativeIdentityError('native-identity-mismatch'); };
+    const { children, controller, cwd, status } = await setup(t, { plans: [{}, { autoClose: true }],
+      ...(afterInitialize ? { verifyIdentity: drift } : { holdSpawn: drift }) });
+    const original = await status(), epoch = original.epoch;
+    const old = children[0], bridge = controller.capture().bridge;
+    const receive = args => bridge.receive(args);
+    assert.equal(original.result.bridgeVersion, pkg.version);
+    assert.equal(old.frames[0].params.clientInfo.version, pkg.version);
+    const started = await rpcResult('start before identity drift', bridge.call({
+      method: 'thread/start', expectedEpoch: epoch, requestKey: 'start-before-drift', params: { cwd }
+    }), receive);
+    const threadId = started.thread.id;
+    const window = await receive({ epoch, threadId, waitMs: 0 });
+    assert.ok(window.nextCursor);
+    const dispatched = Promise.withResolvers();
+    old.holdTurnStart = () => dispatched.resolve();
+    const write = bridge.call({ method: 'turn/start', expectedEpoch: epoch, requestKey: 'pending-during-drift',
+      params: { threadId, input } });
+    await dispatched.promise;
+    replaced = true;
+    old.eof();
+    old.finish();
+    const receipt = await write;
+    assert.ok(receipt.rpcId);
+    await rpcResult('dispatched write during identity drift', Promise.resolve(receipt), receive, 'unknown');
+    assert.equal((await receive({ epoch, rpcId: receipt.rpcId, waitMs: 0 })).state, 'unknown');
+    await assert.rejects(receive({ epoch, threadId, cursor: window.nextCursor, waitMs: 0 }), /Native connection not ready/);
+    const failure = await atState(status, 'failed');
+    assert.equal(failure.epoch, original.epoch);
+    assert.equal(failure.result.ready, false);
+    assert.equal(recovery(failure).failure, 'native-identity-mismatch');
+    assert.equal(recovery(failure).attempts, 1);
+    assert.equal(children.length, afterInitialize ? 2 : 1);
+    if (afterInitialize) assert.equal(children[1].kills(), 1);
+  }
 });
 
 test('recovery retires failed candidates before retry and exhausts the attempt budget', async t => {
