@@ -3,14 +3,15 @@ import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { ReleasedThreads, RpcCapacityError, RpcLedger, ThreadEvents, eventThread } from './messages.mjs';
 import { PendingRequests } from './approvals.mjs';
-import { queryMethods, callMethods } from './boundary.mjs';
+import { BridgeRequestError, queryMethods, callMethods } from './boundary.mjs';
 import { validApprovalContent } from './elicitation.mjs';
 import { NativeCapacityError, NativeWriteSkipped } from './app-server.mjs';
 import { nativeFault } from './diagnostics.mjs';
 
 const object = v => v !== null && typeof v === 'object' && !Array.isArray(v);
-const error = message => ({ state: 'error', error: { message } });
 const rpcError = (code, message) => ({ state: 'error', error: { code, message } });
+const error = message => rpcError('requestRejected', message);
+const scopeError = message => new BridgeRequestError(message, 'scopeRejected');
 const unsubscribeMethod = 'thread/unsubscribe';
 const releaseStatuses = new Set(['notLoaded', 'notSubscribed', 'unsubscribed']);
 const notificationTurnId = ({ method, params }) =>
@@ -32,10 +33,10 @@ const threadLocalNotifications = new Set([
   'item/reasoning/summaryTextDelta', 'item/reasoning/summaryPartAdded'
 ]);
 function fields(value, allowed) {
-  if (!object(value) || Object.keys(value).some(k => !allowed.includes(k))) throw new Error('Unsupported Bridge parameter');
+  if (!object(value) || Object.keys(value).some(k => !allowed.includes(k))) throw new BridgeRequestError('Unsupported Bridge parameter');
 }
 function identifier(v) {
-  if (typeof v !== 'string' || !v || v.length > 512) throw new Error('Invalid identifier');
+  if (typeof v !== 'string' || !v || v.length > 512) throw new BridgeRequestError('Invalid identifier');
   return v;
 }
 function threadArtifactDirectory(root, threadId) {
@@ -63,7 +64,7 @@ export function createSanitizer(secrets = []) {
 }
 const nativeError = r => ({
   state: 'error',
-  error: { code: r.error.code, message: 'Native request failed' }
+  error: { category: 'nativeError', ...(Number.isSafeInteger(r.error.code) && { code: r.error.code }), message: 'Native request failed' }
 });
 const unknownWrite = () => ({ state: 'unknown', error: {
   message: 'Native result or scope could not be verified. Reconcile with scoped native history or the local Codex session before any new action. Do not replay the write.'
@@ -131,6 +132,7 @@ export class Bridge {
   #scoped = new Map();
   #releaseEnabled;
   #releasedThreads;
+  #accountScopeChanged = false;
   constructor({ connection, protocol, boundary, idKey, confirmLocal, verifyBrowserApproval, sanitize = createSanitizer(),
     codexVersion = 'unknown', build = { state: 'unknown' }, nativeIdentity = null, waitMs = 15000, rpcLedgerOptions }) {
     Object.assign(this, { connection, protocol, boundary, sanitize, codexVersion, build, nativeIdentity, waitMs, epoch: connection.epoch, verifyBrowserApproval });
@@ -163,9 +165,13 @@ export class Bridge {
     connection.on('notification', m => this.#receiveNotification(m));
     connection.on('disconnected', reason => { this.pending.disconnect(); this.ledger.disconnect(reason); this.events.disconnect(); });
   }
+  #checkAccountScope() {
+    if (this.#accountScopeChanged) throw scopeError('Native account scope changed');
+  }
   #check(epoch) {
-    if (epoch !== this.epoch) throw new Error('Stale epoch');
-    if (this.connection.state !== 'ready') throw new Error('Native connection not ready');
+    if (epoch !== this.epoch) throw scopeError('Stale epoch');
+    this.#checkAccountScope();
+    if (this.connection.state !== 'ready') throw new BridgeRequestError('Native connection not ready');
   }
   #receiveNotification(m) {
     if (m.method === 'thread/closed') {
@@ -223,6 +229,12 @@ export class Bridge {
     } }, { gap: true });
   }
   #notification(m) {
+    if (m.method === 'account/updated') {
+      // The native notification carries no stable account ID. Retire this scoped generation.
+      this.#accountScopeChanged = true;
+      this.connection.close('native-account-scope-changed');
+      return;
+    }
     const id = eventThread(m);
     if (!id) throw new Error('Invalid native notification scope');
     const t = this.#threads.get(id), p = m.params;
@@ -289,7 +301,7 @@ export class Bridge {
   async #rpc(method, params, { signal, lane }, beforeWrite, writeThread) {
     signal.throwIfAborted();
     if (writeThread?.isolation) throw new NativeWriteSkipped();
-    if (!this.protocol.params(method, params)) throw new Error('Native parameter schema mismatch');
+    if (!this.protocol.params(method, params)) throw new BridgeRequestError('Native parameter schema mismatch');
     const { promise, cancelWait } = this.connection.request(method, params,
       () => !signal.aborted && (!beforeWrite || beforeWrite()), lane);
     if (cancelWait) writeThread?.writeWaits.add(cancelWait);
@@ -297,7 +309,9 @@ export class Bridge {
     try {
       const r = await promise;
       signal.throwIfAborted();
-      if (!Object.hasOwn(r, 'error') && !this.protocol.result(method, r.result)) throw new Error('Native result schema mismatch');
+      if (!Object.hasOwn(r, 'error') && !this.protocol.result(method, r.result)) {
+        throw new BridgeRequestError('Native response could not be verified', 'nativeResponseInvalid');
+      }
       return r;
     } finally {
       if (cancelWait) {
@@ -309,7 +323,7 @@ export class Bridge {
   async #verifyAccountScope(cwd, id, rpc) {
     // Direct native ID reads bypass account discovery. Prove membership using only scoped native lists.
     const fields = this.protocol.fields.get('thread/list');
-    if (!fields?.has('currentAccountOnly')) throw new Error('Installed version cannot verify unknown Thread account scope');
+    if (!fields?.has('currentAccountOnly')) throw scopeError('Installed version cannot verify unknown Thread account scope');
     const byId = fields.has('includedThreadIds');
     const filters = { cwd, currentAccountOnly: true, ...(byId ? { includedThreadIds: [id], limit: 1 } : { limit: 100 }) };
     const maxPages = byId ? 1 : 10;
@@ -323,16 +337,16 @@ export class Bridge {
       if (!fields.has('cursor') || !nextCursor || nextCursor === cursor) break;
       cursor = nextCursor;
     }
-    throw new Error('Thread not in authorized account scope');
+    throw scopeError('Thread not authorized');
   }
   async #metadata(id, rpc, writeThread) {
     identifier(id);
     const r = await this.#rpc('thread/read', { threadId: id, includeTurns: false }, rpc, undefined, writeThread);
-    if (Object.hasOwn(r, 'error')) throw new Error('Thread unavailable');
+    if (Object.hasOwn(r, 'error')) throw scopeError('Thread not authorized');
     const t = r.result.thread, cwd = await this.boundary.scope(t, id);
     const known = this.#threads.get(id);
     if (known) {
-      if (known.cwd !== cwd) throw new Error('Thread directory changed');
+      if (known.cwd !== cwd) throw scopeError('Thread not authorized');
     } else {
       await this.#verifyAccountScope(cwd, id, rpc);
     }
@@ -588,6 +602,7 @@ export class Bridge {
         fence();
         return unknownReceipt();
       }
+      if (cause instanceof BridgeRequestError) return rpcError(cause.code, cause.message);
       return error('Request rejected by local scope or installed protocol');
     } finally {
       release();
@@ -596,8 +611,8 @@ export class Bridge {
   async query(args) {
     fields(args, ['method', 'params', 'expectedEpoch']);
     if (args.method === 'bridge/status') {
-      if (args.expectedEpoch !== undefined && args.expectedEpoch !== this.epoch) throw new Error('Stale epoch');
-      if (args.params && Object.keys(args.params).length) throw new Error('Status takes no params');
+      if (args.expectedEpoch !== undefined && args.expectedEpoch !== this.epoch) throw scopeError('Stale epoch');
+      if (args.params && Object.keys(args.params).length) throw new BridgeRequestError('Status takes no params');
       const { sandbox, approvalPolicy, approvalsReviewer, networkAccess, defaultModel, defaultReasoningEffort, tempArtifactsDir, methods } = this.boundary;
       return { epoch: this.epoch, state: 'ok', result: {
         ready: this.connection.state === 'ready', nativeState: this.connection.state,
@@ -614,7 +629,7 @@ export class Bridge {
       } };
     }
     this.#check(args.expectedEpoch);
-    if (!queryMethods.includes(args.method) || !this.boundary.methods.includes(args.method)) throw new Error('Method not allowed');
+    if (!queryMethods.includes(args.method) || !this.boundary.methods.includes(args.method)) throw new BridgeRequestError('Method not allowed');
     const params = args.params ?? {};
     return this.#submit({ epoch: this.epoch, method: args.method, params },
       context => this.#run('query', args.method, params, context), (_, reason) => error(reason === 'native-frame-too-large'
@@ -624,15 +639,22 @@ export class Bridge {
   async call(args) {
     fields(args, ['method', 'params', 'expectedEpoch', 'requestKey']); this.#check(args.expectedEpoch);
     identifier(args.requestKey);
-    if (!callMethods.includes(args.method) || !this.boundary.methods.includes(args.method)) throw new Error('Method not allowed');
+    if (!callMethods.includes(args.method) || !this.boundary.methods.includes(args.method)) throw new BridgeRequestError('Method not allowed');
     return this.#submit({ epoch: this.epoch, requestKey: args.requestKey, method: args.method, params: args.params },
       context => this.#run('call', args.method, args.params, context), dispatched => dispatched ? unknownWrite()
         : error('Native connection closed before the write was dispatched'));
   }
-  #submit(args, run, onDisconnect) {
+  async #submit(args, run, onDisconnect) {
     try {
       const id = this.ledger.submit(args, run, onDisconnect);
-      return this.ledger.receive({ epoch: this.epoch, rpcId: id, waitMs: this.waitMs }, { returnPendingAtCapacity: true });
+      const receipt = await this.ledger.receive({ epoch: this.epoch, rpcId: id, waitMs: this.waitMs }, { returnPendingAtCapacity: true });
+      if (this.#accountScopeChanged && args.requestKey !== undefined &&
+          (receipt.state !== 'error' || receipt.error?.category === 'nativeError')) {
+        const { epoch, rpcId, retentionMs } = receipt;
+        return { epoch, rpcId, retentionMs, ...unknownWrite() };
+      }
+      this.#checkAccountScope();
+      return receipt;
     } catch (cause) {
       if (!(cause instanceof RpcCapacityError)) throw cause;
       return { epoch: this.epoch, ...rpcError('rpcBusy', cause.message) };
@@ -640,24 +662,28 @@ export class Bridge {
   }
   async receive(args) {
     fields(args, ['epoch', 'threadId', 'rpcId', 'cursor', 'waitMs', 'limit', 'detail']);
-    if (args.epoch !== this.epoch) throw new Error('Stale epoch');
-    if ((args.threadId === undefined) === (args.rpcId === undefined)) throw new Error('Choose one scope');
+    if (args.epoch !== this.epoch) throw scopeError('Stale epoch');
+    this.#checkAccountScope();
+    if ((args.threadId === undefined) === (args.rpcId === undefined)) throw new BridgeRequestError('Choose one scope');
     if (args.rpcId !== undefined) {
       fields(args, ['epoch', 'rpcId', 'waitMs']); identifier(args.rpcId);
-      return this.ledger.receive(args);
+      const receipt = await this.ledger.receive(args);
+      this.#checkAccountScope();
+      return receipt;
     }
     this.#check(args.epoch); const t = this.#threads.get(identifier(args.threadId));
-    if (!t || await this.boundary.directory(t.cwd) !== t.cwd || this.#threads.get(args.threadId) !== t) throw new Error('Thread not admitted');
+    if (!t || await this.boundary.directory(t.cwd) !== t.cwd || this.#threads.get(args.threadId) !== t) throw scopeError('Thread not admitted');
     const r = await this.events.receive({ ...args, maxBytes: 24 * 1024, ...(this.pending.list(args.threadId).length ? { waitMs: 0 } : {}) });
     this.#check(args.epoch);
-    if (await this.boundary.directory(t.cwd) !== t.cwd || this.#threads.get(args.threadId) !== t) throw new Error('Thread not admitted');
+    if (await this.boundary.directory(t.cwd) !== t.cwd || this.#threads.get(args.threadId) !== t) throw scopeError('Thread not admitted');
+    this.#checkAccountScope();
     return { ...r, ...eventScope(t.releaseRisk), pendingRequests: this.pending.list(args.threadId), threadFault: t.isolation ?? null };
   }
   async #checkApprovalScope({ epoch, threadId, requestHandle }) {
-    if (epoch !== this.epoch) return false;
+    if (epoch !== this.epoch || this.#accountScopeChanged) return false;
     const t = this.#threads.get(identifier(threadId)); identifier(requestHandle);
     return !!t && !t.releasing && await this.boundary.directory(t.cwd) === t.cwd &&
-      this.#threads.get(threadId) === t && !t.releasing;
+      this.#threads.get(threadId) === t && !t.releasing && !this.#accountScopeChanged;
   }
   async respond(args) {
     fields(args, ['epoch', 'threadId', 'requestHandle', 'result', 'error']);

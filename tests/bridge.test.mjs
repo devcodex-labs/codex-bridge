@@ -62,7 +62,7 @@ test('native approval replies restrict decisions and deny persistent/elevated gr
   assert.equal(approvalReply(file, { result: { decision: 'cancel' } }).confirm, false);
   assert.deepEqual(approvalReply(permission, { result: { permissions: {} } }).payload, { result: { permissions: {}, scope: 'turn' } });
   assert.throws(() => approvalReply(permission, { result: { permissions: { network: { enabled: true } }, scope: 'session' } }));
-  assert.throws(() => approvalReply(command, { result: { decision: 'acceptForSession' } }));
+  assert.throws(() => approvalReply(command, { result: { decision: 'acceptForSession' } }), { code: 'requestRejected' });
   assert.throws(() => approvalReply(elicitation, { result: { action: 'decline', content: { token: 'x' } } }));
   assert.throws(() => approvalReply(command, { result: { decision: 'accept', approvedByUser: true } }));
 });
@@ -1063,6 +1063,82 @@ test('concurrent duplicate submission sends one native Turn and mismatched steer
   assert.equal((await call('turn/steer',{threadId:x,expectedTurnId:r.result.turn.id,input:turnInput})).state,'ok');
   assert.equal((await call('turn/interrupt',{threadId:x,turnId:r.result.turn.id})).state,'ok');
   assert.equal((await call('turn/start',{threadId:x,input:turnInput})).state,'ok');
+});
+
+test('R20 native account update revokes cached history, cursors and pending approval', async t => {
+  const accountEvent = 'account/updated';
+  const nativeProtocol = { ...protocol, events: [...protocol.events, accountEvent],
+    knowsNotification: method => method === accountEvent,
+    notification: (method, params) => method === accountEvent ? params.authMode === null : protocol.notification(method, params) };
+  const { bridge, connection, a, call, start } = await fixture(t, { nativeProtocol, confirmLocal: async () => true });
+  const threadId = await start(a);
+  const turn = await call('turn/start', { threadId, input: turnInput });
+  connection.emit('request', nativeRequest(97, threadId, turn.result.turn.id));
+  const receive = args => bridge.receive({ epoch: bridge.epoch, waitMs: 0, ...args });
+  const saved = await bridge.query({ method: 'thread/read', expectedEpoch: bridge.epoch, params: { threadId } });
+  const events = await receive({ threadId });
+  assert.equal(saved.state, 'ok');
+  assert.ok(events.nextCursor && events.pendingRequests.length === 1);
+  const dispatched = Promise.withResolvers();
+  const request = connection.request.bind(connection);
+  t.mock.method(connection, 'request', (method, params, guard) => {
+    if (method !== 'turn/steer') return request(method, params, guard);
+    assert.equal(guard(), true);
+    dispatched.resolve();
+    return { id: 'held', promise: new Promise(() => {}) };
+  });
+  const writing = call('turn/steer', { threadId, expectedTurnId: turn.result.turn.id, input: turnInput });
+  await dispatched.promise;
+  connection.threads.get(threadId).otherAccount = true;
+  connection.emit('notification', { method: accountEvent, params: { authMode: null } });
+  await assert.rejects(receive({ rpcId: saved.rpcId }), { code: 'scopeRejected' });
+  await assert.rejects(receive({ threadId, cursor: events.nextCursor }), { code: 'scopeRejected' });
+  assert.deepEqual(await bridge.respond({ epoch: bridge.epoch, threadId,
+    requestHandle: events.pendingRequests[0].requestHandle, result: { decision: 'accept' } }), { state: 'stale' });
+  assert.equal(connection.sent.length, 0);
+  const receipt = await writing;
+  assert.equal(receipt.state, 'unknown');
+  assert.ok(receipt.rpcId);
+  assert.ok(!JSON.stringify(receipt).includes(threadId));
+});
+
+test('R21 public errors separate scope, pre-dispatch, native failure and private exceptions', async t => {
+  const { bridge, connection, a, b, start } = await fixture(t);
+  const first = await start(a), second = await start(b);
+  const marker = 'synthetic private command and diagnostic';
+  const server = buildMcp(bridge);
+  const client = new Client({ name: 'diagnostic-fixture', version: '1.0.0' });
+  t.after(async () => { await client.close(); await server.close(); });
+  const [ct, st] = InMemoryTransport.createLinkedPair();
+  await server.connect(st); await client.connect(ct);
+  const tool = (name, args) => client.callTool({ name, arguments: args });
+  const query = (method, params) => tool('codex_query', { method, params, expectedEpoch: bridge.epoch });
+  const scope = await query('thread/list', { cwd: join(a, 'not-an-authorized-root') });
+  assert.equal(scope.structuredContent.error.code, 'scopeRejected');
+  const disallowed = await query('command/exec', {});
+  assert.equal(disallowed.structuredContent.error.code, 'requestRejected');
+  const before = await bridge.receive({ epoch: bridge.epoch, threadId: first, waitMs: 0 });
+  const cross = await tool('codex_receive', { epoch: bridge.epoch, threadId: second, cursor: before.nextCursor, waitMs: 0 });
+  assert.equal(cross.structuredContent.error.code, 'scopeRejected');
+  connection.historyError = { code: -32602, message: marker, data: { command: marker } };
+  const denied = await query('thread/read', { threadId: first, includeTurns: true });
+  assert.deepEqual(denied.structuredContent.error, { category: 'nativeError', code: -32602, message: 'Native request failed' });
+  assert.ok(!JSON.stringify(denied).includes(marker));
+  t.mock.method(bridge, 'query', async () => { throw new Error(marker); });
+  const internal = await query('bridge/status', {});
+  assert.equal(internal.structuredContent.error.code, 'bridgeError');
+  assert.ok(!JSON.stringify(internal).includes(marker));
+});
+
+test('R21 known unsupported requests refuse safely without publishing approval details', async t => {
+  const method = 'item/tool/requestUserInput';
+  const marker = 'synthetic private request question';
+  const { p, sent } = pendingFixture(t, { protocol: { ...protocol, knowsRequest: candidate => candidate === method } });
+  assert.equal(await p.ingest({ id: 42, method, params: { threadId: 'a', turnId: 't', questions: [marker] } }), false);
+  assert.deepEqual(p.list('a'), []);
+  assert.deepEqual(sent, [{ id: 42, payload: { error: { code: -32000, message: 'Native request is unsupported by Bridge' } } }]);
+  await assert.rejects(p.ingest({ id: 43, method: 'experimental/fixture', params: { threadId: 'a', value: marker } }), /Unknown native server request/);
+  assert.equal(sent.length, 1);
 });
 
 test('scope preflight rejects other-account and out-of-root history, only idle resume allowed', async t => {
@@ -2071,7 +2147,7 @@ async function isolationWire(t, { verifyBrowserApproval, rpcLedgerOptions, nativ
   });
   let native = approvalSchemaExecutable ? (await installedApprovalProtocol(t)).native : {
     ...protocol,
-    knowsNotification: m => m === 'account/updated',
+    knowsNotification: m => m === 'account/rateLimits/updated',
     notification: (m, p) => m === method ? validateItem(p) : protocol.notification(m, p),
     notificationError: m => m === method ? {
       schemaKeyword: validateItem.errors?.[0]?.keyword, schemaField: validateItem.errors?.[0]?.params?.missingProperty
@@ -2430,7 +2506,7 @@ test('a bad item completion isolates its admitted Thread and closes safe approva
     goodItem, isolate, call, read, poll, status, writes, holdResponse } = wire;
   assert.equal(native.notification(method, goodItem(a, turnA)), true);
   notify(method, goodItem(a, turnA));
-  notify('account/updated', { authMode: null, planType: null });
+  notify('account/rateLimits/updated', { rateLimits: {} });
   const fileItem = 'file-fixture';
   notify('item/started', { threadId: a, turnId: turnA, startedAtMs: 40,
     item: { type: 'fileChange', id: fileItem, status: 'inProgress', changes: [{ path: join(cwd, 'fixture.txt'), kind: { type: 'add' }, diff: '+fixture\n' }] }

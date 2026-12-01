@@ -1,6 +1,7 @@
 import { createServer } from 'node:http';
 import { timingSafeEqual } from 'node:crypto';
 import { bridgeVersion } from './deployment.mjs';
+import { BridgeRequestError } from './boundary.mjs';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z } from 'zod';
@@ -58,7 +59,9 @@ export function buildMcp(bridge, queryStatus, approvalHtml) {
         return { content: [{ type: 'text', text: JSON.stringify(result) }], structuredContent: result };
       } catch (e) {
         if (method === 'browserApprovalDetail') return { isError: true, content: [] };
-        const result = { state: 'error', error: { message: bridge.sanitize(e.message ?? 'Bridge request rejected') } };
+        const result = { state: 'error', error: e instanceof BridgeRequestError
+          ? { code: e.code, message: e.message }
+          : { code: 'bridgeError', message: 'Bridge request failed' } };
         return { isError: true, content: [{ type: 'text', text: JSON.stringify(result) }], structuredContent: result };
       }
     });

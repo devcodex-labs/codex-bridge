@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { localPath } from './boundary.mjs';
+import { BridgeRequestError, localPath } from './boundary.mjs';
 import { canonicalJson } from './browser-approval.mjs';
 import { compileElicitationForm, elicitationFormModes, elicitationUrl, validApprovalContent } from './elicitation.mjs';
 
@@ -35,9 +35,13 @@ function nativeDecisions(available) {
 // Refuse persistent grants and arbitrary caller error payloads. Extra permission grants
 // are not enabled in V1; the native empty grant represents refusal, not permission.
 export function approvalReply(method, response) {
-  if (!keys(response, ['result', 'error']) || Object.hasOwn(response, 'result') === Object.hasOwn(response, 'error')) throw new Error('Expected exactly one result or error');
+  if (!keys(response, ['result', 'error']) || Object.hasOwn(response, 'result') === Object.hasOwn(response, 'error')) {
+    throw new BridgeRequestError('Expected exactly one result or error');
+  }
   if (Object.hasOwn(response, 'error')) {
-    if (!keys(response.error, ['code', 'message']) || response.error.code !== -32000 || response.error.message !== 'Cancelled by user') throw new Error('Unsupported native error reply');
+    if (!keys(response.error, ['code', 'message']) || response.error.code !== -32000 || response.error.message !== 'Cancelled by user') {
+      throw new BridgeRequestError('Unsupported native error reply');
+    }
     return { payload: { error: response.error }, confirm: false };
   }
   const r = response.result;
@@ -49,10 +53,10 @@ export function approvalReply(method, response) {
   }
   if (method === elicitation && keys(r, ['action', 'content']) && decisions.includes(r.action)) {
     const content = r.content ?? null;
-    if ((r.action !== 'accept' && content !== null) || !validApprovalContent(content)) throw new Error('Invalid elicitation content');
+    if ((r.action !== 'accept' && content !== null) || !validApprovalContent(content)) throw new BridgeRequestError('Invalid elicitation content');
     return { payload: { result: { action: r.action, content } }, confirm: r.action === 'accept' };
   }
-  throw new Error('Unsupported or persistent approval decision');
+  throw new BridgeRequestError('Unsupported or persistent approval decision');
 }
 
 // Only a bounded native request correlation table. No remote authorization flags.
@@ -79,7 +83,8 @@ export class PendingRequests {
     if (!this.#open(r) || r.denialQueued) return;
     r.denialQueued = true;
     this.#hide(r, status);
-    const written = await this.send(r.id, { error: { code: -32000, message: 'Request unavailable or not authorized by Bridge' } },
+    const message = status === 'unsupported' ? 'Native request is unsupported by Bridge' : 'Request unavailable or not authorized by Bridge';
+    const written = await this.send(r.id, { error: { code: -32000, message } },
       () => this.#reserve(r));
     if (written !== false) this.#written(r);
   }
@@ -139,8 +144,9 @@ export class PendingRequests {
     const r = { key, id: nativeId, method, threadId, turnId, reply: 'open' };
     this.#byId.set(key, r);
     if (turnId !== undefined && turnId === completedTurnId) { this.#nativeDone(r); return false; }
+    if (!supported) { await this.#deny(r, 'unsupported'); return false; }
     const canBind = turnId !== undefined && (this.canRespond(threadId, turnId) || (starting && params?.turnId === turnId));
-    if (quarantined || !supported || !this.admitted(threadId) || !canBind ||
+    if (quarantined || !this.admitted(threadId) || !canBind ||
         bytes(params) > 6144 || this.#active.size >= this.capacity || !this.protocol.request(method, params) ||
         (method === elicitation && !elicitationFormModes.has(params.mode) && params.mode !== 'url')) {
       await this.#deny(r); return false;
@@ -338,7 +344,7 @@ export class PendingRequests {
     }
     const { payload, confirm } = approvalReply(r.method, response);
     const result = payload.result;
-    if (result && !this.protocol.reply(r.method, result)) throw new Error('Reply does not match installed native schema');
+    if (result && !this.protocol.reply(r.method, result)) throw new BridgeRequestError('Reply does not match installed native schema');
     if (r.method === commandApproval && result && !nativeDecisions(r.params.availableDecisions).includes(result.decision)) {
       return approvalError('invalidDecision', 'This request does not allow that decision');
     }

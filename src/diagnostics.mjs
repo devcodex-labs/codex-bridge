@@ -10,6 +10,7 @@ const stages = Object.freeze({
   'native-process-error': 'process',
   'native-process-exited': 'process',
   'native-process-closed': 'process',
+  'native-account-scope-changed': 'account',
   'native-initialize-failed': 'initialize',
   'native-initialization-schema-mismatch': 'initialize',
   'native-write-failed': 'transport-write',

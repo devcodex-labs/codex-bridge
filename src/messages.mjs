@@ -1,7 +1,8 @@
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { BridgeRequestError } from './boundary.mjs';
 
 const size = value => Buffer.byteLength(JSON.stringify(value));
-const fail = message => { throw new Error(message); };
+const fail = (message, code) => { throw new BridgeRequestError(message, code); };
 function stable(value) {
   if (Array.isArray(value)) return value.map(stable);
   if (value && typeof value === 'object') {
@@ -35,7 +36,7 @@ export class RpcLedger {
     this.associationMs = bound(associationMs, 1, 86400000);
     this.maxResultBytes = bound(maxResultBytes, 256, 1024 * 1024);
   }
-  #check(epoch) { if (epoch !== this.epoch) fail('Stale epoch'); }
+  #check(epoch) { if (epoch !== this.epoch) fail('Stale epoch', 'scopeRejected'); }
   #prune() {
     const now = Date.now();
     for (const records of [this.#queries, this.#writes]) {
@@ -134,7 +135,7 @@ export class RpcLedger {
     if (r.finishedAt === null && waitMs) {
       if (this.#waiters >= 64) {
         if (returnPendingAtCapacity) return this.#envelope(r, r.value);
-        fail('RPC wait capacity exhausted; poll the same RPC ID without waiting');
+        fail('RPC wait capacity exhausted; poll the same RPC ID without waiting', 'rpcBusy');
       }
       this.#waiters++;
       let timer, wake;
@@ -280,13 +281,15 @@ export class ThreadEvents {
     if (typeof cursor !== 'string' || !/^\d{1,16}\.[A-Za-z0-9_-]{43}$/.test(cursor)) fail('Invalid cursor');
     const seq = Number(cursor.split('.')[0]);
     const expected = this.#cursor(id, t, seq);
-    if (!Number.isSafeInteger(seq) || expected.length !== cursor.length || !timingSafeEqual(Buffer.from(expected), Buffer.from(cursor))) fail('Cursor scope mismatch');
+    if (!Number.isSafeInteger(seq) || expected.length !== cursor.length || !timingSafeEqual(Buffer.from(expected), Buffer.from(cursor))) {
+      fail('Cursor scope mismatch', 'scopeRejected');
+    }
     return seq;
   }
   read({ epoch, threadId, cursor, limit = 20, detail = 'key', maxBytes = 128 * 1024 }) {
-    if (epoch !== this.epoch) fail('Stale epoch');
+    if (epoch !== this.epoch) fail('Stale epoch', 'scopeRejected');
     if (this.#closed) fail('Native connection closed');
-    if (!this.has(threadId)) fail('Thread not admitted');
+    if (!this.has(threadId)) fail('Thread not admitted', 'scopeRejected');
     bound(limit, 1, 100); bound(maxBytes, 512, 1024 * 1024);
     if (!['key', 'all'].includes(detail)) fail('Invalid detail');
     const t = this.#threads.get(threadId);
@@ -315,13 +318,13 @@ export class ThreadEvents {
     const waitMs = bound(options.waitMs ?? 15000, 0, 30000);
     const initial = this.read(options);
     if (!waitMs || initial.messages.length || initial.skipped || initial.gap || initial.hasMore) return initial;
-    if (this.#waiters >= 64) fail('Event wait capacity exhausted');
+    if (this.#waiters >= 64) fail('Event wait capacity exhausted', 'rpcBusy');
     const t = this.#threads.get(options.threadId);
     this.#waiters++;
     let wake, timer;
     try {
       await new Promise(resolve => { wake = resolve; t.waiters.add(wake); timer = setTimeout(resolve, waitMs); });
-      if (this.#threads.get(options.threadId) !== t) fail('Thread admission is stale');
+      if (this.#threads.get(options.threadId) !== t) fail('Thread admission is stale', 'scopeRejected');
       return this.read({ ...options, cursor: initial.nextCursor });
     } finally { clearTimeout(timer); t.waiters.delete(wake); this.#waiters--; }
   }

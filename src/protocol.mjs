@@ -92,7 +92,9 @@ export async function loadProtocol(dir, { compile } = {}) {
   for (const variant of notifications.oneOf ?? notifications.anyOf ?? []) {
     const m = methodOf(variant);
     if (m) nativeEvents.add(m);
-    if (notificationMethods.has(m) && variant.properties?.params) events.set(m, compilePart(compile, notifications, variant.properties.params));
+    if ((notificationMethods.has(m) || m === 'account/updated') && variant.properties?.params) {
+      events.set(m, compilePart(compile, notifications, variant.properties.params));
+    }
   }
   if (!fields.has('thread/read')) throw new Error('Installed protocol lacks thread/read');
   const initialize = resolve(client, clientVariants.find(v => methodOf(v) === 'initialize')?.properties?.params);

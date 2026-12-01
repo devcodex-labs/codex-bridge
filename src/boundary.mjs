@@ -25,7 +25,14 @@ const nativeSandboxTypes = new Map([
   ['danger-full-access', 'dangerFullAccess']
 ]);
 export const isSandboxMode = mode => nativeSandboxTypes.has(mode);
-const fail = message => { throw new Error(message); };
+// Only throw this with Bridge-owned text suitable for public tool errors.
+export class BridgeRequestError extends Error {
+  constructor(message, code = 'requestRejected') {
+    super(message);
+    this.code = code;
+  }
+}
+const fail = (message, code) => { throw new BridgeRequestError(message, code); };
 function object(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value) &&
     (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null);
@@ -86,12 +93,12 @@ export async function createBoundary({ allowedRoots, nativeFields, sandbox = 're
   const roots = new Set(await Promise.all(allowedRoots.map(canonicalDirectory)));
   async function directory(value) {
     let canonical;
-    try { canonical = await canonicalDirectory(value); } catch { fail('Directory not authorized'); }
-    if (!roots.has(canonical)) fail('Directory not authorized');
+    try { canonical = await canonicalDirectory(value); } catch { fail('Directory not authorized', 'scopeRejected'); }
+    if (!roots.has(canonical)) fail('Directory not authorized', 'scopeRejected');
     return canonical;
   }
   async function scope(thread, expectedId) {
-    if (!object(thread) || thread.id !== expectedId || thread.ephemeral === true) fail('Thread not authorized');
+    if (!object(thread) || thread.id !== expectedId || thread.ephemeral === true) fail('Thread not authorized', 'scopeRejected');
     return directory(thread.cwd);
   }
   const native = (method, params) => {
