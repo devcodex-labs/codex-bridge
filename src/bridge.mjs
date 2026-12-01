@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
-import { RpcCapacityError, RpcLedger, ThreadEvents, eventThread } from './messages.mjs';
+import { ReleasedThreads, RpcCapacityError, RpcLedger, ThreadEvents, eventThread } from './messages.mjs';
 import { PendingRequests } from './approvals.mjs';
 import { queryMethods, callMethods } from './boundary.mjs';
 import { validApprovalContent } from './elicitation.mjs';
@@ -14,6 +14,7 @@ const unsubscribeMethod = 'thread/unsubscribe';
 const releaseStatuses = new Set(['notLoaded', 'notSubscribed', 'unsubscribed']);
 const notificationTurnId = ({ method, params }) =>
   method === 'turn/started' || method === 'turn/completed' ? params?.turn?.id : params?.turnId;
+const eventScope = risk => risk ? { eventScope: 'turnOnly', eventScopeReason: risk } : {};
 class ThreadReleaseBlocked extends Error {}
 const invalidProof = () => ({ state: 'error', error: { code: 'invalidProof', message: 'Browser approval pairing code is wrong or expired' } });
 const isolatedThread = () => ({ state: 'error', error: {
@@ -128,13 +129,14 @@ export class Bridge {
   #unconfirmedResumes = new Set();
   #scoped = new Map();
   #releaseEnabled;
-  #released = false;
+  #releasedThreads;
   constructor({ connection, protocol, boundary, idKey, confirmLocal, verifyBrowserApproval, sanitize = createSanitizer(),
     version = 'unknown', waitMs = 15000, rpcLedgerOptions }) {
     Object.assign(this, { connection, protocol, boundary, sanitize, version, waitMs, epoch: connection.epoch, verifyBrowserApproval });
     this.ledger = new RpcLedger(this.epoch, rpcLedgerOptions);
     this.events = new ThreadEvents(this.epoch);
     this.#releaseEnabled = boundary.methods.includes(unsubscribeMethod);
+    if (this.#releaseEnabled) this.#releasedThreads = new ReleasedThreads();
     this.pending = new PendingRequests({ epoch: this.epoch, send: (id, payload, beforeWrite) => connection.respond(id, payload, beforeWrite), idKey,
       protocol, admitted: id => this.#threads.has(id), canRespond: (id, turnId) => {
         const t = this.#threads.get(id);
@@ -147,12 +149,12 @@ export class Bridge {
     connection.on('request', m => {
       const t = this.#threads.get(m.params?.threadId);
       if (t?.releasing) t.releasing.conflict = true;
-      // Resumed Threads require an explicit Turn ID. Early requests can remain pending, but only a verified active
-      // Turn makes their handle visible and actionable.
-      void this.pending.ingest(m, t?.resumed ? undefined : t?.active,
+      // A missing Turn ID can only inherit a confirmed active Turn in a window with no release evidence.
+      const observedTurn = t && !t.releaseRisk && (m.params?.turnId != null || t.active === t.verifiedTurn) ? t.active : undefined;
+      void this.pending.ingest(m, observedTurn,
         t?.starting && !t.uncertain && !t.active, t?.completedTurn).then(accepted => {
         if (accepted && t && this.#threads.get(m.params.threadId) === t && !t.isolation &&
-            (!t.resumed || (!!t.active && t.active === m.params.turnId))) {
+            (!t.releaseRisk || (!!t.active && t.active === m.params.turnId))) {
           this.events.append({ source: 'bridge', method: 'bridge/pendingRequest', params: { threadId: m.params.threadId } });
         }
       }).catch(() => connection.close('native-request-ingest-failed', { method: m.method }));
@@ -229,8 +231,9 @@ export class Bridge {
     // Terminal approval bookkeeping still applies to discarded notifications. It matches native IDs
     // within the exact Thread and does not make an old event visible in a new window.
     if (m.method === 'serverRequest/resolved') this.pending.resolved(id, p.requestId);
-    const unattached = this.#released && !t && (m.method !== 'thread/started' || this.#starts === this.#resuming.size);
-    if (unattached || t?.releaseUnknown || (t?.resumed && !this.#acceptResumedEvent(t, m))) {
+    const unattached = !t && this.#releasedThreads?.risk(id) &&
+      (m.method !== 'thread/started' || this.#starts === this.#resuming.size);
+    if (unattached || t?.releaseUnknown || (t?.releaseRisk && !this.#acceptResumedEvent(t, m))) {
       if (m.method === 'turn/completed') this.pending.completed(id, p.turn?.id);
       return;
     }
@@ -239,6 +242,7 @@ export class Bridge {
       this.pending.completed(id, p.turn?.id);
       if (t && t.active === p.turn.id) {
         t.active = null;
+        t.verifiedTurn = undefined;
         t.completedTurn = p.turn.id;
       }
       if (t?.starting && !t.isolation) t.completedDuringStart = p.turn.id;
@@ -350,17 +354,17 @@ export class Bridge {
     signal.throwIfAborted();
     if (method === 'thread/resume' && this.#unconfirmedStarts > 0) throw new Error('Unconfirmed native Thread start');
     if (this.#threads.has(id)) throw new Error('Thread already admitted');
-    // After a release, a reused ID has no native wire generation. Protect new resumes without a per-ID tombstone.
-    const resumed = this.#released && method === 'thread/resume';
-    this.events.admit(id, { retainEarly: !resumed });
-    this.#threads.set(id, { cwd, resumed, active: null, starting: false, completedDuringStart: null, uncertain: false, writeWaits: new Set() });
+    const releaseRisk = method === 'thread/resume' ? this.#releasedThreads?.risk(id) : undefined;
+    this.events.admit(id, { retainEarly: !releaseRisk });
+    this.#threads.set(id, { cwd, releaseRisk, active: null, starting: false, completedDuringStart: null, uncertain: false, writeWaits: new Set() });
+    return releaseRisk;
   }
   #canRelease(id, thread) {
     return !!thread && this.#threads.get(id) === thread && !thread.active && !thread.starting && !thread.uncertain &&
       !thread.isolation && !this.#resuming.has(id) && !this.#scoped.has(id) && !thread.writeWaits.size && !this.pending.hasOutstanding(id);
   }
   #finishRelease(id) {
-    this.#released = true;
+    this.#releasedThreads.remember(id);
     this.#threads.delete(id);
     this.pending.forgetThread(id);
     this.events.release(id);
@@ -498,7 +502,7 @@ export class Bridge {
         if (method === 'turn/start') {
           if (t.starting || t.active || meta.thread.status?.type !== 'idle') return error('Thread is not idle');
           t.starting = true; t.completedDuringStart = null; start = true;
-          if (t.resumed) t.earlyTurn = { messages: [], bytes: 0, discarded: new Map() };
+          if (t.releaseRisk) t.earlyTurn = { messages: [], bytes: 0, discarded: new Map() };
         } else if (meta.thread.status?.type !== 'active' || t.active !== (prepared.expectedTurnId ?? prepared.turnId)) return error('Turn is not active on this connection');
       }
       const beforeWrite = kind === 'call' ? () => {
@@ -529,7 +533,7 @@ export class Bridge {
         isAdmitted: id => this.#threads.has(id), expectedCwd: meta?.cwd
       });
       signal.throwIfAborted();
-      if (reserved) await this.#admit(method, prepared, result, signal);
+      const scope = eventScope(reserved && await this.#admit(method, prepared, result, signal));
       if (method === 'turn/steer' && result.turnId !== prepared.expectedTurnId) throw new Error('Native Turn scope mismatch');
       if (start && !t.isolation) {
         const turn = result.turn, id = identifier(turn?.id);
@@ -552,11 +556,12 @@ export class Bridge {
         }
         if (turn.status === 'inProgress' && t.completedDuringStart !== id) {
           t.active = id;
+          t.verifiedTurn = id;
           this.pending.fileTurnStarted(prepared.threadId, id);
         }
         else if (t.active === id) t.active = null;
       }
-      const response = { state: 'ok', result: this.sanitize(publicResult(method, result)) };
+      const response = { state: 'ok', result: this.sanitize(publicResult(method, result)), ...scope };
       const { tempArtifactsDir } = this.boundary;
       if (tempArtifactsDir !== undefined && (reserved || method === 'thread/read')) {
         response.artifactDirectory = this.sanitize(threadArtifactDirectory(tempArtifactsDir, result.thread.id));
@@ -565,7 +570,7 @@ export class Bridge {
         if (kind === 'query') return this.#oversizedQuery(method, params, response.result, response.artifactDirectory, originalBytes);
         const artifactDirectory = response.artifactDirectory ?? (tempArtifactsDir !== undefined && prepared.threadId !== undefined ?
           this.sanitize(threadArtifactDirectory(tempArtifactsDir, prepared.threadId)) : undefined);
-        return this.#oversizedWrite(method, prepared, result, artifactDirectory, originalBytes);
+        return { ...this.#oversizedWrite(method, prepared, result, artifactDirectory, originalBytes), ...scope };
       });
       return response;
     } catch (cause) {
@@ -597,6 +602,7 @@ export class Bridge {
         ready: this.connection.state === 'ready', nativeState: this.connection.state,
         disconnect: this.connection.diagnostic ?? null, version: this.version, methods, approvals: this.protocol.approvals,
         rpcCapacity: { ledger: this.ledger.usage, native: this.connection.rpcCapacity ?? null, eventWindows: this.events.windowCount,
+          ...(this.#releasedThreads && { releasedThreads: this.#releasedThreads.usage }),
           threads: { admitted: this.#threads.size, opening: this.#starts, unconfirmedStarts: this.#unconfirmedStarts,
             unconfirmedResumes: this.#unconfirmedResumes.size, limit: 32 } },
         sandbox, approvalPolicy, approvalsReviewer, browserApprovals: !!this.verifyBrowserApproval,
@@ -643,7 +649,7 @@ export class Bridge {
     const r = await this.events.receive({ ...args, maxBytes: 24 * 1024, ...(this.pending.list(args.threadId).length ? { waitMs: 0 } : {}) });
     this.#check(args.epoch);
     if (await this.boundary.directory(t.cwd) !== t.cwd || this.#threads.get(args.threadId) !== t) throw new Error('Thread not admitted');
-    return { ...r, pendingRequests: this.pending.list(args.threadId), threadFault: t.isolation ?? null };
+    return { ...r, ...eventScope(t.releaseRisk), pendingRequests: this.pending.list(args.threadId), threadFault: t.isolation ?? null };
   }
   async #checkApprovalScope({ epoch, threadId, requestHandle }) {
     if (epoch !== this.epoch) return false;

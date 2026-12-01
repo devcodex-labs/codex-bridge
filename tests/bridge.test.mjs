@@ -206,6 +206,156 @@ function releaseProtocol() {
       (method !== 'thread/closed' || (typeof p?.threadId === 'string' && p.threadId.length > 0)) };
 }
 
+async function releaseReviewProtocol() {
+  const fixtureProtocol = releaseProtocol();
+  const generated = process.env.BRIDGE_R1_SCHEMA_DIR && await loadProtocol(process.env.BRIDGE_R1_SCHEMA_DIR);
+  const lifecycle = ['thread/closed', 'thread/status/changed', 'thread/name/updated'];
+  return { ...fixtureProtocol, events: [...fixtureProtocol.events, 'thread/name/updated'],
+    request: (method, params) => method === elicitation && generated
+      ? generated.request(method, params) : fixtureProtocol.request(method, params),
+    reply: (method, result) => method === elicitation && generated
+      ? generated.reply(method, result) : fixtureProtocol.reply(method, result),
+    notification: (method, params) => lifecycle.includes(method) && generated
+      ? generated.notification(method, params)
+      : method === 'thread/name/updated' || fixtureProtocol.notification(method, params) };
+}
+
+test('R01-F01 unrelated saved Thread resumes retain Thread events and turnless MCP elicitations after a release', async t => {
+  const nativeProtocol = await releaseReviewProtocol();
+  for (const releaseFirst of [false, true]) {
+    let confirm = false, confirmations = 0;
+    const { bridge, connection, a, b, call, start } = await fixture(t, { nativeProtocol, confirmLocal: async () => {
+      confirmations++;
+      return confirm;
+    } });
+    const other = await start(a), saved = 'first-resume-saved';
+    connection.threads.set(saved, { id: saved, cwd: b, status: { type: 'notLoaded' } });
+    if (releaseFirst) assert.equal((await call(unsubscribeMethod, { threadId: other })).state, 'ok');
+    const notify = (method, params) => connection.emit('notification', { method, params: { threadId: saved, ...params } });
+    const native = connection.request.bind(connection);
+    t.mock.method(connection, 'request', (method, params, guard) => {
+      const pending = native(method, params, guard);
+      if (method !== 'thread/resume') return pending;
+      return { ...pending, promise: pending.promise.then(reply => {
+        notify('thread/name/updated', { threadName: 'saved title' });
+        return reply;
+      }) };
+    });
+    assert.equal((await call('thread/resume', { threadId: saved })).state, 'ok');
+    notify('thread/status/changed', { status: { type: 'idle' } });
+    const turn = (await call('turn/start', { threadId: saved, input: turnInput })).result.turn;
+    const form = { ...elicitationForm(), threadId: saved, turnId: null };
+    const url = { threadId: saved, mode: 'url', serverName: 'synthetic-server', message: 'Authorize',
+      url: 'https://example.com/authorize', elicitationId: 'scope-test' };
+    for (const [id, params] of [[81, form], [82, url]]) {
+      assert.equal(nativeProtocol.request(elicitation, params), true, 'elicitation shape must validate');
+      connection.emit('request', { id, method: elicitation, params });
+    }
+    const received = await bridge.receive({ epoch: 'e', threadId: saved, waitMs: 0, detail: 'all' });
+    const methods = received.messages.map(entry => entry.message?.method);
+    t.diagnostic(JSON.stringify({ releaseFirst, realSchema: !!process.env.BRIDGE_R1_SCHEMA_DIR,
+      events: methods, pending: received.pendingRequests.length, nativeReplies: connection.sent.length,
+      resume: connection.history.filter(x => x.method === 'thread/resume').length,
+      unsubscribe: connection.history.filter(x => x.method === unsubscribeMethod).length,
+      turnStart: connection.history.filter(x => x.method === 'turn/start').length }));
+    for (const method of ['thread/started', 'thread/name/updated', 'thread/status/changed']) assert.ok(methods.includes(method), method);
+    assert.equal(received.pendingRequests.length, 2);
+    assert.ok(received.pendingRequests.every(pending => pending.params.turnId === turn.id));
+    const respond = (pending, result, scope = saved) => bridge.respond({ epoch: 'e', threadId: scope,
+      requestHandle: pending.requestHandle, result });
+    const [formRequest, urlRequest] = received.pendingRequests;
+    assert.equal((await respond(formRequest, { action: 'decline' }, other)).state, 'stale');
+    assert.equal((await respond(formRequest, { action: 'accept', content: {} })).state, 'error');
+    assert.equal(confirmations, 1);
+    assert.equal(connection.sent.length, 0);
+    confirm = true;
+    assert.equal((await respond(formRequest, { action: 'accept', content: {} })).state, 'forwarded');
+    assert.equal((await respond(formRequest, { action: 'accept', content: {} })).state, 'alreadyResponded');
+    assert.equal((await respond(urlRequest, { action: 'decline' })).state, 'forwarded');
+    assert.deepEqual(connection.sent.map(packet => packet.id), [81, 82]);
+    t.diagnostic(JSON.stringify({ releaseFirst, confirmations, nativeReplyIds: connection.sent.map(packet => packet.id) }));
+  }
+});
+
+test('R01-F01 retained and summarized release identities preserve their own windows across more than 32 releases', async t => {
+  const { bridge, connection, a, b, call, start } = await fixture(t, { nativeProtocol: await releaseReviewProtocol() });
+  const receive = (threadId, cursor) => bridge.receive({ epoch: 'e', threadId, cursor, waitMs: 0, detail: 'all' });
+  const oldest = await start(a);
+  const cursor = (await receive(oldest)).nextCursor;
+  const released = await call(unsubscribeMethod, { threadId: oldest }, 'old-release-key');
+  assert.equal(released.state, 'ok');
+  for (let n = 0; n < 95; n++) {
+    assert.equal((await call(unsubscribeMethod, { threadId: await start(a) })).state, 'ok');
+  }
+  const status = (await bridge.query({ method: 'bridge/status' })).result.rpcCapacity;
+  assert.equal(status.threads.admitted, 0);
+  assert.equal(status.releasedThreads.recent, 64);
+  assert.equal(status.releasedThreads.recentLimit, 64);
+  assert.equal(status.releasedThreads.summaryBytes, 64 * 1024);
+  assert.ok(status.releasedThreads.markedBits > 0);
+  const unrelated = 'saved-after-index-spill';
+  connection.threads.set(unrelated, { id: unrelated, cwd: b, status: { type: 'notLoaded' } });
+  const oldWindow = await call('thread/resume', { threadId: oldest });
+  assert.equal(oldWindow.eventScopeReason, 'possiblePastRelease');
+  assert.equal(oldWindow.eventScope, 'turnOnly');
+  const newWindow = await call('thread/resume', { threadId: unrelated });
+  assert.equal(newWindow.state, 'ok');
+  assert.equal(newWindow.eventScope, undefined);
+  assert.deepEqual(await call(unsubscribeMethod, { threadId: oldest }, 'old-release-key'), released);
+  await assert.rejects(receive(oldest, cursor), /Cursor scope mismatch/);
+  const notice = (method, params) => connection.emit('notification', { method, params });
+  notice('thread/name/updated', { threadId: oldest, threadName: 'stale title from previous window' });
+  notice('thread/name/updated', { threadId: unrelated, threadName: 'first window title' });
+  notice('thread/closed', { threadId: oldest });
+  const oldTurn = await call('turn/start', { threadId: oldest, input: turnInput });
+  const newTurn = await call('turn/start', { threadId: unrelated, input: turnInput });
+  assert.equal(oldTurn.state, 'ok');
+  assert.equal(newTurn.state, 'ok');
+  for (const [id, threadId] of [[83, oldest], [84, unrelated]]) {
+    connection.emit('request', { id, method: elicitation, params: { ...elicitationForm(), threadId, turnId: null } });
+  }
+  const [aWindow, bWindow] = await Promise.all([receive(oldest), receive(unrelated)]);
+  assert.doesNotMatch(JSON.stringify(aWindow), /stale title/);
+  assert.equal(aWindow.pendingRequests.length, 0);
+  assert.equal(aWindow.eventScopeReason, 'possiblePastRelease');
+  assert.ok(bWindow.messages.some(entry => entry.message?.method === 'thread/name/updated'));
+  assert.equal(bWindow.pendingRequests[0]?.params.turnId, newTurn.result.turn.id);
+  assert.equal(connection.history.filter(x => x.method === unsubscribeMethod).length, 96);
+  assert.equal(connection.sent.find(packet => packet.id === 83)?.payload.error.code, -32000);
+  assert.equal(connection.sent.some(packet => packet.id === 84), false);
+});
+
+test('R01-F01 a turnless elicitation cannot inherit an early or unobserved Turn', async t => {
+  const { bridge, connection, a, b, call, start } = await fixture(t, { nativeProtocol: await releaseReviewProtocol() });
+  const released = await start(a);
+  assert.equal((await call(unsubscribeMethod, { threadId: released })).state, 'ok');
+  const threadId = 'unrelated-with-early-turn';
+  connection.threads.set(threadId, { id: threadId, cwd: b, status: { type: 'notLoaded' } });
+  assert.equal((await call('thread/resume', { threadId })).state, 'ok');
+  const request = id => connection.emit('request', { id, method: elicitation, params: { ...elicitationForm(), threadId } });
+  request(90);
+  const early = Promise.withResolvers(), receipt = Promise.withResolvers();
+  const original = connection.request.bind(connection);
+  t.mock.method(connection, 'request', (method, params, guard) => {
+    const pending = original(method, params, guard);
+    if (method !== 'turn/start') return pending;
+    return { ...pending, promise: pending.promise.then(() => {
+      request(91);
+      early.resolve();
+      return receipt.promise.then(() => ({ error: { code: -32600, message: 'synthetic rejected start' } }));
+    }) };
+  });
+  const starting = call('turn/start', { threadId, input: turnInput });
+  await early.promise;
+  assert.deepEqual(bridge.pending.list(threadId), []);
+  receipt.resolve();
+  assert.equal((await starting).state, 'error');
+  request(92);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(connection.sent.map(packet => [packet.id, packet.payload.error.code]), [[90, -32000], [91, -32000], [92, -32000]]);
+  assert.deepEqual(bridge.pending.list(threadId), []);
+});
+
 test('A1.3 explicit release permits more than 32 sequential admissions', async t => {
   const { bridge, connection, a, call } = await fixture(t, { nativeProtocol: releaseProtocol() });
   const attempts = [];

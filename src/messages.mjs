@@ -173,6 +173,44 @@ export function eventThread(message) {
   return typeof id === 'string' && id.length > 0 && id.length <= 512 ? id : null;
 }
 
+// Connection-local identity evidence. Moving a release out of the exact set must never make it look new.
+export class ReleasedThreads {
+  #recent = new Set();
+  #older;
+  #key = randomBytes(32);
+  #markedBits = 0;
+  constructor({ recentLimit = 64, summaryBytes = 64 * 1024 } = {}) {
+    this.recentLimit = bound(recentLimit, 1, 1024);
+    this.#older = Buffer.alloc(bound(summaryBytes, 1, 1024 * 1024));
+  }
+  #positions(id) {
+    const digest = createHmac('sha256', this.#key).update(id).digest();
+    return [0, 4, 8, 12, 16, 20].map(offset => digest.readUInt32BE(offset) % (this.#older.length * 8));
+  }
+  remember(id) {
+    this.#recent.delete(id);
+    this.#recent.add(id);
+    if (this.#recent.size <= this.recentLimit) return;
+    const oldest = this.#recent.values().next().value;
+    for (const bit of this.#positions(oldest)) {
+      const byte = bit >>> 3, mask = 1 << (bit & 7);
+      if (!(this.#older[byte] & mask)) this.#markedBits++;
+      this.#older[byte] |= mask;
+    }
+    this.#recent.delete(oldest);
+  }
+  risk(id) {
+    if (this.#recent.has(id)) return 'releasedThread';
+    if (this.#markedBits && this.#positions(id).every(bit => this.#older[bit >>> 3] & (1 << (bit & 7)))) {
+      return 'possiblePastRelease';
+    }
+    return undefined;
+  }
+  get usage() {
+    return { recent: this.#recent.size, recentLimit: this.recentLimit, summaryBytes: this.#older.length, markedBits: this.#markedBits };
+  }
+}
+
 // A bounded, non-consuming event window per Thread; unknown scopes never exposed.
 export class ThreadEvents {
   #threads = new Map();

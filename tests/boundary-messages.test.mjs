@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, rm, symlink, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createBoundary, localPath } from '../src/boundary.mjs';
-import { RpcLedger, ThreadEvents, eventThread } from '../src/messages.mjs';
+import { ReleasedThreads, RpcLedger, ThreadEvents, eventThread } from '../src/messages.mjs';
 
 function capabilities() {
   return new Map(Object.entries({
@@ -291,6 +291,28 @@ test('A1.3 event admission replacement invalidates old cursors and active long p
   await assert.rejects(waiting, /admission is stale/);
   assert.throws(() => events.read({ epoch: 'e', threadId: 'a', cursor: a.nextCursor }), /scope mismatch/);
   assert.deepEqual(events.read({ epoch: 'e', threadId: 'b', cursor: b.nextCursor }), b);
+});
+
+test('R01-F01 a saturated release summary reports uncertainty and never forgets older releases', () => {
+  const index = new ReleasedThreads({ recentLimit: 2, summaryBytes: 1 });
+  index.remember('first');
+  index.remember('second');
+  assert.equal(index.risk('first'), 'releasedThread');
+  assert.equal(index.risk('not released'), undefined);
+  index.remember('third');
+  assert.equal(index.risk('first'), 'possiblePastRelease');
+  const ids = ['first', 'second', 'third'];
+  for (let n = 0; n < 128; n++) {
+    const id = 'released-' + n;
+    index.remember(id);
+    ids.push(id);
+  }
+  assert.deepEqual(index.usage, { recent: 2, recentLimit: 2, summaryBytes: 1, markedBits: 8 });
+  assert.ok(ids.every(id => index.risk(id)));
+  assert.equal(index.risk('not released'), 'possiblePastRelease');
+  index.remember('first');
+  assert.equal(index.risk('first'), 'releasedThread');
+  assert.equal(index.risk('released-126'), 'possiblePastRelease');
 });
 
 test('Thread overflow gap, bounded output, and explicit skipped delta count', () => {
