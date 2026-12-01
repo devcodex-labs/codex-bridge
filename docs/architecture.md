@@ -2,6 +2,18 @@
 
 [简体中文](architecture.zh-CN.md) · [README](../README.md) · [Support matrix](support-matrix.md)
 
+## Collaborative development
+
+```mermaid
+flowchart LR
+    User["Developer sets goals and makes decisions"] --> Chat["ChatGPT Chat clarifies, plans and reviews"]
+    Chat -->|"Discover models and dispatch a scoped task"| Bridge["Codex Bridge"]
+    Bridge -->|"Native Turn request"| Codex["Local Codex works in the repository"]
+    Codex -->|"Events, approvals, test and build results"| Bridge
+    Bridge -->|"Scoped progress, results and recovery"| Chat
+    Chat -->|"Review changes and decide the next step"| User
+```
+
 ## Communication path
 
 ```mermaid
@@ -18,7 +30,9 @@ The launcher uses an independent token between the Runtime and the Bridge loopba
 
 Bridge authorizes the exact canonical `cwd` against locally configured roots, and uses the native current-account history scope for unfamiliar Threads. The loaded list intersects native loaded IDs with current admissions. Bridge validates requests and replies with schemas generated from the installed executable. A method must be allowed by Bridge and supported by that schema. Account login and configuration, direct shell and filesystem operations, and history deletion or archive are outside this tool boundary.
 
-The native read methods are `thread/list`, `thread/read`, `thread/loaded/list`, `thread/turns/list`, `thread/items/list` and model/list. The native write methods are `thread/start`, `thread/resume`, `thread/unsubscribe`, `turn/start`, `turn/steer` and turn/interrupt. Status and approval tools are Bridge operations. Use `bridge/status` for the subset available in the running instance.
+The native read methods are `thread/list`, `thread/read`, `thread/loaded/list`, `thread/turns/list`, `thread/items/list`, `model/list` and, when supported, `collaborationMode/list`. The native write methods are `thread/start`, `thread/resume`, `thread/unsubscribe`, `turn/start`, `turn/steer` and `turn/interrupt`. Status and approval tools are Bridge operations. Use `bridge/status` for the subset available in the running instance.
+
+When CLI help advertises `--experimental`, Bridge uses it to generate schemas. Older generators use the stable schema. Bridge opts into `initialize.params.capabilities.experimentalApi` only when the loaded schema supports both the preset query and the mode on `turn/start`. Bridge allows those two additions through its own allowlist and projects only public preset fields. Methods such as `thread/settings/update` and user-supplied developer instructions remain outside the boundary. Stable `turn/start.model` and `effort` work independently of the Plan capability when supported by the native schema.
 
 R20-B1 covers Bridge's contract. It passes and pins supported local sandbox, approval and workspace network settings, verifies the native acknowledgements, and refuses a mismatching admission. Remote callers cannot change that policy. The configured `cwd` is the conversation's work directory; Codex controls what tools can access. R20-B2 covers Codex and the operating system. They implement the sandbox, native approval policy, Windows unelevated/elevated backends, filesystem boundaries, firewall and DNS/TCP/network enforcement. Model and tool execution live there as well. R20-C upstream key issuance and rotation remain external. Local launcher credential storage is a deployment convenience.
 

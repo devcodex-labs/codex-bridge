@@ -104,6 +104,9 @@ const publicTurn = turn => turn && {
 };
 const publicThread = thread => Array.isArray(thread?.turns) ? { ...thread, turns: thread.turns.map(publicTurn) } : thread;
 function publicResult(method, result) {
+  if (method === 'collaborationMode/list') {
+    return { data: result.data.map(preset => pick(preset, ['name', 'mode', 'model', 'reasoning_effort'])) };
+  }
   if (method === 'thread/read') return { thread: publicThread(result.thread) };
   if (method === 'thread/start' || method === 'thread/resume') return { ...result, thread: publicThread(result.thread) };
   if (method === 'turn/start') return { ...result, turn: publicTurn(result.turn) };

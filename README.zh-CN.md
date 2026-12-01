@@ -2,9 +2,11 @@
 
 [English](README.md) · [Windows 配置](docs/windows-workspace.md) · [架构](docs/architecture.zh-CN.md) · [支持矩阵](docs/support-matrix.zh-CN.md)
 
-## Codex Bridge 的职责
+## 让 ChatGPT 与本机 Codex 协作开发
 
-Codex Bridge 是连接 MCP 与本机 Codex App Server 的轻量双向适配层。它负责作用域内的请求路由、原生状态和事件、审批传递、写入回执与恢复。信任边界是单个可信本机操作者和共享的私有 ChatGPT Connector。模型与工具执行、原生审批策略、文件沙箱与网络限制由 Codex App Server 和操作系统负责。Bridge 固定并验证原生策略。Bridge 不提供第二执行引擎、OS 沙箱、防火墙、提权组件、账户或权限平台、任务调度器、Agent Loop、会话管理器、数据库或独立后台工作进程。[架构](docs/architecture.zh-CN.md)
+Codex Bridge 是连接 ChatGPT Chat 与本机 Codex 的协作开发桥梁。ChatGPT Chat 负责理解需求、讨论架构、质疑方案、规划任务、审查代码和协助决策。本机 Codex 访问真实仓库、修改代码并执行命令、测试、构建和 Git 操作。Bridge 把任务传到授权范围内的 Codex，再将进度、事件、结果、审批和恢复信息返回 ChatGPT。
+
+信任边界是单个可信本机操作者和共享的私有 ChatGPT Connector。执行、原生审批、文件沙箱和网络限制由 Codex App Server 与操作系统负责。Bridge 固定并验证原生策略，不提供第二个 Agent Loop、执行引擎、任务管理器或 OS 沙箱。[架构](docs/architecture.zh-CN.md)
 
 ## 在 Windows 11 启动 Bridge
 
@@ -46,6 +48,27 @@ Bridge 用环境变量白名单启动 Codex，包括路径、home、临时目录
 6. 隔离验收中，受控的原生断连应暂时显示 ready: false，恢复成功后在同一监听地址提供新 `epoch`。查询原生历史后再显式恢复空闲 Thread。验收记录原代、新代、关闭确认与恢复状态。
 
 Bridge 使用一个原生进程承载多个 Thread，通信记录容量有限。[历史验收记录](docs/evidence/R2-verification.md)
+
+### 选择模型、推理强度与协作模式
+
+在 ChatGPT Chat 派发任务前，用当前 epoch 查询 `model/list`。按每个模型返回的 `supportedReasoningEfforts` 选择有效组合。`includeHidden` 默认为 `false`，需要分页时使用 `cursor` 与 `limit`。模型可用性以原生 Codex 返回为准。
+
+普通执行可在 `turn/start.params` 中传入 `model` 和 `effort`。省略时继承 Thread 的当前设置。显式设置会用于当前 Turn，并成为同一 Thread 后续 Turn 的默认值。`turn/steer` 不接受这两个覆盖字段。本机的 `defaultModel` 与 `defaultReasoningEffort` 仍用于新建 Thread。
+
+若 `bridge/status.methods` 包含 `collaborationMode/list`，可用空参数查询 Codex 的 Plan 和 Default 预设。Plan 是协作模式。以原生预设为参考，从 `model/list` 选择模型和该模型支持的推理强度。比如使用当前 epoch、新请求 key 和下列 `params` 派发 `turn/start`，之后通过 `codex_receive` 跟进原生事件与结果。
+
+```json
+{
+  "threadId": "<native-thread-id>",
+  "input": [{ "type": "text", "text": "检查仓库并拟定测试计划。" }],
+  "collaborationMode": {
+    "mode": "plan",
+    "settings": { "model": "<selected-model>", "reasoning_effort": "<supported-effort>" }
+  }
+}
+```
+
+嵌套 wire 字段是 `reasoning_effort`。Bridge 补入 `developer_instructions: null`，由 Codex 使用内置模式指令。可用顶层 `model` 或 `effort` 补齐缺失的嵌套值，两处都传时必须一致。原生 Codex 优先采用 `collaborationMode`，因此传入模式时，Bridge 只发送归一化后的模式对象。显式使用 `mode: "default"` 退出 Plan。省略模式时，Codex 沿用当前 Thread 的模式。Plan 仍受现有沙箱和审批策略限制。
 
 ### 工具和状态
 
@@ -100,7 +123,7 @@ Bridge 使用一个原生进程承载多个 Thread，通信记录容量有限。
 
 ### 构建身份和升级
 
-私有包版本供 MCP 服务、原生客户端初始化及 `bridge/status.bridgeVersion` 使用，当前 0.0.0 是未发布开发版本。codexVersion 显示启动绑定的 CLI 版本；旧 version 字段是其弃用别名。MCP Apps 协议、审批卡片和签名各有独立版本。
+首个正式版本目标为 `v1.0.0`，不计划发布 alpha 或 beta。私有包版本供 MCP 服务、原生客户端初始化及 `bridge/status.bridgeVersion` 使用，当前 0.0.0 是未发布开发版本。codexVersion 显示启动绑定的 CLI 版本；旧 version 字段是其弃用别名。MCP Apps 协议、审批卡片和签名各有独立版本。
 
 `bridge/status.build` 返回启动时可核验的 Git 基准、观察到的部署 SHA-256 和依赖元数据校验结果。clean 表示运行 JavaScript、审批 HTML、启动器、包和锁文件在纳入 Git 换行规则后匹配基准，且安装的直接依赖版本与锁文件一致。本机设置、凭据和其他文件不在范围内。dirty、mismatch、unknown 分别表示纳入范围的改动、依赖元数据不一致和缺少证据。该检查不证明依赖代码、OS 或整个进程的完整性。
 

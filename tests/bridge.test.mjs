@@ -168,6 +168,7 @@ class FixtureConnection extends EventEmitter {
   effortOverride;
   waitForWrite;
   historyError;
+  collaborationPresets = [{ name: 'Plan', mode: 'plan', model: null, reasoning_effort: 'fixture-effort', developer_instructions: 'private' }];
   request(method, p, beforeWrite) {
     if (beforeWrite && !beforeWrite()) return { promise: Promise.reject(new NativeWriteSkipped()) };
     this.history.push({ method, p });
@@ -207,6 +208,7 @@ class FixtureConnection extends EventEmitter {
       if (method === 'turn/steer') return { result: { turnId: p.expectedTurnId } };
       if (method === 'turn/interrupt') { this.complete(p.threadId, p.turnId, 'interrupted'); return { result: {} }; }
       if (method === 'model/list') return { result: { data: [{ apiKey: 'hidden', preview: 'private-test-secret' }] } };
+      if (method === 'collaborationMode/list') return { result: { data: this.collaborationPresets, unexpected: 'private' } };
       throw new Error('Unexpected fixture method');
     });
     return { id: String(this.history.length), promise };
@@ -711,6 +713,48 @@ async function fixture(t, { sandbox, approvalPolicy, approvalsReviewer, networkA
   const start = async cwd => (await call('thread/start', { cwd })).result.thread.id;
   return { bridge, connection, a, b, outside, call, start, tempArtifactsDir };
 }
+
+test('Turn dispatch validates task settings and sends only the normalized Plan override', async t => {
+  const fields = new Map(protocolFields);
+  fields.set('turn/start', new Set([...fields.get('turn/start'), 'model', 'effort', 'collaborationMode']));
+  fields.set('collaborationMode/list', new Set());
+  const requests = [];
+  const nativeProtocol = {
+    ...protocol, fields, params: (method, params) => {
+      if (method === 'turn/start') requests.push(params);
+      return Object.keys(params).every(key => fields.get(method)?.has(key));
+    }
+  };
+  const { connection, a, call, start } = await fixture(t, { nativeProtocol });
+  const threadId = await start(a);
+  const input = { threadId, input: turnInput };
+  const model = 'catalog-model', effort = 'catalog-effort';
+  const ordinary = await call('turn/start', { ...input, model, effort });
+  assert.equal(ordinary.state, 'ok');
+  assert.deepEqual(connection.history.at(-1).p, requests[0]);
+  assert.equal(requests[0].model, model);
+  assert.equal(requests[0].effort, effort);
+  connection.complete(threadId, ordinary.result.turn.id);
+
+  const rejected = await call('turn/start', {
+    ...input, model, collaborationMode: { mode: 'plan', settings: { developer_instructions: 'custom' } }
+  });
+  assert.equal(rejected.error.code, 'requestRejected');
+  assert.equal(requests.length, 1);
+  assert.equal(connection.history.filter(({ method }) => method === 'turn/start').length, 1);
+
+  const plan = await call('turn/start', { ...input, model, effort, collaborationMode: { mode: 'plan', settings: {} } });
+  assert.equal(plan.state, 'ok');
+  const native = requests[1];
+  assert.deepEqual(connection.history.at(-1).p, native);
+  assert.equal(native.cwd, a);
+  assert.deepEqual(native.sandboxPolicy, { type: 'readOnly', networkAccess: false });
+  assert.equal(native.approvalPolicy, 'on-request');
+  assert.deepEqual(native.collaborationMode, {
+    mode: 'plan', settings: { model, reasoning_effort: effort, developer_instructions: null }
+  });
+  assert.equal(Object.hasOwn(native, 'model') || Object.hasOwn(native, 'effort'), false);
+});
 
 test('bounded history sends stable native defaults and validates pagination fields once', async t => {
   const fields = new Map(protocolFields);
@@ -2206,6 +2250,53 @@ test('schema loader selects only declared methods with result schemas (fixture c
   const compiler=s=>{ const resolved=s.$ref?s.definitions[s.$ref.split('/').at(-1)]:s; return v=>!!v&&(resolved.required??[]).every(k=>Object.hasOwn(v,k))&&Object.entries(resolved.properties??{}).every(([k,p])=>!Object.hasOwn(v,k)||typeof v[k]===p.type); };
   const loaded=await loadProtocol(root,{compile:compiler}); assert.deepEqual(loaded.methods,['thread/read']); assert.deepEqual(loaded.approvals,[command]);
   assert.equal(loaded.params('thread/read',{threadId:'x'}),true); assert.equal(loaded.params('thread/read',{threadId:1}),false); assert.equal(loaded.params('turn/start',{}),false); assert.equal(loaded.notification('turn/completed',{threadId:'x'}),true);
+});
+
+test('empty collaboration params load with Ajv and Bridge projects only validated preset fields', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'bridge-plan-schema-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(join(root, 'v2'));
+  const variant = (method, params) => ({ properties: { method: { const: method }, params } });
+  const object = { type: 'object' };
+  const responses = {
+    ThreadReadResponse: object,
+    TurnStartResponse: object,
+    ThreadSettingsUpdateResponse: object,
+    CollaborationModeListResponse: { ...object, required: ['data'], properties: {
+      data: { type: 'array', items: { ...object, required: ['name'], properties: { name: { type: 'string' } } } }
+    } }
+  };
+  const put = (file, value) => writeFile(join(root, file), JSON.stringify(value));
+  await Promise.all([
+    put('ClientRequest.json', { definitions: { Empty: object }, oneOf: [
+      variant('thread/read', { ...object, properties: { threadId: { type: 'string' }, includeTurns: { type: 'boolean' } } }),
+      variant('turn/start', { ...object, properties: Object.fromEntries(
+        [...protocolFields.get('turn/start'), 'collaborationMode'].map(key => [key, {}])) }),
+      variant('collaborationMode/list', { $ref: '#/definitions/Empty' }),
+      variant('thread/settings/update', { ...object, properties: { threadId: { type: 'string' } } })
+    ] }),
+    put('ServerRequest.json', { oneOf: [] }), put('ServerNotification.json', { oneOf: [] }),
+    ...Object.entries(responses).map(([name, schema]) => put('v2/' + name + '.json', schema))
+  ]);
+  const nativeProtocol = await loadProtocol(root);
+  assert.equal(nativeProtocol.supportsCollaborationMode, true);
+  assert.equal(nativeProtocol.params('collaborationMode/list', {}), true);
+  assert.equal(nativeProtocol.params('collaborationMode/list', { cursor: 'unexpected' }), false);
+  assert.equal(nativeProtocol.params('collaborationMode/list', []), false);
+  assert.equal(nativeProtocol.methods.includes('thread/settings/update'), false);
+  const { bridge, connection, call } = await fixture(t, { nativeProtocol });
+  const query = method => bridge.query({ method, expectedEpoch: 'e' });
+  const status = await query('bridge/status');
+  assert.ok(status.result.methods.includes('collaborationMode/list'));
+  assert.equal(status.result.methods.includes('thread/settings/update'), false);
+  await assert.rejects(call('thread/settings/update', { threadId: 'a' }), /Method not allowed/);
+  const presets = await query('collaborationMode/list');
+  assert.equal(presets.state, 'ok');
+  assert.deepEqual(presets.result, { data: [{ name: 'Plan', mode: 'plan', model: null, reasoning_effort: 'fixture-effort' }] });
+  assert.deepEqual(connection.history, [{ method: 'collaborationMode/list', p: {} }]);
+  connection.collaborationPresets = [{ name: 123 }];
+  const invalid = await query('collaborationMode/list');
+  assert.equal(invalid.error.code, 'nativeResponseInvalid');
 });
 
 const approvalSchemaExecutable = process.env.BRIDGE_APPROVAL_SCHEMA_EXECUTABLE;

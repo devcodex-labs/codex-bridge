@@ -30,6 +30,78 @@ async function fixture(t, opts = {}) {
 }
 const prompt = [{ type: 'text', text: 'test' }];
 
+test('task model and effort use the stable Turn fields without relaxing pinned policy', async t => {
+  const nativeFields = capabilities();
+  nativeFields.get('turn/start').add('model').add('effort');
+  nativeFields.get('model/list').add('includeHidden');
+  const { boundary, metadata, a } = await fixture(t, { nativeFields });
+  assert.deepEqual(await boundary.prepare('query', 'model/list', { cursor: 'next', limit: 9 }),
+    { cursor: 'next', limit: 9, includeHidden: false });
+  assert.deepEqual(await boundary.prepare('query', 'model/list', { includeHidden: true }), { includeHidden: true });
+  await assert.rejects(boundary.prepare('query', 'model/list', { includeHidden: 'false' }), /Invalid includeHidden/);
+  await assert.rejects(boundary.prepare('query', 'model/list', { modelProvider: 'arbitrary' }), /Unsupported parameter/);
+  const prepared = await boundary.prepare('call', 'turn/start', {
+    threadId: 'a', input: prompt, model: 'fixture-model', effort: 'provider-effort'
+  }, metadata);
+  assert.equal(prepared.model, 'fixture-model');
+  assert.equal(prepared.effort, 'provider-effort');
+  assert.equal(prepared.cwd, a);
+  assert.deepEqual(prepared.sandboxPolicy, { type: 'readOnly', networkAccess: false });
+  assert.equal(prepared.approvalPolicy, 'on-request');
+  const inherited = await boundary.prepare('call', 'turn/start', { threadId: 'a', input: prompt }, metadata);
+  assert.equal(Object.hasOwn(inherited, 'model') || Object.hasOwn(inherited, 'effort'), false);
+  await assert.rejects(boundary.prepare('call', 'turn/start', { threadId: 'a', input: prompt, effort: '' }, metadata));
+  await assert.rejects(boundary.prepare('call', 'turn/steer', {
+    threadId: 'a', input: prompt, expectedTurnId: 't', model: 'fixture-model'
+  }, metadata), /Unsupported parameter/);
+});
+
+test('Plan and Default normalize model settings into the narrow native wire shape', async t => {
+  const nativeFields = capabilities();
+  nativeFields.get('turn/start').add('model').add('effort').add('collaborationMode');
+  nativeFields.set('collaborationMode/list', new Set());
+  const { boundary, metadata } = await fixture(t, { nativeFields });
+  const start = settings => boundary.prepare('call', 'turn/start', { threadId: 'a', input: prompt, ...settings }, metadata);
+  assert.ok(boundary.methods.includes('collaborationMode/list'));
+  assert.deepEqual(await boundary.prepare('query', 'collaborationMode/list', {}), {});
+  await assert.rejects(boundary.prepare('query', 'collaborationMode/list', { cursor: 'next' }));
+  const plan = await start({ model: 'fixture-model', effort: 'provider-effort', collaborationMode: { mode: 'plan', settings: {} } });
+  assert.deepEqual(plan.collaborationMode, {
+    mode: 'plan', settings: { model: 'fixture-model', reasoning_effort: 'provider-effort', developer_instructions: null }
+  });
+  assert.equal(Object.hasOwn(plan, 'model') || Object.hasOwn(plan, 'effort'), false);
+  const settings = { model: 'fixture-model', reasoning_effort: null, developer_instructions: null };
+  const reset = await start({ model: 'fixture-model', effort: null, collaborationMode: { mode: 'default', settings } });
+  assert.deepEqual(reset.collaborationMode, { mode: 'default', settings });
+  const effortOmitted = await start({ collaborationMode: { mode: 'plan', settings: { model: 'fixture-model' } } });
+  assert.deepEqual(effortOmitted.collaborationMode.settings, { model: 'fixture-model', developer_instructions: null });
+
+  for (const invalid of [
+    { model: 'another', collaborationMode: { mode: 'plan', settings } },
+    { effort: 'different', collaborationMode: { mode: 'plan', settings } },
+    { collaborationMode: { mode: 'unsupported', settings } },
+    { collaborationMode: { mode: 'plan', settings: {} } },
+    { collaborationMode: { mode: 'plan', settings: { model: 'contains whitespace' } } },
+    { collaborationMode: { mode: 'plan', settings: { ...settings, developer_instructions: 'custom' } } },
+    { collaborationMode: { mode: 'plan', settings: { ...settings, reasoningEffort: 'wrong-key' } } },
+    { collaborationMode: { mode: 'plan', settings, extra: true } }
+  ]) await assert.rejects(start(invalid), { code: 'requestRejected' });
+});
+
+test('an incomplete collaboration schema cannot expose either Plan entry point', async t => {
+  for (const listOnly of [false, true]) {
+    const nativeFields = capabilities();
+    if (listOnly) nativeFields.set('collaborationMode/list', new Set());
+    else nativeFields.get('turn/start').add('collaborationMode');
+    const { boundary, metadata } = await fixture(t, { nativeFields });
+    assert.equal(boundary.methods.includes('collaborationMode/list'), false);
+    await assert.rejects(boundary.prepare('query', 'collaborationMode/list', {}), { code: 'requestRejected' });
+    await assert.rejects(boundary.prepare('call', 'turn/start', {
+      threadId: 'a', input: prompt, collaborationMode: { mode: 'plan', settings: { model: 'fixture-model' } }
+    }, metadata), { code: 'requestRejected' });
+  }
+});
+
 test('only approved real project/worktree paths, not arbitrary subdirectories or symlink escapes', async t => {
   const { boundary, a, outside, root } = await fixture(t);
   const sub = join(a, 'sub'); await mkdir(sub);

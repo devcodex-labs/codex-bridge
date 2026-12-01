@@ -143,6 +143,10 @@ Windows 11 上使用 PowerShell 7.2+、Node.js 22.13+ 和已登录的本机 Code
 
 Windows 上使用 `workspace-write` 时，先在 Codex 原生配置中启用[受支持的 Windows 沙箱](https://learn.chatgpt.com/docs/windows/windows-sandbox)。原生 Codex 如果将会话降级为只读，Bridge 会拒绝把该会话作为可写会话使用。
 
+### 在 ChatGPT 中为任务选择设置
+
+通过 `model/list` 选择模型及支持的推理强度。用 `turn/start` 发送 `model` 与 `effort`，设置用于当前 Turn 并成为同一 Thread 后续 Turn 的默认值。`turn/steer` 不修改它们。选择 Plan 前，先在 `bridge/status.methods` 中检查是否有 `collaborationMode/list`。上述本机模型偏好仍用于新建 Thread。[请求示例和模式行为](../README.zh-CN.md#选择模型推理强度与协作模式)
+
 ## 在 ChatGPT 会话里处理审批
 
 卡片优先使用 MCP Apps 初始化返回的宿主 locale，否则使用浏览器语言，非中文使用英文。可在 English 与简体中文间切换，当前请求、原生内容、表单输入和审批状态保持原样，无须重新加载。

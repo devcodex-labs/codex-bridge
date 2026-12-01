@@ -2,6 +2,18 @@
 
 [English](architecture.md) · [中文主页](../README.zh-CN.md) · [支持矩阵](support-matrix.zh-CN.md)
 
+## 协作开发流程
+
+```mermaid
+flowchart LR
+    User["开发者提出目标和作出决策"] --> Chat["ChatGPT Chat 澄清需求、规划和审查"]
+    Chat -->|"查询模型并派发作用域内任务"| Bridge["Codex Bridge"]
+    Bridge -->|"原生 Turn 请求"| Codex["本机 Codex 操作真实仓库"]
+    Codex -->|"事件、审批、测试及构建结果"| Bridge
+    Bridge -->|"作用域内进度、结果和恢复信息"| Chat
+    Chat -->|"审查变更并决定下一步"| User
+```
+
 ## 通信路径
 
 ```mermaid
@@ -18,7 +30,9 @@ flowchart LR
 
 Bridge 将精确 canonical `cwd` 与本机配置的根目录核对。未接入的 Thread 使用原生当前账户历史范围核验，已加载列表取原生已加载 ID 和 Bridge 接入范围的交集。请求和回执使用从已安装可执行文件生成的 schema 校验。方法同时需要 Bridge 允许与 schema 支持。账户登录、配置写入、直接 shell 和文件系统操作，以及删除或归档历史均不在工具范围内。
 
-原生读取方法是 `thread/list`、`thread/read`、`thread/loaded/list`、`thread/turns/list`、`thread/items/list`、`model/list`。原生写入方法是 `thread/start`、`thread/resume`、`thread/unsubscribe`、`turn/start`、`turn/steer`、`turn/interrupt`。状态和审批工具由 Bridge 提供，实际可用原生方法以运行实例的 `bridge/status` 为准。
+原生读取方法是 `thread/list`、`thread/read`、`thread/loaded/list`、`thread/turns/list`、`thread/items/list`、`model/list`，以及受支持时的 `collaborationMode/list`。原生写入方法是 `thread/start`、`thread/resume`、`thread/unsubscribe`、`turn/start`、`turn/steer`、`turn/interrupt`。状态和审批工具由 Bridge 提供，实际可用原生方法以运行实例的 `bridge/status` 为准。
+
+CLI 帮助列出 `--experimental` 时，Bridge 用它生成 schema。较旧的生成器使用稳定 schema。加载的 schema 同时支持预设查询和 `turn/start` 模式字段时，Bridge 才开启 `initialize.params.capabilities.experimentalApi`。自身允许列表只开放这两处新增入口，预设响应只返回公开字段。`thread/settings/update` 等方法和用户自定义 developer instructions 均不在边界内。稳定的 `turn/start.model` 和 `effort` 只需原生 schema 支持，与 Plan 能力无关。
 
 R20-B1 是 Bridge 自身契约。Bridge 传递并固定本机支持的沙箱、审批和工作区网络设置，校验原生回执，拒绝不匹配的接入。远端不能改变策略。配置的 `cwd` 选择会话工作目录，工具访问能力由 Codex 决定。R20-B2 属于 Codex 与操作系统，包括原生审批策略、沙箱、Windows unelevated/elevated 后端、文件系统边界、防火墙和 DNS/TCP/网络执行；模型及工具也由其执行。R20-C 的上游密钥签发与轮换由外部负责。本机凭据保存是启动器的部署便利功能。
 

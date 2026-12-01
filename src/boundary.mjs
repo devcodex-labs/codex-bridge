@@ -5,7 +5,8 @@ const queryFields = {
   'thread/list': ['cwd', 'cursor', 'limit'],
   'thread/read': ['threadId', 'includeTurns'],
   'thread/loaded/list': ['cursor', 'limit'],
-  'model/list': ['cursor', 'limit'],
+  'model/list': ['cursor', 'limit', 'includeHidden'],
+  'collaborationMode/list': [],
   'thread/turns/list': ['threadId', 'cursor', 'limit', 'sortDirection', 'itemsView'],
   'thread/items/list': ['threadId', 'turnId', 'cursor', 'limit', 'sortDirection']
 };
@@ -13,12 +14,14 @@ const callFields = {
   'thread/start': ['cwd', 'ephemeral'],
   'thread/resume': ['threadId'],
   'thread/unsubscribe': ['threadId'],
-  'turn/start': ['threadId', 'input'],
+  'turn/start': ['threadId', 'input', 'model', 'effort', 'collaborationMode'],
   'turn/steer': ['threadId', 'expectedTurnId', 'input'],
   'turn/interrupt': ['threadId', 'turnId']
 };
 export const queryMethods = Object.freeze(Object.keys(queryFields));
 export const callMethods = Object.freeze(Object.keys(callFields));
+export const supportsCollaborationMode = fields => fields.has('collaborationMode/list') &&
+  fields.get('turn/start')?.has('collaborationMode') === true;
 const nativeSandboxTypes = new Map([
   ['read-only', 'readOnly'],
   ['workspace-write', 'workspaceWrite'],
@@ -55,6 +58,35 @@ function input(value) {
     if (bytes > 128 * 1024) fail('Turn input too large');
     return { type: 'text', text: content };
   });
+}
+
+function selection(value, name, maximum, nullable = true) {
+  if (nullable && value === null) return null;
+  if (/[\s\u0000-\u001f\u007f]/u.test(text(value, maximum))) fail('Invalid ' + name);
+  return value;
+}
+
+function turnSettings(params, supportsMode) {
+  const overrides = {};
+  if (Object.hasOwn(params, 'model')) overrides.model = selection(params.model, 'model', 256);
+  if (Object.hasOwn(params, 'effort')) overrides.effort = selection(params.effort, 'effort', 64);
+  if (!Object.hasOwn(params, 'collaborationMode')) return overrides;
+  if (!supportsMode) fail('Collaboration modes are unsupported by the installed protocol');
+  only(params.collaborationMode, ['mode', 'settings']);
+  const { mode, settings } = params.collaborationMode;
+  if (mode !== 'plan' && mode !== 'default') fail('Invalid collaboration mode');
+  only(settings, ['model', 'reasoning_effort', 'developer_instructions']);
+  if (Object.hasOwn(settings, 'developer_instructions') && settings.developer_instructions !== null) {
+    fail('Collaboration mode requires built-in developer instructions');
+  }
+  const hasModel = Object.hasOwn(settings, 'model'), hasEffort = Object.hasOwn(settings, 'reasoning_effort');
+  if (hasModel && Object.hasOwn(overrides, 'model') && settings.model !== overrides.model) fail('Conflicting model');
+  if (hasEffort && Object.hasOwn(overrides, 'effort') && settings.reasoning_effort !== overrides.effort) fail('Conflicting effort');
+  const model = selection(hasModel ? settings.model : overrides.model, 'collaboration model', 256, false);
+  const effort = hasEffort ? selection(settings.reasoning_effort, 'reasoning_effort', 64) : overrides.effort;
+  return { collaborationMode: { mode, settings: {
+    model, ...(effort !== undefined && { reasoning_effort: effort }), developer_instructions: null
+  } } };
 }
 // Deliberately authorize exact existing project/worktree directories, never path prefixes.
 // Windows device/UNC/drive-relative/ADS paths are not accepted in V1.
@@ -106,11 +138,13 @@ export async function createBoundary({ allowedRoots, nativeFields, sandbox = 're
     if (!(fields instanceof Set) || Object.keys(params).some(key => !fields.has(key))) fail('Method or field unsupported by installed protocol');
     return params;
   };
+  const collaborationSupported = supportsCollaborationMode(nativeFields);
   const methodFields = {
     'thread/list': ['cwd', 'currentAccountOnly'],
     'thread/read': ['threadId', 'includeTurns'],
     'thread/loaded/list': [],
     'model/list': [],
+    ...(collaborationSupported && { 'collaborationMode/list': [] }),
     'thread/turns/list': ['threadId'],
     'thread/items/list': ['threadId', 'turnId'],
     'thread/start': ['cwd', 'ephemeral', 'sandbox', 'approvalPolicy'],
@@ -159,7 +193,17 @@ export async function createBoundary({ allowedRoots, nativeFields, sandbox = 're
       // Refuse versions which cannot constrain history to the current account and cwd.
       return native(method, { ...p, cwd: await directory(p.cwd), currentAccountOnly: true });
     }
-    if (method === 'thread/loaded/list' || method === 'model/list') return native(method, p);
+    if (method === 'model/list') {
+      if (Object.hasOwn(p, 'includeHidden') && typeof p.includeHidden !== 'boolean') fail('Invalid includeHidden');
+      if (nativeFields.get(method).has('includeHidden')) p.includeHidden ??= false;
+      return native(method, p);
+    }
+    if (method === 'collaborationMode/list') {
+      if (!collaborationSupported) fail('Method not allowed');
+      return native(method, p);
+    }
+    if (method === 'thread/loaded/list') return native(method, p);
+    const settings = method === 'turn/start' ? turnSettings(p, collaborationSupported) : undefined;
     text(p.threadId);
     if (typeof resolveThread !== 'function') fail('Scoped thread metadata required');
     const cwd = await scope(await resolveThread(p.threadId), p.threadId);
@@ -170,7 +214,9 @@ export async function createBoundary({ allowedRoots, nativeFields, sandbox = 're
       p.itemsView = 'summary';
     }
     if (method === 'turn/start') {
-      return native(method, { threadId: p.threadId, input: input(p.input), cwd, sandboxPolicy: turnPolicy(), approvalPolicy, ...reviewer(method) });
+      return native(method, {
+        threadId: p.threadId, input: input(p.input), ...settings, cwd, sandboxPolicy: turnPolicy(), approvalPolicy, ...reviewer(method)
+      });
     }
     if (method === 'turn/steer') return native(method, { threadId: p.threadId, expectedTurnId: text(p.expectedTurnId), input: input(p.input) });
     if (method === 'turn/interrupt') text(p.turnId);

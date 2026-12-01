@@ -129,6 +129,10 @@ The following example uses automatic review and requests workspace network acces
 
 An explicit local approval policy takes precedence over defaults. Native automatic review can accept or refuse, independently of ChatGPT's own MCP write-tool confirmation. Check result.model and result.reasoningEffort in the native creation result. Configure a supported Windows sandbox in local Codex before requesting workspace-write. If a native receipt reports a `read-only` downgrade, Bridge rejects writable admission. [Native automatic review](https://learn.chatgpt.com/docs/sandboxing/auto-review)
 
+### Choose settings for a task in ChatGPT
+
+Use `model/list` to select a model and a supported reasoning effort. Send `model` and `effort` with `turn/start`. They apply to the current Turn and become defaults for later Turns in the same Thread. `turn/steer` does not change them. Use `bridge/status.methods` to check for `collaborationMode/list` before selecting Plan. The local model preferences above still apply to new Threads. [Request example and mode behavior](../../README.md#choose-a-model-reasoning-effort-and-mode)
+
 ## Handle approvals in ChatGPT
 
 The card uses the host locale from MCP Apps initialization when available, otherwise the browser language. Non-Chinese locales use English. The language picker switches between English and Simplified Chinese without reloading the request or changing native content, form input or approval state.
