@@ -90,10 +90,18 @@ export async function executableDigest(file, signal) {
       bytes += BigInt(chunk.length);
       hash.update(chunk);
     }
-    const openFile = await handle.stat({ bigint: true }), onDisk = await stat(file, { bigint: true });
-    const keys = ['dev', 'ino', 'size', 'mtimeNs', 'ctimeNs'];
-    if (path.relative(file, await realpath(file)) || bytes !== before.size || keys.some(key => before[key] !== openFile[key] || before[key] !== onDisk[key])) {
-      throw new NativeIdentityError('native-identity-mismatch');
+    const openFile = await handle.stat({ bigint: true });
+    // Older Node versions on Windows can report dev=0 for a path stat of the same file.
+    const current = await open(file, 'r');
+    try {
+      const onDisk = await current.stat({ bigint: true });
+      const keys = ['dev', 'ino', 'size', 'mtimeNs', 'ctimeNs'];
+      if (path.relative(file, await realpath(file)) || bytes !== before.size ||
+          keys.some(key => before[key] !== openFile[key] || before[key] !== onDisk[key])) {
+        throw new NativeIdentityError('native-identity-mismatch');
+      }
+    } finally {
+      await current.close();
     }
     return hash.digest('hex');
   } catch (error) {
