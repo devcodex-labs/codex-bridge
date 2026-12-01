@@ -1,14 +1,15 @@
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
-import { RpcLedger, ThreadEvents, eventThread } from './messages.mjs';
+import { RpcCapacityError, RpcLedger, ThreadEvents, eventThread } from './messages.mjs';
 import { PendingRequests } from './approvals.mjs';
 import { queryMethods, callMethods } from './boundary.mjs';
 import { validApprovalContent } from './elicitation.mjs';
-import { NativeWriteSkipped } from './app-server.mjs';
+import { NativeCapacityError, NativeWriteSkipped } from './app-server.mjs';
 import { nativeFault } from './diagnostics.mjs';
 
 const object = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const error = message => ({ state: 'error', error: { message } });
+const rpcError = (code, message) => ({ state: 'error', error: { code, message } });
 const invalidProof = () => ({ state: 'error', error: { code: 'invalidProof', message: 'Browser approval pairing code is wrong or expired' } });
 const isolatedThread = () => ({ state: 'error', error: {
   code: 'threadUncertain', message: 'Thread is read-only for this epoch; reconcile native history'
@@ -118,9 +119,12 @@ function publicNotification({ method, params: p }) {
 
 export class Bridge {
   #threads = new Map(); #starts = 0; #resuming = new Set();
-  constructor({ connection, protocol, boundary, idKey, confirmLocal, verifyBrowserApproval, sanitize = createSanitizer(), version = 'unknown', waitMs = 15000 }) {
+  #unconfirmedStarts = 0;
+  #unconfirmedResumes = new Set();
+  constructor({ connection, protocol, boundary, idKey, confirmLocal, verifyBrowserApproval, sanitize = createSanitizer(),
+    version = 'unknown', waitMs = 15000, rpcLedgerOptions }) {
     Object.assign(this, { connection, protocol, boundary, sanitize, version, waitMs, epoch: connection.epoch, verifyBrowserApproval });
-    this.ledger = new RpcLedger(this.epoch);
+    this.ledger = new RpcLedger(this.epoch, rpcLedgerOptions);
     this.events = new ThreadEvents(this.epoch);
     this.pending = new PendingRequests({ epoch: this.epoch, send: (id, payload, beforeWrite) => connection.respond(id, payload, beforeWrite), idKey,
       protocol, admitted: id => this.#threads.has(id), canRespond: (id, turnId) => { const t = this.#threads.get(id); return !!t?.active && !t.uncertain && t.active === turnId; },
@@ -221,20 +225,27 @@ export class Bridge {
     }
     this.events.append(this.sanitize(publicNotification(m)));
   }
-  async #rpc(method, params, beforeWrite, writeThread) {
+  async #rpc(method, params, { signal, lane }, beforeWrite, writeThread) {
+    signal.throwIfAborted();
     if (writeThread?.isolation) throw new NativeWriteSkipped();
     if (!this.protocol.params(method, params)) throw new Error('Native parameter schema mismatch');
-    const { promise, cancelWait } = this.connection.request(method, params, beforeWrite);
+    const { promise, cancelWait } = this.connection.request(method, params,
+      () => !signal.aborted && (!beforeWrite || beforeWrite()), lane);
     if (cancelWait) writeThread?.writeWaits.add(cancelWait);
+    if (cancelWait) signal.addEventListener('abort', cancelWait, { once: true });
     try {
       const r = await promise;
+      signal.throwIfAborted();
       if (!Object.hasOwn(r, 'error') && !this.protocol.result(method, r.result)) throw new Error('Native result schema mismatch');
       return r;
     } finally {
-      if (cancelWait) writeThread?.writeWaits.delete(cancelWait);
+      if (cancelWait) {
+        signal.removeEventListener('abort', cancelWait);
+        writeThread?.writeWaits.delete(cancelWait);
+      }
     }
   }
-  async #verifyAccountScope(cwd, id) {
+  async #verifyAccountScope(cwd, id, rpc) {
     // Direct native ID reads bypass account discovery. Prove membership using only scoped native lists.
     const fields = this.protocol.fields.get('thread/list');
     if (!fields?.has('currentAccountOnly')) throw new Error('Installed version cannot verify unknown Thread account scope');
@@ -243,7 +254,7 @@ export class Bridge {
     const maxPages = byId ? 1 : 10;
     let cursor;
     for (let page = 0; page < maxPages; page++) {
-      const list = await this.#rpc('thread/list', cursor ? { ...filters, cursor } : filters);
+      const list = await this.#rpc('thread/list', cursor ? { ...filters, cursor } : filters, rpc);
       if (Object.hasOwn(list, 'error')) break;
       const match = list.result.data.find(entry => entry.id === id);
       if (match && await this.boundary.scope(match, id) === cwd) return;
@@ -253,20 +264,20 @@ export class Bridge {
     }
     throw new Error('Thread not in authorized account scope');
   }
-  async #metadata(id, writeThread) {
+  async #metadata(id, rpc, writeThread) {
     identifier(id);
-    const r = await this.#rpc('thread/read', { threadId: id, includeTurns: false }, undefined, writeThread);
+    const r = await this.#rpc('thread/read', { threadId: id, includeTurns: false }, rpc, undefined, writeThread);
     if (Object.hasOwn(r, 'error')) throw new Error('Thread unavailable');
     const t = r.result.thread, cwd = await this.boundary.scope(t, id);
     const known = this.#threads.get(id);
     if (known) {
       if (known.cwd !== cwd) throw new Error('Thread directory changed');
     } else {
-      await this.#verifyAccountScope(cwd, id);
+      await this.#verifyAccountScope(cwd, id, rpc);
     }
     return { thread: t, cwd };
   }
-  async #admit(method, params, result) {
+  async #admit(method, params, result, signal) {
     const thread = result.thread, id = identifier(thread.id), cwd = await this.boundary.scope(thread, id);
     const { approvalPolicy, approvalsReviewer, sandboxType, networkAccess } = this.boundary;
     const { approvalsReviewer: nativeReviewer = 'user' } = result;
@@ -280,6 +291,8 @@ export class Bridge {
       throw new Error('Native reasoning effort mismatch');
     }
     if (thread.status?.type !== 'idle' && thread.status?.type !== 'notLoaded') throw new Error('Native Thread is not idle');
+    signal.throwIfAborted();
+    if (method === 'thread/resume' && this.#unconfirmedStarts > 0) throw new Error('Unconfirmed native Thread start');
     if (this.#threads.has(id)) throw new Error('Thread already admitted');
     this.events.admit(id);
     this.#threads.set(id, { cwd, active: null, starting: false, completedDuringStart: null, uncertain: false, writeWaits: new Set() });
@@ -321,17 +334,58 @@ export class Bridge {
       ...(!threadWrite && { threadId, ...(method === 'turn/interrupt' && { turnId }) }),
       ...(artifactDirectory !== undefined && { artifactDirectory }), recovery: 'Use scoped native history for details.' };
   }
-  async #run(kind, method, params, { markDispatched, onOversize }) {
+  async #run(kind, method, params, { signal, markDispatched, onExpire, onOversize }) {
     let prepared, t, writeThread, meta, resumeId, reserved = false, start = false, dispatched = false;
+    const rpc = { signal, lane: kind === 'call' ? 'control' : 'query' };
+    const release = () => {
+      if (reserved) { this.#starts--; reserved = false; }
+      if (resumeId) { this.#resuming.delete(resumeId); resumeId = undefined; }
+      if (start) { t.starting = false; start = false; }
+    };
+    const unknownReceipt = () => {
+      const threadId = prepared.threadId;
+      // The pre-dispatch guard verifies these target IDs. A start without its reply has no confirmed Turn ID.
+      const turnId = prepared.turnId ?? prepared.expectedTurnId;
+      return { ...unknownWrite(), ...(threadId && this.sanitize(threadId) === threadId && { threadId }),
+        ...(turnId && this.sanitize(turnId) === turnId && { turnId }) };
+    };
+    const fence = () => {
+      if (t) t.uncertain = true;
+      if (resumeId) this.#unconfirmedResumes.add(resumeId);
+      else if (reserved) this.#unconfirmedStarts++;
+    };
+    onExpire(() => {
+      let outcome;
+      if (dispatched) {
+        fence();
+        outcome = unknownReceipt();
+        outcome.error.code = 'rpcAssociationExpired';
+      } else {
+        outcome = rpcError('rpcAssociationExpired', kind === 'query'
+          ? 'Local RPC association expired. Retry the scoped read.'
+          : 'Local RPC association expired before the write was dispatched.');
+      }
+      release();
+      return outcome;
+    });
     try {
       prepared = await this.boundary.prepare(kind, method, params, async id => {
         if (kind === 'call') writeThread = this.#threads.get(id);
-        meta = await this.#metadata(id, writeThread);
+        meta = await this.#metadata(id, rpc, writeThread);
         return meta.thread;
       });
+      signal.throwIfAborted();
       if (kind === 'call' && this.#threads.get(prepared.threadId)?.isolation) return isolatedThread();
       if (method === 'thread/start' || method === 'thread/resume') {
-        if (this.#threads.size + this.#starts >= 32) return error('Thread communication capacity exhausted');
+        if (method === 'thread/resume' && this.#unconfirmedStarts > 0) {
+          return rpcError('threadUncertain', 'An earlier Thread start has no verified ID. Reconcile in the local Codex session before resuming another Thread.');
+        }
+        if (method === 'thread/resume' && this.#unconfirmedResumes.has(prepared.threadId)) {
+          return rpcError('threadUncertain', 'A previous resume was dispatched without a verified receipt. Reconcile in the local Codex session.');
+        }
+        if (this.#threads.size + this.#starts + this.#unconfirmedStarts + this.#unconfirmedResumes.size >= 32) {
+          return rpcError('threadCapacity', 'Thread communication capacity exhausted before dispatch. Reconcile any unconfirmed Threads locally.');
+        }
         if (method === 'thread/resume') {
           if (this.#threads.has(prepared.threadId) || this.#resuming.has(prepared.threadId)) return error('Thread already admitted or resuming');
           if (!['idle', 'notLoaded'].includes(meta.thread.status?.type)) return error('Only idle saved Threads may resume');
@@ -348,18 +402,20 @@ export class Bridge {
         } else if (meta.thread.status?.type !== 'active' || t.active !== (prepared.expectedTurnId ?? prepared.turnId)) return error('Turn is not active on this connection');
       }
       const beforeWrite = kind === 'call' ? () => {
+        if (resumeId && this.#unconfirmedStarts > 0) return false;
         if (t && (this.#threads.get(prepared.threadId) !== t || t.uncertain ||
             (start ? !t.starting || t.active : t.active !== (prepared.expectedTurnId ?? prepared.turnId)))) return false;
         dispatched = true;
-        markDispatched();
+        markDispatched(unknownReceipt);
         return true;
       } : undefined;
-      const r = await this.#rpc(method, prepared, beforeWrite, t);
+      const r = await this.#rpc(method, prepared, rpc, beforeWrite, t);
       if (Object.hasOwn(r, 'error')) return nativeError(r);
       const result = await this.boundary.filterResult(method, prepared, r.result, {
         isAdmitted: id => this.#threads.has(id), expectedCwd: meta?.cwd
       });
-      if (reserved) await this.#admit(method, prepared, result);
+      signal.throwIfAborted();
+      if (reserved) await this.#admit(method, prepared, result, signal);
       if (method === 'turn/steer' && result.turnId !== prepared.expectedTurnId) throw new Error('Native Turn scope mismatch');
       if (start && !t.isolation) {
         const turn = result.turn, id = identifier(turn?.id);
@@ -385,15 +441,17 @@ export class Bridge {
       });
       return response;
     } catch (cause) {
+      if (signal.aborted) return;
       if ((t ?? writeThread)?.isolation) return dispatched ? isolatedTurnOutcome() : isolatedThread();
       if (cause instanceof NativeWriteSkipped) return error('Thread state changed before native dispatch');
-      if (dispatched && t && kind === 'call') t.uncertain = true;
-      return dispatched && kind === 'call' ? unknownWrite()
-        : error('Request rejected by local scope or installed protocol');
+      if (cause instanceof NativeCapacityError && !dispatched) return rpcError('nativeBusy', cause.message);
+      if (dispatched) {
+        fence();
+        return unknownReceipt();
+      }
+      return error('Request rejected by local scope or installed protocol');
     } finally {
-      if (reserved) this.#starts--;
-      if (resumeId) this.#resuming.delete(resumeId);
-      if (start) t.starting = false;
+      release();
     }
   }
   async query(args) {
@@ -405,6 +463,9 @@ export class Bridge {
       return { epoch: this.epoch, state: 'ok', result: {
         ready: this.connection.state === 'ready', nativeState: this.connection.state,
         disconnect: this.connection.diagnostic ?? null, version: this.version, methods, approvals: this.protocol.approvals,
+        rpcCapacity: { ledger: this.ledger.usage, native: this.connection.rpcCapacity ?? null,
+          threads: { admitted: this.#threads.size, opening: this.#starts, unconfirmedStarts: this.#unconfirmedStarts,
+            unconfirmedResumes: this.#unconfirmedResumes.size, limit: 32 } },
         sandbox, approvalPolicy, approvalsReviewer, browserApprovals: !!this.verifyBrowserApproval,
         defaultModel: defaultModel ?? null, defaultReasoningEffort: defaultReasoningEffort ?? null,
         tempArtifactsDir: this.sanitize(tempArtifactsDir ?? null),
@@ -414,20 +475,27 @@ export class Bridge {
     this.#check(args.expectedEpoch);
     if (!queryMethods.includes(args.method) || !this.boundary.methods.includes(args.method)) throw new Error('Method not allowed');
     const params = args.params ?? {};
-    const id = this.ledger.submit({ epoch: this.epoch, method: args.method, params },
+    return this.#submit({ epoch: this.epoch, method: args.method, params },
       context => this.#run('query', args.method, params, context), (_, reason) => error(reason === 'native-frame-too-large'
         ? 'Native frame exceeded the transport limit. Get the current epoch from bridge/status and retry the original read with less detail or a smaller page. A single oversized item requires local access.'
         : 'Native connection closed before the read could be verified. Get the current epoch from bridge/status before retrying.'));
-    return this.ledger.receive({ epoch: this.epoch, rpcId: id, waitMs: this.waitMs });
   }
   async call(args) {
     fields(args, ['method', 'params', 'expectedEpoch', 'requestKey']); this.#check(args.expectedEpoch);
     identifier(args.requestKey);
     if (!callMethods.includes(args.method) || !this.boundary.methods.includes(args.method)) throw new Error('Method not allowed');
-    const id = this.ledger.submit({ epoch: this.epoch, requestKey: args.requestKey, method: args.method, params: args.params },
+    return this.#submit({ epoch: this.epoch, requestKey: args.requestKey, method: args.method, params: args.params },
       context => this.#run('call', args.method, args.params, context), dispatched => dispatched ? unknownWrite()
         : error('Native connection closed before the write was dispatched'));
-    return this.ledger.receive({ epoch: this.epoch, rpcId: id, waitMs: this.waitMs });
+  }
+  #submit(args, run, onDisconnect) {
+    try {
+      const id = this.ledger.submit(args, run, onDisconnect);
+      return this.ledger.receive({ epoch: this.epoch, rpcId: id, waitMs: this.waitMs }, { returnPendingAtCapacity: true });
+    } catch (cause) {
+      if (!(cause instanceof RpcCapacityError)) throw cause;
+      return { epoch: this.epoch, ...rpcError('rpcBusy', cause.message) };
+    }
   }
   async receive(args) {
     fields(args, ['epoch', 'threadId', 'rpcId', 'cursor', 'waitMs', 'limit', 'detail']);

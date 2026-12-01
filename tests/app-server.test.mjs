@@ -165,6 +165,86 @@ test('bounded pending requests, no replay, and unknown outcome on native exit', 
   assert.throws(() => c.request('test/hold'), /not ready/);
 });
 
+test('A1.2 native lanes reserve dispatch capacity and charge abandoned in-flight IDs until a reply', async t => {
+  const child = ownedChild(), frames = [];
+  const connection = new NativeConnection(child, { maxPending: 4 });
+  t.after(() => connection.close());
+  const reply = (id, result = {}) => child.stdout.emit('data', Buffer.from(JSON.stringify({ id, result }) + '\n'));
+  child.stdin.write = (frame, done) => {
+    const rpc = JSON.parse(frame);
+    frames.push(rpc);
+    if (rpc.method === 'initialize') reply(rpc.id);
+    done();
+    return true;
+  };
+  await connection.initialize();
+  const reads = Array.from({ length: 3 }, () => connection.request('test/read', {}, undefined, 'query'));
+  assert.throws(() => connection.request('test/read', {}, undefined, 'query'), /capacity/);
+  const write = connection.request('test/write', {}, undefined, 'control');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(frames.filter(f => f.method === 'test/read').length, 3);
+  assert.equal(frames.filter(f => f.method === 'test/write').length, 1);
+  write.cancelWait();
+  await assert.rejects(write.promise, /abandoned/);
+  assert.equal(connection.pendingCount, 3);
+  assert.equal(connection.rpcCapacity.abandoned, 1);
+  assert.throws(() => connection.request('test/write', {}, undefined, 'control'), /capacity/);
+  const late = once(connection, 'unmatchedResponse');
+  reply(write.id);
+  assert.deepEqual(await late, [idKey(write.id)]);
+  assert.equal(connection.rpcCapacity.abandoned, 0);
+  const next = connection.request('test/write', {}, undefined, 'control');
+  assert.notEqual(next.id, write.id);
+  await new Promise(resolve => setImmediate(resolve));
+  reply(next.id, { own: true });
+  for (const read of reads) reply(read.id);
+  assert.deepEqual((await next.promise).result, { own: true });
+  await Promise.all(reads.map(read => read.promise));
+  assert.equal(connection.pendingCount, 0);
+});
+
+test('A1.2 queued cancellation removes bytes without freeing a held pipe write callback', async t => {
+  const child = ownedChild(), frames = [];
+  const connection = new NativeConnection(child, { maxQueuedBytes: 1024 });
+  t.after(() => connection.close());
+  let drain;
+  const reply = id => child.stdout.emit('data', Buffer.from(JSON.stringify({ id, result: {} }) + '\n'));
+  child.stdin.write = (frame, done) => {
+    const rpc = JSON.parse(frame);
+    frames.push(rpc);
+    if (rpc.method === 'initialize') reply(rpc.id);
+    if (rpc.method === 'test/blocked') drain = done;
+    else done();
+    return true;
+  };
+  await connection.initialize();
+  const active = connection.request('test/blocked', { data: 'x'.repeat(450) }, undefined, 'query');
+  await new Promise(resolve => setImmediate(resolve));
+  const actualBytes = connection.rpcCapacity.queuedBytes;
+  assert.ok(actualBytes > 450);
+  const rejected = connection.request('test/query-over-budget', { data: 'x'.repeat(300) }, undefined, 'query');
+  await assert.rejects(rejected.promise, /buffer capacity/);
+  const guard = t.mock.fn(() => true);
+  const queued = connection.request('test/queued', { data: 'y'.repeat(100) }, guard, 'control');
+  assert.ok(connection.rpcCapacity.queuedBytes > actualBytes);
+  queued.cancelWait();
+  await assert.rejects(queued.promise, /before dispatch/);
+  assert.equal(connection.rpcCapacity.queuedBytes, actualBytes);
+  active.cancelWait();
+  await assert.rejects(active.promise, /abandoned/);
+  assert.equal(connection.rpcCapacity.queuedBytes, actualBytes);
+  assert.equal(connection.rpcCapacity.abandoned, 1);
+  assert.equal(guard.mock.callCount(), 0);
+  const next = connection.request('test/next', {}, undefined, 'control');
+  drain();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(connection.rpcCapacity.queuedBytes, 0);
+  assert.deepEqual(frames.slice(2).map(x => x.method), ['test/blocked', 'test/next']);
+  reply(active.id); reply(next.id);
+  await next.promise;
+  assert.equal(connection.rpcCapacity.abandoned, 0);
+});
+
 test('native JSONL initialize advertises only the schema-gated OpenAI form opt-in', async t => {
   for (const supported of [false, true]) {
     const c = fixture(t, { openaiFormElicitation: supported });

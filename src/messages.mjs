@@ -14,27 +14,44 @@ function bound(n, min, max) {
   if (!Number.isSafeInteger(n) || n < min || n > max) fail('Invalid communication limit');
   return n;
 }
+export class RpcCapacityError extends Error {}
+
 // Per-connection temporary RPC records, not tasks or persistent sessions.
 export class RpcLedger {
-  #records = new Map();
+  #queries = new Map();
+  #writes = new Map();
   #keys = new Map();
+  #queryPending = 0;
   #closed = false;
   #waiters = 0;
-  constructor(epoch, { capacity = 256, retentionMs = 1800000, maxResultBytes = 128 * 1024 } = {}) {
+  constructor(epoch, { capacity = 256, retentionMs = 1800000, queryCapacity = 128, queryPendingCapacity = 64,
+    queryRetentionMs = 60000, associationMs = 120000, maxResultBytes = 128 * 1024 } = {}) {
     this.epoch = epoch;
     this.capacity = bound(capacity, 1, 4096);
     this.retentionMs = bound(retentionMs, 1, 86400000);
+    this.queryCapacity = bound(queryCapacity, 1, 4096);
+    this.queryPendingCapacity = bound(queryPendingCapacity, 1, queryCapacity);
+    this.queryRetentionMs = bound(queryRetentionMs, 1, 86400000);
+    this.associationMs = bound(associationMs, 1, 86400000);
     this.maxResultBytes = bound(maxResultBytes, 256, 1024 * 1024);
   }
   #check(epoch) { if (epoch !== this.epoch) fail('Stale epoch'); }
   #prune() {
     const now = Date.now();
-    for (const [id, r] of this.#records) {
-      if (r.finishedAt !== null && now - r.finishedAt >= this.retentionMs) {
-        this.#records.delete(id);
-        if (r.key !== undefined) this.#keys.delete(r.key);
+    for (const records of [this.#queries, this.#writes]) {
+      for (const [id, r] of records) {
+        if (r.finishedAt !== null && now - r.finishedAt >= r.retentionMs) {
+          records.delete(id);
+          if (r.key !== undefined) this.#keys.delete(r.key);
+        }
       }
     }
+  }
+  get usage() {
+    this.#prune();
+    return { queries: this.#queries.size, queryLimit: this.queryCapacity,
+      pendingQueries: this.#queryPending, pendingQueryLimit: this.queryPendingCapacity,
+      writes: this.#writes.size, writeLimit: this.capacity, associationMs: this.associationMs };
   }
   submit({ epoch, requestKey, method, params }, run, onDisconnect) {
     this.#check(epoch);
@@ -44,24 +61,47 @@ export class RpcLedger {
     if (requestKey !== undefined && (typeof requestKey !== 'string' || !requestKey || requestKey.length > 128)) fail('Invalid request key');
     if (!params || typeof params !== 'object' || Array.isArray(params)) fail('Invalid RPC parameters');
     if (size(params) > 256 * 1024) fail('RPC input too large');
-    const fingerprint = createHash('sha256').update(JSON.stringify(stable({ method, params }))).digest('hex');
-    if (requestKey !== undefined && this.#keys.has(requestKey)) {
-      const existing = this.#records.get(this.#keys.get(requestKey));
+    const query = requestKey === undefined;
+    const fingerprint = query ? undefined : createHash('sha256').update(JSON.stringify(stable({ method, params }))).digest('hex');
+    if (!query && this.#keys.has(requestKey)) {
+      const existing = this.#writes.get(this.#keys.get(requestKey));
       if (existing.fingerprint !== fingerprint) fail('Request key conflict');
       return existing.id;
     }
-    if (this.#records.size >= this.capacity) fail('RPC association capacity exhausted; do not replay');
+    if (query) {
+      if (this.#queryPending >= this.queryPendingCapacity) throw new RpcCapacityError('Pending query capacity exhausted; retry the read later');
+      if (this.#queries.size >= this.queryCapacity) {
+        const evictable = [...this.#queries.values()].find(r => r.delivered);
+        if (!evictable) throw new RpcCapacityError('Query result capacity exhausted; collect pending results or retry the read later');
+        this.#queries.delete(evictable.id);
+      }
+    } else if (this.#writes.size >= this.capacity) {
+      throw new RpcCapacityError('Write receipt capacity exhausted before dispatch; active request keys are retained');
+    }
     const id = randomUUID();
-    const r = { id, key: requestKey, fingerprint, onDisconnect, dispatched: false,
+    const controller = new AbortController();
+    const r = { id, key: requestKey, fingerprint, onDisconnect, dispatched: false, controller,
+      retentionMs: query ? this.queryRetentionMs : this.retentionMs,
       waiters: new Set(), finishedAt: null, value: { state: 'pending' } };
-    this.#records.set(id, r);
-    if (requestKey !== undefined) this.#keys.set(requestKey, id);
+    (query ? this.#queries : this.#writes).set(id, r);
+    if (query) this.#queryPending++;
+    else this.#keys.set(requestKey, id);
+    r.timer = setTimeout(() => this.#stop(r, r.onExpire?.() ?? {
+      state: r.dispatched && !query ? 'unknown' : 'error',
+      error: { message: r.dispatched && !query ? 'RPC association expired; reconcile native state before any new action' : 'RPC association expired' }
+    }), this.associationMs);
+    r.timer.unref?.();
     Promise.resolve().then(() => {
-      if (!this.#closed) return run({
-        markDispatched: () => { r.dispatched = true; },
+      if (!controller.signal.aborted) return run({
+        signal: controller.signal,
+        markDispatched: receipt => { r.dispatched = true; r.unknownReceipt = receipt; },
+        onExpire: handler => { r.onExpire = handler; },
         onOversize: handler => { if (r.finishedAt === null) r.onOversize = handler; }
       });
-    }).then(value => this.#finish(r, value)).catch(() => this.#finish(r, { state: 'unknown', error: { message: 'Native outcome unknown; inspect native state before retry' } }));
+    }).then(value => this.#finish(r, value)).catch(() => this.#finish(r, {
+      state: r.dispatched && !query ? 'unknown' : 'error',
+      error: { message: r.dispatched && !query ? 'Native outcome unknown; inspect native state before retry' : 'RPC failed before a result was available' }
+    }));
     return id;
   }
   #finish(r, value) {
@@ -75,18 +115,27 @@ export class RpcLedger {
       };
     }
     r.value = value;
-    r.onOversize = r.onDisconnect = undefined;
+    clearTimeout(r.timer);
+    r.timer = r.onExpire = r.onOversize = r.onDisconnect = r.unknownReceipt = r.controller = undefined;
+    if (r.key === undefined) this.#queryPending--;
     r.finishedAt = Date.now();
     for (const wake of r.waiters) wake();
     r.waiters.clear();
   }
-  #envelope(r, value) { return { epoch: this.epoch, rpcId: r.id, ...value, retentionMs: this.retentionMs }; }
-  async receive({ epoch, rpcId, waitMs = 15000 }) {
+  #stop(r, value) {
+    r.controller.abort();
+    this.#finish(r, value);
+  }
+  #envelope(r, value) { return { epoch: this.epoch, rpcId: r.id, ...value, retentionMs: r.retentionMs }; }
+  async receive({ epoch, rpcId, waitMs = 15000 }, { returnPendingAtCapacity = false } = {}) {
     this.#check(epoch); this.#prune(); bound(waitMs, 0, 30000);
-    const r = this.#records.get(rpcId);
-    if (!r) fail('Unknown or expired RPC; inspect native state before retry');
+    const r = this.#queries.get(rpcId) ?? this.#writes.get(rpcId);
+    if (!r) fail('Unknown or expired RPC. Reads can be retried. Reconcile unknown writes before taking another action.');
     if (r.finishedAt === null && waitMs) {
-      if (this.#waiters >= 64) fail('RPC wait capacity exhausted');
+      if (this.#waiters >= 64) {
+        if (returnPendingAtCapacity) return this.#envelope(r, r.value);
+        fail('RPC wait capacity exhausted; poll the same RPC ID without waiting');
+      }
       this.#waiters++;
       let timer, wake;
       try {
@@ -101,13 +150,16 @@ export class RpcLedger {
         this.#waiters--;
       }
     }
+    if (r.key === undefined && r.finishedAt !== null) r.delivered = true;
     return this.#envelope(r, r.value);
   }
   disconnect(reason) {
     this.#closed = true;
-    for (const r of this.#records.values()) {
-      if (r.finishedAt === null) this.#finish(r, r.onDisconnect?.(r.dispatched, reason) ??
-        { state: 'unknown', error: { message: 'Native connection closed; do not replay' } });
+    for (const records of [this.#queries, this.#writes]) {
+      for (const r of records.values()) {
+        if (r.finishedAt === null) this.#stop(r, r.unknownReceipt?.() ?? r.onDisconnect?.(r.dispatched, reason) ??
+          { state: 'unknown', error: { message: 'Native connection closed; do not replay' } });
+      }
     }
   }
 }

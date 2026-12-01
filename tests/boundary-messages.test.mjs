@@ -131,6 +131,50 @@ const request = { epoch: 'e', requestKey: 'k', method: 'turn/start', params: { t
 const ok = result => ({ state: 'ok', result });
 const note = (threadId, n, method = 'turn/completed') => ({ method, params: { threadId, turn: { id: String(n), status: 'completed' } } });
 
+test('A1.2 delivered queries cannot consume keyed write retention', async () => {
+  const ledger = new RpcLedger('e');
+  const query = { epoch: 'e', method: 'model/list', params: {} };
+  const read = () => ledger.submit(query, () => ok([]));
+  let writes = 0;
+  const key = ledger.submit(request, () => { writes++; return ok('saved'); });
+  const saved = await ledger.receive({ epoch: 'e', rpcId: key });
+  const first = read();
+  await ledger.receive({ epoch: 'e', rpcId: first });
+  for (let n = 1; n < 257; n++) await ledger.receive({ epoch: 'e', rpcId: read() });
+  assert.equal(ledger.submit(request, () => { writes++; }), key);
+  assert.deepEqual(await ledger.receive({ epoch: 'e', rpcId: key }), saved);
+  assert.equal(writes, 1);
+  await assert.rejects(ledger.receive({ epoch: 'e', rpcId: first }), /expired/);
+  const last = ledger.submit({ ...request, requestKey: 'fresh' }, () => ok('fresh'));
+  assert.equal((await ledger.receive({ epoch: 'e', rpcId: last })).state, 'ok');
+});
+
+test('A1.2 undelivered read results and pending reads stay bounded independently of writes', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const ledger = new RpcLedger('e', { capacity: 1, queryCapacity: 2, queryPendingCapacity: 1,
+    queryRetentionMs: 50, associationMs: 25 });
+  const query = { epoch: 'e', method: 'model/list', params: {} };
+  const write = ledger.submit(request, () => ok('receipt'));
+  await ledger.receive({ epoch: 'e', rpcId: write });
+  assert.throws(() => ledger.submit({ ...request, requestKey: 'new' }, () => {}), /capacity/);
+  const hanging = ledger.submit(query, () => new Promise(() => {}));
+  assert.throws(() => ledger.submit(query, () => ok(2)), /capacity/);
+  assert.equal((await ledger.receive({ epoch: 'e', rpcId: hanging, waitMs: 0 })).state, 'pending');
+  t.mock.timers.tick(25);
+  const expired = await ledger.receive({ epoch: 'e', rpcId: hanging, waitMs: 0 });
+  assert.equal(expired.state, 'error');
+  assert.equal(ledger.submit(request, () => {}), write);
+  const unread = ledger.submit(query, () => ok(1));
+  await new Promise(resolve => setImmediate(resolve));
+  const alsoUnread = ledger.submit(query, () => ok(2));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.throws(() => ledger.submit(query, () => ok(2)), /capacity/);
+  t.mock.timers.tick(50);
+  await assert.rejects(ledger.receive({ epoch: 'e', rpcId: unread }), /expired/);
+  await assert.rejects(ledger.receive({ epoch: 'e', rpcId: alsoUnread }), /expired/);
+  assert.equal((await ledger.receive({ epoch: 'e', rpcId: ledger.submit(query, () => ok(3)) })).result, 3);
+});
+
 test('RPC duplicate reservation before async work, pending then late result, same key conflict', async () => {
   const l = new RpcLedger('e'); let count = 0, release;
   const id = l.submit(request, () => { count++; return new Promise(resolve => { release = resolve; }); });

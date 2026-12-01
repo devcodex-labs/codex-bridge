@@ -1557,7 +1557,7 @@ test('installed Codex non-experimental schema validates all four native approval
   assert.equal(native.notification('item/fileChange/patchUpdated', { ...scope, changes: [{ path: 'missing.diff' }] }), false);
 });
 
-async function isolationWire(t, { verifyBrowserApproval } = {}) {
+async function isolationWire(t, { verifyBrowserApproval, rpcLedgerOptions, nativeOptions, pagedAccountScope = false } = {}) {
   const method = 'item/completed';
   const validateItem = new Ajv().compile({
     type: 'object', required: ['threadId', 'turnId', 'item', 'completedAtMs'],
@@ -1566,7 +1566,7 @@ async function isolationWire(t, { verifyBrowserApproval } = {}) {
       item: { type: 'object', required: ['type', 'id'], properties: { type: { const: 'contextCompaction' }, id: { type: 'string' } } }
     }
   });
-  const native = approvalSchemaExecutable ? (await installedApprovalProtocol(t)).native : {
+  let native = approvalSchemaExecutable ? (await installedApprovalProtocol(t)).native : {
     ...protocol,
     knowsNotification: m => m === 'account/updated',
     notification: (m, p) => m === method ? validateItem(p) : protocol.notification(m, p),
@@ -1574,6 +1574,11 @@ async function isolationWire(t, { verifyBrowserApproval } = {}) {
       schemaKeyword: validateItem.errors?.[0]?.keyword, schemaField: validateItem.errors?.[0]?.params?.missingProperty
     } : undefined
   };
+  if (pagedAccountScope) {
+    const fields = new Map(native.fields);
+    fields.set('thread/list', new Set([...fields.get('thread/list')].filter(field => field !== 'includedThreadIds')));
+    native = { ...native, fields };
+  }
   const cwd = await realpath(await mkdtemp(join(tmpdir(), 'bridge-notification-isolation-')));
   t.after(() => rm(cwd, { recursive: true, force: true }));
   const boundary = await createBoundary({ allowedRoots: [cwd], nativeFields: native.fields });
@@ -1608,6 +1613,17 @@ async function isolationWire(t, { verifyBrowserApproval } = {}) {
           approvalsReviewer: 'user', model: 'fixture-model', modelProvider: 'fixture' };
         break;
       }
+      case 'thread/resume': {
+        const thread = threads.get(p.threadId);
+        notify('thread/started', { thread });
+        result = { thread, cwd, sandbox: { type: 'readOnly' }, approvalPolicy: p.approvalPolicy,
+          approvalsReviewer: 'user', model: 'fixture-model', modelProvider: 'fixture' };
+        break;
+      }
+      case 'thread/list':
+        result = { data: [...threads.values()].filter(thread => !p.includedThreadIds || p.includedThreadIds.includes(thread.id)),
+          nextCursor: null };
+        break;
       case 'thread/read':
         result = { thread: { ...threads.get(p.threadId), turns: p.includeTurns ? threads.get(p.threadId).turns : [] } };
         break;
@@ -1623,7 +1639,7 @@ async function isolationWire(t, { verifyBrowserApproval } = {}) {
       case 'turn/steer': result = { turnId: p.expectedTurnId }; break;
     }
     if (result) {
-      const reply = () => emit({ id: rpc.id, result });
+      const reply = (value = result) => emit({ id: rpc.id, result: value });
       if (holdNextResponse?.matches(rpc)) {
         const { resolve } = holdNextResponse;
         holdNextResponse = undefined;
@@ -1642,10 +1658,10 @@ async function isolationWire(t, { verifyBrowserApproval } = {}) {
     }
     return true;
   };
-  const connection = new NativeConnection(child);
+  const connection = new NativeConnection(child, nativeOptions);
   t.after(() => { connection.close(); resumeWrite?.(); });
   const bridge = new Bridge({ connection, protocol: native, boundary, idKey: nativeIdKey,
-    confirmLocal: async () => true, verifyBrowserApproval, waitMs: 10000 });
+    confirmLocal: async () => true, verifyBrowserApproval, waitMs: 10000, rpcLedgerOptions });
   await connection.initialize();
   const epoch = connection.epoch;
   let requestKey = 0;
@@ -1669,9 +1685,194 @@ async function isolationWire(t, { verifyBrowserApproval } = {}) {
     assert.equal(native.notification(method, invalid), false);
     notify(method, invalid);
   };
-  return { a, b, turnA, turnB, cwd, epoch, method, native, bridge, connection, holdWrite, holdResponse, emit, notify, requestFile,
+  const seedSaved = id => threads.set(id, { ...threads.get(a), id, status: { type: 'idle' }, turns: [] });
+  return { a, b, turnA, turnB, cwd, epoch, method, native, bridge, connection, holdWrite, holdResponse, emit, notify, requestFile, seedSaved,
     goodItem, isolate, call, read, poll, status, writes, kills: () => killed };
 }
+
+test('A1.2 expires an unanswered native read and dispatched write without changing epoch', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { a, b, turnA, epoch, bridge, connection, call, read, holdResponse, writes } =
+    await isolationWire(t, { rpcLedgerOptions: { associationMs: 40 } });
+  const waitingRead = holdResponse(rpc => rpc.method === 'thread/read' && rpc.params.includeTurns);
+  const readResult = read(b);
+  const replyRead = await waitingRead;
+  const waitingWrite = holdResponse(rpc => rpc.method === 'turn/steer');
+  const params = { threadId: a, expectedTurnId: turnA, input: turnInput };
+  const writeResult = call('turn/steer', params, 'unanswered');
+  const replyWrite = await waitingWrite;
+  t.mock.timers.tick(40);
+  await new Promise(resolve => setImmediate(resolve));
+  const outcome = await Promise.race([writeResult, Promise.resolve('still waiting')]);
+  assert.equal(outcome.state, 'unknown');
+  assert.equal((await readResult).state, 'error');
+  assert.equal(outcome.threadId, a);
+  assert.equal(outcome.turnId, turnA);
+  assert.equal(connection.pendingCount, 0);
+  assert.equal(connection.state, 'ready');
+  assert.equal(connection.epoch, epoch);
+  replyRead(); replyWrite();
+  assert.deepEqual(await call('turn/steer', params, 'unanswered'), outcome);
+  await assert.rejects(call('turn/steer', { ...params, input: [{ type: 'text', text: 'different' }] }, 'unanswered'), /conflict/);
+  assert.equal((await read(b)).state, 'ok');
+  assert.equal(writes.filter(rpc => rpc.method === 'turn/steer').length, 1);
+  assert.deepEqual(await bridge.receive({ epoch, rpcId: outcome.rpcId, waitMs: 0 }), outcome);
+});
+
+test('A1.2 concurrent authorized reads leave a control lane and full write receipts leave reads available', async t => {
+  const { a, b, turnA, call, read, holdResponse, writes } = await isolationWire(t, {
+    nativeOptions: { maxPending: 4 }, rpcLedgerOptions: { capacity: 5 }
+  });
+  const reads = [];
+  for (let i = 0; i < 3; i++) {
+    const held = holdResponse(rpc => rpc.method === 'thread/read' && rpc.params.includeTurns);
+    const result = read(b);
+    reads.push({ result, reply: await held });
+  }
+  const busy = await read(b);
+  assert.equal(busy.error.code, 'nativeBusy');
+  const params = { threadId: a, expectedTurnId: turnA, input: turnInput };
+  const written = await call('turn/steer', params, 'reserved-control');
+  assert.equal(written.state, 'ok');
+  const full = await call('turn/steer', params, 'new-key-after-full');
+  assert.equal(full.error.code, 'rpcBusy');
+  assert.equal(full.rpcId, undefined);
+  assert.deepEqual(await call('turn/steer', params, 'reserved-control'), written);
+  assert.equal(writes.filter(rpc => rpc.method === 'turn/steer').length, 1);
+  for (const { reply } of reads) reply();
+  assert.ok((await Promise.all(reads.map(read => read.result))).every(outcome => outcome.state === 'ok'));
+  assert.equal((await read(b)).state, 'ok');
+});
+
+test('A1.2 saturated query waiters cannot hide the RPC ID of an accepted write', async t => {
+  const { a, turnA, epoch, bridge, call, holdResponse, writes } = await isolationWire(t);
+  const source = Promise.withResolvers();
+  const readId = bridge.ledger.submit({ epoch, method: 'model/list', params: {} }, () => source.promise);
+  const waits = Array.from({ length: 64 }, () => bridge.receive({ epoch, rpcId: readId, waitMs: 10000 }));
+  const sent = holdResponse(rpc => rpc.method === 'turn/steer');
+  const params = { threadId: a, expectedTurnId: turnA, input: turnInput };
+  const outcome = await call('turn/steer', params, 'write-with-full-waiters');
+  assert.equal(outcome.state, 'pending');
+  assert.equal(typeof outcome.rpcId, 'string');
+  const reply = await sent;
+  reply();
+  source.resolve({ state: 'ok', result: [] });
+  await Promise.all(waits);
+  const receipt = await bridge.receive({ epoch, rpcId: outcome.rpcId, waitMs: 100 });
+  assert.equal(receipt.state, 'ok');
+  assert.deepEqual(await call('turn/steer', params, 'write-with-full-waiters'), receipt);
+  assert.equal(writes.filter(rpc => rpc.method === 'turn/steer').length, 1);
+});
+
+test('A1.2 timeout before a queued write removes the frame and keeps the Thread writable', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { a, turnA, call, connection, holdWrite, writes } =
+    await isolationWire(t, { rpcLedgerOptions: { associationMs: 40 } });
+  const blocked = holdWrite(rpc => rpc.method === 'thread/read' && rpc.params.threadId === a);
+  const request = connection.request.bind(connection);
+  const queued = Promise.withResolvers();
+  t.mock.method(connection, 'request', (method, ...args) => {
+    const pending = request(method, ...args);
+    if (method === 'turn/steer') queued.resolve();
+    return pending;
+  });
+  const params = { threadId: a, expectedTurnId: turnA, input: turnInput };
+  const steer = call('turn/steer', params, 'queued');
+  const unblock = await blocked;
+  await queued.promise;
+  const heldBytes = connection.rpcCapacity.queuedBytes;
+  t.mock.timers.tick(40);
+  const failure = await steer;
+  assert.equal(failure.state, 'error');
+  assert.equal(failure.error.code, 'rpcAssociationExpired');
+  assert.match(failure.error.message, /before the write was dispatched/);
+  assert.ok(connection.rpcCapacity.queuedBytes < heldBytes);
+  assert.ok(connection.rpcCapacity.queuedBytes > 0);
+  assert.equal(connection.rpcCapacity.abandoned, 0);
+  assert.equal(connection.pendingCount, 0);
+  unblock();
+  assert.deepEqual(await call('turn/steer', params, 'queued'), failure);
+  assert.equal(writes.filter(rpc => rpc.method === 'turn/steer').length, 0);
+  assert.equal((await call('turn/steer', params, 'fresh-after-confirmed-no-dispatch')).state, 'ok');
+});
+
+test('A1.2 expired resume preflight ignores late account pages and retains no opening reservation', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { call, holdResponse, seedSaved, status, writes } =
+    await isolationWire(t, { rpcLedgerOptions: { associationMs: 40 }, pagedAccountScope: true });
+  const threadId = 'saved-before-expired-preflight';
+  seedSaved(threadId);
+  const sent = holdResponse(rpc => rpc.method === 'thread/list');
+  const result = call('thread/resume', { threadId }, 'preflight-only');
+  const late = await sent;
+  t.mock.timers.tick(40);
+  assert.equal((await result).state, 'error');
+  late({ data: [], nextCursor: 'fixture-next-page' });
+  await new Promise(resolve => setImmediate(resolve));
+  const { threads } = (await status()).result.rpcCapacity;
+  assert.deepEqual(threads, { admitted: 2, opening: 0, unconfirmedStarts: 0, unconfirmedResumes: 0, limit: 32 });
+  assert.equal(writes.filter(rpc => rpc.method === 'thread/list').length, 1);
+  assert.equal(writes.filter(rpc => rpc.method === 'thread/resume').length, 0);
+  assert.equal((await call('thread/resume', { threadId }, 'verified-new-attempt')).state, 'ok');
+});
+
+test('A1.2 unknown native start and resume charge admission until epoch retirement, with no late admission', { timeout: 10000 }, async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { b, turnB, cwd, call, holdResponse, seedSaved, status, writes, poll, connection } =
+    await isolationWire(t, { rpcLedgerOptions: { associationMs: 40 } });
+  const saved = 'unconfirmed-resume';
+  seedSaved(saved);
+  const lost = async (method, params, key) => {
+    const dispatched = holdResponse(rpc => rpc.method === method);
+    const operation = call(method, params, key);
+    const late = await dispatched;
+    t.mock.timers.tick(40);
+    const response = await operation;
+    assert.equal(response.state, 'unknown');
+    late();
+    assert.deepEqual(await call(method, params, key), response);
+    return response;
+  };
+  const resume = await lost('thread/resume', { threadId: saved }, 'lost-resume');
+  assert.equal(resume.threadId, saved);
+  assert.equal((await call('thread/resume', { threadId: saved }, 'no-unsafe-resume')).error.code, 'threadUncertain');
+  await assert.rejects(poll(saved), /not admitted/);
+  assert.equal(writes.filter(rpc => rpc.method === 'thread/resume').length, 1);
+  for (let n = 0; n < 29; n++) {
+    const response = await lost('thread/start', { cwd }, `lost-start-${n}`);
+    assert.equal(response.threadId, undefined);
+  }
+  const { threads } = (await status()).result.rpcCapacity;
+  assert.deepEqual(threads, { admitted: 2, opening: 0, unconfirmedStarts: 29, unconfirmedResumes: 1, limit: 32 });
+  assert.equal(connection.rpcCapacity.abandoned, 0);
+  assert.equal((await call('thread/start', { cwd }, 'beyond-admission')).error.code, 'threadCapacity');
+  assert.equal(writes.filter(rpc => rpc.method === 'thread/start').length, 31);
+  await assert.rejects(poll('thread-5'), /not admitted/);
+  assert.equal((await call('turn/steer', { threadId: b, expectedTurnId: turnB, input: turnInput })).state, 'ok');
+});
+
+test('A1.2 an unidentified start fences a concurrent resume before admission', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { cwd, call, holdResponse, seedSaved, status, poll } =
+    await isolationWire(t, { rpcLedgerOptions: { associationMs: 40 } });
+  const saved = 'overlapping-resume';
+  seedSaved(saved);
+  const sentStart = holdResponse(rpc => rpc.method === 'thread/start');
+  const start = call('thread/start', { cwd }, 'still-unidentified');
+  const startReply = await sentStart;
+  t.mock.timers.tick(10);
+  const sentResume = holdResponse(rpc => rpc.method === 'thread/resume');
+  const resume = call('thread/resume', { threadId: saved }, 'resume-before-fence');
+  const resumeReply = await sentResume;
+  t.mock.timers.tick(30);
+  assert.equal((await start).state, 'unknown');
+  resumeReply();
+  assert.equal((await resume).state, 'unknown');
+  startReply();
+  await assert.rejects(poll(saved), /not admitted/);
+  assert.deepEqual((await status()).result.rpcCapacity.threads,
+    { admitted: 2, opening: 0, unconfirmedStarts: 1, unconfirmedResumes: 1, limit: 32 });
+});
 
 test('bounded history reports a large event gap in its own Thread and preserves dispatch facts on an unverified frame', async t => {
   const { a, b, turnA, turnB, epoch, bridge, connection, call, poll, goodItem, notify, method, holdWrite, holdResponse, emit, writes, kills } =

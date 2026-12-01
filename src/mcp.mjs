@@ -17,12 +17,12 @@ const tools = [
     'Page native history with thread/turns/list or thread/items/list. For a partial result, follow recovery using the original native page position.',
     z.object({ method: id, params: params.optional(), expectedEpoch: id.optional() }).strict()],
   ['codex_call', 'call', false,
-    'Execute an allowed native request. Use an explicit epoch and unique requestKey. Never replay an expired or unknown write. ' +
+    'Execute an allowed native request. Use an explicit epoch and unique requestKey. Accepted write receipts are retained for 30 minutes after completion. Reconcile an expired or unknown write before taking another action. ' +
     'Successful thread/start and thread/resume RPC envelopes can include the read-only artifactDirectory when configured. ' +
     'Turn input is forwarded as supplied. For tasks that need temporary files, specify the user’s destination or use artifactDirectory in the task itself. Existing write permissions apply.',
     z.object({ method: id, params, expectedEpoch: id, requestKey: z.string().min(1).max(128) }).strict()],
   ['codex_receive', 'receive', true,
-    'Read one Thread event window or one pending RPC. Completed RPC envelopes include the original Bridge metadata when available. Polling never starts or cancels a Turn.',
+    'Read one Thread event window or an RPC receipt. A pending RPC can be polled with the same ID. If a query receipt expired, retry the scoped read. Polling never starts or cancels a Turn.',
     z.object({ epoch: id, threadId: id.optional(), rpcId: id.optional(), cursor: id.optional(), waitMs: z.number().int().min(0).max(30000).optional(), limit: z.number().int().min(1).max(100).optional(), detail: z.enum(['key', 'all']).optional() }).strict()],
   ['codex_respond', 'respond', false, 'Reply to one pending native approval. Accept requires independent local human confirmation. No persistent or elevated permission grants.', z.object({ epoch: id, threadId: id, requestHandle: id, result: params.optional(), error: params.optional() }).strict()]
 ];
