@@ -7,9 +7,9 @@ Use Node.js 22.13 or later. On Windows use PowerShell 7.2 or later. From the che
 ```powershell
 npm ci --ignore-scripts --no-audit --no-fund
 npm test
-npm run test:core
-npm run test:integration
 ```
+
+`npm test` runs all maintained Node suites once, including G01 marker and MCP. Use `npm run test:core`, `npm run test:integration` and `npm run test:mcp` for focused checks. Real native App Server checks are opt-in. Windows CI runs the PowerShell launcher checks and pinned native smoke separately.
 
 On Windows, also verify the actual npm launcher entry and run the isolated launcher fixture.
 

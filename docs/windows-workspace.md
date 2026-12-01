@@ -145,6 +145,8 @@ Windows 上使用 `workspace-write` 时，先在 Codex 原生配置中启用[受
 
 ## 在 ChatGPT 会话里处理审批
 
+卡片优先使用 MCP Apps 初始化返回的宿主 locale，否则使用浏览器语言，非中文使用英文。可在 English 与简体中文间切换，当前请求、原生内容、表单输入和审批状态保持原样，无须重新加载。
+
 1. 关闭现有的启动器和 Bridge 窗口，在仓库根目录运行 `npm run start`。交互式启动默认提供网页审批，沿用本机配置的沙箱和审批人。`auto_review` 继续自动处理符合条件的请求，剩余的人工请求仍可用网页审批。`approvalPolicy: never` 时关闭网页审批。启动器和手工入口均拒绝已停用的 `--web-approvals` 参数。审批策略由本机配置控制。
 2. Runtime 就绪后，在 ChatGPT 刷新现有的私有连接，让 ChatGPT 发现 `codex_approval_card` 及其界面。用 `bridge/status` 核对 `browserApprovals: true`。
 3. 启动一项会触发原生审批的任务。ChatGPT 调用 `codex_receive` 获取待审批请求，再用对应的 epoch、Thread ID 和句柄调用 `codex_approval_card`。
@@ -180,7 +182,7 @@ V1 禁止额外权限、会话级批准和持久策略修改。实验性 `openai
 
 ### 本机验证与真实客户端验收
 
-以下是历史审批验证记录，测试数量对应当时的 checkout。Windows 上使用本机 Codex CLI 0.169.1 生成非实验 schema。JSONL fixture 核对实际发送的初始化字段，模拟 MCP Apps 宿主覆盖错误版本、握手前消息、来源隔离及配对签名。独立的 `unelevated` 临时配置通过四种原生启动检查，测试止于初始化和 Thread RPC，没有启动模型 Turn 或实际批准操作。
+以下是历史审批验证记录，测试数量对应当时的 checkout，早于 `npm test` 成为统一全量入口。Windows 上使用本机 Codex CLI 0.169.1 生成非实验 schema。JSONL fixture 核对实际发送的初始化字段，模拟 MCP Apps 宿主覆盖错误版本、握手前消息、来源隔离及配对签名。独立的 `unelevated` 临时配置通过四种原生启动检查，测试止于初始化和 Thread RPC，没有启动模型 Turn 或实际批准操作。
 
 | 检查 | 通过 / 失败 / 跳过 | 退出码 |
 | --- | --- | --- |

@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | Windows 11, Node.js 22.13.0, Codex CLI 0.169.1 | Native verified | Installed native App Server and generated schema, scoped Thread operations and isolated smoke. Historical private-connector observations apply to the tested deployment. Real human approval through a ChatGPT host remains unverified. |
 | Windows, Codex CLI 0.172.0 | Native smoke | Isolated startup and policy/Thread RPC checks. Windows CI pins this executable for four smoke cases without starting a model Turn. |
-| Windows and Ubuntu GitHub runners, Node.js 22.16.0 | CI verified | Marker, core and integration regression. Windows adds launcher and pinned native smoke; Ubuntu CI alone does not establish Linux native end-to-end support. |
+| Windows and Ubuntu GitHub runners, Node.js 22.16.0 | CI verified | All eight maintained Node suites via `npm test`, including the G01 marker and MCP suites. Windows adds launcher and pinned native smoke; Ubuntu CI alone does not establish Linux native end-to-end support. |
 | Other distributions, macOS, ARM64 end-to-end, other CLI versions | Unverified | Installed-version schema controls method support. Treat additional environments as unverified until measured. |
 | Official Tunnel Runtime-only v0.0.21 | Launcher pin; full deployment unverified | The Windows launcher selects and verifies the pinned binary. Local launcher checks and the separate marker-only POC do not establish complete Runtime-only deployment or current host acceptance. An existing authorized private connector is required. |
 | ChatGPT Web, iOS and Android approval acceptance | Unverified | Simulated MCP Apps and native refusal cases exist. Human one-time approval, real patch and elicitation cases, and host-specific behavior require independent acceptance. |

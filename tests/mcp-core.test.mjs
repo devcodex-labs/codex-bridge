@@ -114,7 +114,7 @@ test('MCP Apps card resource and UI-only submit tool are available in browser mo
   assert.deepEqual(seen, accepted);
 });
 
-async function approvalHost(t, origin) {
+async function approvalHost(t, origin, { language = 'zh-CN' } = {}) {
   const html = await readFile(new URL('../src/approval.html', import.meta.url), 'utf8');
   const script = html.match(/<script type="module">([\s\S]*?)<\/script>/)[1];
   const sent = [];
@@ -123,12 +123,25 @@ async function approvalHost(t, origin) {
     sent.push({ message, target });
     outgoing.emit('message', sent.at(-1));
   } };
-  const node = (markup = '') => ({
+  const node = (tag, markup = '') => ({
+    tag, children: [], attributes: new Map(), handlers: new Map(),
     hidden: markup.includes(' hidden'), disabled: markup.includes(' disabled'),
-    append() {}, replaceChildren() {}, removeAttribute() {}, focus() {}, handlers: new Map(),
+    dataset: { i18n: markup.match(/\bdata-i18n="([^"]+)"/)?.[1], i18nAria: markup.match(/\bdata-i18n-aria="([^"]+)"/)?.[1] },
+    append(...children) { this.children.push(...children); },
+    replaceChildren(...children) { this.children = [...children]; },
+    setAttribute(name, value) { this.attributes.set(name, value); },
+    removeAttribute(name) { this.attributes.delete(name); if (name === 'href') delete this.href; },
+    focus() {},
     addEventListener(type, handler) { this.handlers.set(type, handler); }
   });
-  const nodes = new Map([...html.matchAll(/<[a-z][^>]*\bid="([^"]+)"[^>]*>/g)].map(([markup, id]) => [id, node(markup)]));
+  const markupNodes = [...html.matchAll(/<([a-z]+)\b[^>]*>/g)].map(([markup, tag]) => [markup, node(tag, markup)]);
+  const nodes = new Map(markupNodes.flatMap(([markup, item]) => {
+    const id = markup.match(/\bid="([^"]+)"/)?.[1];
+    return id ? [[id, item]] : [];
+  }));
+  const document = { documentElement: {}, getElementById: id => nodes.get(id), createElement: tag => node(tag),
+    querySelectorAll: selector => markupNodes.map(([, item]) => item).filter(item =>
+      selector === '[data-i18n]' ? item.dataset.i18n : item.dataset.i18nAria) };
   let receive;
   const window = { parent, crypto: webcrypto, addEventListener(type, handler) {
     assert.equal(type, 'message');
@@ -137,7 +150,7 @@ async function approvalHost(t, origin) {
   const timers = new Map();
   t.after(() => { for (const timer of timers.keys()) clearTimeout(timer); });
   runInNewContext(script, {
-    window, crypto: webcrypto, TextEncoder, document: { getElementById: id => nodes.get(id), createElement: () => node() },
+    window, crypto: webcrypto, TextEncoder, URL, document, navigator: { language },
     setTimeout(handler, ms) {
       const timer = setTimeout(() => { timers.delete(timer); handler(); }, ms);
       timers.set(timer, { handler, ms });
@@ -146,7 +159,7 @@ async function approvalHost(t, origin) {
     clearTimeout(timer) { clearTimeout(timer); timers.delete(timer); }
   });
   return {
-    sent, nodes, next: async () => (await once(outgoing, 'message'))[0],
+    sent, nodes, document, next: async () => (await once(outgoing, 'message'))[0],
     expireTimer(ms) {
       const matching = [...timers].filter(([, pending]) => pending.ms === ms);
       assert.equal(matching.length, 1, 'expected one timer for ' + ms + ' ms');
@@ -158,9 +171,14 @@ async function approvalHost(t, origin) {
     receive(data, { source = parent, from = origin } = {}) {
       receive({ source, origin: from, data: { jsonrpc: '2.0', ...data } });
     },
+    selectLanguage(locale) {
+      const picker = nodes.get('language');
+      picker.value = locale;
+      picker.handlers.get('change')();
+    },
     click(id, isTrusted = true) {
       const element = nodes.get(id);
-      return element.handlers.get('click')({ isTrusted, currentTarget: element });
+      return element.handlers.get('click')({ isTrusted, currentTarget: element, preventDefault() {} });
     }
   };
 }
@@ -174,25 +192,26 @@ function uiDetailResult(approvalCard) {
   return { content: [], _meta: { approvalCard } };
 }
 
-function uiReadyDetail() {
-  const view = { state: 'ready', kind: 'elicitation', mode: 'form', serverName: 'fixture', fields: [],
-    decisions: ['accept', 'decline'], expiresAt: Date.now() + 60000 };
+function uiReadyDetail({ kind = 'elicitation', mode = kind === 'elicitation' ? 'form' : undefined, ...data } = {}) {
+  const view = { state: 'ready', kind, ...(mode && { mode, serverName: 'fixture' }),
+    ...(mode === 'form' && { fields: [] }), decisions: ['accept', 'decline'], expiresAt: Date.now() + 60000, ...data };
   const previewVersion = '1'.repeat(64);
   const previewDigest = createHash('sha256').update(canonicalJson([previewVersion, view])).digest('hex');
   return uiDetailResult({ ...uiScope, ...view, previewVersion, previewDigest });
 }
 
-async function startUiDetail(t) {
-  const host = await approvalHost(t, 'https://fixture.invalid');
+async function startUiDetail(t, { auth, language = 'zh-CN' } = {}) {
+  const host = await approvalHost(t, 'https://fixture.invalid', { language });
   host.receive({ id: host.sent[0].message.id, result: uiInit });
   await uiTick();
   host.receive(uiSummary);
   await uiTick();
   const { nodes } = host;
-  assert.match(nodes.get('status').textContent, /请输入当前 Bridge 窗口显示的配对码/);
+  assert.match(nodes.get('status').textContent, language === 'zh-CN'
+    ? /请输入当前 Bridge 窗口显示的配对码/ : /Enter the pairing code/);
   assert.equal(nodes.get('pair').hidden, false);
   assert.equal(nodes.get('refresh').hidden, true);
-  nodes.get('code').value = '1'.repeat(48);
+  nodes.get('code').value = auth?.pairingCode ?? '1'.repeat(48);
   const next = host.next();
   const done = host.click('unlock');
   const { message } = await next;
@@ -394,6 +413,10 @@ test('approval UI never repeats a timed-out submit and refresh can confirm its h
   await uiTick();
   const { nodes } = host;
   assert.match(nodes.get('status').textContent, /提交结果未知。未确认是否写入，禁止重复提交/);
+  host.selectLanguage('en');
+  assert.match(nodes.get('status').textContent, /Do not submit again/);
+  assertUiActionsDisabled(host);
+  host.selectLanguage('zh-CN');
   assert.equal(nodes.get('refresh').hidden, false);
   assertUiActionsDisabled(host);
   await refreshUiDetail(host, uiReadyDetail());
@@ -409,6 +432,161 @@ test('approval UI never repeats a timed-out submit and refresh can confirm its h
   assertUiActionsDisabled(host);
   assert.deepEqual(uiToolNames(host), ['codex_approval_detail', 'codex_approval_submit',
     'codex_approval_detail', 'codex_approval_detail', 'codex_approval_detail']);
+});
+
+
+test('approval UI selects an available host locale, falls back, and honors a manual choice', async t => {
+  for (const { language, locale, expected, manual } of [
+    { language: 'zh-CN', locale: 'en-US', expected: 'en' },
+    { language: 'en-US', locale: 'zh-Hans-CN', expected: 'zh-CN' },
+    { language: 'zh-CN', locale: 'fr-FR', expected: 'en' },
+    { language: 'zh-CN', locale: 'invalid_locale', expected: 'zh-CN' },
+    { language: 'fr-FR', expected: 'en' },
+    { language: '', expected: 'en' },
+    { language: 'en-US', locale: 'en-US', expected: 'zh-CN', manual: 'zh-CN' }
+  ]) {
+    const host = await approvalHost(t, 'https://fixture.invalid', { language });
+    if (manual) host.selectLanguage(manual);
+    host.receive({ id: host.sent[0].message.id, result: { ...uiInit, hostContext: { locale } } });
+    await uiTick();
+    assert.equal(host.document.documentElement.lang, expected);
+    assert.equal(host.document.title, expected === 'en' ? 'Codex Bridge approval request' : 'Codex Bridge 授权请求');
+    assert.equal(host.nodes.get('command').attributes.get('aria-label'), expected === 'en' ? 'Full command' : '完整命令');
+    const sends = host.sent.length;
+    host.selectLanguage(expected === 'en' ? 'zh-CN' : 'en');
+    assert.notEqual(host.document.documentElement.lang, expected);
+    assert.equal(host.sent.length, sends);
+  }
+});
+
+test('approval UI preserves native form values and proof while switching before and during submission', { timeout: 5000 }, async t => {
+  const auth = createBrowserApproval();
+  const { host, id, done } = await startUiDetail(t, { auth, language: 'en-US' });
+  const title = '原生 title';
+  const result = uiReadyDetail({
+    serverName: '原生-server',
+    message: '原生 message',
+    fields: [
+      { name: 'nativeText', type: 'string', title, description: '原生 description', required: true, minLength: 2, maxLength: 16 },
+      { name: 'nativeChoice', type: 'string', options: [{ value: 'unchanged', label: '原生 option' }], required: true },
+      { name: 'nativeBool', type: 'boolean', required: false, default: true }
+    ]
+  });
+  assert.equal(auth.verify({ action: 'detail', ...uiScope }, host.sent.at(-1).message.params.arguments.proof), true);
+  host.selectLanguage('zh-CN');
+  assert.equal(host.sent.length, 3);
+  host.receive({ id, result });
+  await done;
+  const { nodes } = host;
+  const fields = nodes.get('fields');
+  const [textGroup, choiceGroup, boolGroup] = fields.children;
+  const textBox = textGroup.children.at(-1).children[0];
+  const choice = choiceGroup.children.at(-1).children[0];
+  const optional = boolGroup.children[1];
+  const boolSelect = boolGroup.children.at(-1).children[0];
+  assert.equal(textGroup.children[0].textContent, title + '（必填）');
+  assert.equal(textGroup.children[1].textContent, '原生 description');
+  assert.equal(choice.children[1].textContent, '原生 option');
+  assert.equal(nodes.get('server').textContent, '原生-server');
+  assert.equal(nodes.get('message').textContent, '原生 message');
+  textBox.value = 'x';
+  host.click('accept');
+  assert.match(nodes.get('status').textContent, /长度超出/);
+  host.selectLanguage('en');
+  assert.match(nodes.get('status').textContent, /length of 原生 title/);
+  assert.equal(textGroup.children[0].textContent, title + ' (required)');
+  assert.equal(optional.children[1].textContent, 'Fill in this field');
+  assert.equal(boolSelect.children[0].textContent, 'Select an option');
+  assert.equal(boolSelect.children[1].textContent, 'Yes');
+  textBox.value = '原生 value';
+  choice.selectedIndex = 1;
+  boolSelect.selectedIndex = 2;
+  host.selectLanguage('zh-CN');
+  assert.equal(fields.children[0], textGroup);
+  assert.equal(textBox.value, '原生 value');
+  assert.equal(choice.selectedIndex, 1);
+  assert.equal(choice.children[1].textContent, '原生 option');
+  assert.equal(optional.children[0].checked, true);
+  assert.equal(boolSelect.selectedIndex, 2);
+  assert.equal(boolSelect.children[2].textContent, '否');
+
+  const next = host.next();
+  host.click('accept');
+  const { message } = await next;
+  const { proof, ...payload } = message.params.arguments;
+  const expected = {
+    ...uiScope, previewDigest: result._meta.approvalCard.previewDigest, decision: 'accept',
+    content: { nativeText: '原生 value', nativeChoice: 'unchanged', nativeBool: false }
+  };
+  assert.equal(canonicalJson(payload), canonicalJson(expected));
+  assert.equal(auth.verify({ action: 'submit', ...expected }, proof), true);
+  host.selectLanguage('en');
+  assert.match(nodes.get('status').textContent, /Submitting the reply/);
+  assertUiActionsDisabled(host);
+  host.receive({ id: message.id, result: { structuredContent: { state: 'forwarded', decision: 'accept' } } });
+  await uiTick();
+  assert.match(nodes.get('status').textContent, /handled \(Approved\)/);
+  host.selectLanguage('zh-CN');
+  assert.match(nodes.get('status').textContent, /已处理（已批准）/);
+  assert.deepEqual(uiToolNames(host), ['codex_approval_detail', 'codex_approval_submit']);
+});
+
+test('approval UI keeps the native URL and click gate across language changes', { timeout: 5000 }, async t => {
+  const auth = createBrowserApproval();
+  const { host, id, done } = await startUiDetail(t, { auth });
+  const url = 'https://authorization.invalid/native?value=%2B#fragment';
+  const result = uiReadyDetail({ mode: 'url', url: { href: url } });
+  host.receive({ id, result });
+  await done;
+  const { nodes } = host;
+  assert.equal(nodes.get('open-url').href, url);
+  host.selectLanguage('en');
+  assert.equal(nodes.get('url-host').textContent, 'authorization.invalid');
+  assert.equal(nodes.get('open-url').href, url);
+  assert.equal(nodes.get('accept').disabled, true);
+  host.click('open-url', false);
+  assert.equal(nodes.get('accept').disabled, true);
+  host.click('open-url');
+  assert.equal(nodes.get('accept').disabled, false);
+  host.selectLanguage('zh-CN');
+  assert.equal(nodes.get('accept').disabled, false);
+  assert.equal(nodes.get('open-url').href, url);
+  const next = host.next();
+  host.click('accept');
+  const { message } = await next;
+  const { proof, ...payload } = message.params.arguments;
+  assert.equal(payload.previewDigest, result._meta.approvalCard.previewDigest);
+  assert.equal(payload.content, null);
+  assert.equal(auth.verify({ action: 'submit', ...payload }, proof), true);
+  host.receive({ id: message.id, result: { structuredContent: { state: 'forwarded', decision: 'accept' } } });
+  await uiTick();
+  assertUiActionsDisabled(host);
+  assert.deepEqual(uiToolNames(host), ['codex_approval_detail', 'codex_approval_submit']);
+});
+
+test('approval UI keeps the exact patch and stale-preview gate across language changes', { timeout: 5000 }, async t => {
+  const { host, id, done } = await startUiDetail(t);
+  const diff = '@@ fixture @@\n+原生 patch';
+  const path = '原生/example.txt';
+  host.receive({ id, result: uiReadyDetail({ kind: 'fileChange', changes: [{ path, kind: 'update', diff }] }) });
+  await done;
+  const section = host.nodes.get('changes').children[0];
+  assert.equal(section.children[0].textContent, path);
+  assert.equal(section.children[2].textContent, diff);
+  host.selectLanguage('en');
+  assert.equal(section.children[2].attributes.get('aria-label'), 'Full patch');
+  assert.equal(section.children[2].textContent, diff);
+  const next = host.next();
+  host.click('accept');
+  const { message } = await next;
+  host.receive({ id: message.id, result: { structuredContent: { state: 'error', error: { code: 'previewChanged' } } } });
+  await uiTick();
+  assert.match(host.nodes.get('status').textContent, /latest patch/);
+  host.selectLanguage('zh-CN');
+  assert.match(host.nodes.get('status').textContent, /最新补丁/);
+  assert.equal(host.nodes.get('accept').disabled, true);
+  host.click('accept');
+  assert.deepEqual(uiToolNames(host), ['codex_approval_detail', 'codex_approval_submit']);
 });
 
 test('actual Ajv compiles generated-style schemas and checks native request and response', async t => {

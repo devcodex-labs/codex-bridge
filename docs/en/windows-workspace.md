@@ -131,6 +131,8 @@ An explicit local approval policy takes precedence over defaults. Native automat
 
 ## Handle approvals in ChatGPT
 
+The card uses the host locale from MCP Apps initialization when available, otherwise the browser language. Non-Chinese locales use English. The language picker switches between English and Simplified Chinese without reloading the request or changing native content, form input or approval state.
+
 1. With no outstanding work to preserve, stop your old launcher and Bridge windows and run `npm run start` from the checkout. Interactive starts offer browser approvals by default and keep the local sandbox and reviewer settings. `auto_review` can settle eligible requests. never disables browser approvals. The Windows and manual entry points reject the retired --web-approvals flag.
 2. When the Runtime is ready, refresh the existing private connector. Use `bridge/status` to check browserApprovals: true and discovery for codex_approval_card.
 3. Start an authorized task that can produce a native approval. Call `codex_receive` for the pending request and open the card with its `epoch`, Thread ID and handle.
@@ -162,7 +164,7 @@ Additional permissions, session-wide approval and persistent policy changes are 
 
 ### Local validation and real host acceptance
 
-This is a historical approval-validation snapshot. Windows Codex CLI 0.169.1 generated the non-experimental schema, a JSONL fixture checked initialization, and a simulated MCP Apps host checked incorrect versions, pre-handshake messages, origin isolation and pairing. Four isolated `unelevated` native startup checks stopped at initialization and Thread RPCs, before model turns or real approvals. The historical totals below are specific to that checkout.
+This is a historical approval-validation snapshot from before `npm test` became the full Node entry. Windows Codex CLI 0.169.1 generated the non-experimental schema, a JSONL fixture checked initialization, and a simulated MCP Apps host checked incorrect versions, pre-handshake messages, origin isolation and pairing. Four isolated `unelevated` native startup checks stopped at initialization and Thread RPCs, before model turns or real approvals. The historical totals below are specific to that checkout.
 
 | Check | Passed / failed / skipped | Exit |
 | --- | --- | --- |

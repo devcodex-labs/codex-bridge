@@ -24,7 +24,7 @@ npm run start
 - **临时产物**可配置 `tempArtifactsDir`，例如 C:/path/to/artifacts。`thread/start`、`thread/read` 和 `thread/resume` 的成功回执可在 result 同级返回该 Thread 稳定的 `artifactDirectory`。[产物路径](docs/windows-workspace.md#指定任务产物的位置)
 - **重启 Tunnel**在启动器窗口按 Ctrl+C，再在同一终端运行启动命令。启动器会尝试复用仍运行的 Bridge 和其令牌。停止 Bridge 需在 Bridge 自己的窗口按 Ctrl+C。
 - **审批**默认 `approvalPolicy`: "`on-request`" 与 `approvalsReviewer`: "user"。配置由 `config.local.json` 控制，入口均拒绝旧的 --web-approvals。原生自动审查用 `on-request` + `auto_review`，只覆盖符合条件的请求。[Windows 配置](docs/windows-workspace.md#配置审批联网和新会话模型)
-- **网页审批**复用同一张配对卡片，处理命令、文件变更、权限请求和 MCP elicitation。符合策略的网络请求和完整原生补丁可单次批准，补丁包含明确为空的文件新增和删除。权限追加只允许拒绝。HTTPS 授权请求的批准要求配对卡片的完整预览，表单批准在卡片与终端使用同样的预览门禁。隔离 Windows 原生拒绝回路已测，真实 ChatGPT 宿主中的人工批准尚未验收。[审批配置与验收](docs/windows-workspace.md#在-chatgpt-会话里处理审批)
+- **网页审批**复用同一张配对卡片，处理命令、文件变更、权限请求和 MCP elicitation。符合策略的网络请求和完整原生补丁可单次批准，补丁包含明确为空的文件新增和删除。权限追加只允许拒绝。HTTPS 授权请求的批准要求配对卡片的完整预览，表单批准在卡片与终端使用同样的预览门禁。卡片提供 English 和简体中文。优先使用宿主 locale，缺失时使用浏览器语言，非中文回退英文。切换只更新界面标签，保留当前请求、预览和表单。隔离 Windows 原生拒绝回路已测，真实 ChatGPT 宿主中的人工批准尚未验收。[审批配置与验收](docs/windows-workspace.md#在-chatgpt-会话里处理审批)
 
 Runtime 就绪后刷新已有私有 Connector。四个基础工具是 `codex_query`、`codex_call`、`codex_receive`、`codex_respond`。启用网页审批时增加用于打开卡片的 `codex_approval_card`，以及仅供 App 调用的 `codex_approval_detail` 和 `codex_approval_submit`。配对签名绑定 `epoch`、请求和预览摘要。URL 请求可通过 `codex_respond` 拒绝或取消。Bridge 拒绝持久授权和提权。
 
@@ -123,9 +123,9 @@ Bridge 在装载过程中核验部署，监听前固定审批 HTML；启用卡�
 ```powershell
 npm ci --ignore-scripts --no-audit --no-fund
 npm test
-npm run test:core
-npm run test:integration
 ```
+
+`npm test` 一次运行全部正式 Node 测试，包括 G01 marker 和 MCP。`npm run test:core`、`npm run test:integration`、`npm run test:mcp` 仍用于定向验证。默认运行不启用真实原生 App Server 检查；Windows CI 另跑 PowerShell 启动器与固定 CLI 的原生 smoke。
 
 Windows 还需运行 [CONTRIBUTING](CONTRIBUTING.md) 的启动器检查。GitHub CI 覆盖 Windows 和 Ubuntu，实际原生验证范围见[支持矩阵](docs/support-matrix.zh-CN.md)。漏洞私下报告流程见 [SECURITY](SECURITY.md)，未发布变更见 [CHANGELOG](CHANGELOG.md)。
 

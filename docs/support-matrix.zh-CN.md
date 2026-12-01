@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | Windows 11、Node.js 22.13.0、Codex CLI 0.169.1 | 原生实测 | 已安装 App Server 与生成 schema、作用域内 Thread 操作和隔离 smoke。历史私有 Connector 结果只适用于当时部署；真实 ChatGPT 宿主中的人工批准尚未验收。 |
 | Windows、Codex CLI 0.172.0 | 原生 smoke | 隔离启动与策略、Thread RPC 验证。Windows CI 固定该可执行文件运行四项 smoke，不启动模型 Turn。 |
-| Windows 与 Ubuntu GitHub Runner、Node.js 22.16.0 | CI 已验证 | marker、core 和 integration 回归。Windows 另跑启动器和固定原生版本的 smoke。Ubuntu CI 不代表 Linux 原生端到端已验证。 |
+| Windows 与 Ubuntu GitHub Runner、Node.js 22.16.0 | CI 已验证 | `npm test` 一次运行全部八个 Node 套件，包含 G01 marker 和 MCP。Windows 另跑启动器和固定原生版本的 smoke。Ubuntu CI 不代表 Linux 原生端到端已验证。 |
 | 其他发行版、macOS、ARM64 端到端、其他 CLI 版本 | 未验证 | 运行环境的安装 schema 决定可用方法。新环境待实测。 |
 | 官方 Tunnel Runtime-only v0.0.21 | 启动器固定；完整部署未验证 | Windows 启动器选择并校验该二进制。启动器本机检查与独立 marker POC 不证明 Runtime-only 完整部署或当前宿主验收。需要已有且获授权的私有 Connector。 |
 | ChatGPT Web、iOS 和 Android 审批验收 | 未验证 | 有模拟 MCP Apps 及原生拒绝记录。人工单次批准、实际补丁和 elicitation、各宿主表现需独立验收。 |
