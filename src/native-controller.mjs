@@ -132,6 +132,8 @@ export class NativeController {
       reason = 'schema-mismatch';
       if (!this.validateInitialization(initialized)) throw new Error('Initialization schema mismatch');
       await this.verifyIdentity?.(signal);
+      const accountVerification = bridge.verifyAccountRouting?.();
+      if (accountVerification) await accountVerification;
       signal.throwIfAborted();
       reason = 'candidate-disconnected';
       if (connection.state !== 'ready') throw new Error('Candidate disconnected before publication');

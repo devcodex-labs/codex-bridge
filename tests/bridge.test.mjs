@@ -1130,6 +1130,98 @@ test('R21 public errors separate scope, pre-dispatch, native failure and private
   assert.ok(!JSON.stringify(internal).includes(marker));
 });
 
+test('B2-R2 keeps scoped native preflight errors and masks unverified Thread existence', async t => {
+  const { bridge, connection, a, b, start } = await fixture(t);
+  const id = await start(a), marker = 'synthetic private error command and token';
+  const before = connection.request.bind(connection);
+  const nativeFailure = code => ({ error: { code, message: marker, data: { command: marker } } });
+  let knownReply, held, listFailure;
+  const sent = [];
+  t.mock.method(connection, 'request', (method, params, guard) => {
+    sent.push(method);
+    if (method === 'thread/read' && params.threadId === id) {
+      if (held) return { promise: held.promise };
+      if (knownReply) return { promise: Promise.resolve(knownReply) };
+    }
+    if (method === 'thread/list' && listFailure) return { promise: Promise.resolve(listFailure) };
+    return before(method, params, guard);
+  });
+  const server = buildMcp(bridge), client = new Client({ name: 'metadata-preflight-fixture', version: '1.0.0' });
+  const [ct, st] = InMemoryTransport.createLinkedPair();
+  await server.connect(st); await client.connect(ct);
+  t.after(async () => { await client.close(); await server.close(); });
+  const tool = async (name, args) => {
+    const result = await client.callTool({ name, arguments: args });
+    assert.ok(!JSON.stringify(result).includes(marker));
+    assert.deepEqual(JSON.parse(result.content[0].text), result.structuredContent);
+    return result.structuredContent;
+  };
+  const read = threadId => tool('codex_query', { method: 'thread/read', expectedEpoch: 'e', params: { threadId } });
+  for (const code of [-32602, -32603]) {
+    knownReply = nativeFailure(code);
+    const result = await read(id);
+    assert.equal(result.state, 'error');
+    assert.deepEqual(result.error, { category: 'nativeError', stage: 'preflight', code, message: 'Native request failed' });
+    assert.match(result.rpcId, /^[a-f0-9-]{36}$/);
+    assert.deepEqual(sent.splice(0), ['thread/read']);
+  }
+  knownReply = { result: null };
+  assert.equal((await read(id)).error.code, 'nativeResponseInvalid');
+  knownReply = { result: { thread: { id, cwd: b, status: { type: 'idle' } } } };
+  assert.equal((await read(id)).error.code, 'scopeRejected');
+  knownReply = undefined;
+  connection.threads.set('foreign', { id: 'foreign', cwd: a, otherAccount: true, status: { type: 'idle' } });
+  const absent = (await read('absent')).error;
+  assert.deepEqual(absent, { category: 'nativeError', stage: 'preflight', message: 'Native Thread scope could not be verified' });
+  assert.deepEqual((await read('foreign')).error, absent);
+  listFailure = nativeFailure(-32603);
+  assert.deepEqual((await read('foreign')).error, absent);
+  listFailure = undefined;
+  bridge.waitMs = 20;
+  const parked = Promise.withResolvers();
+  held = parked;
+  const pending = await read(id);
+  assert.equal(pending.state, 'pending');
+  parked.resolve(nativeFailure(-32603));
+  const resolved = await tool('codex_receive', { epoch: 'e', rpcId: pending.rpcId, waitMs: 1000 });
+  assert.equal(resolved.state, 'error');
+  assert.equal(resolved.rpcId, pending.rpcId);
+  assert.equal(resolved.error.code, -32603);
+  assert.equal(resolved.error.stage, 'preflight');
+
+  held = Promise.withResolvers();
+  const args = { method: 'turn/start', expectedEpoch: 'e', requestKey: 'preflight', params: { threadId: id, input: turnInput } };
+  const waiting = await tool('codex_call', args);
+  assert.equal(waiting.state, 'pending');
+  connection.close();
+  const unsent = await tool('codex_receive', { epoch: 'e', rpcId: waiting.rpcId, waitMs: 0 });
+  assert.equal(unsent.state, 'error');
+  assert.equal(unsent.error.code, 'requestRejected');
+  assert.equal(unsent.rpcId, waiting.rpcId);
+  assert.equal((await read(id)).error.code, 'requestRejected');
+  assert.ok(!sent.includes('turn/start'));
+
+  const fresh = await fixture(t);
+  const threadId = await fresh.start(fresh.a), request = fresh.connection.request.bind(fresh.connection);
+  fresh.bridge.waitMs = 20;
+  let writes = 0;
+  t.mock.method(fresh.connection, 'request', (method, params, guard) => {
+    if (method !== 'turn/start') return request(method, params, guard);
+    assert.equal(guard(), true);
+    writes++;
+    return { promise: new Promise(() => {}) };
+  });
+  const first = await fresh.call('turn/start', { threadId, input: turnInput }, 'held-write');
+  const replay = await fresh.call('turn/start', { threadId, input: turnInput }, 'held-write');
+  assert.equal(first.state, 'pending');
+  assert.deepEqual(replay, first);
+  fresh.connection.close();
+  const unknown = await fresh.bridge.receive({ epoch: 'e', rpcId: first.rpcId, waitMs: 0 });
+  assert.equal(unknown.state, 'unknown');
+  assert.equal(unknown.rpcId, first.rpcId);
+  assert.equal(writes, 1);
+});
+
 test('R21 known unsupported requests refuse safely without publishing approval details', async t => {
   const method = 'item/tool/requestUserInput';
   const marker = 'synthetic private request question';
@@ -2101,6 +2193,18 @@ test('installed Codex non-experimental schema validates all four native approval
   const { native, version } = await installedApprovalProtocol(t);
   assert.deepEqual(native.approvals, [command, file, permission, elicitation]);
   if (version === 'codex-cli 0.169.1') assert.equal(native.supportsOpenaiFormElicitation, true);
+  if (version === 'codex-cli 0.169.1' || version === 'codex-cli 0.172.0') {
+    const supportsRouting = version === 'codex-cli 0.172.0';
+    assert.equal(native.supportsWorkspaceRoutingReady, supportsRouting);
+    assert.equal(native.params('account/read', { refreshToken: false }), supportsRouting);
+    assert.equal(native.methods.includes('account/read'), false);
+    if (supportsRouting) {
+      assert.equal(native.notification('account/updated', { authMode: 'chatgpt', planType: 'plus',
+        reason: 'workspaceRoutingReady' }), true);
+      assert.equal(native.result('account/read', { account: { type: 'chatgpt', email: null, planType: 'plus' },
+        requiresOpenaiAuth: true, userId: 'fixture-user' }), true);
+    }
+  }
   const scope = { threadId: 'thread', turnId: 'turn', itemId: 'item', startedAtMs: 1234 };
   const cwd = process.cwd();
   const permissions = { network: { enabled: true }, fileSystem: {

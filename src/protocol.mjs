@@ -66,6 +66,7 @@ export async function loadProtocol(dir, { compile } = {}) {
   const initialized = initialization && compile(initialization);
   const fields = new Map(), params = new Map(), results = new Map(), requests = new Map(), replies = new Map(), events = new Map();
   const nativeEvents = new Set();
+  let supportsWorkspaceRoutingReady = false;
   const serverVariants = new Map((server.oneOf ?? server.anyOf ?? []).map(variant => [methodOf(variant), variant]));
   const reviewerSchemas = new Map();
   const clientVariants = client.oneOf ?? client.anyOf ?? [];
@@ -95,6 +96,23 @@ export async function loadProtocol(dir, { compile } = {}) {
     if ((notificationMethods.has(m) || m === 'account/updated') && variant.properties?.params) {
       events.set(m, compilePart(compile, notifications, variant.properties.params));
     }
+    if (m === 'account/updated') {
+      const reason = resolve(notifications, variant.properties?.params)?.properties?.reason;
+      supportsWorkspaceRoutingReady = (reason?.anyOf ?? reason?.oneOf ?? [reason]).some(part => {
+        const schema = resolve(notifications, part);
+        return schema?.const === 'workspaceRoutingReady' || schema?.enum?.includes('workspaceRoutingReady');
+      });
+    }
+  }
+  if (supportsWorkspaceRoutingReady) {
+    const part = clientVariants.find(v => methodOf(v) === 'account/read')?.properties?.params;
+    const response = part && await read('v2/GetAccountResponse.json', true);
+    supportsWorkspaceRoutingReady = !!response?.properties?.userId;
+    if (supportsWorkspaceRoutingReady) {
+      // Internal corroboration only. Keep account/read out of public fields and methods.
+      params.set('account/read', compilePart(compile, client, part));
+      results.set('account/read', compile(response));
+    }
   }
   if (!fields.has('thread/read')) throw new Error('Installed protocol lacks thread/read');
   const initialize = resolve(client, clientVariants.find(v => methodOf(v) === 'initialize')?.properties?.params);
@@ -103,7 +121,8 @@ export async function loadProtocol(dir, { compile } = {}) {
     (capabilities?.anyOf ?? capabilities?.oneOf ?? [capabilities]).some(part =>
       resolve(client, part)?.properties?.mcpServerOpenaiFormElicitation?.type === 'boolean');
   return {
-    schemaSha256: fingerprint.digest('hex'), fields, methods: [...fields.keys()], approvals: [...requests.keys()], events: [...events.keys()], supportsOpenaiFormElicitation,
+    schemaSha256: fingerprint.digest('hex'), fields, methods: [...fields.keys()], approvals: [...requests.keys()], events: [...events.keys()],
+    supportsOpenaiFormElicitation, supportsWorkspaceRoutingReady,
     supportsApprovalsReviewer: (method, reviewer) => {
       const schema = reviewerSchemas.get(method);
       return !!schema && validate(compilePart(compile, client, schema), reviewer);
