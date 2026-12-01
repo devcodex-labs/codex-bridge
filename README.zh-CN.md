@@ -132,3 +132,9 @@ Windows 还需运行 [CONTRIBUTING](CONTRIBUTING.md) 的启动器检查。GitHub
 ## 仅供维护者的 G01 POC
 
 [G01 marker 探针](docs/maintainers/g01-poc.md)是独立的历史可行性验证流程，不代表真实 ChatGPT 宿主或 Runtime-only 部署已通过验收。
+
+## 许可证
+
+Codex Bridge 自身源代码采用 [MIT 许可证](LICENSE)。
+
+官方 [Tunnel Runtime-only 二进制文件](https://github.com/openai/tunnel-client/releases/tag/v0.0.21) 从上游单独下载，继续适用其 [Apache-2.0 许可证](https://www.apache.org/licenses/LICENSE-2.0)。

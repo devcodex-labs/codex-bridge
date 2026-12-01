@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Declare the Codex Bridge source code under the MIT License.
 - Add English and Simplified Chinese approval card labels, with in-place language switching that preserves native previews and form input.
 - Run all maintained Node suites once through `npm test` in local development and CI. Keep the Windows launcher and native smoke as separate checks.
 
