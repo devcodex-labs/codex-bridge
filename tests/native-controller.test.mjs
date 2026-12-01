@@ -36,7 +36,8 @@ const protocol = {
 };
 const input = [{ type: 'text', text: 'synthetic fixture' }];
 
-function nativeFixture(children, history, { handshake = 'ready', autoClose = false, killResult = true, earlyAccountUpdate } = {}) {
+function nativeFixture(children, history, { handshake = 'ready', autoClose = false, killResult = true, earlyAccountUpdate,
+  initialAccountSnapshot } = {}) {
   const child = new EventEmitter();
   child.stdin = Object.assign(new EventEmitter(), { destroy() {} });
   child.stdout = Object.assign(new EventEmitter(), { destroy() {} });
@@ -58,7 +59,8 @@ function nativeFixture(children, history, { handshake = 'ready', autoClose = fal
   };
   child.unref = () => { unrefs++; };
   const connection = new NativeConnection(child);
-  const fixture = { child, connection, frames, sent, emit, eof, finish, signals, kills: () => signals.length, unrefs: () => unrefs,
+  const fixture = { child, connection, frames, sent, emit, eof, finish, signals, accountSnapshot: initialAccountSnapshot,
+    kills: () => signals.length, unrefs: () => unrefs,
     finishInit: () => initReply?.(), finishWrite: () => writeCallback?.() };
   child.stdin.write = (frame, callback) => {
     const rpc = JSON.parse(frame);
@@ -158,6 +160,64 @@ const routingProtocol = { ...protocol, supportsWorkspaceRoutingReady: true, even
   notification: (method, params) => method === 'account/updated'
     ? [undefined, null, 'unknown', 'workspaceRoutingReady'].includes(params.reason) : protocol.notification(method, params) };
 const accountNotice = (fixture, params = routingReady) => fixture.emit({ method: 'account/updated', params });
+const startupRoutingProtocol = { ...routingProtocol, supportsWorkspaceRoutingReady: false, supportsStartupWorkspaceRouting: true };
+const startupNotice = { authMode: 'chatgpt', planType: 'plus' };
+const routedAccount = { ...accountSnapshot, workspaceRouting: { chatgptAccountId: 'synthetic-workspace',
+  backendOrigin: 'https://example.invalid', accountRoutingOverride: 'NO_CONSTRAINT' } };
+
+test('startup account routing waits for the reasonless native notice before publishing', async t => {
+  for (const early of [true, false]) await t.test(early ? 'notice before account read' : 'notice after account read', async t => {
+    const { controller, children, status } = await setup(t, { nativeProtocol: startupRoutingProtocol, autoStart: false,
+      plans: [{ earlyAccountUpdate: early ? startupNotice : undefined, autoClose: true }] });
+    const starting = controller.start();
+    const readAt = index => until(() => children[0]?.frames.filter(frame => frame.method === 'account/read')[index], Boolean);
+    const first = await readAt(0);
+    children[0].emit({ id: first.id, result: routedAccount });
+    await delay(0);
+    assert.throws(() => controller.capture(), /unavailable/);
+    if (!early) accountNotice(children[0], startupNotice);
+    const second = await readAt(1);
+    assert.deepEqual([first.params, second.params], [{ refreshToken: false }, { refreshToken: false }]);
+    assert.throws(() => controller.capture(), /unavailable/);
+    children[0].emit({ id: second.id, result: routedAccount });
+    await starting;
+    const response = await status();
+    assert.equal(response.epoch, children[0].connection.epoch);
+    assert.equal(response.result.ready, true);
+    assert.equal(response.result.recovery.attempts, 0);
+    assert.deepEqual(children[0].signals, []);
+    await assert.rejects(controller.capture().bridge.query({ expectedEpoch: response.epoch, method: 'account/read', params: {} }),
+      { code: 'requestRejected' });
+  });
+});
+
+test('startup account routing handles an unselected workspace and rejects unverified routing', async t => {
+  const cases = [
+    { label: 'no selected workspace', initial: accountSnapshot, ready: true },
+    { label: 'selected workspace without its startup notice', initial: routedAccount },
+    { label: 'same owner switched workspace', initial: routedAccount, notice: startupNotice,
+      current: { ...routedAccount, workspaceRouting: { ...routedAccount.workspaceRouting, chatgptAccountId: 'other-workspace' } } },
+    { label: 'explicit unknown reason', initial: routedAccount, notice: { ...startupNotice, reason: 'unknown' } }
+  ];
+  for (const { label, initial, notice, current, ready } of cases) await t.test(label, async t => {
+    const { controller, children } = await setup(t, { nativeProtocol: startupRoutingProtocol, autoStart: false,
+      plans: [{ autoClose: true }] });
+    const starting = controller.start();
+    const result = ready ? starting : assert.rejects(starting, /failed to initialize/);
+    const readAt = index => until(() => children[0]?.frames.filter(frame => frame.method === 'account/read')[index], Boolean);
+    const first = await readAt(0);
+    const [child] = children;
+    child.emit({ id: first.id, result: initial });
+    if (notice) accountNotice(child, notice);
+    if (current) child.emit({ id: (await readAt(1)).id, result: current });
+    await result;
+    if (ready) assert.equal(controller.capture().bridge.epoch, child.connection.epoch);
+    else {
+      assert.throws(() => controller.capture(), /unavailable/);
+      assert.equal(child.connection.reason, 'native-account-scope-changed');
+    }
+  });
+});
 
 test('B2-R2 confirms startup routing readiness before publishing the same native generation', async t => {
   const { controller, children } = await setup(t, { nativeProtocol: routingProtocol, autoStart: false,
@@ -217,6 +277,7 @@ test('B2-R2 retires unproved account notices, revokes old scope and never replay
   const cases = [
     { label: 'old schema without reason', legacy: true, notice: { authMode: null, planType: null } },
     { label: 'old permissive schema with extra reason', legacy: true },
+    { label: 'reasonless notice after compatible startup', startupCompatible: true, notice: startupNotice },
     { label: 'missing reason', notice: { authMode: 'chatgpt', planType: 'plus' } },
     { label: 'unknown', notice: { ...routingReady, reason: 'unknown' } },
     { label: 'invalid enum', notice: { ...routingReady, reason: 'future' } },
@@ -225,10 +286,11 @@ test('B2-R2 retires unproved account notices, revokes old scope and never replay
     { label: 'missing owner', snapshot: { ...accountSnapshot, userId: null } },
     { label: 'changed owner', snapshot: { ...accountSnapshot, userId: 'new-owner' }, verified: true }
   ];
-  for (const { label, legacy, notice, snapshot, verified } of cases) await t.test(label, async t => {
-    const { controller, children, cwd, status } = await setup(t, { rpcWaitMs: 1000,
-      nativeProtocol: legacy ? { ...routingProtocol, supportsWorkspaceRoutingReady: false } : routingProtocol,
-      plans: [{ autoClose: true }, { autoClose: true }] });
+  for (const { label, legacy, startupCompatible, notice, snapshot, verified } of cases) await t.test(label, async t => {
+    const nativeProtocol = startupCompatible ? startupRoutingProtocol : legacy
+      ? { ...routingProtocol, supportsWorkspaceRoutingReady: false } : routingProtocol;
+    const { controller, children, cwd, status } = await setup(t, { rpcWaitMs: 1000, nativeProtocol,
+      plans: [{ autoClose: true, initialAccountSnapshot: accountSnapshot }, { autoClose: true, initialAccountSnapshot: accountSnapshot }] });
     const { bridge } = controller.capture(), epoch = bridge.epoch, first = children[0];
     const call = (method, params, requestKey) => bridge.call({ method, params, requestKey, expectedEpoch: epoch });
     const threadId = (await call('thread/start', { cwd }, 'thread')).result.thread.id;

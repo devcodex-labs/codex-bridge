@@ -199,7 +199,7 @@ async function main() {
       if (path.relative(selected, executable)) throw new NativeIdentityError('native-identity-mismatch');
       await verifyNativeExecutable(executable, pinned, { cwd, env: filteredEnvironment(), signal }, true);
       return spawnAppServer({
-        executable, cwd: boundary.roots[0], experimentalApi: protocol.supportsCollaborationMode,
+        executable, cwd: boundary.roots[0], experimentalApi: protocol.supportsCollaborationMode || protocol.supportsStartupWorkspaceRouting,
         openaiFormElicitation: protocol.supportsOpenaiFormElicitation, signal
       });
     },

@@ -148,11 +148,13 @@ export class Bridge {
   #accountScopeChanged = false;
   #accountRouting;
   #accountUserId;
+  #startupAccountRouting;
   constructor({ connection, protocol, boundary, idKey, confirmLocal, verifyBrowserApproval, sanitize = createSanitizer(),
     codexVersion = 'unknown', build = { state: 'unknown' }, nativeIdentity = null, waitMs = 15000, rpcLedgerOptions }) {
     Object.assign(this, { connection, protocol, boundary, sanitize, codexVersion, build, nativeIdentity, waitMs, epoch: connection.epoch, verifyBrowserApproval });
     this.ledger = new RpcLedger(this.epoch, rpcLedgerOptions);
     this.events = new ThreadEvents(this.epoch);
+    if (protocol.supportsStartupWorkspaceRouting) this.#startupAccountRouting = { notification: Promise.withResolvers() };
     this.#releaseEnabled = boundary.methods.includes(unsubscribeMethod);
     if (this.#releaseEnabled) this.#releasedThreads = new ReleasedThreads();
     this.pending = new PendingRequests({ epoch: this.epoch, send: async (id, payload, beforeWrite) => {
@@ -306,8 +308,16 @@ export class Bridge {
     this.#accountScopeChanged = true;
     this.connection.close('native-account-scope-changed');
   }
-  #accountUpdated({ reason, authMode, planType }) {
+  #accountUpdated(params) {
     if (this.#accountScopeChanged) return;
+    const { reason, authMode, planType } = params;
+    const startup = this.#startupAccountRouting;
+    if (startup && !Object.hasOwn(params, 'reason') && authMode === 'chatgpt' && typeof planType === 'string' &&
+        startup.planType === undefined) {
+      startup.planType = planType;
+      startup.notification.resolve(planType);
+      return;
+    }
     if (!this.protocol.supportsWorkspaceRoutingReady || reason !== 'workspaceRoutingReady' ||
         authMode !== 'chatgpt' || typeof planType !== 'string' ||
         (this.#accountRouting && this.#accountRouting.planType !== planType)) {
@@ -317,23 +327,67 @@ export class Bridge {
     this.#accountRouting ??= { planType };
     if (this.connection.state === 'ready') void this.verifyAccountRouting();
   }
+  prepareAccountScope(timeoutMs) {
+    const startup = this.#startupAccountRouting;
+    if (!startup) return this.verifyAccountRouting();
+    if (this.connection.state === 'ready') return this.#verifyStartupAccountRouting(startup, timeoutMs);
+  }
+  async #verifyStartupAccountRouting(startup, timeoutMs) {
+    const { promise: deadline, resolve } = Promise.withResolvers();
+    const stopWaiting = () => resolve();
+    const timer = setTimeout(stopWaiting, timeoutMs);
+    this.connection.once('disconnected', stopWaiting);
+    try {
+      const baseline = await this.#readAccountSnapshot(deadline);
+      if (!baseline) throw new Error('Missing startup account snapshot');
+      const route = baseline.workspaceRouting;
+      if (route == null) {
+        if (startup.planType !== undefined) throw new Error('Routing notice has no selected workspace');
+        return;
+      }
+      // This native protocol sends one notice to each initialized connection with a selected workspace.
+      // Consume it before publishing any scoped state, even if the first read already has routing.
+      const planType = await Promise.race([startup.notification.promise, deadline]);
+      if (planType === undefined || baseline.account?.type !== 'chatgpt' || baseline.account.planType !== planType ||
+          typeof baseline.userId !== 'string' || !baseline.userId) throw new Error('Unverified startup account');
+      const current = await this.#readAccountSnapshot(deadline);
+      const routeFields = ['chatgptAccountId', 'backendOrigin', 'accountRoutingOverride'];
+      if (current?.account?.type !== 'chatgpt' || current.account.planType !== planType || current.userId !== baseline.userId ||
+          !routeFields.every(field => typeof route[field] === 'string' && route[field] && route[field] === current.workspaceRouting?.[field])) {
+        throw new Error('Startup account scope changed');
+      }
+    } catch {
+      this.#retireAccountScope();
+    } finally {
+      this.#startupAccountRouting = undefined;
+      clearTimeout(timer);
+      this.connection.off('disconnected', stopWaiting);
+    }
+  }
   verifyAccountRouting() {
     const check = this.#accountRouting;
     if (!check || this.#accountScopeChanged) return;
     return check.confirmation ??= this.#verifyRoutingSnapshot(check);
   }
-  async #verifyRoutingSnapshot(check) {
+  async #readAccountSnapshot(deadline) {
     const method = 'account/read', params = { refreshToken: false };
-    let cancelWait, timer;
+    if (!this.protocol.params(method, params)) return;
+    const { promise, cancelWait } = this.connection.request(method, params, undefined, 'control');
     try {
-      if (!this.protocol.params(method, params)) throw new Error('Account read unavailable');
-      const request = this.connection.request(method, params, undefined, 'control');
-      cancelWait = request.cancelWait;
-      const reply = await Promise.race([request.promise,
-        new Promise(resolve => { timer = setTimeout(resolve, 5000); })]);
-      const account = reply && !Object.hasOwn(reply, 'error') ? reply.result : undefined;
+      const reply = await Promise.race([promise, deadline]);
+      const result = reply && !Object.hasOwn(reply, 'error') ? reply.result : undefined;
+      if (result && this.protocol.result(method, result)) return result;
+    } finally {
+      cancelWait?.();
+    }
+  }
+  async #verifyRoutingSnapshot(check) {
+    let timer;
+    try {
+      const deadline = new Promise(resolve => { timer = setTimeout(resolve, 5000); });
+      const account = await this.#readAccountSnapshot(deadline);
       // Native reason attests an unchanged owner generation. Corroborate it privately.
-      if (!account || !this.protocol.result(method, account) || account.account?.type !== 'chatgpt' ||
+      if (account?.account?.type !== 'chatgpt' ||
           account.account.planType !== check.planType || typeof account.userId !== 'string' || !account.userId ||
           (this.#accountUserId !== undefined && this.#accountUserId !== account.userId)) {
         this.#retireAccountScope();
@@ -344,7 +398,6 @@ export class Bridge {
       this.#retireAccountScope();
     } finally {
       clearTimeout(timer);
-      cancelWait?.();
       this.#accountRouting = undefined;
     }
   }
