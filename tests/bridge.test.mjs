@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { execFile } from 'node:child_process';
 import { createHash, webcrypto } from 'node:crypto';
-import { access, mkdtemp, mkdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { access, mkdtemp, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { promisify } from 'node:util';
@@ -1724,7 +1724,8 @@ test('MCP approval summaries hide native payloads, and detail requires pairing e
   const { bridge, connection, otherThreadId, threadId, turn, request, requestNative, send, detailArgs, argsFor } = await elicitationFixture(t, {
     confirmLocal: async ({ params }) => { confirmations.push(params); return false; }
   });
-  const server = buildMcp(bridge);
+  const html = await readFile(new URL('../src/approval.html', import.meta.url), 'utf8');
+  const server = buildMcp(bridge, undefined, html);
   const client = new Client({ name: 'approval-privacy-fixture', version: '1.0.0' });
   t.after(async () => { await client.close(); await server.close(); });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -1784,7 +1785,8 @@ test('MCP approval summaries hide native payloads, and detail requires pairing e
 
 test('URL elicitation echoes stay private in public events, RPC replay and scoped history', async t => {
   const { bridge, connection, a, threadId, otherThreadId, turn, request, detailArgs, argsFor } = await elicitationFixture(t);
-  const server = buildMcp(bridge);
+  const html = await readFile(new URL('../src/approval.html', import.meta.url), 'utf8');
+  const server = buildMcp(bridge, undefined, html);
   const client = new Client({ name: 'url-echo-fixture', version: '1.0.0' });
   t.after(async () => { await client.close(); await server.close(); });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();

@@ -1,3 +1,4 @@
+import { bridgeVersion } from './deployment.mjs';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
@@ -176,7 +177,7 @@ export class NativeConnection extends EventEmitter {
     let timer;
     const handshake = async () => {
       const { promise } = this.#request('initialize', {
-        clientInfo: { name: 'codex-bridge', version: '0.1.0', title: 'Codex Bridge' },
+        clientInfo: { name: 'codex-bridge', version: bridgeVersion, title: 'Codex Bridge' },
         capabilities: {
           experimentalApi: false,
           // This exact opt-in is present in the installed non-experimental schema.

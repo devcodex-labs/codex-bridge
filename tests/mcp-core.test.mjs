@@ -12,6 +12,7 @@ import { startMcp } from '../src/mcp.mjs';
 import { loadProtocol } from '../src/protocol.mjs';
 import { canonicalJson, createBrowserApproval } from '../src/browser-approval.mjs';
 import Ajv from 'ajv';
+import pkg from '../package.json' with { type: 'json' };
 
 // Real SDK, fixture Bridge: verifies transport/tool metadata, not native Codex execution.
 test('official MCP HTTP discovery, auth, four tools and reconnect', async t => {
@@ -36,6 +37,7 @@ test('official MCP HTTP discovery, auth, four tools and reconnect', async t => {
     await client.connect(new StreamableHTTPClientTransport(endpoint, { requestInit: { headers } })); return client;
   }
   const a = await connect(); const b = await connect();
+  assert.equal(a.getServerVersion().version, pkg.version);
   const { tools } = await a.listTools();
   assert.deepEqual(tools.map(x => x.name).sort(), ['codex_call', 'codex_query', 'codex_receive', 'codex_respond']);
   for (const tool of tools) assert.equal(tool.annotations.readOnlyHint, ['codex_query', 'codex_receive'].includes(tool.name));
@@ -62,7 +64,8 @@ test('MCP Apps card resource and UI-only submit tool are available in browser mo
     browserRespond: async args => { seen.push(args); return { state: 'error' }; }
   };
   const token = randomBytes(32).toString('base64url');
-  const http = await startMcp({ bridge, token, port: 0 });
+  const approvalHtml = await readFile(new URL('../src/approval.html', import.meta.url), 'utf8');
+  const http = await startMcp({ bridge, token, port: 0, approvalHtml });
   const client = new Client({ name: 'browser-approval-integration', version: '1.0.0' });
   t.after(async () => { await client.close(); await new Promise(resolve => http.close(resolve)); });
   const endpoint = new URL('http://127.0.0.1:' + http.address().port + '/mcp');

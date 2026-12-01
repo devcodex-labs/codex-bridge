@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHmac, randomBytes } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { mkdtemp, realpath, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -13,6 +13,8 @@ import { createBoundary } from '../src/boundary.mjs';
 import { Bridge } from '../src/bridge.mjs';
 import { canonicalJson, createBrowserApproval } from '../src/browser-approval.mjs';
 import { startMcp } from '../src/mcp.mjs';
+import { NativeIdentityError } from '../src/codex-executable.mjs';
+import pkg from '../package.json' with { type: 'json' };
 import { NativeController } from '../src/native-controller.mjs';
 
 const command = 'item/commandExecution/requestApproval';
@@ -100,7 +102,7 @@ function nativeFixture(children, history, { handshake = 'ready', autoClose = fal
   return connection;
 }
 
-async function setup(t, { plans = [], timing = {}, dieDuringValidation = false, holdSpawn, autoStart = true } = {}) {
+async function setup(t, { plans = [], timing = {}, dieDuringValidation = false, holdSpawn, verifyIdentity, autoStart = true } = {}) {
   const cwd = await realpath(await mkdtemp(join(tmpdir(), 'bridge-recovery-test-')));
   const children = [];
   const history = new Map([['saved', { id: 'saved', cwd, ephemeral: false, status: { type: 'notLoaded' }, turns: [] }]]);
@@ -117,6 +119,7 @@ async function setup(t, { plans = [], timing = {}, dieDuringValidation = false, 
       if (dieDuringValidation && result?.userAgent === 'die') children.at(-1).eof();
       return typeof result?.userAgent === 'string';
     },
+    verifyIdentity,
     timing: { backoffMs: [2, 4, 8], closeMs: 600, initializeMs: 500, ...timing }
   });
   t.after(async () => {
@@ -172,12 +175,13 @@ test('same MCP listener pins exchanges to their original native generation throu
     timing: { closeMs: 2000, initializeMs: 3000 } });
   const token = randomBytes(32).toString('base64url');
   let observeCapture;
+  const approvalHtml = await readFile(new URL('../src/approval.html', import.meta.url), 'utf8');
   const server = await startMcp({ capture: () => {
     const captured = controller.capture();
     observeCapture?.(captured);
     observeCapture = undefined;
     return captured;
-  }, token, port: 0 });
+  }, token, port: 0, approvalHtml });
   t.after(() => { server.closeAllConnections(); server.close(); });
   const url = new URL(`http://127.0.0.1:${server.address().port}/mcp`);
   const headers = {
@@ -318,6 +322,46 @@ test('same MCP listener pins exchanges to their original native generation throu
   assert.notEqual(fresh.thread.id, threadId);
   assert.equal((await receive({ epoch: next, threadId: fresh.thread.id, cursor: before.nextCursor, waitMs: 0 })).state, 'error');
   assert.equal(replacement.frames.filter(frame => frame.method === 'thread/resume').length, 1);
+});
+
+test('native identity veto before spawn or after initialize cannot publish a new generation', async t => {
+  for (const afterInitialize of [false, true]) {
+    let replaced = false;
+    const drift = () => { if (replaced) throw new NativeIdentityError('native-identity-mismatch'); };
+    const { children, controller, cwd, status } = await setup(t, { plans: [{}, { autoClose: true }],
+      ...(afterInitialize ? { verifyIdentity: drift } : { holdSpawn: drift }) });
+    const original = await status(), epoch = original.epoch;
+    const old = children[0], bridge = controller.capture().bridge;
+    const receive = args => bridge.receive(args);
+    assert.equal(original.result.bridgeVersion, pkg.version);
+    assert.equal(old.frames[0].params.clientInfo.version, pkg.version);
+    const started = await rpcResult('start before identity drift', bridge.call({
+      method: 'thread/start', expectedEpoch: epoch, requestKey: 'start-before-drift', params: { cwd }
+    }), receive);
+    const threadId = started.thread.id;
+    const window = await receive({ epoch, threadId, waitMs: 0 });
+    assert.ok(window.nextCursor);
+    const dispatched = Promise.withResolvers();
+    old.holdTurnStart = () => dispatched.resolve();
+    const write = bridge.call({ method: 'turn/start', expectedEpoch: epoch, requestKey: 'pending-during-drift',
+      params: { threadId, input } });
+    await dispatched.promise;
+    replaced = true;
+    old.eof();
+    old.finish();
+    const receipt = await write;
+    assert.ok(receipt.rpcId);
+    await rpcResult('dispatched write during identity drift', Promise.resolve(receipt), receive, 'unknown');
+    assert.equal((await receive({ epoch, rpcId: receipt.rpcId, waitMs: 0 })).state, 'unknown');
+    await assert.rejects(receive({ epoch, threadId, cursor: window.nextCursor, waitMs: 0 }), /Native connection not ready/);
+    const failure = await atState(status, 'failed');
+    assert.equal(failure.epoch, original.epoch);
+    assert.equal(failure.result.ready, false);
+    assert.equal(recovery(failure).failure, 'native-identity-mismatch');
+    assert.equal(recovery(failure).attempts, 1);
+    assert.equal(children.length, afterInitialize ? 2 : 1);
+    if (afterInitialize) assert.equal(children[1].kills(), 1);
+  }
 });
 
 test('recovery retires failed candidates before retry and exhausts the attempt budget', async t => {

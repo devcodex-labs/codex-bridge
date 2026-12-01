@@ -118,6 +118,18 @@ server.listen(0, '127.0.0.1', () => {
     Set-Content -LiteralPath $healthFile -Value $address
     if (!(Get-TunnelReadiness $healthFile).ready) { throw 'The loopback HTTP readiness probe failed.' }
     Write-Output 'Windows doctor authenticated Bridge and local readiness HTTP probes passed.'
+    $expected = @{ bridgeVersion = '0.0.0'; build = @{ state = 'clean'; commit = ('a' * 40); sha256 = ('c' * 64) }
+        native = @{ version = 'codex-cli 0.169.1'; sha256 = ('d' * 64) } }
+    $running = @{ bridgeVersion = '0.0.0'; codexVersion = 'codex-cli 0.169.1'; build = $expected.build
+        nativeIdentity = @{ sha256 = $expected.native.sha256 }; recovery = @{} }
+    if (!(Show-BridgeDeployment $running $expected)) { throw 'A matching deployment must verify.' }
+    if (Show-BridgeDeployment $probe.status $expected 3>$null) { throw 'Ready legacy response lacks build identity.' }
+    $running.nativeIdentity.sha256 = 'e' * 64
+    if (Show-BridgeDeployment $running $expected 3>$null) { throw 'Different bytes at the same native version must report drift.' }
+    $running.nativeIdentity.sha256 = $expected.native.sha256
+    $running.build = @{ state = 'dirty'; commit = $expected.build.commit; sha256 = $expected.build.sha256 }
+    if (Show-BridgeDeployment $running $expected 3>$null) { throw 'A dirty runtime must report an unverifiable deployment.' }
+    Write-Output 'Windows identity check distinguishes matching, legacy, dirty and same-version native drift.'
 } finally {
     if ($listener -and !$listener.HasExited) { $listener.Kill(); $null = $listener.WaitForExit(5000) }
     if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force }

@@ -1,5 +1,8 @@
 import { constants } from 'node:fs';
-import { access, realpath, stat } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { promisify } from 'node:util';
+import { access, open, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 
 const windows = process.platform === 'win32';
@@ -59,4 +62,68 @@ export async function resolveCodexExecutable(configured) {
     if (npm) return npm;
   }
   throw new Error('Could not find the native Codex CLI. Install Codex or add its installation to PATH');
+}
+
+const exec = promisify(execFile);
+export class NativeIdentityError extends Error {
+  constructor(reason) {
+    super(reason === 'native-identity-mismatch'
+      ? 'Native executable changed since schema generation. Arrange a manual Bridge restart with the intended Codex installation.'
+      : 'Native executable identity could not be verified. Check the Codex installation before restarting Bridge.');
+    this.reason = reason;
+  }
+}
+
+export async function executableDigest(file, signal) {
+  let handle;
+  try {
+    signal?.throwIfAborted();
+    if (path.relative(file, await realpath(file))) throw new NativeIdentityError('native-identity-mismatch');
+    handle = await open(file, 'r');
+    const before = await handle.stat({ bigint: true });
+    if (!before.isFile() || before.size < 1n || before.size > 1024n * 1024n * 1024n) throw new Error();
+    const deadline = AbortSignal.timeout(15000);
+    const bounded = signal ? AbortSignal.any([signal, deadline]) : deadline;
+    const hash = createHash('sha256');
+    let bytes = 0n;
+    for await (const chunk of handle.createReadStream({ autoClose: false, highWaterMark: 1024 * 1024, end: Number(before.size), signal: bounded })) {
+      bytes += BigInt(chunk.length);
+      hash.update(chunk);
+    }
+    const openFile = await handle.stat({ bigint: true }), onDisk = await stat(file, { bigint: true });
+    const keys = ['dev', 'ino', 'size', 'mtimeNs', 'ctimeNs'];
+    if (path.relative(file, await realpath(file)) || bytes !== before.size || keys.some(key => before[key] !== openFile[key] || before[key] !== onDisk[key])) {
+      throw new NativeIdentityError('native-identity-mismatch');
+    }
+    return hash.digest('hex');
+  } catch (error) {
+    if (error instanceof NativeIdentityError) throw error;
+    throw new NativeIdentityError('native-identity-unavailable');
+  } finally {
+    await handle?.close();
+  }
+}
+
+export async function executableVersion(file, { cwd, env, signal }) {
+  try {
+    const { stdout } = await exec(file, ['--version'], { cwd, env, signal, encoding: 'utf8',
+      timeout: 10000, maxBuffer: 65536, windowsHide: true });
+    const version = stdout.trim();
+    if (version.length <= 128 && /^codex(?:-cli)? [\w.+-]+$/.test(version)) return version;
+  } catch { /* Local tool and OS errors can include paths or private environment details. */ }
+  throw new NativeIdentityError('native-identity-unavailable');
+}
+
+export async function pinNativeExecutable(file, options) {
+  const sha256 = await executableDigest(file, options.signal);
+  const version = await executableVersion(file, options);
+  await verifyNativeExecutable(file, { sha256 }, options);
+  return Object.freeze({ sha256, version });
+}
+
+export async function verifyNativeExecutable(file, pinned, options, probeVersion = false) {
+  if (await executableDigest(file, options.signal) !== pinned.sha256 ||
+      (probeVersion && await executableVersion(file, options) !== pinned.version)) {
+    throw new NativeIdentityError('native-identity-mismatch');
+  }
 }

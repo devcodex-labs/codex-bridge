@@ -1,3 +1,4 @@
+import { bridgeVersion } from './deployment.mjs';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { ReleasedThreads, RpcCapacityError, RpcLedger, ThreadEvents, eventThread } from './messages.mjs';
@@ -131,8 +132,8 @@ export class Bridge {
   #releaseEnabled;
   #releasedThreads;
   constructor({ connection, protocol, boundary, idKey, confirmLocal, verifyBrowserApproval, sanitize = createSanitizer(),
-    version = 'unknown', waitMs = 15000, rpcLedgerOptions }) {
-    Object.assign(this, { connection, protocol, boundary, sanitize, version, waitMs, epoch: connection.epoch, verifyBrowserApproval });
+    codexVersion = 'unknown', build = { state: 'unknown' }, nativeIdentity = null, waitMs = 15000, rpcLedgerOptions }) {
+    Object.assign(this, { connection, protocol, boundary, sanitize, codexVersion, build, nativeIdentity, waitMs, epoch: connection.epoch, verifyBrowserApproval });
     this.ledger = new RpcLedger(this.epoch, rpcLedgerOptions);
     this.events = new ThreadEvents(this.epoch);
     this.#releaseEnabled = boundary.methods.includes(unsubscribeMethod);
@@ -600,7 +601,8 @@ export class Bridge {
       const { sandbox, approvalPolicy, approvalsReviewer, networkAccess, defaultModel, defaultReasoningEffort, tempArtifactsDir, methods } = this.boundary;
       return { epoch: this.epoch, state: 'ok', result: {
         ready: this.connection.state === 'ready', nativeState: this.connection.state,
-        disconnect: this.connection.diagnostic ?? null, version: this.version, methods, approvals: this.protocol.approvals,
+        disconnect: this.connection.diagnostic ?? null, bridgeVersion, codexVersion: this.codexVersion,
+        version: this.codexVersion, build: this.build, nativeIdentity: this.nativeIdentity, methods, approvals: this.protocol.approvals,
         rpcCapacity: { ledger: this.ledger.usage, native: this.connection.rpcCapacity ?? null, eventWindows: this.events.windowCount,
           ...(this.#releasedThreads && { releasedThreads: this.#releasedThreads.usage }),
           threads: { admitted: this.#threads.size, opening: this.#starts, unconfirmedStarts: this.#unconfirmedStarts,

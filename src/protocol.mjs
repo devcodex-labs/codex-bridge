@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { queryMethods, callMethods } from './boundary.mjs';
@@ -17,12 +18,14 @@ const responseFiles = Object.freeze({
   'thread/turns/list': 'ThreadTurnsListResponse.json', 'thread/items/list': 'ThreadItemsListResponse.json',
   'turn/start': 'TurnStartResponse.json', 'turn/steer': 'TurnSteerResponse.json', 'turn/interrupt': 'TurnInterruptResponse.json'
 });
-async function load(dir, file, optional = false) {
+async function load(dir, file, optional, fingerprint) {
   const name = join(dir, file);
   try {
     const s = await stat(name);
     if (!s.isFile() || s.size > 32 * 1024 * 1024) throw new Error('Invalid schema file');
-    return JSON.parse(await readFile(name, 'utf8'));
+    const text = await readFile(name, 'utf8');
+    fingerprint.update(file).update('\0').update(String(Buffer.byteLength(text))).update('\0').update(text);
+    return JSON.parse(text);
   } catch (e) {
     if (optional && e.code === 'ENOENT') return null;
     throw new Error('Cannot load generated protocol schema: ' + file);
@@ -54,10 +57,12 @@ export async function loadProtocol(dir, { compile } = {}) {
     const ajv = new Ajv({ strict: false, validateFormats: false, allErrors: false, ownProperties: true });
     compile = s => ajv.compile(s);
   }
-  const client = await load(dir, 'ClientRequest.json');
-  const server = await load(dir, 'ServerRequest.json');
-  const notifications = await load(dir, 'ServerNotification.json');
-  const initialization = await load(dir, 'v1/InitializeResponse.json', true) ?? await load(dir, 'InitializeResponse.json', true);
+  const fingerprint = createHash('sha256');
+  const read = (file, optional = false) => load(dir, file, optional, fingerprint);
+  const client = await read('ClientRequest.json');
+  const server = await read('ServerRequest.json');
+  const notifications = await read('ServerNotification.json');
+  const initialization = await read('v1/InitializeResponse.json', true) ?? await read('InitializeResponse.json', true);
   const initialized = initialization && compile(initialization);
   const fields = new Map(), params = new Map(), results = new Map(), requests = new Map(), replies = new Map(), events = new Map();
   const nativeEvents = new Set();
@@ -69,7 +74,7 @@ export async function loadProtocol(dir, { compile } = {}) {
     const part = variant?.properties?.params;
     const resolved = resolve(client, part);
     if (!resolved?.properties) continue;
-    const result = await load(dir, 'v2/' + responseFiles[m], true);
+    const result = await read('v2/' + responseFiles[m], true);
     if (!result) continue;
     fields.set(m, new Set(Object.keys(resolved.properties)));
     if (resolved.properties.approvalsReviewer) reviewerSchemas.set(m, resolved.properties.approvalsReviewer);
@@ -79,7 +84,7 @@ export async function loadProtocol(dir, { compile } = {}) {
   for (const [m, file] of Object.entries(approvalFiles)) {
     const variant = serverVariants.get(m);
     if (!variant?.properties?.params) continue;
-    const response = await load(dir, file, true);
+    const response = await read(file, true);
     if (!response) continue;
     requests.set(m, compilePart(compile, server, variant.properties.params));
     replies.set(m, compile(response));
@@ -96,7 +101,7 @@ export async function loadProtocol(dir, { compile } = {}) {
     (capabilities?.anyOf ?? capabilities?.oneOf ?? [capabilities]).some(part =>
       resolve(client, part)?.properties?.mcpServerOpenaiFormElicitation?.type === 'boolean');
   return {
-    fields, methods: [...fields.keys()], approvals: [...requests.keys()], events: [...events.keys()], supportsOpenaiFormElicitation,
+    schemaSha256: fingerprint.digest('hex'), fields, methods: [...fields.keys()], approvals: [...requests.keys()], events: [...events.keys()], supportsOpenaiFormElicitation,
     supportsApprovalsReviewer: (method, reviewer) => {
       const schema = reviewerSchemas.get(method);
       return !!schema && validate(compilePart(compile, client, schema), reviewer);

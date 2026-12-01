@@ -1,6 +1,6 @@
 import { createServer } from 'node:http';
 import { timingSafeEqual } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { bridgeVersion } from './deployment.mjs';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z } from 'zod';
@@ -27,13 +27,14 @@ const tools = [
     z.object({ epoch: id, threadId: id.optional(), rpcId: id.optional(), cursor: id.optional(), waitMs: z.number().int().min(0).max(30000).optional(), limit: z.number().int().min(1).max(100).optional(), detail: z.enum(['key', 'all']).optional() }).strict()],
   ['codex_respond', 'respond', false, 'Reply to one pending native approval. Accept requires independent local human confirmation. No persistent or elevated permission grants.', z.object({ epoch: id, threadId: id, requestHandle: id, result: params.optional(), error: params.optional() }).strict()]
 ];
-export function buildMcp(bridge, queryStatus) {
-  const mcp = new McpServer({ name: 'codex-bridge', version: '0.1.0' });
+export function buildMcp(bridge, queryStatus, approvalHtml) {
+  const mcp = new McpServer({ name: 'codex-bridge', version: bridgeVersion });
   const exposedTools = [...tools];
   if (bridge.verifyBrowserApproval) {
+    if (!approvalHtml?.trim()) throw new Error('Cannot read the browser approval resource at startup');
     const mimeType = 'text/html;profile=mcp-app';
     mcp.registerResource('codex-approval-card', approvalUi, { mimeType }, async () => ({
-      contents: [{ uri: approvalUi, mimeType, text: await readFile(new URL('./approval.html', import.meta.url), 'utf8') }]
+      contents: [{ uri: approvalUi, mimeType, text: approvalHtml }]
     }));
     exposedTools.push(
       ['codex_approval_card', 'browserApprovalCard', true,
@@ -79,7 +80,7 @@ async function body(req) {
   return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks, size)));
 }
 // MCP exchanges own only their SDK transport, never the native connection or Thread.
-export async function startMcp({ bridge, capture = () => ({ bridge }), token, port = 8765 }) {
+export async function startMcp({ bridge, capture = () => ({ bridge }), token, port = 8765, approvalHtml }) {
   if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{32,128}$/.test(token)) throw new Error('Independent random loopback token required');
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('Invalid port');
   let active = 0;
@@ -102,7 +103,7 @@ export async function startMcp({ bridge, capture = () => ({ bridge }), token, po
       const generation = capture();
       const parsed = await body(req);
       if (res.destroyed) return;
-      mcp = buildMcp(generation.bridge, generation.queryStatus);
+      mcp = buildMcp(generation.bridge, generation.queryStatus, approvalHtml);
       const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
       await mcp.connect(transport);
       if (res.destroyed) { await mcp.close(); return; }
