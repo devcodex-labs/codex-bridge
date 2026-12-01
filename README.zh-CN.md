@@ -1,0 +1,134 @@
+# Codex Bridge
+
+[English](README.md) · [Windows 配置](docs/windows-workspace.md) · [架构](docs/architecture.zh-CN.md) · [支持矩阵](docs/support-matrix.zh-CN.md)
+
+## Codex Bridge 的职责
+
+Codex Bridge 是连接 MCP 与本机 Codex App Server 的轻量双向适配层。它负责作用域内的请求路由、原生状态和事件、审批传递、写入回执与恢复。信任边界是单个可信本机操作者和共享的私有 ChatGPT Connector。模型与工具执行、原生审批策略、文件沙箱与网络限制由 Codex App Server 和操作系统负责。Bridge 固定并验证原生策略。Bridge 不提供第二执行引擎、OS 沙箱、防火墙、提权组件、账户或权限平台、任务调度器、Agent Loop、会话管理器、数据库或独立后台工作进程。[架构](docs/architecture.zh-CN.md)
+
+## 在 Windows 11 启动 Bridge
+
+使用 PowerShell 7.2 或以上、Node.js 22.13 或以上及已安装并登录的本机 Codex CLI。需要已有且经授权的私有 ChatGPT Tunnel 和 Connector。仓库不提供这两项的开通流程。[支持矩阵](docs/support-matrix.zh-CN.md)
+
+在仓库根目录运行以下命令。
+
+```powershell
+npm run start
+```
+
+启动器按需安装锁定的 npm 依赖，校验并缓存官方 Tunnel Runtime-only v0.0.21 二进制文件，生成本机通信令牌，并在独立控制台启动 Bridge。Runtime-only 部署的端到端兼容性尚未完整验收。Bridge 在 PATH 或 Windows npm 安装中查找原生 Codex，用同一可执行文件生成 schema 并启动其自有的 stdio App Server。
+
+- **首次连接**输入已有的 ChatGPT Tunnel ID 和 Runtime Key。启动器遮蔽输入并使用 Windows DPAPI 把 key 保存到 `%LOCALAPPDATA%\CodexBridge\tunnel.local.json`。后续启动复用。`npm run start:configure` 可替换本机保存的凭据。环境变量提供的凭据仅作用于本次启动，Runtime 通过环境变量接收 key。
+- **默认配置**使用 `%LOCALAPPDATA%\CodexBridge\workspace`、`read-only` 与 127.0.0.1:8765。默认启动无需配置文件。
+- **项目配置**可复制 `config.example.json` 为 `config.local.json`，再按需添加绝对路径 `allowedRoots`。若未配置新 Thread 的模型和推理等级偏好，由原生 Codex 选择。Git 忽略本机配置。[配置模板](config.example.json) · [Windows 配置](docs/windows-workspace.md)
+- **临时产物**可配置 `tempArtifactsDir`，例如 C:/path/to/artifacts。`thread/start`、`thread/read` 和 `thread/resume` 的成功回执可在 result 同级返回该 Thread 稳定的 `artifactDirectory`。[产物路径](docs/windows-workspace.md#指定任务产物的位置)
+- **重启 Tunnel**在启动器窗口按 Ctrl+C，再在同一终端运行启动命令。启动器会尝试复用仍运行的 Bridge 和其令牌。停止 Bridge 需在 Bridge 自己的窗口按 Ctrl+C。
+- **审批**默认 `approvalPolicy`: "`on-request`" 与 `approvalsReviewer`: "user"。配置由 `config.local.json` 控制，入口均拒绝旧的 --web-approvals。原生自动审查用 `on-request` + `auto_review`，只覆盖符合条件的请求。[Windows 配置](docs/windows-workspace.md#配置审批联网和新会话模型)
+- **网页审批**复用同一张配对卡片，处理命令、文件变更、权限请求和 MCP elicitation。符合策略的网络请求和完整原生补丁可单次批准，补丁包含明确为空的文件新增和删除。权限追加只允许拒绝。HTTPS 授权请求的批准要求配对卡片的完整预览，表单批准在卡片与终端使用同样的预览门禁。隔离 Windows 原生拒绝回路已测，真实 ChatGPT 宿主中的人工批准尚未验收。[审批配置与验收](docs/windows-workspace.md#在-chatgpt-会话里处理审批)
+
+Runtime 就绪后刷新已有私有 Connector。四个基础工具是 `codex_query`、`codex_call`、`codex_receive`、`codex_respond`。启用网页审批时增加用于打开卡片的 `codex_approval_card`，以及仅供 App 调用的 `codex_approval_detail` 和 `codex_approval_submit`。配对签名绑定 `epoch`、请求和预览摘要。URL 请求可通过 `codex_respond` 拒绝或取消。Bridge 拒绝持久授权和提权。
+
+本机令牌用于 Runtime 向 Bridge 认证，远端访问由私有 Connector 控制。手工启动可设置独立随机 `CODEX_BRIDGE_TOKEN`，运行 node src/index.mjs [local-configuration.json] 并独立启动 Runtime。[官方 Runtime-only 二进制](https://github.com/openai/tunnel-client/releases/tag/v0.0.21)
+
+Bridge 用环境变量白名单启动 Codex，包括路径、home、临时目录、区域设置和 Codex 目录。控制面 key、Bridge 令牌和模型 API key 不传入原生子进程。依赖启动 shell 任意环境变量的工具可能表现不同。
+
+审批句柄最长有效 120 秒，届时若请求仍待处理，Bridge 尝试拒绝。Codex 可以先结束请求。终端确认等候最多 20 秒，且不超过句柄剩余时间。网页每次宿主工具调用等候最多 25 秒。发送决定后超时表示结果未知，先查询请求或原生状态。这些窗口约束审批和界面调用，Turn 按原生行为运行。
+
+在另一个 Windows 终端运行 `npm run doctor` 检查 CLI、Bridge 和本机 Tunnel Runtime。结果包括已加载的默认模型与推理等级。所有检查通过返回 0；检查失败或部署身份告警返回 1。用 ChatGPT 中的 `bridge/status` 检查端到端连接。
+
+### 调用和观察
+
+1. 使用 `codex_query` 调用 {"method":"`bridge/status`"}，记录就绪状态、Codex 版本、`epoch` 和可用方法。发现工具和读取状态不会新建 Thread。
+2. 通过 `codex_call` 发送当前 `expectedEpoch`、新 `requestKey`、`method: "thread/start"` 和 `params: {cwd: "<authorized directory>"}`。已加载的 Thread 可先以 `thread/read` 和 `includeTurns`: false 读元数据。使用原生 Thread ID 与新 key 执行 `turn/start`。需要写临时文件时，在任务原文注明用户指定位置或 `artifactDirectory`，并让 Codex 验证文件存在。写入仍受本机策略控制。
+3. 用 `codex_receive` 读取指定 Thread 的事件与游标；pending RPC 使用 `rpcId`。检查原生终态和状态。可在后续 Chat 轮次用同一 Thread ID 和游标跟进长 Turn。单次等待最多 30 秒。
+4. 遇到 gap、截断或结果未知时，通过原生历史核对。同一 key 的保留仅限本 `epoch`。避免重放未知结果或已过期的写入。查找或恢复未接入 Thread 要求已安装 schema 提供账户作用域字段。
+5. `turn/steer` 需要 `expectedTurnId`，`turn/interrupt` 需要显式 `turnId`。`codex_respond` 需要该 Thread 待处理的句柄和原生决定。回复后检查原生事件或 Turn 状态。
+6. 隔离验收中，受控的原生断连应暂时显示 ready: false，恢复成功后在同一监听地址提供新 `epoch`。查询原生历史后再显式恢复空闲 Thread。验收记录原代、新代、关闭确认与恢复状态。
+
+Bridge 使用一个原生进程承载多个 Thread，通信记录容量有限。[历史验收记录](docs/evidence/R2-verification.md)
+
+### 工具和状态
+
+| 工具 | 用途 |
+| --- | --- |
+| `codex_query` | 读取 `bridge/status` 或作用域内的原生查询。状态不要求 `epoch`，原生查询使用返回的 `expectedEpoch`。 |
+| `codex_call` | 携带 `expectedEpoch`、`requestKey`、method、params 派发允许的原生写入。 |
+| `codex_receive` | 带 `epoch`，选择 `threadId` 和可选事件 `cursor`，或传入 `rpcId`。waitMs 为 0–30,000，轮询不会启动或取消 Turn。 |
+| `codex_respond` | 携带 `epoch`、`threadId`、`requestHandle` 和一个原生 result 或 error 回复。批准需要独立的本机人工确认。 |
+| `codex_approval_card` | 启用时打开待审批卡片。仅 App 可调用的 `codex_approval_detail` 和 `codex_approval_submit` 使用配对签名。 |
+
+`bridge/status` 返回就绪状态、`epoch`、可用方法、Codex 和 Bridge 版本、部署身份与原生恢复状态。以运行实例的返回值发现实际可用方法。[原生方法范围](docs/architecture.zh-CN.md)
+
+### 信任边界和公开诊断
+
+同一私有 Connector 中的 Chat 共享一个可信本机操作者。Thread ID、Turn ID 和游标负责路由。`allowedRoots` 使用解析后的精确会话 `cwd`，不提供逐 Chat 身份隔离或独立的文件系统限制。原生 Codex 执行任务沙箱：`read-only` 限制写入，`workspace-write` 使用原生工作区权限和本机网络开关，`danger-full-access` 按本机用户文件权限与联网能力运行。新建和恢复固定本机策略，回执不匹配时拒绝接入。Windows 联网效果由原生沙箱决定，隔离的 0.169.1 `unelevated` 探针在网络开关两种值时均访问到受控回环端点。[Windows 沙箱](https://learn.chatgpt.com/docs/windows/windows-sandbox)
+
+历史发现在原生 currentAccountOnly 与精确 `cwd` 内。未接入 ID 在支持时按 ID 查询一次，旧 schema 最多查十页、每页一百。原生默认筛选可能省略归档或非交互历史。`thread/loaded/list` 仅返回原生已加载与 Bridge 已接入的交集。安装 schema 支持 account/updated.reason=workspaceRoutingReady 且内部 account/read 快照确认 ChatGPT authMode、匹配的 planType、非空 userId 时保留当前 `epoch`。已核实过的 userId 必须保持一致；核验最多五秒且关闭 token 刷新。其余或无法核实的账户更新使旧游标、缓存读取和审批失效，让自有 App Server 在新 `epoch` 恢复；已派发写入需在本机核对。账户管理、配置写入、删除归档、直接 shell 与文件系统 RPC 不在允许列表。
+
+公开事件与历史裁剪审批请求详情、文件补丁、MCP 输入输出和部分命令字段。命令输出和代理文本可能可见，脱敏为尽力处理。敏感预览通过配对卡片，其他信息用本机 Codex 查看。除工具可见性限制外，Bridge 校验 `epoch`、Thread、句柄和 HMAC。HMAC 证明密钥持有，打开外部链接不代表授权成功。item/tool/requestUserInput 等不支持的原生请求没有远程回复工具。
+
+按结果 state 与安全错误分类处理。`requestRejected` 表示请求被本机拒绝，`scopeRejected` 表示作用域失效或不获授权；`rpcBusy`、`nativeBusy`、`threadCapacity` 表示容量限制。已核实作用域的原生失败返回 category: "`nativeError`" 与安全数字码。stage: "preflight" 表示 Thread 核验失败，请求操作尚未派发。未核实的 Thread 使用不带原生码的统一错误以免泄露记录是否存在。授权目录的 `thread/list` 原生失败包含安全码和 RPC ID，空列表是成功结果。`nativeResponseInvalid` 表示无法核实的读取响应，`bridgeError` 表示意外 Bridge 异常。pending、unknown 和截断各有后续核对路径。forwarded 仅表示审批回包已写入原生连接，后续执行以原生事件和历史为准。[Windows 安全诊断](docs/windows-workspace.md#信任边界与安全诊断)
+
+### 原生历史与大小限制
+
+`thread/read` 默认 `includeTurns`: false，显式设为 true 可在限制内读取完整历史。安装 schema 支持时 `thread/resume` 使用 `excludeTurns`: true。先通过 `thread/turns/list` 读取 Turn ID 和状态，再用 `thread/items/list` 获取对应 Turn 的项目。支持时默认 `itemsView`: "summary"；"notLoaded" 返回空的 items，"full" 返回该页完整项目。summary 仍可能含长消息。
+
+示例是带当前 `epoch` 的 `codex_query`，`method: "thread/turns/list"`，`params: {threadId: "<native Thread ID>", sortDirection: "asc", itemsView: "notLoaded", limit: 10}`。asc、desc 和 `itemsView` 由安装 schema 控制。CLI 0.169.1 和 0.172.0 中 Turn 默认降序、item 默认升序。同一作用域和顺序下，将不透明 `nextCursor` 传入下一页。`codex_receive` 的事件游标另有 Bridge `epoch` 和 Thread 作用域。
+
+- **128 KiB RPC 回执**按完整 UTF-8 JSON 字节计算，包括 `epoch`、`rpcId`、保留信息与 `artifactDirectory`。MCP 同时返回 JSON 文本和结构化内容，HTTP 响应体积还受 JSON 转义影响。
+- **超限历史**返回 state: "partial" 与 truncated: true，当前页未返回任何行。recovery.params 提供原页位置和较小的 limit 或较低详情；首页不含 `cursor`。若返回 recovery.changes，将修改应用到原请求并保持原作用域和游标。单个 item 在 limit: 1 时仍可能超限，可到本机 Codex 查看完整内容。
+- **超限写入回执**state: "ok" 且 truncated: true 时包含经验证的 Thread 或 Turn、可用原生状态、RPC ID 及可选产物路径。用作用域历史查明详情。state: "unknown" 需先在原生历史或本机会话核对，再采取行动。原 key 在本 `epoch` 的保留期内仍返回稳定回执。
+- **事件**每 Thread 最多 256 条及 256 KiB，单次 receive 对事件条目预算 24 KiB。截断事件有标记并设置 gap: true。key 详情用 skipped 报告跳过的 delta；若事件仍在窗口，可从保存的游标用 detail: "all" 读取。
+- **4 MiB 原生帧**可能在验证类型、RPC ID 或作用域前被 JSONL 拒绝，自有 App Server 会断连。恢复成功会发布新 `epoch`。再次读取前检查 `bridge/status`，核对结果未知的写入。元数据查询和分页可减少超限。
+
+### RPC 容量与恢复
+
+- **查询**最多 128 个查询记录，其中至多 64 个 pending；终态结果保留 60 秒。池满可回收已经交付的终态结果，待处理或未交付终态留至完成或过期。查询 RPC ID 过期后可重新发起作用域内的读取。
+- **写入**独立容量为 256 个 key，受理后同 key 同内容复用 RPC ID 和结果，完成后保留 30 分钟，包括错误和 unknown。不同内容冲突，满容量的新 key 在派发前返回 `rpcBusy`。不支持的方法或无效外围请求在受理前拒绝。受理后未通过本机校验的回执也按相同期限保留。过期 key 可能被视为新请求，先核对未知或过期写入。
+- **原生容量**共享管道最多 256 个请求、8 MiB 写缓冲。读取上限 192 槽和 6 MiB，写入及其元数据或账户核验分开保留 64 槽和 2 MiB。通过 `bridge/status` 的 rpcCapacity 检查。放弃已派发请求释放本机等待，最小 ID 仍计入原生容量直到回复或断连。未发送的排队帧移除，正在写入的帧留至回调或连接关闭。
+- **本机关联**受理后 120 秒内等待可核验响应，包括前置检查；覆盖四个最长 receive 窗口及 G06 测得的受控 17 秒延迟。receive 可先返回 pending。64 个等待槽位用尽时立即返回 RPC ID，可用 waitMs: 0 轮询。关联过期可重试读取，未发送写入为 error，已派发写入为 unknown 并尽量附经过验证的 ID。迟到回执不能修改终态。已获得启动回执的 Turn 仍按原生行为运行。
+- **未确认接入**已派发但无有效回执的 start/resume 仍占共享的 32 个 Thread 槽位之一。未确认 resume 封锁该 ID；身份未知的 start 使本 `epoch` 不再允许新的 resume。用原生历史或本机 Codex 核对，已接入的其他 Thread 仍保留其作用域和游标。
+
+### 释放和恢复 Thread
+
+只有操作者明确要求释放空闲 Thread 时，才用当前 `expectedEpoch`、新 `requestKey` 调用 `thread/unsubscribe`，并仅传 `params: {threadId: "<native Thread ID>"}`。已安装 schema 必须支持该操作。释放会影响连接上共享订阅的所有 Chat。关闭 Chat 或停止轮询不会释放。活跃工作、待审批、作用域 RPC 与未知状态会阻止释放。
+
+- 成功回执在 result.status 中给出 unsubscribed、notSubscribed 或 notLoaded，对应已移除、连接原本无订阅、运行时已不在内存。Bridge 可回收已验证的接入和事件窗口，原生历史仍可查询。Native 可能延后卸载 Thread。
+- `thread/closed` 只含 Thread ID；closeObserved: true 只是释放期间看到了通知，是否成功以原生回执为准。释放结果 unknown 会保留槽位并阻止当前 `epoch` 的该 Thread 写入；保留原 key，使用历史或本机 Codex 核对。
+- 已确认释放后用新 key 调用 `thread/resume`。Bridge 复核账户、目录和空闲状态。新窗口使用新游标，旧长轮询、游标和审批句柄失效。没有匹配释放历史的 ID 可接收普通 Thread 事件；符合 schema 且没有 Turn ID 的 MCP elicitation 可关联到该窗口已确认的活动 Turn。
+- 同一原生连接保留 64 个精确释放 ID，并用固定 64 KiB 汇总更早的记录。匹配时返回 `eventScope`: "`turnOnly`"，`eventScopeReason` 为 `releasedThread` 或 `possiblePastRelease`，事件和审批须绑定经验证的 Turn ID。汇总可能保守地匹配新 ID，释放仍可继续释放槽位；新原生连接重置该索引。仅凭时间或 `thread/closed` 无法证明旧消息已全部排空。
+
+### 构建身份和升级
+
+私有包版本供 MCP 服务、原生客户端初始化及 `bridge/status.bridgeVersion` 使用，当前 0.0.0 是未发布开发版本。codexVersion 显示启动绑定的 CLI 版本；旧 version 字段是其弃用别名。MCP Apps 协议、审批卡片和签名各有独立版本。
+
+`bridge/status.build` 返回启动时可核验的 Git 基准、观察到的部署 SHA-256 和依赖元数据校验结果。clean 表示运行 JavaScript、审批 HTML、启动器、包和锁文件在纳入 Git 换行规则后匹配基准，且安装的直接依赖版本与锁文件一致。本机设置、凭据和其他文件不在范围内。dirty、mismatch、unknown 分别表示纳入范围的改动、依赖元数据不一致和缺少证据。该检查不证明依赖代码、OS 或整个进程的完整性。
+
+Bridge 在装载过程中核验部署，监听前固定审批 HTML；启用卡片但加载失败会阻止启动。运行实例保留其启动身份和卡片版本。Windows 启动器与 `npm run doctor` 比较运行状态、checkout 和配置的 CLI，显示两方身份，对 dirty、unknown 或不一致报错；即使连接可达，doctor 也非零退出。启动器不会替换仍在运行且通过认证的 Bridge 或其依赖，请安排手工更新与重启。
+
+`nativeIdentity` 含 canonical 原生可执行文件和实际加载的生成 schema 的 SHA-256。Bridge 在 schema 生成前后及原生初始化前后核验。恢复要求同一可执行文件身份且符合已固定 schema；文件变化、失踪或无法校验时会用固定诊断停止恢复。先检查目标安装，再手工重启并核对旧写入。检查保护可见的正常更新竞态，不提供 OS 级证明。升级不自动执行，也不会重放写入。
+
+## 故障排查
+
+先在 Windows 运行 `npm run doctor`，再从私有 Connector 调用 `bridge/status`。部署不一致、原生 schema 不支持或可写会话被拒绝时，检查本机可执行文件与策略。结果未知时保留原 key 用于核对。新 `epoch` 下先读取作用域历史，再明确恢复符合条件的 Thread。[Windows 诊断](docs/windows-workspace.md#启动诊断)
+
+## 停止和卸载
+
+确认本机工作适合中断后，在启动器和 Bridge 各自的终端按 Ctrl+C。只停 Tunnel 会留下 Bridge。删除源码 checkout 之前，把需要保留的本机配置和产物备份到外部，再移除 checkout 及其依赖目录。只删除 `%LOCALAPPDATA%\CodexBridge` 下打算丢弃的本项目缓存或保存的 Windows 凭据；按需保留工作区与产物。已安装 Codex CLI、Codex home 与上游 Connector 分开管理。[Windows 移除说明](docs/windows-workspace.md#升级和移除)
+
+## 测试和维护
+
+使用 Node.js 22.13 或以上，在 checkout 中运行以下命令。
+
+```powershell
+npm ci --ignore-scripts --no-audit --no-fund
+npm test
+npm run test:core
+npm run test:integration
+```
+
+Windows 还需运行 [CONTRIBUTING](CONTRIBUTING.md) 的启动器检查。GitHub CI 覆盖 Windows 和 Ubuntu，实际原生验证范围见[支持矩阵](docs/support-matrix.zh-CN.md)。漏洞私下报告流程见 [SECURITY](SECURITY.md)，未发布变更见 [CHANGELOG](CHANGELOG.md)。
+
+## 仅供维护者的 G01 POC
+
+[G01 marker 探针](docs/maintainers/g01-poc.md)是独立的历史可行性验证流程，不代表真实 ChatGPT 宿主或 Runtime-only 部署已通过验收。

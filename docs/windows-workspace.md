@@ -1,16 +1,18 @@
 # Windows 工作目录与沙箱配置
 
+[English](en/windows-workspace.md) · [中文主页](../README.zh-CN.md) · [支持矩阵](support-matrix.zh-CN.md)
+
 ## 启动与 Tunnel 凭据
 
-在仓库根目录执行 `npm run start`。首次启动输入一次现有的 ChatGPT Tunnel ID 和 Runtime Key，之后自动复用。凭据保存在当前 Windows 用户的 `%LOCALAPPDATA%\CodexBridge\tunnel.local.json`。ID 为普通文本，Runtime Key 由 Windows DPAPI 加密。
+Windows 11 上使用 PowerShell 7.2+、Node.js 22.13+ 和已登录的本机 Codex CLI。需要预先开通并获准使用的私有 Tunnel 与 Connector。启动器固定 Runtime-only v0.0.21，端到端部署尚未完整验收。在仓库根目录执行 `npm run start`。首次启动输入一次现有的 ChatGPT Tunnel ID 和 Runtime Key，之后自动复用。凭据保存在当前 Windows 用户的 `%LOCALAPPDATA%\CodexBridge\tunnel.local.json`。ID 为普通文本，Runtime Key 由 Windows DPAPI 加密。
 
-需要换 Tunnel 或轮换 Key 时，执行 `npm run start:configure`。通过 `CONTROL_PLANE_TUNNEL_ID`、`CONTROL_PLANE_API_KEY` 提供的凭据优先用于本次启动。只提供一个环境变量时，会提示补齐另一个。Bridge 的本机通信令牌由启动器自动生成并加密保存。
+需要更换本机保存的 Tunnel 配置时，执行 `npm run start:configure`。上游 Key 的签发、撤销与轮换由上游和操作者负责；Bridge 不提供在线轮换验证。通过 `CONTROL_PLANE_TUNNEL_ID`、`CONTROL_PLANE_API_KEY` 提供的凭据优先用于本次启动。只提供一个环境变量时，会提示补齐另一个。Bridge 的本机通信令牌由启动器自动生成并加密保存。
 
 首次从旧启动方式升级时，先结束旧 Tunnel 和 Bridge 的两个窗口，再执行 npm 命令。
 
 ## 启动诊断
 
-在仓库根目录的另一个 Windows 终端运行 `npm run doctor`。它依次检查原生 Codex CLI 版本、Bridge 的本机认证和 App Server 状态，以及 Tunnel Runtime 本机 `/readyz`。运行中的 Bridge 会显示已加载的沙箱、默认模型和推理等级。三项就绪时退出码为 `0`，任一失败时为 `1`。
+在仓库根目录的另一个 Windows 终端运行 `npm run doctor`。它依次检查原生 Codex CLI 版本、Bridge 的本机认证和 App Server 状态，以及 Tunnel Runtime 本机 `/readyz`。运行中的 Bridge 会显示已加载的沙箱、默认模型和推理等级。所有检查通过时退出码为 `0`，检查失败或出现部署身份告警时为 `1`。
 
 旧启动器可能尚未记录 Tunnel 的本机健康地址。用新版 `npm run start` 启动 Tunnel 后可查看此项。若本机检查通过但 ChatGPT 工具调用失败，用 ChatGPT 的 `bridge/status` 验证连接。诊断命令只执行本机版本查询和健康探测，无需输入凭据。
 
@@ -34,18 +36,20 @@
 
 ## 选择工作目录
 
-首次使用 [Windows 启动脚本](../README.md#start-the-bridge-on-windows-11)时，可以省略配置文件。Bridge 会创建 `%LOCALAPPDATA%\CodexBridge\workspace` 作为测试目录，并以 `read-only` 启动。Bridge 窗口的 `Authorized directories (read-only)` 一行会显示实际路径。
+首次使用 [Windows 启动脚本](../README.zh-CN.md#在-windows-11-启动-bridge)时，可以省略配置文件。Bridge 会创建 `%LOCALAPPDATA%\CodexBridge\workspace` 作为测试目录，并以 `read-only` 启动。Bridge 窗口的 `Authorized directories (read-only)` 一行会显示实际路径。
 
 使用真实项目时，把 `allowedRoots` 设为 1 到 32 个已存在的绝对目录。下面的两个路径是示例，请按本机情况替换。每次调用 `thread/start` 或 `thread/list` 时，通过 `params.cwd` 传入要使用的项目目录。授权匹配使用解析后的目录，父目录的授权不会自动允许把任意子目录作为独立的 `cwd`。
 
 ```json
 {
-  "allowedRoots": ["D:/workspace/project-a", "D:/workspace/project-b"],
+  "allowedRoots": ["C:/path/to/project-a", "C:/path/to/project-b"],
   "sandbox": "read-only"
 }
 ```
 
-第一次配置可以把 `config.example.json` 复制为 `config.local.json`，再把示例目录改为本机路径。已有 `config.local.json` 时，在原文件中加入需要的字段。仓库更新会同步模板，`config.local.json` 通过 Git 忽略以保留本机配置。示例模型和推理等级可替换，也可省略以沿用 Codex 的选择。启动器会自动查找 Codex 可执行文件。[配置模板](../config.example.json)
+第一次配置可以把 `config.example.json` 复制为 `config.local.json`，再添加所需的 `allowedRoots` 并填写本机实际目录。已有 `config.local.json` 时，在原文件中加入需要的字段。仓库更新会同步模板，`config.local.json` 通过 Git 忽略以保留本机配置。可按需要配置新 Thread 的模型和推理等级偏好，也可省略以沿用 Codex 的选择。启动器会自动查找 Codex 可执行文件。[配置模板](../config.example.json)
+
+监听固定为 `127.0.0.1`。可选 `host` 须使用该地址。`port` 默认 `8765`，接受 1–65535。启动器通常自动查找 CLI，也可在 `codexExecutable` 指定本机可执行文件的绝对路径。
 
 ## 指定任务产物的位置
 
@@ -53,7 +57,7 @@
 
 ```json
 {
-  "tempArtifactsDir": "D:/CodexBridge/temp-artifacts"
+  "tempArtifactsDir": "C:/path/to/artifacts"
 }
 ```
 
@@ -69,7 +73,7 @@
 }
 ```
 
-任务确实需要临时报告、预览、截图或日志时，在实际任务文本里写明保存位置。用户明确指定的路径优先。否则可使用返回的 `artifactDirectory`，例如「请将报告保存到 `D:\CodexBridge\temp-artifacts\thread-0123456789abcdef01234567\report.md`，完成后核对文件并回传绝对路径。」`turn/start` 和 `turn/steer` 的输入按原文透传。按需建目录和写入仍受当前沙箱与审批策略约束。[Windows 真机写入和独立回读证据](evidence/R2-verification.md#windows-temporary-artifact-handoff)
+任务确实需要临时报告、预览、截图或日志时，在实际任务文本里写明保存位置。用户明确指定的路径优先。否则可使用返回的 `artifactDirectory`，例如「请将报告保存到 `<artifactDirectory>\report.md`，完成后核对文件并回传绝对路径。」`turn/start` 和 `turn/steer` 的输入按原文透传。按需建目录和写入仍受当前沙箱与审批策略约束。[Windows 真机写入和独立回读证据](evidence/R2-verification.md#windows-temporary-artifact-handoff)
 
 项目代码和需要随仓库交付的文件使用会话的 `cwd`。相对路径以该工作目录为起点，项目可以在 `AGENTS.md` 约定自己的交付路径。`CODEX_HOME` 用于 Codex 自己的配置和会话历史。[Codex 本机配置与历史](https://learn.chatgpt.com/docs/config-file/config-advanced)
 
@@ -85,25 +89,25 @@
 
 ```json
 {
-  "allowedRoots": ["D:/workspace/project-a"],
+  "allowedRoots": ["C:/path/to/project-a"],
   "sandbox": "workspace-write"
 }
 ```
 
-如果 `D:\Worker` 是会话的工作目录，并且任务需要访问当前 Windows 用户权限范围内的其他目录，使用以下配置。
+如果 `C:\path\to\project` 是会话的工作目录，并且任务需要访问当前 Windows 用户权限范围内的其他目录，使用以下配置。
 
 ```json
 {
-  "allowedRoots": ["D:/Worker"],
+  "allowedRoots": ["C:/path/to/project"],
   "sandbox": "danger-full-access"
 }
 ```
 
-在 ChatGPT 发起会话时使用 `cwd: "D:/Worker"`。此模式由原生 Codex 按当前 Windows 用户的权限运行，包含网络访问。
+在 ChatGPT 发起会话时使用 `cwd: "C:/path/to/project"`。此模式由原生 Codex 按当前 Windows 用户的权限运行，包含网络访问。
 
 ## 信任边界与安全诊断
 
-单个可信的本机操作者拥有 Bridge 和共享的私有连接。Thread ID、Turn ID、游标与审批句柄用于关联请求，不提供逐 Chat 的身份或权限隔离。`allowedRoots` 校验的是会话的精确 canonical cwd。任务的文件与网络权限由 Codex 原生 sandbox 执行。read-only 限制任务写入，workspace-write 使用原生工作区权限与本机网络开关，full access 使用本机用户的文件权限与联网能力。新建与恢复使用固定的本机策略，原生回执与策略不符时 Bridge 拒绝接入。隔离的 0.169.1 Windows `unelevated` 探针中，网络开关为开、关时均访问到了受控回环端点。[原生 Windows 沙箱说明](https://learn.chatgpt.com/docs/windows/windows-sandbox)
+单个可信的本机操作者拥有 Bridge 和共享的私有连接。Thread ID、Turn ID、游标与审批句柄用于关联请求，不提供逐 Chat 的身份或权限隔离。`allowedRoots` 校验的是会话的精确 canonical cwd。任务的文件与网络权限由 Codex 原生 sandbox 执行。read-only 限制任务写入，workspace-write 使用原生工作区权限与本机网络开关，full access 使用本机用户的文件权限与联网能力。新建与恢复使用固定的本机策略，原生回执与策略不符时 Bridge 拒绝接入。隔离的 0.169.1 Windows `unelevated` 探针中，网络开关为开、关时均访问到了受控回环端点。该探针不证明外部 HTTPS、DNS、TCP 或 elevated 后端的隔离效果。[原生 Windows 沙箱说明](https://learn.chatgpt.com/docs/windows/windows-sandbox)
 
 历史发现按原生 `currentAccountOnly` 和精确 cwd 过滤。尚未接入的 Thread 需要在该原生列表中核验 ID。支持按 ID 查找时只查一次，旧 schema 最多查十页、每页一百，原生默认筛选可能省略已归档或非交互历史。`thread/loaded/list` 只返回原生已加载 ID 和 Bridge 已接入 ID 的交集。安装 schema 明确支持 `account/updated.reason=workspaceRoutingReady` 且内部 account/read 快照核对 ChatGPT authMode、匹配的 planType 和非空 userId 时，Bridge 保留当前 epoch 和已接入会话。同一 epoch 已核验过的 userId 必须继续匹配。核验最多等待五秒，关闭主动刷新 token。其他或无法核验的账户更新使旧游标、缓存读取和审批句柄失效，再由自有 App Server 恢复路径建立新 epoch。账户登录、登出及管理仍由本机 Codex 负责。已派发且结果不明的写入须本机核对，避免重放。
 
@@ -125,7 +129,7 @@
 
 ```json
 {
-  "allowedRoots": ["D:/path/to/project"],
+  "allowedRoots": ["C:/path/to/project"],
   "sandbox": "workspace-write",
   "approvalPolicy": "on-request",
   "approvalsReviewer": "auto_review",
@@ -176,7 +180,7 @@ V1 禁止额外权限、会话级批准和持久策略修改。实验性 `openai
 
 ### 本机验证与真实客户端验收
 
-Windows 上使用本机 Codex CLI 0.169.1 生成非实验 schema。JSONL fixture 核对实际发送的初始化字段，模拟 MCP Apps 宿主覆盖错误版本、握手前消息、来源隔离及配对签名。独立的 `unelevated` 临时配置通过四种原生启动检查，测试止于初始化和 Thread RPC，没有启动模型 Turn 或实际批准操作。
+以下是历史审批验证记录，测试数量对应当时的 checkout。Windows 上使用本机 Codex CLI 0.169.1 生成非实验 schema。JSONL fixture 核对实际发送的初始化字段，模拟 MCP Apps 宿主覆盖错误版本、握手前消息、来源隔离及配对签名。独立的 `unelevated` 临时配置通过四种原生启动检查，测试止于初始化和 Thread RPC，没有启动模型 Turn 或实际批准操作。
 
 | 检查 | 通过 / 失败 / 跳过 | 退出码 |
 | --- | --- | --- |
@@ -206,6 +210,12 @@ Windows 上使用本机 Codex CLI 0.169.1 生成非实验 schema。JSONL fixture
 {
   "method": "thread/list",
   "expectedEpoch": "<bridge/status 返回的 epoch>",
-  "params": { "cwd": "D:/workspace/project-a", "limit": 10 }
+  "params": { "cwd": "C:/path/to/project-a", "limit": 10 }
 }
 ```
+
+## 升级和移除
+
+安排升级前先完成或核对待处理的原生操作，并在对应窗口停止 Bridge 和 Tunnel。按 [README 的构建身份说明](../README.zh-CN.md#构建身份和升级)核对新 checkout 和本机 CLI。使用仓库根目录的 npm run start 和 npm run doctor 验证启动；若需回滚，使用另一份已知可用的 checkout 和匹配的 CLI，再执行相同流程。运行中的 Bridge 不会因 checkout 更新自动替换。
+
+移除前将需保留的 config.local.json 和产物保存到 checkout 之外。停止相关进程后，移除不再使用的 checkout 与依赖目录。%LOCALAPPDATA%\CodexBridge 下的启动器缓存、保存的凭据及默认工作区应分别处理，保留所需任务数据。Codex CLI、本机 Codex 配置及历史和上游私有 Connector 按其各自流程管理。

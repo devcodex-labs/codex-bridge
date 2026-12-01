@@ -1,10 +1,14 @@
 # Codex Bridge
 
-Lightweight MCP ↔ Codex App Server communication adapter. [R2](docs/Codex-Bridge-V1.0-R2-Final.md) defines the architecture and acceptance gates. See the [G01–G09 evidence](docs/evidence/R2-verification.md) for the measured coverage.
+[简体中文](README.zh-CN.md) · [Windows configuration](docs/en/windows-workspace.md) · [Architecture](docs/architecture.md) · [Support matrix](docs/support-matrix.md)
+
+## What Codex Bridge does
+
+Codex Bridge is a lightweight, bidirectional MCP adapter for the local Codex App Server. It routes scoped requests, relays native state, events and approvals, and manages write receipts and recovery. One trusted local operator and a shared private ChatGPT connector define the trust boundary. Codex App Server and the operating system own model and tool execution, native approvals, filesystem sandboxes, and network enforcement. Bridge pins and validates native policy. It has no second execution engine, OS sandbox, firewall, elevated helper, account or permissions platform, job scheduler, Agent Loop, session manager, database, or separate background worker. [Architecture](docs/architecture.md)
 
 ## Start the Bridge on Windows 11
 
-Use PowerShell 7.2 or later, Node.js 22.13 or later, and a locally installed Codex CLI with your existing login. If the previous G01 probe and Tunnel are still running, stop them in their own windows before reusing that Tunnel.
+Use PowerShell 7.2 or later, Node.js 22.13 or later, and a locally installed Codex CLI with your existing login. Start with an existing authorized private ChatGPT Tunnel and connector. This repository does not provision them. Use the [support matrix](docs/support-matrix.md) for verified combinations and evidence limits.
 
 From the checked-out repository, run this command.
 
@@ -12,15 +16,15 @@ From the checked-out repository, run this command.
 npm run start
 ```
 
-The launcher installs the locked npm dependencies when needed, verifies and caches official Tunnel Runtime-only v0.0.21, generates a private loopback token, and opens a separate console for the Bridge. The Bridge finds the installed native Codex from PATH or the Windows npm installation, generates schemas from the same executable, and starts its own stdio App Server.
+The launcher installs the locked npm dependencies when needed, verifies and caches the pinned official Tunnel Runtime-only v0.0.21 binary, generates a private loopback token, and opens a separate console for the Bridge. Runtime-only end-to-end deployment remains unverified. The Bridge finds the installed native Codex from PATH or the Windows npm installation, generates schemas from the same executable, and starts its own stdio App Server.
 
 - **Connect once:** enter the existing **ChatGPT Tunnel ID** and **Tunnel Runtime Key**. The launcher masks the input and saves the key with Windows DPAPI in `%LOCALAPPDATA%\CodexBridge\tunnel.local.json`. Later launches reuse it. Run `npm run start:configure` to replace the saved credentials. Environment-supplied credentials apply to the current launch. The Runtime receives the key through its environment.
 - **Default workspace** uses `%LOCALAPPDATA%\CodexBridge\workspace` in `read-only` mode and listens on `127.0.0.1:8765`. No configuration file is needed.
-- **Your own repositories:** use `config.example.json` as a template for `config.local.json`. The example uses the default read-only workspace. Add `allowedRoots` with your own absolute paths when needed. Codex chooses the model and reasoning effort unless you set preferences for new Threads. Git ignores the local file so pulling updates preserves your settings. [Configuration template](config.example.json) · [Windows 工作目录与沙箱配置](docs/windows-workspace.md)
-- **Temporary deliverables** can share a default root. Set `tempArtifactsDir` once in `config.local.json`, for example to `D:/CodexBridge/temp-artifacts`. Successful `thread/start`, `thread/read`, and `thread/resume` RPC envelopes expose the Thread's stable path as `artifactDirectory`, alongside the native `result`. [Windows artifact paths](docs/windows-workspace.md#指定任务产物的位置)
+- **Your own repositories:** use `config.example.json` as a template for `config.local.json`. The example uses the default read-only workspace. Add `allowedRoots` with your own absolute paths when needed. Codex chooses the model and reasoning effort unless you set preferences for new Threads. Git ignores the local file so pulling updates preserves your settings. [Configuration template](config.example.json) · [Windows configuration](docs/en/windows-workspace.md)
+- **Temporary deliverables** can share a default root. Set `tempArtifactsDir` once in `config.local.json`, for example to `C:/path/to/artifacts`. Successful `thread/start`, `thread/read`, and `thread/resume` RPC envelopes expose the Thread's stable path as `artifactDirectory`, alongside the native `result`. [Windows artifact paths](docs/en/windows-workspace.md#choose-an-artifact-destination)
 - **Tunnel restart** uses Ctrl+C in the launcher window, then the same command in that PowerShell session. The launcher can reuse the live Bridge and its loopback token. To stop the Bridge itself, press Ctrl+C in its separate window.
-- **Approvals** default to `approvalPolicy: "on-request"` and `approvalsReviewer: "user"`. Both the Windows launcher and the manual entry point reject the retired `--web-approvals` option. Set policy in `config.local.json`. Codex native automatic review of eligible requests uses `approvalsReviewer: "auto_review"` with `approvalPolicy: "on-request"`. [Windows configuration guide](docs/windows-workspace.md#配置审批联网和新会话模型)
-- **Browser approvals** use one paired card for native command, file change, permission and MCP elicitation requests. One-time decisions cover eligible network requests and exact native file patches, including empty file additions and deletions. V1 permits refusal of additional permissions. Accepting an HTTPS URL requires an intact preview in the paired card. Form acceptance requires the same safe preview whether confirmed on the card or in the terminal. The isolated Windows native refusal round trip passed. Real ChatGPT host approval acceptance is deferred. [Browser approval setup and acceptance](docs/windows-workspace.md#在-chatgpt-会话里处理审批)
+- **Approvals** default to `approvalPolicy: "on-request"` and `approvalsReviewer: "user"`. Both the Windows launcher and the manual entry point reject the retired `--web-approvals` option. Set policy in `config.local.json`. Codex native automatic review of eligible requests uses `approvalsReviewer: "auto_review"` with `approvalPolicy: "on-request"`. [Windows configuration guide](docs/en/windows-workspace.md#configure-approvals-network-access-and-new-thread-models)
+- **Browser approvals** use one paired card for native command, file change, permission and MCP elicitation requests. One-time decisions cover eligible network requests and exact native file patches, including empty file additions and deletions. V1 permits refusal of additional permissions. Accepting an HTTPS URL requires an intact preview in the paired card. Form acceptance requires the same safe preview whether confirmed on the card or in the terminal. The isolated Windows native refusal round trip passed. Real ChatGPT host approval acceptance is deferred. [Browser approval setup and acceptance](docs/en/windows-workspace.md#handle-approvals-in-chatgpt)
 
 When the Runtime is ready, refresh the existing private ChatGPT connector. The model can use `codex_query`, `codex_call`, `codex_receive`, and `codex_respond`. With browser approvals enabled, the model also gets `codex_approval_card` to open a scoped approval card. The app alone gets `codex_approval_detail` and `codex_approval_submit`. A local pairing proof protects private previews and binds acceptance to the epoch, request, and preview digest. URL requests can be declined or cancelled through `codex_respond`. The Bridge enforces scoped native methods and refuses persistent or elevated grants.
 
@@ -30,7 +34,7 @@ Bridge starts Codex with an allowlist of environment variables for paths, home a
 
 A Bridge approval handle is available for up to 120 seconds. If the request is still open when the handle expires, Bridge attempts to refuse it. Codex can resolve the request earlier. Terminal confirmation waits for up to 20 seconds or the remaining handle lifetime, whichever is shorter. The browser card waits up to 25 seconds for each host tool call. If the browser times out after sending a decision, the submission outcome is unknown. Query the request or native state before taking further action. These waits apply to approvals and UI calls, leaving the Turn to run according to native Codex behavior.
 
-Run `npm run doctor` in a second Windows terminal to check the installed Codex CLI, the running Bridge, and local Tunnel Runtime readiness. The Bridge check shows the loaded default model and reasoning effort. Doctor exits with 0 when all three checks pass and 1 when a check fails. The end-to-end connection is verified by calling `bridge/status` from ChatGPT.
+Run `npm run doctor` in a second Windows terminal to check the installed Codex CLI, the running Bridge, and local Tunnel Runtime readiness. The Bridge check shows the loaded default model and reasoning effort. Doctor exits with 0 when all checks pass and 1 for a failed check or a deployment identity warning. The end-to-end connection is verified by calling `bridge/status` from ChatGPT.
 
 ### Call and observe
 
@@ -43,6 +47,18 @@ Run `npm run doctor` in a second Windows terminal to check the installed Codex C
 
 The Bridge uses one native process across multiple Threads and retains bounded communication records. See the [acceptance record](docs/evidence/R2-verification.md) for the Windows, concurrency, approval, and restart evidence.
 
+### Tools and status
+
+| Tool | Use |
+| --- | --- |
+| `codex_query` | Read `bridge/status` or a scoped native query. The status needs no epoch. Native reads use the returned `expectedEpoch`. |
+| `codex_call` | Dispatch an allowed native write with `expectedEpoch`, `requestKey`, `method` and `params`. |
+| `codex_receive` | With `epoch`, choose either `threadId` and optional event `cursor`, or `rpcId`. `waitMs` accepts 0–30,000. Polling never starts or cancels a Turn. |
+| `codex_respond` | Reply with `epoch`, `threadId`, `requestHandle` and one native result or error. Acceptance requires independent local human confirmation. |
+| `codex_approval_card` | When enabled, open the card for a pending request. The app-only `codex_approval_detail` and `codex_approval_submit` use the paired proof. |
+
+`bridge/status` reports readiness, epoch, methods, installed Codex and Bridge versions, deployment identity, and native recovery. For method discovery use the status from the running process. The supported native subset is also described in the [architecture](docs/architecture.md).
+
 ### Trust boundary and public diagnostics
 
 One trusted local operator owns the Bridge and its shared private connector. All Chats on the connector share that trust boundary. Thread IDs, Turn IDs and event cursors route work within the connection. The allowed roots select exact canonical Thread working directories. Codex enforces the task sandbox. Read-only limits task writes, workspace-write uses the native workspace policy and configured network flag, and full access uses the local user's filesystem permissions and network access. Bridge pins the local policy on starts and resumes and rejects mismatching native receipts. Windows network enforcement depends on the native sandbox implementation. In the isolated 0.169.1 `unelevated` check, the controlled loopback endpoint was reachable with the network flag both on and off. [Native Windows sandbox guidance](https://learn.chatgpt.com/docs/windows/windows-sandbox)
@@ -51,7 +67,7 @@ Historical discovery uses native `currentAccountOnly` plus the exact cwd. Before
 
 Tool results are scoped projections. Public events and history omit approval payloads, patches, MCP calls' inputs and outputs, and selected command fields. Commands' output and other agent text can still be visible. Secret filtering is best effort. Use paired approval details for the authorized preview and local Codex for information omitted from the public projection. App visibility is supplemented by the epoch, Thread, handle and HMAC checks. HMAC proves possession of the pairing key. An external URL click does not confirm authorization. Native requests outside the supported approvals, including `item/tool/requestUserInput`, have no remote reply tool.
 
-Read the envelope `state` and its safe error code. `requestRejected` identifies a local rejected request and `scopeRejected` identifies a stale or unauthorized scope. `rpcBusy`, `nativeBusy` and `threadCapacity` identify capacity limits. A native RPC failure uses `category: "nativeError"` with a safe numeric code when the scope is verified. `stage: "preflight"` marks a Thread lookup failure before dispatch of the requested operation. Unverified Thread lookups share one response with no native code so the caller cannot distinguish an absent Thread from an inaccessible one using the error fields. An authorized `thread/list` preserves its safe native error code and RPC ID. A successful empty list returns an empty result. `nativeResponseInvalid` and `bridgeError` are fixed diagnostics for unverifiable read responses and unexpected Bridge exceptions, respectively. A `pending`, `unknown` or `truncated` outcome has its own reconciliation path. A forwarded approval means the reply was written to native Codex. Check native events or history for the action outcome. [Windows trust and diagnostics guide](docs/windows-workspace.md#信任边界与安全诊断)
+Read the envelope `state` and its safe error code. `requestRejected` identifies a local rejected request and `scopeRejected` identifies a stale or unauthorized scope. `rpcBusy`, `nativeBusy` and `threadCapacity` identify capacity limits. A native RPC failure uses `category: "nativeError"` with a safe numeric code when the scope is verified. `stage: "preflight"` marks a Thread lookup failure before dispatch of the requested operation. Unverified Thread lookups share one response with no native code so the caller cannot distinguish an absent Thread from an inaccessible one using the error fields. An authorized `thread/list` preserves its safe native error code and RPC ID. A successful empty list returns an empty result. `nativeResponseInvalid` and `bridgeError` are fixed diagnostics for unverifiable read responses and unexpected Bridge exceptions, respectively. A `pending`, `unknown` or `truncated` outcome has its own reconciliation path. A forwarded approval means the reply was written to native Codex. Check native events or history for the action outcome. [Windows trust and diagnostics guide](docs/en/windows-workspace.md#trust-boundary-and-safe-diagnostics)
 
 ### Native history and size limits
 
@@ -93,65 +109,27 @@ Bridge checks this deployment around runtime loading and pins the approval HTML 
 
 `nativeIdentity` contains the SHA-256 of the canonical native executable and of the generated schema inputs actually loaded by Bridge. Bridge checks the executable around schema generation and before and after native initialization. Recovery can publish a new epoch only with the same executable identity and valid initialization under the pinned schema. A changed, missing, or unverifiable executable stops recovery with a fixed diagnostic. Inspect the intended local installation before restarting Bridge manually, then reconcile unknown writes before acting. The checks guard ordinary update and replacement races at the verification points. They do not provide OS-level attestation against a replacement that changes back between observations. No automatic upgrade or write replay is performed.
 
+## Troubleshooting
 
-## G01: local preparation (Windows PowerShell)
+Run `npm run doctor` on Windows, then call `bridge/status` from the private connector. Recheck the native executable and local policy if the process reports a mismatch, the native schema lacks a capability, or a writable session is refused. Keep the old request key for reconciliation when an outcome is unknown. For a new epoch, read history under the new scope before explicitly resuming eligible work. [Windows diagnostics](docs/en/windows-workspace.md#startup-diagnostics)
 
-Use a trusted private connector that only the owner can access. The loopback token below authenticates the Tunnel Runtime to the local HTTP service, not the remote ChatGPT identity. Do not use a public/shared connector or bypass an account restriction. Start the probe only with the local owner's permission to create temporary test files.
+## Stop and uninstall
 
+Stop the launcher and Bridge with Ctrl+C in their own terminals when it is safe to interrupt local work. A Tunnel-only stop leaves Bridge running. To remove a source checkout, first retain any local configuration and output you need outside it, then remove the checkout and its dependency directory. The launcher cache and saved Windows credentials are local to this user under `%LOCALAPPDATA%CodexBridge`; remove only the Bridge-owned items you intend to discard. Preserve the workspace and artifact files unless you want to remove that data too. The installed Codex CLI, Codex home and upstream private connector are managed separately. [Windows removal details](docs/en/windows-workspace.md#upgrade-and-remove)
 
-### Optional single-terminal startup helper
+## Tests and maintenance
 
-For G01 only, the local owner can use the checked-in helper. Stop the previous embedded demo client first (Ctrl+C in its own terminal); then run from the repository root:
-
-```powershell
-.\scripts\g01-local.ps1 -TunnelClientPath '<verified official Windows executable>' -PreviousTunnelStopped
-```
-
-The helper installs the exact declared dependencies, runs the two test commands, starts the marker-only MCP service, checks a read-only initialization response, then runs the Tunnel Client in the foreground. It prompts for the existing Tunnel ID/key when absent and avoids passing the control-plane key to the marker process or npm. It does not download a Tunnel binary, stop an existing client, write a marker, change connector permissions, or start Codex. Prefer the official Runtime-only binary; the already verified Full Client can be used **only for this feasibility diagnostic**, without exposing its admin UI, if its installed version supports the documented HTTP flags. Runtime-only compatibility remains a separate formal deployment gate. Keep the terminal open and refresh the private connector. Return to Chat for the genuine authorized write and readback. If PowerShell blocks the script under local policy, use the manual commands below rather than bypassing the policy. Retain the generated lockfile and actual test output for Chat to review; do not merge.
-
-The helper has been reviewed as source but not executed on Windows in this Chat environment; it is an optional convenience, not evidence of G01.
-
-### Manual startup
-
-From the checked-out `develop` branch, with Node.js 22.13+ and npm:
+Use Node.js 22.13 or later. From the checkout, run:
 
 ```powershell
-node --version
-npm --version
 npm ci --ignore-scripts --no-audit --no-fund
 npm test
-npm run test:mcp
+npm run test:core
+npm run test:integration
 ```
 
-Use the committed `package-lock.json` for reproduction. Do not proceed to the remote test if dependency installation or the local MCP integration test fails.
+On Windows, also run the launcher checks described in [CONTRIBUTING](CONTRIBUTING.md). GitHub CI covers Windows and Ubuntu. Scope and native test evidence are in the [support matrix](docs/support-matrix.md). Follow [SECURITY](SECURITY.md) for private vulnerability disclosure and [CHANGELOG](CHANGELOG.md) for unreleased changes.
 
-Start the probe in its own local process:
+## Maintainer-only G01 POC
 
-```powershell
-$env:G01_POC_TOKEN = node -e "process.stdout.write(require('node:crypto').randomBytes(32).toString('base64url'))"
-$env:G01_POC_PORT = '8765'
-Start-Process -FilePath (Get-Command node.exe).Source -ArgumentList 'poc/g01/server.mjs' -WorkingDirectory (Get-Location).Path -PassThru
-```
-
-Record the evidence directory printed by the new process locally. Keep it running. The server binds only `127.0.0.1`, has no shell/file-path tool, and creates at most ten random marker files in a fresh temporary directory. The token must not appear in Git, logs, screenshots or the Chat prompt.
-
-Stop the previous embedded demo Tunnel client first. Use the verified official Runtime-only binary (not the Full Client admin UI). In the same parent PowerShell session, set the existing `CONTROL_PLANE_TUNNEL_ID` and `CONTROL_PLANE_API_KEY` privately if needed. Set `$runtime` to the actual installed `tunnel-client-runtime.exe` path, then run:
-
-```powershell
-& $runtime run `
-  --control-plane.tunnel-id $env:CONTROL_PLANE_TUNNEL_ID `
-  --mcp.server-url 'channel=main,url=http://127.0.0.1:8765/mcp' `
-  --mcp.extra-headers 'X-G01-Token: env:G01_POC_TOKEN' `
-  --mcp.discovery-extra-headers 'X-G01-Token: env:G01_POC_TOKEN' `
-  --health.listen-addr 127.0.0.1:0
-```
-
-Check the binary's help and readiness at its reported local health address. Runtime-only compatibility and the installed version remain to be verified. Reuse the existing tunnel; do not run two clients on it. Refresh the private ChatGPT connector's tool definitions through the supported UI. Verify the actual metadata: `g01_write_marker` is a write tool (`readOnlyHint: false`); `g01_read_marker` is read-only. No authorization workarounds.
-
-## Real ChatGPT acceptance
-
-1. Ask the user to explicitly authorize one temporary marker write. Generate a fresh 32-character lowercase hexadecimal challenge.
-2. From the actual Chat session call `g01_write_marker` with that challenge. Record the returned `id`, `challenge` and `createdAt`.
-3. Call `g01_read_marker` with the returned ID. Compare the returned fields. Independently open the matching JSON file in the local evidence directory; verify its content matches both results. A successful local test alone is not G01.
-4. Record the versions, tool annotations, actual tool calls, local file evidence and any authorization errors. Never record credentials. If the host hides, rejects or prohibits the write tool, G01 is BLOCKED; do not relabel it read-only or route a write through another tool.
-5. Stop the probe and the temporary tunnel binding. After evidence has been recorded, the local owner may delete only the printed POC evidence directory and clear the POC token, then restore the original demo binding if needed.
+The [G01 marker probe](docs/maintainers/g01-poc.md) is a historical feasibility procedure. The probe is separate from Bridge and does not establish real ChatGPT host or Runtime-only deployment acceptance.

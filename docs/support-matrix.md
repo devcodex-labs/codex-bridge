@@ -1,0 +1,21 @@
+# Support matrix
+
+[简体中文](support-matrix.zh-CN.md) · [README](../README.md) · [Architecture](architecture.md)
+
+“Native verified” means a measured native configuration or smoke test. “CI only” denotes workflow regression coverage. The startup launcher pin, a schema probe and a fixture each have narrower scope than end-to-end deployment.
+
+| Environment or capability | Evidence status | Scope and limits |
+| --- | --- | --- |
+| Windows 11, Node.js 22.13.0, Codex CLI 0.169.1 | Native verified | Installed native App Server and generated schema, scoped Thread operations and isolated smoke. Historical private-connector observations apply to the tested deployment. Real human approval through a ChatGPT host remains unverified. |
+| Windows, Codex CLI 0.172.0 | Native smoke | Isolated startup and policy/Thread RPC checks. Windows CI pins this executable for four smoke cases without starting a model Turn. |
+| Windows and Ubuntu GitHub runners, Node.js 22.16.0 | CI verified | Marker, core and integration regression. Windows adds launcher and pinned native smoke; Ubuntu CI alone does not establish Linux native end-to-end support. |
+| Other distributions, macOS, ARM64 end-to-end, other CLI versions | Unverified | Installed-version schema controls method support. Treat additional environments as unverified until measured. |
+| Official Tunnel Runtime-only v0.0.21 | Launcher pin; full deployment unverified | The Windows launcher selects and verifies the pinned binary. Local launcher checks and the separate marker-only POC do not establish complete Runtime-only deployment or current host acceptance. An existing authorized private connector is required. |
+| ChatGPT Web, iOS and Android approval acceptance | Unverified | Simulated MCP Apps and native refusal cases exist. Human one-time approval, real patch and elicitation cases, and host-specific behavior require independent acceptance. |
+| Windows sandbox flags, Bridge contract (R20-B1) | Verified for the tested native versions | Bridge pins local start/resume policy and validates native receipts. Workspace network settings are passed via the installed schema. A native writable-session mismatch fails admission. |
+| Windows sandbox enforcement (R20-B2) | Platform dependency; partial native evidence | With Windows unelevated, controlled loopback was reachable at both network flag values in isolated checks. External HTTPS/DNS/TCP and the elevated backend were not verified. Loopback and proxy observations give no external isolation guarantee. |
+| Key issuance, revocation and rotation (R20-C) | External operational responsibility | The Windows launcher can replace saved local credentials. No online rotation contract or isolated upstream identity rotation was verified. |
+
+The package requires Node.js 22.13.0 or later. The Windows launcher requires PowerShell 7.2+ and a locally installed Codex CLI. Supported version ranges beyond measured cases should be confirmed with the installed schema and regression tests.
+
+Evidence is available in the [workflow](../.github/workflows/verify.yml), [native smoke tests](../tests/startup.test.mjs), [historical Windows checks](evidence/R2-verification.md) and [Windows approval notes](en/windows-workspace.md#local-validation-and-real-host-acceptance).

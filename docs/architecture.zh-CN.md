@@ -1,0 +1,43 @@
+# 架构
+
+[English](architecture.md) · [中文主页](../README.zh-CN.md) · [支持矩阵](support-matrix.zh-CN.md)
+
+## 通信路径
+
+```mermaid
+flowchart LR
+    Chat[ChatGPT 和私有 Connector] <-->|MCP| Tunnel[Tunnel Runtime]
+    Tunnel <-->|带认证的回环 HTTP| Bridge[Codex Bridge]
+    Bridge <-->|stdio 原生 JSON-RPC| Native[自有 Codex App Server]
+    Native --> Execution[Codex 工具和操作系统]
+```
+
+启动器使用独立令牌连接 Runtime 与 Bridge 的回环监听端口。上游私有 Connector 控制远端访问。部署由单个可信本机操作者管理，同一 Connector 中的 Chat 共享信任边界。Thread ID、Turn ID、游标和审批句柄负责在连接内关联操作，不提供独立的 Chat 身份。
+
+## 作用域、策略与方法
+
+Bridge 将精确 canonical `cwd` 与本机配置的根目录核对。未接入的 Thread 使用原生当前账户历史范围核验，已加载列表取原生已加载 ID 和 Bridge 接入范围的交集。请求和回执使用从已安装可执行文件生成的 schema 校验。方法同时需要 Bridge 允许与 schema 支持。账户登录、配置写入、直接 shell 和文件系统操作，以及删除或归档历史均不在工具范围内。
+
+原生读取方法是 `thread/list`、`thread/read`、`thread/loaded/list`、`thread/turns/list`、`thread/items/list`、`model/list`。原生写入方法是 `thread/start`、`thread/resume`、`thread/unsubscribe`、`turn/start`、`turn/steer`、`turn/interrupt`。状态和审批工具由 Bridge 提供，实际可用原生方法以运行实例的 `bridge/status` 为准。
+
+R20-B1 是 Bridge 自身契约。Bridge 传递并固定本机支持的沙箱、审批和工作区网络设置，校验原生回执，拒绝不匹配的接入。远端不能改变策略。配置的 `cwd` 选择会话工作目录，工具访问能力由 Codex 决定。R20-B2 属于 Codex 与操作系统，包括原生审批策略、沙箱、Windows unelevated/elevated 后端、文件系统边界、防火墙和 DNS/TCP/网络执行；模型及工具也由其执行。R20-C 的上游密钥签发与轮换由外部负责。本机凭据保存是启动器的部署便利功能。
+
+## Thread、事件和审批
+
+接入 Thread 绑定目录和原生状态。Turn 和 item 有各自的原生身份。Bridge 在作用域内返回事件与历史，公开投影裁剪私密审批载荷、补丁、MCP 参数和结果及部分命令元数据。命令输出和模型文本仍可能含敏感内容，脱敏为尽力处理。
+
+事件游标绑定 `epoch` 和 Thread，读取容量有限的窗口；原生分页游标属于原生历史查询。遇到 gap 或截断应通过作用域历史核对。显式释放空闲 Thread 会影响共享该订阅的所有 Chat。恢复时重新核验作用域并建立新窗口；已知或可能曾释放的 ID 可使用仅 Turn 窗口，防止迟到事件或审批落入错误的接入代。
+
+审批句柄把原生请求绑定 `epoch` 和 Thread。配对卡片和本机终端只为可验证的决定提供预览。卡片签名用配对密钥绑定请求、预览和决定。Codex 接收一次允许的回复。forwarded 表示回包写入原生连接，后续执行以原生状态为准。[Windows 审批流程](windows-workspace.md#在-chatgpt-会话里处理审批)
+
+## 回执与恢复
+
+写入 key 绑定 `epoch`。保留期内，相同请求复用 RPC ID 与结果，载荷冲突被拒绝。传输故障后，已派发写入可能为 unknown，须先核对再采取行动。receive 等待和写入关联预算不限制 Turn 时长。
+
+自有原生连接断开后，状态仍可查询。Bridge 等待确认子进程关闭，再按有限预算恢复。发布新 `epoch` 前核验启动时固定的可执行文件和 schema。旧游标与审批失效。Bridge 不重放写入、不自动恢复 Thread，也不自动批准请求。先用新 `epoch` 读取原生历史，再显式恢复符合条件的 Thread。
+
+安装 schema 支持且原生账户快照一致时，核实后的工作区路由通知可保留作用域。其余或无法核实的账户变化使旧作用域退役。[诊断契约](../README.zh-CN.md#信任边界和公开诊断) · [历史验收证据](evidence/R2-verification.md)
+
+## 产品范围
+
+Bridge 不自建 OS 沙箱、防火墙、网络过滤、提权组件、第二执行引擎、账户或权限系统、会话管理器、任务管理器、工作流调度器、Agent Loop、数据库或独立后台工作进程。

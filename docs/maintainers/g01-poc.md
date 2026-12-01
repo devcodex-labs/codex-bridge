@@ -1,0 +1,65 @@
+# G01 marker-only POC
+
+Maintainer-only historical feasibility procedure. Run only on an isolated setup authorized by its owner. The procedure neither demonstrates supported Runtime-only deployment nor records a real ChatGPT host acceptance pass. [Support matrix](../support-matrix.md) · [Back to README](../../README.md)
+
+## G01: local preparation (Windows PowerShell)
+
+Use a trusted private connector that only the owner can access. The loopback token below authenticates the Tunnel Runtime to the local HTTP service, not the remote ChatGPT identity. Do not use a public/shared connector or bypass an account restriction. Start the probe only with the local owner's permission to create temporary test files.
+
+
+### Optional single-terminal startup helper
+
+For G01 only, the local owner can use the checked-in helper. Stop the previous embedded demo client first (Ctrl+C in its own terminal); then run from the repository root:
+
+```powershell
+.\scripts\g01-local.ps1 -TunnelClientPath '<verified official Windows executable>' -PreviousTunnelStopped
+```
+
+The helper installs the exact declared dependencies, runs the two test commands, starts the marker-only MCP service, checks a read-only initialization response, then runs the Tunnel Client in the foreground. It prompts for the existing Tunnel ID/key when absent and avoids passing the control-plane key to the marker process or npm. It does not download a Tunnel binary, stop an existing client, write a marker, change connector permissions, or start Codex. Prefer the official Runtime-only binary; the already verified Full Client can be used **only for this feasibility diagnostic**, without exposing its admin UI, if its installed version supports the documented HTTP flags. Runtime-only compatibility remains a separate formal deployment gate. Keep the terminal open and refresh the private connector. Return to Chat for the genuine authorized write and readback. If PowerShell blocks the script under local policy, use the manual commands below rather than bypassing the policy. Keep the committed lockfile and sanitized test output for applicable review.
+
+The helper has been reviewed as source but not executed on Windows in this Chat environment; it is an optional convenience, not evidence of G01.
+
+### Manual startup
+
+From the repository checkout under test, with Node.js 22.13+ and npm:
+
+```powershell
+node --version
+npm --version
+npm ci --ignore-scripts --no-audit --no-fund
+npm test
+npm run test:mcp
+```
+
+Use the committed `package-lock.json` for reproduction. Do not proceed to the remote test if dependency installation or the local MCP integration test fails.
+
+Start the probe in its own local process:
+
+```powershell
+$env:G01_POC_TOKEN = node -e "process.stdout.write(require('node:crypto').randomBytes(32).toString('base64url'))"
+$env:G01_POC_PORT = '8765'
+Start-Process -FilePath (Get-Command node.exe).Source -ArgumentList 'poc/g01/server.mjs' -WorkingDirectory (Get-Location).Path -PassThru
+```
+
+Record the evidence directory printed by the new process locally. Keep it running. The server binds only `127.0.0.1`, has no shell/file-path tool, and creates at most ten random marker files in a fresh temporary directory. The token must not appear in Git, logs, screenshots or the Chat prompt.
+
+Stop the previous embedded demo Tunnel client first. Use the verified official Runtime-only binary (not the Full Client admin UI). In the same parent PowerShell session, set the existing `CONTROL_PLANE_TUNNEL_ID` and `CONTROL_PLANE_API_KEY` privately if needed. Set `$runtime` to the actual installed `tunnel-client-runtime.exe` path, then run:
+
+```powershell
+& $runtime run `
+  --control-plane.tunnel-id $env:CONTROL_PLANE_TUNNEL_ID `
+  --mcp.server-url 'channel=main,url=http://127.0.0.1:8765/mcp' `
+  --mcp.extra-headers 'X-G01-Token: env:G01_POC_TOKEN' `
+  --mcp.discovery-extra-headers 'X-G01-Token: env:G01_POC_TOKEN' `
+  --health.listen-addr 127.0.0.1:0
+```
+
+Check the binary's help and readiness at its reported local health address. Runtime-only compatibility and the installed version remain to be verified. Reuse the existing tunnel; do not run two clients on it. Refresh the private ChatGPT connector's tool definitions through the supported UI. Verify the actual metadata: `g01_write_marker` is a write tool (`readOnlyHint: false`); `g01_read_marker` is read-only. No authorization workarounds.
+
+## Real ChatGPT acceptance procedure
+
+1. Ask the user to explicitly authorize one temporary marker write. Generate a fresh 32-character lowercase hexadecimal challenge.
+2. From the actual Chat session call `g01_write_marker` with that challenge. Record the returned `id`, `challenge` and `createdAt`.
+3. Call `g01_read_marker` with the returned ID. Compare the returned fields. Independently open the matching JSON file in the local evidence directory; verify its content matches both results. A successful local test alone is not G01.
+4. Record the versions, tool annotations, actual tool calls, local file evidence and any authorization errors. Never record credentials. If the host hides, rejects or prohibits the write tool, G01 is BLOCKED; do not relabel it read-only or route a write through another tool.
+5. Stop the probe and the temporary tunnel binding. After evidence has been recorded, the local owner may delete only the printed POC evidence directory and clear the POC token, then restore the original demo binding if needed.
