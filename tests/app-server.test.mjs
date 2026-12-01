@@ -256,6 +256,13 @@ test('native JSONL initialize advertises only the schema-gated OpenAI form opt-i
   }
 });
 
+test('native JSONL initialize opts into experimental API when collaboration is enabled', async t => {
+  const connection = fixture(t, { experimentalApi: true });
+  await connection.initialize();
+  const { result } = await connection.request('test/initializeParams').promise;
+  assert.deepEqual(result.capabilities, { experimentalApi: true });
+});
+
 test('protocol corruption closes owned native connection', async t => {
   const c = fixture(t); await c.initialize();
   await assert.rejects(c.request('test/bad').promise, /invalid-native-frame/);

@@ -2,9 +2,11 @@
 
 [简体中文](README.zh-CN.md) · [Windows configuration](docs/en/windows-workspace.md) · [Architecture](docs/architecture.md) · [Support matrix](docs/support-matrix.md)
 
-## What Codex Bridge does
+## Collaborate across ChatGPT and local Codex
 
-Codex Bridge is a lightweight, bidirectional MCP adapter for the local Codex App Server. It routes scoped requests, relays native state, events and approvals, and manages write receipts and recovery. One trusted local operator and a shared private ChatGPT connector define the trust boundary. Codex App Server and the operating system own model and tool execution, native approvals, filesystem sandboxes, and network enforcement. Bridge pins and validates native policy. It has no second execution engine, OS sandbox, firewall, elevated helper, account or permissions platform, job scheduler, Agent Loop, session manager, database, or separate background worker. [Architecture](docs/architecture.md)
+Codex Bridge connects ChatGPT Chat and local Codex for collaborative software development. Use ChatGPT Chat to clarify requirements, discuss architecture, challenge proposals, plan work, review changes and make decisions. Local Codex works in the real repository, edits code, and runs commands, tests, builds and Git. Bridge routes scoped requests to Codex and carries progress, events, results, approvals and recovery information back to ChatGPT.
+
+One trusted local operator and a shared private ChatGPT connector define the trust boundary. Codex App Server and the operating system handle execution, native approvals, the filesystem sandbox and network enforcement. Bridge pins and verifies native policy. It does not provide a second Agent Loop, execution engine, task manager or OS sandbox. [Architecture](docs/architecture.md)
 
 ## Start the Bridge on Windows 11
 
@@ -46,6 +48,27 @@ Run `npm run doctor` in a second Windows terminal to check the installed Codex C
 6. In an isolated acceptance run, confirm that an owned native disconnect temporarily reports `ready: false` and then publishes a fresh epoch on the same listener. Query native history before explicitly resuming an idle Thread. Record the old and new epochs, close confirmation, and recovery status.
 
 The Bridge uses one native process across multiple Threads and retains bounded communication records. See the [acceptance record](docs/evidence/R2-verification.md) for the Windows, concurrency, approval, and restart evidence.
+
+### Choose a model, reasoning effort and mode
+
+In ChatGPT Chat, query `model/list` with the current epoch before dispatching a task to local Codex. Use each returned model's `supportedReasoningEfforts` to choose a valid pair. `includeHidden` defaults to `false`. Paginate with `cursor` and `limit` when needed. Model availability is reported by native Codex.
+
+Set `model` and `effort` in `turn/start.params` for ordinary execution. Omit them to inherit the Thread's current settings. An override applies to the new Turn and becomes a default for later Turns in that Thread. `turn/steer` accepts neither override. The local `defaultModel` and `defaultReasoningEffort` preferences still apply to new Threads.
+
+If `bridge/status.methods` includes `collaborationMode/list`, query it with empty parameters for Codex's Plan and Default presets. Plan is a collaboration mode. Pair a model from `model/list` with a supported effort, using the native preset as a guide. For example, dispatch `turn/start` with these `params`, a current epoch and a new request key, then follow the native events and result with `codex_receive`.
+
+```json
+{
+  "threadId": "<native-thread-id>",
+  "input": [{ "type": "text", "text": "Inspect the repository and propose a test plan." }],
+  "collaborationMode": {
+    "mode": "plan",
+    "settings": { "model": "<selected-model>", "reasoning_effort": "<supported-effort>" }
+  }
+}
+```
+
+The inner wire key is `reasoning_effort`. Bridge supplies `developer_instructions: null` for Codex's built-in instructions. A top-level `model` or `effort` can fill a missing nested value. Duplicate values must match. Bridge sends only the normalized `collaborationMode` when a mode is supplied because native Codex gives that object precedence. Use explicit `mode: "default"` to leave Plan. With no mode field, native Codex uses the Thread's current mode. Plan leaves the existing sandbox and approval policy in force.
 
 ### Tools and status
 
@@ -101,7 +124,7 @@ When the person explicitly asks to release an idle Thread, call `codex_call` wit
 
 ### Build identity and upgrades
 
-Bridge uses the private package version in `package.json` for the MCP server, the native initialize client, and `bridge/status.bridgeVersion`. The current `0.0.0` identifies an unreleased development build. `codexVersion` is the installed CLI version pinned at startup. The legacy `version` field is a deprecated alias for `codexVersion`. The MCP Apps protocol, approval card, and proof format keep their own versions.
+The first formal release target is `v1.0.0`, with no planned alpha or beta release. Bridge uses the private package version in `package.json` for the MCP server, the native initialize client, and `bridge/status.bridgeVersion`. The current `0.0.0` identifies an unreleased development build. `codexVersion` is the installed CLI version pinned at startup. The legacy `version` field is a deprecated alias for `codexVersion`. The MCP Apps protocol, approval card, and proof format keep their own versions.
 
 `bridge/status.build` reports the startup checkout's base commit when Git can verify it, the SHA-256 of the observed deployment, and the dependency metadata check. `clean` means the scoped source and index match that commit with Git line endings accounted for, and the direct installed package versions match the lockfile. The scope covers runtime JavaScript, the approval HTML, launchers, and the package and lock files. Other project files, local settings and credentials are outside this scope. `dirty`, `mismatch`, and `unknown` identify changed scoped source, incompatible package metadata, and incomplete evidence such as missing Git. The hash and commit describe the observed startup files. The check covers direct dependency versions and does not attest dependency code, the operating system, or the entire running process.
 

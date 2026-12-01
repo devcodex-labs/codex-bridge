@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
-import { queryMethods, callMethods } from './boundary.mjs';
+import { queryMethods, callMethods, supportsCollaborationMode } from './boundary.mjs';
 
 export const approvalFiles = Object.freeze({
   'item/commandExecution/requestApproval': 'CommandExecutionRequestApprovalResponse.json',
@@ -15,6 +15,7 @@ const responseFiles = Object.freeze({
   'thread/unsubscribe': 'ThreadUnsubscribeResponse.json',
   'thread/read': 'ThreadReadResponse.json', 'thread/list': 'ThreadListResponse.json',
   'thread/loaded/list': 'ThreadLoadedListResponse.json', 'model/list': 'ModelListResponse.json',
+  'collaborationMode/list': 'CollaborationModeListResponse.json',
   'thread/turns/list': 'ThreadTurnsListResponse.json', 'thread/items/list': 'ThreadItemsListResponse.json',
   'turn/start': 'TurnStartResponse.json', 'turn/steer': 'TurnSteerResponse.json', 'turn/interrupt': 'TurnInterruptResponse.json'
 });
@@ -74,12 +75,16 @@ export async function loadProtocol(dir, { compile } = {}) {
     const variant = clientVariants.find(v => methodOf(v) === m);
     const part = variant?.properties?.params;
     const resolved = resolve(client, part);
-    if (!resolved?.properties) continue;
+    if (!resolved?.properties && resolved?.type !== 'object') continue;
     const result = await read('v2/' + responseFiles[m], true);
     if (!result) continue;
-    fields.set(m, new Set(Object.keys(resolved.properties)));
-    if (resolved.properties.approvalsReviewer) reviewerSchemas.set(m, resolved.properties.approvalsReviewer);
-    params.set(m, compilePart(compile, client, part));
+    const emptyParams = m === 'collaborationMode/list';
+    const requestSchema = emptyParams ? { ...resolved, properties: {}, additionalProperties: false } : part;
+    const validateParams = compilePart(compile, client, requestSchema);
+    if (emptyParams && !validateParams({})) continue;
+    fields.set(m, new Set(emptyParams ? [] : Object.keys(resolved.properties ?? {})));
+    if (resolved.properties?.approvalsReviewer) reviewerSchemas.set(m, resolved.properties.approvalsReviewer);
+    params.set(m, validateParams);
     results.set(m, compile(result));
   }
   for (const [m, file] of Object.entries(approvalFiles)) {
@@ -122,7 +127,7 @@ export async function loadProtocol(dir, { compile } = {}) {
       resolve(client, part)?.properties?.mcpServerOpenaiFormElicitation?.type === 'boolean');
   return {
     schemaSha256: fingerprint.digest('hex'), fields, methods: [...fields.keys()], approvals: [...requests.keys()], events: [...events.keys()],
-    supportsOpenaiFormElicitation, supportsWorkspaceRoutingReady,
+    supportsOpenaiFormElicitation, supportsWorkspaceRoutingReady, supportsCollaborationMode: supportsCollaborationMode(fields),
     supportsApprovalsReviewer: (method, reviewer) => {
       const schema = reviewerSchemas.get(method);
       return !!schema && validate(compilePart(compile, client, schema), reviewer);

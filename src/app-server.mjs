@@ -118,11 +118,14 @@ export class NativeConnection extends EventEmitter {
   #processExited = false;
   #childExit = null;
   #childClosed = Promise.withResolvers();
+  #experimentalApi;
   #openaiFormElicitation;
-  constructor(child, { maxFrameBytes = 4 * 1024 * 1024, maxQueuedBytes = 8 * 1024 * 1024, maxPending = 256, openaiFormElicitation = false } = {}) {
+  constructor(child, { maxFrameBytes = 4 * 1024 * 1024, maxQueuedBytes = 8 * 1024 * 1024, maxPending = 256,
+    experimentalApi = false, openaiFormElicitation = false } = {}) {
     super();
     if (![maxFrameBytes, maxQueuedBytes, maxPending].every(n => Number.isSafeInteger(n) && n > 0)) throw new Error('Invalid native limits');
     this.child = child;
+    this.#experimentalApi = experimentalApi === true;
     this.#openaiFormElicitation = openaiFormElicitation;
     this.epoch = randomUUID();
     this.maxFrameBytes = maxFrameBytes;
@@ -179,7 +182,7 @@ export class NativeConnection extends EventEmitter {
       const { promise } = this.#request('initialize', {
         clientInfo: { name: 'codex-bridge', version: bridgeVersion, title: 'Codex Bridge' },
         capabilities: {
-          experimentalApi: false,
+          experimentalApi: this.#experimentalApi,
           // This exact opt-in is present in the installed non-experimental schema.
           ...(this.#openaiFormElicitation === true && { mcpServerOpenaiFormElicitation: true })
         }
@@ -367,7 +370,7 @@ export function filteredEnvironment(source = process.env) {
   return Object.fromEntries(Object.entries(source).filter(([key, value]) => envNames.has(key.toLowerCase()) && typeof value === 'string'));
 }
 // This function takes trusted local configuration, never remote executable or shell arguments.
-export async function spawnAppServer({ executable, cwd, openaiFormElicitation, signal }) {
+export async function spawnAppServer({ executable, cwd, experimentalApi, openaiFormElicitation, signal }) {
   signal?.throwIfAborted();
   if (!path.isAbsolute(executable) || !path.isAbsolute(cwd)) throw new Error('Absolute local executable and cwd required');
   const file = await realpath(executable), directory = await realpath(cwd);
@@ -378,5 +381,5 @@ export async function spawnAppServer({ executable, cwd, openaiFormElicitation, s
     cwd: directory, env: filteredEnvironment(), shell: false,
     windowsHide: true, stdio: ['pipe', 'pipe', 'pipe']
   });
-  return new NativeConnection(child, { openaiFormElicitation });
+  return new NativeConnection(child, { experimentalApi, openaiFormElicitation });
 }

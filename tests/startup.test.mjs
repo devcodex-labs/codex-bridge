@@ -191,6 +191,8 @@ const path = require('node:path');
 const args = process.argv.slice(2);
 if (args[0] === '--version') { console.log('codex-cli 1.2.3'); process.exit(0); }
 if (args[1] === 'generate-json-schema') {
+  if (args.includes('--help')) { console.log('  --out <DIR>'); process.exit(0); }
+  if (args.includes('--experimental')) process.exit(2);
   const root = args[3];
   const object = { type: 'object' };
   fs.mkdirSync(path.join(root, 'v2'));
@@ -208,7 +210,10 @@ if (process.env.CODEX_BRIDGE_TOKEN) process.exit(3);
 const reader = require('node:readline').createInterface({ input: process.stdin });
 reader.on('line', line => {
   const message = JSON.parse(line);
-  if (message.method === 'initialize') console.log(JSON.stringify({ id: message.id, result: { userAgent: 'fixture' } }));
+  if (message.method === 'initialize') {
+    if (message.params.capabilities.experimentalApi !== false) process.exit(4);
+    console.log(JSON.stringify({ id: message.id, result: { userAgent: 'fixture' } }));
+  }
 });
 `, { mode: 0o700 });
   await writeFile(config, JSON.stringify({ port, tempArtifactsDir }));
@@ -243,6 +248,7 @@ reader.on('line', line => {
     assert.equal(r.structuredContent.result.approvalPolicy, 'on-request');
     assert.equal(r.structuredContent.result.approvalsReviewer, 'user');
     assert.equal(r.structuredContent.result.tempArtifactsDir, tempArtifactsDir);
+    assert.equal(r.structuredContent.result.methods.includes('collaborationMode/list'), false);
     epochs.push(r.structuredContent.epoch);
     await client.close();
   }
@@ -333,6 +339,16 @@ for (const { sandbox, networkAccess, approvalPolicy, approvalsReviewer, defaultM
     assert.deepEqual(status.result.workspaceWrite, workspaceWrite);
     t.diagnostic(status.result.version);
     const expectedEpoch = status.epoch;
+    if (sandbox === 'read-only') {
+      assert.ok(status.result.methods.includes('collaborationMode/list'));
+      assert.equal(status.result.methods.includes('thread/settings/update'), false);
+      const presets = await call('codex_query', { method: 'collaborationMode/list', expectedEpoch });
+      assert.equal(presets.state, 'ok', JSON.stringify(presets.error ?? {}));
+      for (const mode of ['plan', 'default']) assert.ok(presets.result.data.some(preset => preset.mode === mode));
+      assert.ok(presets.result.data.every(preset =>
+        Object.keys(preset).every(key => ['name', 'mode', 'model', 'reasoning_effort'].includes(key))));
+      t.diagnostic('Real native collaboration presets returned through the installed Bridge protocol');
+    }
     const loaded = await call('codex_query', { method: 'thread/loaded/list', expectedEpoch });
     assert.equal(loaded.state, 'ok', JSON.stringify(loaded));
     assert.deepEqual(loaded.result.data, []);

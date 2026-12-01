@@ -100,8 +100,11 @@ async function nativeProtocol(executable, cwd, { filteredEnvironment, pinNativeE
   const options = { cwd, env: filteredEnvironment(), timeout: 30000, maxBuffer: 65536, windowsHide: true };
   try {
     const pinned = await pinNativeExecutable(executable, options);
+    const command = ['app-server', 'generate-json-schema'];
+    const help = await exec(executable, [...command, '--help'], options).catch(() => null);
+    if (/^\s*(?:-\w,\s*)?--experimental(?:\s|$)/m.test(help?.stdout ?? '')) command.push('--experimental');
     try {
-      await exec(executable, ['app-server', 'generate-json-schema', '--out', directory], options);
+      await exec(executable, [...command, '--out', directory], options);
     } catch {
       throw new Error('Could not generate the installed Codex protocol schema');
     }
@@ -195,7 +198,8 @@ async function main() {
       if (path.relative(selected, executable)) throw new NativeIdentityError('native-identity-mismatch');
       await verifyNativeExecutable(executable, pinned, { cwd, env: filteredEnvironment(), signal }, true);
       return spawnAppServer({
-        executable, cwd: boundary.roots[0], openaiFormElicitation: protocol.supportsOpenaiFormElicitation, signal
+        executable, cwd: boundary.roots[0], experimentalApi: protocol.supportsCollaborationMode,
+        openaiFormElicitation: protocol.supportsOpenaiFormElicitation, signal
       });
     },
     verifyIdentity: signal => verifyNativeExecutable(executable, pinned, { signal }),

@@ -14,6 +14,8 @@ const approvalUi = 'ui://codex-bridge/approval.html';
 const tools = [
   ['codex_query', 'query', true,
     'Read native scoped state. First call bridge/status for the current epoch and configured tempArtifactsDir root. ' +
+    'Before choosing task settings, use model/list (includeHidden defaults to false) and check supportedReasoningEfforts for the chosen model. ' +
+    'If bridge/status lists collaborationMode/list, query it with empty params for the native Plan and Default presets. ' +
     'thread/read defaults to metadata only and can include the read-only artifactDirectory. ' +
     'Page native history with thread/turns/list or thread/items/list. For a partial result, follow recovery using the original native page position.',
     z.object({ method: id, params: params.optional(), expectedEpoch: id.optional() }).strict()],
@@ -21,6 +23,9 @@ const tools = [
     'Execute an allowed native request. Use an explicit epoch and unique requestKey. Accepted write receipts are retained for 30 minutes after completion. Reconcile an expired or unknown write before taking another action. ' +
     'Use thread/unsubscribe with threadId only when the person explicitly asks to release the idle Thread for all Chats on this Bridge connection. ' +
     'Successful thread/start and thread/resume RPC envelopes can include the read-only artifactDirectory when configured. ' +
+    'Set model and effort on turn/start using model/list. Omit them to inherit the Thread settings. Changes also become defaults for later Turns in the same Thread. turn/steer cannot change them. ' +
+    'Plan is a collaboration mode. If collaborationMode/list is available, set turn/start collaborationMode to {mode: "plan", settings: {model, reasoning_effort}}. ' +
+    'Top-level model and effort fill missing settings. Values supplied in both places must match. Explicit mode "default" resets Plan. Codex supplies the built-in developer instructions. ' +
     'Turn input is forwarded as supplied. For tasks that need temporary files, specify the user’s destination or use artifactDirectory in the task itself. Existing write permissions apply.',
     z.object({ method: id, params, expectedEpoch: id, requestKey: z.string().min(1).max(128) }).strict()],
   ['codex_receive', 'receive', true,
