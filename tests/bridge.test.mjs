@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { execFile } from 'node:child_process';
 import { createHash, webcrypto } from 'node:crypto';
-import { access, mkdtemp, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { access, mkdtemp, mkdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { promisify } from 'node:util';
@@ -2156,6 +2156,118 @@ async function cardFixture(t, options) {
   return { bridge, connection, a, call, threadId, otherThreadId, turn, receive, emit, request, ...tools };
 }
 
+const localEnvironment = cwd => ({ environmentId: 'local', cwd, runtimeWorkspaceRoots: [cwd] });
+
+test('R08 paired command approval verifies native local environment and forwards the original ID once', async t => {
+  const f = await cardFixture(t, { sandbox: 'workspace-write' });
+  f.connection.threads.get(f.threadId).environments = [localEnvironment(f.a)];
+  const cwd = join(f.a, 'subdir');
+  await mkdir(cwd);
+  const nativeId = JSON.rawJSON('9223372036854775807');
+  const scope = await f.request(nativeId, command, { itemId: 'shell', environmentId: 'local', kind: 'command', command: 'echo fixture',
+    cwd, availableDecisions: ['accept', { acceptWithExecpolicyAmendment: { execpolicy_amendment: ['echo'] } }, 'cancel'] });
+  const preview = await f.detail(scope);
+  assert.equal(preview.restriction, null);
+  assert.deepEqual(preview.decisions, ['accept', 'cancel']);
+  assert.ok(f.connection.history.some(({ method, p }) => method === 'thread/read' && p.threadId === f.threadId && p.includeTurns === false));
+  assert.equal((await f.submit({ ...scope, proof: '0'.repeat(64) })).error.code, 'invalidProof');
+  assert.equal((await f.bridge.respond({ ...scope, result: { decision: 'accept' } })).state, 'error');
+  assert.deepEqual(await f.submit(scope), { state: 'forwarded', decision: 'accept' });
+  assert.deepEqual(await f.submit(scope), { state: 'alreadyResponded', decision: 'accept' });
+  assert.equal(JSON.stringify(f.connection.sent), '[{"id":9223372036854775807,"payload":{"result":{"decision":"accept"}}}]');
+
+  delete f.connection.threads.get(f.threadId).environments;
+  const legacy = await f.request('legacy', command, { command: 'echo legacy', cwd: f.a });
+  assert.deepEqual((await f.detail(legacy)).decisions, ['accept', 'decline', 'cancel']);
+  assert.equal((await f.submit(legacy)).state, 'forwarded');
+});
+
+test('R08 local-looking requests require consistent native evidence for this Thread and Turn', async t => {
+  const f = await cardFixture(t, { sandbox: 'workspace-write', confirmLocal: () => assert.fail('Unverified approval was offered') });
+  const thread = f.connection.threads.get(f.threadId);
+  const other = f.connection.threads.get(f.otherThreadId);
+  other.environments = [localEnvironment(other.cwd)];
+  const local = localEnvironment(f.a);
+  const request = { environmentId: 'local', kind: 'command', command: 'echo fixture', cwd: f.a, availableDecisions: ['accept', 'cancel'] };
+  const cases = [
+    [undefined, {}, 'unknownEnvironment'],
+    [[local], { environmentId: 'unverified' }, 'unknownEnvironment'],
+    [[{ ...local, environmentId: 'remote' }], { environmentId: 'remote' }, 'unknownEnvironment'],
+    [[local, localEnvironment(other.cwd)], {}, 'unknownEnvironment'],
+    [[{ ...local, cwd: other.cwd }], {}, 'unknownEnvironment'],
+    [[{ ...local, runtimeWorkspaceRoots: [] }], {}, 'unknownEnvironment'],
+    [[{ ...local, runtimeWorkspaceRoots: [f.a, other.cwd] }], {}, 'unknownEnvironment'],
+    [[{ ...local, runtimeWorkspaceRoots: [other.cwd] }], {}, 'unknownEnvironment'],
+    [[local], { cwd: other.cwd }, 'unknownEnvironment'],
+    [[local], { cwd: join(f.a, 'missing') }, 'unknownEnvironment'],
+    [[local], { turnId: null }, 'unknownEnvironment'],
+    [[local], { additionalPermissions: { network: { enabled: true } } }, 'permissionPolicy'],
+    [[local], { availableDecisions: ['cancel', 'acceptForSession'] }, 'nativeDecisions'],
+    [[local], { networkApprovalContext: { host: 'example.invalid', protocol: 'https' } }, 'networkPolicy']
+  ];
+  for (const [i, [environments, overrides, restriction]] of cases.entries()) {
+    thread.environments = environments;
+    const scope = await f.request('restricted-' + i, command, { ...request, ...overrides });
+    const card = await f.detail(scope);
+    assert.equal(card.restriction, restriction);
+    assert.deepEqual(card.decisions, ['cancel']);
+    assert.equal((await f.submit(scope)).error.code, 'invalidDecision');
+    assert.equal((await f.bridge.respond({ ...scope, result: { decision: 'accept' } })).error.code, 'invalidDecision');
+  }
+  assert.deepEqual(f.connection.sent, []);
+  // A native read for this request must still identify the admitted Thread.
+  thread.id = f.otherThreadId;
+  const scope = await f.request('wrong-native-thread', command, request);
+  assert.equal((await f.detail(scope)).restriction, 'unknownEnvironment');
+  assert.equal((await f.submit(scope)).error.code, 'invalidDecision');
+  assert.deepEqual(f.connection.sent, []);
+});
+
+test('R08 refreshes native evidence on submit and rechecks the canonical cwd at native write', async t => {
+  const f = await cardFixture(t, { sandbox: 'workspace-write' });
+  const thread = f.connection.threads.get(f.threadId);
+  thread.environments = [localEnvironment(f.a)];
+  const cwd = join(f.a, 'subdir');
+  await mkdir(cwd);
+  const scope = await f.request('changing', command, { environmentId: 'local', command: 'echo fixture', cwd });
+  assert.ok((await f.detail(scope)).decisions.includes('accept'));
+  thread.environments = [{ ...localEnvironment(f.a), runtimeWorkspaceRoots: [f.connection.threads.get(f.otherThreadId).cwd] }];
+  assert.equal((await f.submit(scope)).error.code, 'previewChanged');
+  assert.deepEqual(f.connection.sent, []);
+
+  thread.environments = [localEnvironment(f.a)];
+  const queued = Promise.withResolvers(), release = Promise.withResolvers();
+  f.connection.waitForWrite = () => { queued.resolve(); return release.promise; };
+  const submitting = f.submit(scope);
+  await queued.promise;
+  await rename(cwd, join(f.a, 'moved'));
+  release.resolve();
+  assert.equal((await submitting).error.code, 'previewChanged');
+  assert.deepEqual(f.connection.sent, []);
+  assert.equal((await f.detail(scope)).restriction, 'unknownEnvironment');
+  f.connection.complete(f.threadId, f.turn.id);
+  assert.equal((await f.submit(scope)).state, 'stale');
+  assert.deepEqual(f.connection.sent, []);
+});
+
+test('R08 local confirmation must still match native evidence after the human decision', async t => {
+  const entered = Promise.withResolvers(), approve = Promise.withResolvers();
+  const f = await cardFixture(t, { sandbox: 'workspace-write', confirmLocal: () => { entered.resolve(); return approve.promise; } });
+  const thread = f.connection.threads.get(f.threadId);
+  thread.environments = [localEnvironment(f.a)];
+  const scope = await f.request('local-confirmation', command, { environmentId: 'local', command: 'echo fixture', cwd: f.a });
+  const response = { ...scope, result: { decision: 'accept' } };
+  const responding = f.bridge.respond(response);
+  await entered.promise;
+  thread.environments = [];
+  approve.resolve(true);
+  assert.equal((await responding).error.code, 'previewChanged');
+  assert.deepEqual(f.connection.sent, []);
+  thread.environments = [localEnvironment(f.a)];
+  assert.deepEqual(await f.bridge.respond(response), { state: 'forwarded', decision: 'accept' });
+  assert.deepEqual(f.connection.sent, [{ id: 'local-confirmation', payload: { result: { decision: 'accept' } } }]);
+});
+
 async function elicitationFixture(t, options) {
   const f = await cardFixture(t, options);
   return { ...f, requestNative: f.request, emit: (id, params) => f.emit(id, elicitation, params),
@@ -3393,7 +3505,7 @@ test('a bad item completion isolates its admitted Thread and closes safe approva
   const [pending] = before.pendingRequests;
   assert.equal(before.threadFault, null);
   assert.ok(before.messages.some(x => x.message?.method === method));
-  assert.equal(bridge.pending.browserPreview(a, pending.requestHandle).decisions.includes('accept'), true);
+  assert.equal((await bridge.pending.browserPreview(a, pending.requestHandle)).decisions.includes('accept'), true);
 
   const steerParams = { threadId: a, expectedTurnId: turnA, input: turnInput };
   const steerSent = holdResponse(rpc => rpc.method === 'turn/steer');
@@ -3460,7 +3572,7 @@ test('a bad item completion isolates its admitted Thread and closes safe approva
     id, error: { code: -32000, message: 'Request unavailable or not authorized by Bridge' }
   }]);
   assert.ok(writes.every(x => x.id !== 12));
-  assert.equal(bridge.pending.browserPreview(a, pending.requestHandle).state, 'stale');
+  assert.equal((await bridge.pending.browserPreview(a, pending.requestHandle)).state, 'stale');
   assert.deepEqual(await bridge.respond(approvalArgs), { state: 'stale' });
   assert.equal((await call('turn/interrupt', { threadId: a, turnId: turnA })).error.code, 'threadUncertain');
   assert.equal((await call('turn/start', { threadId: a, input: turnInput })).error.code, 'threadUncertain');

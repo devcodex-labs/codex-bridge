@@ -32,8 +32,9 @@
   }
   * { box-sizing: border-box; }
   [hidden] { display: none !important; }
-  body { margin: 0; padding: 8px; color: var(--fg); overflow-wrap: anywhere; }
-  main { max-width: 680px; margin-inline: auto; padding: 18px; border: 1px solid var(--line);
+  html, body, main { width: 100%; max-width: 100%; }
+  body { margin: 0; padding: 0; color: var(--fg); overflow-wrap: anywhere; }
+  main { padding: 18px; border: 1px solid var(--line);
     border-radius: 16px; background: var(--card); box-shadow: var(--shadow); }
   h1, h2, p, dl, dd, ol, ul, pre { margin: 0; }
   .card-header { display: flex; align-items: center; gap: 10px; margin-bottom: 16px; }
@@ -68,6 +69,7 @@
   .notice[data-tone="danger"] { background: var(--danger-bg); }
   @media (max-width: 420px) {
     main { padding: 14px; border-radius: 14px; }
+    .card-header { flex-wrap: wrap; }
     .tile { width: 32px; height: 32px; }
     #language { width: 57px; }
   }

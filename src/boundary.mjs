@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { realpathSync, statSync } from 'node:fs';
 import { realpath, stat } from 'node:fs/promises';
 
 const queryFields = {
@@ -103,6 +104,22 @@ async function canonicalDirectory(value) {
   localPath(resolved);
   if (!(await stat(resolved)).isDirectory()) fail('Expected an existing directory');
   return resolved;
+}
+
+// The approval proof must also be checkable immediately before the native reply is written.
+export function localCommandCwd(environments, admittedCwd, commandCwd) {
+  if (!Array.isArray(environments) || environments.length !== 1) return;
+  const [env] = environments;
+  if (env?.environmentId !== 'local' || !Array.isArray(env.runtimeWorkspaceRoots) ||
+      env.runtimeWorkspaceRoots.length !== 1) return;
+  const canonical = value => localPath(realpathSync.native(localPath(value)));
+  try {
+    if (canonical(env.cwd) !== admittedCwd || canonical(env.runtimeWorkspaceRoots[0]) !== admittedCwd) return;
+    const cwd = canonical(commandCwd);
+    const relative = path.relative(admittedCwd, cwd);
+    if (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) return;
+    if (statSync(cwd).isDirectory()) return cwd;
+  } catch { /* Missing, ambiguous or inaccessible local paths cannot authorize the command. */ }
 }
 
 // nativeFields is derived from the installed version's generated schema by the caller.

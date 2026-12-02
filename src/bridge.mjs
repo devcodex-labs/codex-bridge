@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { ReleasedThreads, RpcCapacityError, RpcLedger, ThreadEvents, eventThread } from './messages.mjs';
 import { PendingRequests } from './approvals.mjs';
-import { BridgeRequestError, queryMethods, callMethods } from './boundary.mjs';
+import { BridgeRequestError, queryMethods, callMethods, localCommandCwd } from './boundary.mjs';
 import { validApprovalContent } from './elicitation.mjs';
 import { userInputRequest } from './user-input.mjs';
 import { NativeCapacityError, NativeWriteSkipped } from './app-server.mjs';
@@ -173,6 +173,7 @@ export class Bridge {
         if (this.#threads.get(threadId)?.verifiedTurn !== turnId || this.#accountScopeChanged) return;
         this.events.append({ source: 'bridge', method: 'bridge/userInputUnavailable', params: { threadId, turnId, reason } });
       },
+      verifyCommandEnvironment: request => this.#verifyCommandEnvironment(request),
       confirmLocal, sanitize, allowNetworkApproval: boundary.sandbox === 'danger-full-access' ||
         (boundary.sandbox === 'workspace-write' && boundary.networkAccess === true) });
     this.pending.onFailure = (reason, method) => connection.close(reason, { method });
@@ -896,6 +897,21 @@ export class Bridge {
     if (this.#accountRouting) await this.verifyAccountRouting();
     return this.#threads.get(threadId) === t && !t.releasing && !this.#accountScopeChanged && !this.#accountRouting;
   }
+  async #verifyCommandEnvironment({ threadId, turnId, cwd }) {
+    const t = this.#threads.get(threadId);
+    const current = () => t && this.#threads.get(threadId) === t && !t.releasing && !t.uncertain &&
+      t.active === turnId && t.verifiedTurn === turnId && !this.#accountRouting && !this.#accountScopeChanged &&
+      this.connection.state === 'ready';
+    if (!current()) return;
+    let thread;
+    try {
+      ({ thread } = await this.#metadata(threadId, { signal: AbortSignal.timeout(3000) }));
+    } catch { return; }
+    if (thread.status?.type !== 'active') return;
+    const getCwd = () => current() && localCommandCwd(thread.environments, t.cwd, cwd);
+    const verifiedCwd = getCwd();
+    if (verifiedCwd) return { cwd: verifiedCwd, current: () => getCwd() === verifiedCwd };
+  }
   async respond(args) {
     fields(args, ['epoch', 'threadId', 'requestHandle', 'result', 'error']);
     if (!await this.#checkApprovalScope(args) || this.#accountRouting || this.#accountScopeChanged) return { state: 'stale' };
@@ -911,7 +927,9 @@ export class Bridge {
     fields(args, ['epoch', 'threadId', 'requestHandle']);
     if (!this.verifyBrowserApproval) return error('Browser approvals are disabled');
     if (!await this.#checkApprovalScope(args) || this.#accountRouting || this.#accountScopeChanged) return { state: 'stale' };
-    return { ...this.pending.browserPreview(args.threadId, args.requestHandle), ...args };
+    const preview = await this.pending.browserPreview(args.threadId, args.requestHandle);
+    if (this.#accountRouting || this.#accountScopeChanged) return { state: 'stale' };
+    return { ...preview, ...args };
   }
   async browserApprovalDetail({ proof, ...scope }) {
     fields(scope, ['epoch', 'threadId', 'requestHandle']);

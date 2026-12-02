@@ -16,6 +16,20 @@ import { canonicalJson, createBrowserApproval } from '../src/browser-approval.mj
 import Ajv from 'ajv';
 import pkg from '../package.json' with { type: 'json' };
 
+test('progress and approval cards fill their iframe and wrap long content at narrow widths', async () => {
+  for (const name of ['progress', 'approval']) {
+    const html = await readFile(new URL('../src/' + name + '.html', import.meta.url), 'utf8');
+    const css = html.match(/<style>([\s\S]*?)<\/style>/)[1];
+    assert.match(css, /\*\s*\{\s*box-sizing:\s*border-box/);
+    assert.match(css, /html, body, main\s*\{\s*width:\s*100%;\s*max-width:\s*100%/);
+    assert.match(css, /body\s*\{[^}]*margin:\s*0;[^}]*padding:\s*0;[^}]*overflow-wrap:\s*anywhere/);
+    assert.doesNotMatch(css, /main\s*\{[^}]*(?:max-width:\s*\d+px|margin-inline:\s*auto)/);
+    assert.match(css, /@media\s*\(max-width:\s*420px\)\s*\{\s*main\s*\{\s*padding:\s*14px;[^}]*\}\s*\.card-header\s*\{\s*flex-wrap:\s*wrap/);
+    assert.match(css, name === 'approval' ? /\.codebox pre\s*\{[^}]*white-space:\s*pre-wrap;[^}]*overflow-wrap:\s*anywhere/
+      : /#result\s*\{[^}]*white-space:\s*pre-wrap/);
+  }
+});
+
 // Real SDK, fixture Bridge: verifies transport/tool metadata, not native Codex execution.
 test('official MCP HTTP discovery, auth, four tools and reconnect', async t => {
   const history = [];

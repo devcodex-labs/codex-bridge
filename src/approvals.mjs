@@ -66,11 +66,12 @@ export class PendingRequests {
   #settledIds = new Set();
   #fileTurns = new Map();
   #fileRevision = 0;
-  constructor({ epoch, send, idKey, protocol, admitted, canRespond = admitted, isolated = () => false, confirmLocal, allowNetworkApproval = false,
+  constructor({ epoch, send, idKey, protocol, admitted, canRespond = admitted, isolated = () => false, confirmLocal,
+    verifyCommandEnvironment, allowNetworkApproval = false,
     sanitize = v => v, now = Date.now, ttlMs = 120000, capacity = 16, outstandingCapacity = 128, onUserInputUnavailable }) {
     if (!Number.isInteger(capacity) || capacity < 1 || capacity > 32 || !Number.isInteger(ttlMs) || ttlMs < 1 || ttlMs > 300000) throw new Error('Invalid approval limits');
     if (!Number.isInteger(outstandingCapacity) || outstandingCapacity < capacity || outstandingCapacity > 256) throw new Error('Invalid request tracking capacity');
-    Object.assign(this, { epoch, send, idKey, protocol, admitted, canRespond, isolated, confirmLocal, allowNetworkApproval,
+    Object.assign(this, { epoch, send, idKey, protocol, admitted, canRespond, isolated, confirmLocal, verifyCommandEnvironment, allowNetworkApproval,
       sanitize, now, ttlMs, capacity, outstandingCapacity, onUserInputUnavailable });
   }
   #open(r) {
@@ -245,7 +246,7 @@ export class PendingRequests {
     if (r.params.serverName === r.safeParams.serverName && r.params.message === r.safeParams.message &&
         r.params.url === r.safeParams.url) return r.url;
   }
-  browserPreview(threadId, requestHandle) {
+  async browserPreview(threadId, requestHandle) {
     const r = this.#active.get(requestHandle);
     if (!this.admitted(threadId)) return { state: 'stale' };
     if (!r) return this.#past(threadId, requestHandle, true);
@@ -253,7 +254,13 @@ export class PendingRequests {
     if (this.#closed || this.isolated(threadId) || r.threadId !== threadId || !this.canRespond(threadId, r.turnId)) return { state: 'stale' };
     if (r.expiresAt <= this.now()) return { state: 'stale', reason: 'expired' };
     if (r.responding) return { state: 'pending' };
-    return this.#preview(r);
+    const environment = this.#commandEnvironment(r);
+    if (!environment) return this.#preview(r);
+    const proof = await environment;
+    if (this.#active.get(requestHandle) !== r || !this.canRespond(threadId, r.turnId) || this.isolated(threadId)) return { state: 'stale' };
+    if (!this.#live(r)) return { state: 'stale', reason: 'expired' };
+    if (r.responding) return { state: 'pending' };
+    return this.#preview(r, proof);
   }
   #past(threadId, requestHandle, approvalOnly = false) {
     const history = this.#history.get(requestHandle);
@@ -262,17 +269,27 @@ export class PendingRequests {
     if (history.status === 'expired') return { state: 'stale', reason: 'expired' };
     return { state: ({ forwarding: 'pending', unknown: 'unknown' }[history.status] ?? 'stale') };
   }
-  #preview(r) {
+  #commandEnvironment(r) {
+    if (r.method !== commandApproval) return;
+    const { command, cwd, kind = 'command', environmentId, turnId, additionalPermissions, networkApprovalContext } = r.params;
+    if (environmentId !== 'local' || turnId !== r.turnId || kind !== 'command' || additionalPermissions != null ||
+        !sameJson(r.params, r.safeParams) || !singleLine(cwd) ||
+        !this.#commandContext(command, cwd, networkApprovalContext != null, networkApprovalContext)) return;
+    return this.verifyCommandEnvironment?.({ threadId: r.threadId, turnId, cwd });
+  }
+  #preview(r, environment) {
     const patch = this.#fileTurns.get(r.threadId);
     const snapshot = r.method === fileApproval && patch?.turnId === r.turnId ? patch.items.get(r.params.itemId) : undefined;
-    const card = JSON.parse(JSON.stringify(this.#browserCard(r, snapshot)));
+    const commandCwd = environment?.current() ? environment.cwd : undefined;
+    const card = JSON.parse(JSON.stringify(this.#browserCard(r, snapshot, commandCwd)));
     const previewVersion = createHash('sha256').update(JSON.stringify([
-      this.epoch, r.threadId, r.turnId, r.params.itemId ?? null, r.key, snapshot?.revision ?? null
+      this.epoch, r.threadId, r.turnId, r.params.itemId ?? null, r.key, snapshot?.revision ?? null,
+      ...(commandCwd !== undefined ? [commandCwd] : [])
     ])).digest('hex');
     const previewDigest = createHash('sha256').update(canonicalJson([previewVersion, card])).digest('hex');
     return { ...card, previewVersion, previewDigest };
   }
-  #browserCard(r, snapshot) {
+  #browserCard(r, snapshot, commandCwd) {
     const base = { state: 'ready', expiresAt: r.expiresAt, method: r.method };
     if (r.method === elicitation) {
       const { serverName, message } = r.safeParams;
@@ -312,7 +329,7 @@ export class PendingRequests {
     else if (kind !== 'command') restriction = 'unknownKind';
     else if (!sameJson(r.params, safe)) restriction = 'redacted';
     else if (additionalPermissions != null) restriction = 'permissionPolicy';
-    else if (environmentId != null) restriction = 'unknownEnvironment';
+    else if (environmentId != null && commandCwd === undefined) restriction = 'unknownEnvironment';
     else if (!this.#commandContext(command, cwd, isNetwork, networkApprovalContext)) restriction = 'unsafeCommand';
     else if (isNetwork && !this.allowNetworkApproval) restriction = 'networkPolicy';
     const allowed = this.#decisions(r.method, nativeDecisions(availableDecisions));
@@ -385,10 +402,16 @@ export class PendingRequests {
         !this.canRespond(threadId, r.turnId, r.method)) return { state: 'stale' };
     if (!this.#live(r)) { await this.#expire(r); return { state: 'stale', reason: 'expired' }; }
     if (r.responding) return { state: 'pending' };
+    const current = () => this.#active.get(r.handle) === r && this.#open(r) && !this.isolated(threadId) &&
+      this.#live(r) && this.canRespond(threadId, r.turnId, r.method);
+    const verifyEnvironment = (browser ? response.decision : response.result?.decision) === 'accept' && this.#commandEnvironment(r);
+    let environment = verifyEnvironment ? await verifyEnvironment : undefined;
+    if (!current()) return { state: 'stale' };
+    if (r.responding) return { state: 'pending' };
     let card;
     if (browser) {
       const { decision, content, previewDigest } = response;
-      card = this.#preview(r);
+      card = this.#preview(r, environment);
       if (decision === 'accept' && previewDigest !== card.previewDigest) return approvalError('previewChanged', 'Approval preview changed. Reload the card.');
       if (!card.decisions.includes(decision)) return approvalError('invalidDecision', 'This request does not allow that decision');
       if (content !== null && (r.method !== elicitation || decision !== 'accept')) {
@@ -415,7 +438,7 @@ export class PendingRequests {
       if (!valid) return approvalError('invalidContent', 'Content does not match the original elicitation request');
     }
     if (!browser && confirm) {
-      card = this.#preview(r);
+      card = this.#preview(r, environment);
       if (!card.decisions.includes('accept')) return approvalError('invalidDecision', 'This request cannot be approved under the local policy or with the available preview');
     }
     const decision = isUserInput ? (result ? 'answered' : 'cancel') :
@@ -432,10 +455,10 @@ export class PendingRequests {
         if (r.confirmation.signal.aborted) return { state: 'stale' };
         r.confirmation = undefined;
         if (!allowed) return { state: 'error', error: { message: 'Local human confirmation required; decline or cancel instead' } };
+        if (environment) environment = await this.#commandEnvironment(r);
       }
-      const current = () => this.#active.get(r.handle) === r && this.#open(r) && !this.isolated(threadId) &&
-        this.#live(r) && this.canRespond(threadId, r.turnId, r.method);
-      const changed = () => acceptsFile && this.#preview(r).previewDigest !== card.previewDigest;
+      const changed = () => (acceptsFile || verifyEnvironment) &&
+        this.#preview(r, environment).previewDigest !== card.previewDigest;
       if (!current()) return { state: 'stale' };
       if (changed()) return approvalError('previewChanged', 'Approval preview changed. Reload the card.');
       const interrupted = Promise.withResolvers();
