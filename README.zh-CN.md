@@ -72,7 +72,7 @@ Bridge 使用一个原生进程承载多个 Thread，通信记录容量有限。
 
 ### 回答原生 Plan 问题
 
-`bridge/status.result.userInput` 为 `true` 时，`codex_receive` 可在 `pendingRequests` 中返回已核实 Turn 的 `item/tool/requestUserInput`。向用户展示原生问题与可选项，等用户明确回答每个问题。不要猜测答案、自动选择推荐项或索取凭据。
+`bridge/status.result.userInput` 为 `true` 时，`codex_receive` 可在 `pendingRequests` 中返回已核实 Turn 的 `item/tool/requestUserInput`。向用户展示原生问题与可选项，等用户明确回答每个问题。不要猜测答案、自动选择推荐项或索取凭据。需要授权时，走独立的原生审批流程。
 
 用同一 `epoch`、`threadId` 和 `requestHandle` 调用 `codex_respond`。例如问题 ID 为 `path`，用户选择标签 `Tests`，则发送 `result: {"answers":{"path":{"answers":["Tests"]}}}`。问题 ID 与选项标签须原样填写。可用第二个字符串 `"user_note: <文本>"` 追加说明。`isOther` 为真时可填 Codex 的额外选项 `"None of the above"`，可附说明；无选项时仅填一条 `"user_note: <文本>"`。Bridge 拒绝秘密问题、可识别凭据和无法原样传递的文本。不要在答案中填写凭据。
 
@@ -105,7 +105,7 @@ Bridge 使用一个原生进程承载多个 Thread，通信记录容量有限。
 
 历史发现在原生 currentAccountOnly 与精确 `cwd` 内。未接入 ID 在支持时按 ID 查询一次，旧 schema 最多查十页、每页一百。原生默认筛选可能省略归档或非交互历史。`thread/loaded/list` 仅返回原生已加载与 Bridge 已接入的交集。安装 schema 支持 account/updated.reason=workspaceRoutingReady 且内部 account/read 快照确认 ChatGPT authMode、匹配的 planType、非空 userId 时保留当前 `epoch`。已核实过的 userId 必须保持一致；核验最多五秒且关闭 token 刷新。其余或无法核实的账户更新使旧游标、缓存读取和审批失效，让自有 App Server 在新 `epoch` 恢复；已派发写入需在本机核对。账户管理、配置写入、删除归档、直接 shell 与文件系统 RPC 不在允许列表。
 
-公开事件与历史裁剪审批请求详情、文件补丁、MCP 输入输出和部分命令字段。命令输出和代理文本可能可见，脱敏为尽力处理。敏感预览通过配对卡片，其他信息用本机 Codex 查看。除工具可见性限制外，Bridge 校验 `epoch`、Thread、句柄和 HMAC。HMAC 证明密钥持有，打开外部链接不代表授权成功。Thread 与 Turn 的作用域核验不认证 Chat 用户身份。问答回复使用独立于审批的 RPC。启用原生 Guardian 时，Codex 可以把问答回复保留为自动审查使用的可信回答证据。Bridge 无法证明远端回包由本人作出。使用前需决定本机 Guardian 策略是否信任这类回包。
+公开事件与历史裁剪审批请求详情、文件补丁、MCP 输入输出和部分命令字段。命令输出和代理文本可能可见，脱敏为尽力处理。敏感预览通过配对卡片，其他信息用本机 Codex 查看。除工具可见性限制外，Bridge 校验 `epoch`、Thread、句柄和 HMAC。HMAC 证明密钥持有，打开外部链接不代表授权成功。Thread 与 Turn 的作用域核验不认证 Chat 用户身份。问答回复使用独立于审批的 RPC。启用原生 Guardian 时，Codex 可以把问答回复保留为自动审查使用的可信回答证据。Bridge 无法证明远端回包由本人作出。可信操作者对共享私有 Connector 上的远端回复来源负责，Guardian 如何使用这些证据由 Codex 决定。
 
 按结果 state 与安全错误分类处理。`requestRejected` 表示请求被本机拒绝，`scopeRejected` 表示作用域失效或不获授权；`rpcBusy`、`nativeBusy`、`threadCapacity` 表示容量限制。已核实作用域的原生失败返回 category: "`nativeError`" 与安全数字码。stage: "preflight" 表示 Thread 核验失败，请求操作尚未派发。未核实的 Thread 使用不带原生码的统一错误以免泄露记录是否存在。授权目录的 `thread/list` 原生失败包含安全码和 RPC ID，空列表是成功结果。`nativeResponseInvalid` 表示无法核实的读取响应，`bridgeError` 表示意外 Bridge 异常。pending、unknown 和截断各有后续核对路径。forwarded 仅表示审批回包已写入原生连接，后续执行以原生事件和历史为准。[Windows 安全诊断](docs/windows-workspace.md#信任边界与安全诊断)
 

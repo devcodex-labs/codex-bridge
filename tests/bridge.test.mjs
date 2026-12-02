@@ -1654,9 +1654,27 @@ test('F03-R1 credential-management vocabulary is forwarded unchanged, credential
   assert.deepEqual(await p.respond(reply), { state: 'forwarded', decision: 'answered' });
   assert.deepEqual(sent, [{ id: 1, payload: { result: reply.result } }]);
   assert.equal(await p.ingest(inputNative('policy', 'a', 't', [{ ...question, question: 'What is the password rotation policy?' }])), true);
-  for (const [index, prompt] of ['Enter your password', 'What is the API key?', '请输入验证码', 'Send your access token.'].entries()) {
+  for (const [index, prompt] of ['Enter your password', 'What is the API key?', '请输入验证码', 'Send your access token.',
+    'To continue. Please paste your OTP here.', '验证身份。请提供你的密码。'].entries()) {
     assert.equal(await p.ingest(inputNative(index + 2, 'a', 't', [{ ...question, question: prompt }])), false);
   }
+});
+
+test('F03-R2 security design questions and negative reminders are forwarded unchanged', async t => {
+  const prompts = [
+    ['API key delivery', 'Should we provide API keys via environment variables or Vault?'],
+    ['Sign-in UI', 'Should we enter a password in a secure local dialog or use SSO?'],
+    ['Sign-in safety reminder', 'Do not enter your password in Chat. Which login mechanism should we use?'],
+    ['中文登录方案', '我们应该输入密码，还是使用单点登录？']
+  ];
+  for (const [header, prompt] of prompts) await t.test(header, async t => {
+    const { p, sent } = pendingFixture(t, { protocol: inputProtocol, sanitize: createSanitizer() });
+    const questions = [{ ...question, header, question: prompt }];
+    assert.equal(await p.ingest(inputNative(1, 'a', 't', questions)), true, prompt);
+    const [pending] = p.list('a');
+    assert.deepEqual(pending.params.questions, questions);
+    assert.deepEqual(sent, []);
+  });
 });
 
 test('F03-R1 exact native question IDs can coincide with sanitizer field names', async t => {

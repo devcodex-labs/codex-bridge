@@ -4,9 +4,11 @@ export const userInputRequest = 'item/tool/requestUserInput';
 const other = 'None of the above'; // Codex TUI's synthetic option when isOther is set.
 const notePrefix = 'user_note: ';
 const credentialName = /\b(?:password|passphrase|passcode|otp|verification code|one[- ]time code|credential|(?:(?:access|refresh|session|auth|bearer)[-_ ])?token|(?:api|private)[-_ ]key|cookie)s?\b|密码|口令|验证码|令牌|密钥|凭据/u;
-const credentialPrompt = /(?:\b(?:enter|paste|provide|send|share|type|submit|give me|tell me)\s+(?:(?:your|the|a|an|actual|valid|current|existing|raw)\s+){0,4}|(?:请)?(?:输入|粘贴|提供|发送|填写|告诉我)(?:(?:你(?:的)?|当前|有效|实际|原始|API)\s*){0,3})/u;
-const asksForCredential = new RegExp(credentialPrompt.source + '(?:' + credentialName.source + ')', 'iu');
-const asksForCredentialValue = new RegExp(/\b(?:what is|what's)\s+(?:your|the)\s+(?:current\s+)?/u.source +
+// Match direct requests at sentence starts, where "should we" and "do not" remain part of the context.
+const sentenceStart = /(?:^|[.!?。！？\n])\s*/u;
+const credentialPrompt = /(?:(?:please\s+)?(?:enter|paste|provide|send|share|type|submit|give me|tell me)\s+(?:(?:your|the|a|an|actual|valid|current|existing|raw)\s+){0,4}|请?(?:输入|粘贴|提供|发送|填写|告诉我)(?:(?:你(?:的)?|当前|有效|实际|原始|API)\s*){0,3})/u;
+const asksForCredential = new RegExp(sentenceStart.source + credentialPrompt.source + '(?:' + credentialName.source + ')', 'iu');
+const asksForCredentialValue = new RegExp(sentenceStart.source + /(?:what is|what's)\s+(?:your|the)\s+(?:current\s+)?/u.source +
   '(?:' + credentialName.source + ')' + /(?=\s*(?:[?!.\r\n]|\b(?:for|of)\b|$))/u.source, 'iu');
 const assignsCredential = new RegExp('(?:' + credentialName.source + ')' + /[ \t]*[:=][ \t]*["']?[^\s"'<>]{6,}/u.source, 'iu');
 const credentialValue = /\b(?:gh[pousr]_[A-Za-z0-9_]{16,}|github_pat_[A-Za-z0-9_]{16,}|AIza[A-Za-z0-9_-]{35}|(?:AKIA|ASIA)[A-Z0-9]{16}|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)\b/u;
