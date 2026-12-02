@@ -44,7 +44,7 @@ R20-B1 是 Bridge 自身契约。Bridge 传递并固定本机支持的沙箱、�
 
 审批句柄把原生请求绑定 `epoch` 和 Thread。配对卡片和本机终端只为可验证的决定提供预览。卡片签名用配对密钥绑定请求、预览和决定。Codex 接收一次允许的回复。forwarded 表示回包写入原生连接，后续执行以原生状态为准。[Windows 审批流程](windows-workspace.md#在-chatgpt-会话里处理审批)
 
-具备原生 `item/tool/requestUserInput` 请求与响应 schema 时，Bridge 单独通过 `bridge/status.result.userInput` 表示能力，无需改变实验能力开关。问答使用同一有界内存队列，直到原生 Turn 回执核实其显式作用域。问题及选项文本仅通过对应作用域的 `codex_receive` 待处理列表返回。进度卡不将其计为审批，审批工具不能读取或回答问答。`codex_respond` 只发送一次已验证答案，回执不保存答案。 [问答回包格式](../README.zh-CN.md#回答原生-plan-问题)
+具备原生 `item/tool/requestUserInput` 请求与响应 schema 时，Bridge 单独通过 `bridge/status.result.userInput` 表示能力，无需改变实验能力开关。问答在原生 Turn 回执核实其显式作用域后才可见。有界队列至少为审批保留一半容量，已核实的阻塞式问答没有本地截止时间。Turn 回执失败时关闭待核实的问答，失去已核实的作用域后待处理回复会失效。问题及选项文本仅通过对应作用域的 `codex_receive` 待处理列表返回。审批工具不能读取或回答问答，进度卡也不计入审批数。`codex_respond` 只发送一次已验证答案，回执不含答案原文。原生 Guardian 可能将回答保留为审查证据。 [问答回包格式](../README.zh-CN.md#回答原生-plan-问题)
 
 ## Chat 只读进度
 

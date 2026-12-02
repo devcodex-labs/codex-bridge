@@ -1,4 +1,5 @@
 import { approvalFiles, notificationMethods } from './protocol.mjs';
+import { userInputRequest } from './user-input.mjs';
 
 const stages = Object.freeze({
   'invalid-native-frame': 'transport-read',
@@ -21,6 +22,7 @@ const stages = Object.freeze({
   'native-request-ingest-failed': 'server-request',
   'native-approval-reply-failed': 'approval-reply',
   'native-approval-expiry-reply-failed': 'approval-expiry',
+  'native-user-input-reply-failed': 'user-input-reply',
   'bridge-closed': 'shutdown'
 });
 const schemaKeywords = new Set(['required', 'type', 'enum', 'const', 'oneOf', 'anyOf', 'allOf',
@@ -51,6 +53,7 @@ export function nativeFault(reason, { method, schemaKeyword, schemaField, frameB
   if (stage === 'server-request' || stage === 'approval-reply' || stage === 'approval-expiry') {
     fault.method = Object.hasOwn(approvalFiles, method) ? method : 'unknown';
   }
+  if (stage === 'user-input-reply') fault.method = method === userInputRequest ? method : 'unknown';
   if (reason === 'native-notification-schema-mismatch' && schemaKeywords.has(schemaKeyword)) {
     fault.schemaKeyword = schemaKeyword;
     if (schemaFields.has(schemaField)) fault.schemaField = schemaField;

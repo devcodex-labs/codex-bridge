@@ -169,6 +169,10 @@ export class Bridge {
           (method !== userInputRequest || t.verifiedTurn === turnId);
       },
       isolated: id => !!this.#threads.get(id)?.isolation,
+      onUserInputUnavailable: (threadId, turnId, reason) => {
+        if (this.#threads.get(threadId)?.verifiedTurn !== turnId || this.#accountScopeChanged) return;
+        this.events.append({ source: 'bridge', method: 'bridge/userInputUnavailable', params: { threadId, turnId, reason } });
+      },
       confirmLocal, sanitize, allowNetworkApproval: boundary.sandbox === 'danger-full-access' ||
         (boundary.sandbox === 'workspace-write' && boundary.networkAccess === true) });
     this.pending.onFailure = (reason, method) => connection.close(reason, { method });
@@ -291,7 +295,10 @@ export class Bridge {
     if (t?.isolation) return;
     if (t && m.method === 'turn/started') {
       if (t.starting) t.active = identifier(p.turn?.id);
-      else if (t.active !== p.turn?.id) t.uncertain = true;
+      else if (t.active !== p.turn?.id) {
+        t.uncertain = true;
+        this.pending.invalidateUserInput(id);
+      }
       if (!t.uncertain) this.pending.fileTurnStarted(id, t.active);
     }
     if (t && !t.uncertain && (t.active === p.turnId || (t.starting && !t.active && !t.completedDuringStart))) {
@@ -569,7 +576,13 @@ export class Bridge {
     const release = () => {
       if (reserved) { this.#starts--; reserved = false; }
       if (resumeId) { this.#resuming.delete(resumeId); resumeId = undefined; }
-      if (start) { t.starting = false; t.earlyTurn = undefined; start = false; }
+      if (start) {
+        t.starting = false;
+        t.earlyTurn = undefined;
+        start = false;
+        // A verified receipt has already bound its matching questions. Drop any that remain staged.
+        this.pending.confirmUserInputTurn(prepared.threadId);
+      }
       if (scopedId) {
         const count = this.#scoped.get(scopedId);
         if (count === 1) this.#scoped.delete(scopedId);
@@ -587,7 +600,10 @@ export class Bridge {
         ...(transaction?.closeObserved && { closeObserved: true }) };
     };
     const fence = () => {
-      if (t) t.uncertain = true;
+      if (t) {
+        t.uncertain = true;
+        this.pending.invalidateUserInput(prepared.threadId);
+      }
       if (transaction) {
         admission.uncertain = admission.releaseUnknown = true;
         this.events.append({ source: 'bridge', method: 'bridge/threadUncertain', params: { threadId: releaseId } }, { gap: true });

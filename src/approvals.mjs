@@ -67,10 +67,11 @@ export class PendingRequests {
   #fileTurns = new Map();
   #fileRevision = 0;
   constructor({ epoch, send, idKey, protocol, admitted, canRespond = admitted, isolated = () => false, confirmLocal, allowNetworkApproval = false,
-    sanitize = v => v, now = Date.now, ttlMs = 120000, capacity = 16, outstandingCapacity = 128 }) {
+    sanitize = v => v, now = Date.now, ttlMs = 120000, capacity = 16, outstandingCapacity = 128, onUserInputUnavailable }) {
     if (!Number.isInteger(capacity) || capacity < 1 || capacity > 32 || !Number.isInteger(ttlMs) || ttlMs < 1 || ttlMs > 300000) throw new Error('Invalid approval limits');
     if (!Number.isInteger(outstandingCapacity) || outstandingCapacity < capacity || outstandingCapacity > 256) throw new Error('Invalid request tracking capacity');
-    Object.assign(this, { epoch, send, idKey, protocol, admitted, canRespond, isolated, confirmLocal, allowNetworkApproval, sanitize, now, ttlMs, capacity, outstandingCapacity });
+    Object.assign(this, { epoch, send, idKey, protocol, admitted, canRespond, isolated, confirmLocal, allowNetworkApproval,
+      sanitize, now, ttlMs, capacity, outstandingCapacity, onUserInputUnavailable });
   }
   #open(r) {
     return !this.#closed && this.#byId.get(r.key) === r && !r.nativeDone && r.reply === 'open';
@@ -80,10 +81,11 @@ export class PendingRequests {
     r.reply = 'writing';
     return true;
   }
-  async #deny(r, status = 'stale') {
+  async #deny(r, status = 'stale', reason = status === 'stale' ? 'scopeLost' : status) {
     if (!this.#open(r) || r.denialQueued) return;
     r.denialQueued = true;
     this.#hide(r, status);
+    if (r.userInputScopeVerified) this.onUserInputUnavailable?.(r.threadId, r.turnId, reason);
     const message = status === 'unsupported' ? 'Native request is unsupported by Bridge' : 'Request unavailable or not authorized by Bridge';
     const written = await this.send(r.id, { error: { code: -32000, message } },
       () => this.#reserve(r));
@@ -146,40 +148,55 @@ export class PendingRequests {
     const r = { key, id: nativeId, method, threadId, turnId, reply: 'open' };
     this.#byId.set(key, r);
     if (turnId !== undefined && turnId === completedTurnId) { this.#nativeDone(r); return false; }
-    if (!supported) { await this.#deny(r, 'unsupported'); return false; }
     const confirmed = turnId !== undefined && this.canRespond(threadId, turnId, method);
+    r.userInputScopeVerified = isUserInput && confirmed && !quarantined && this.admitted(threadId);
+    if (!supported) { await this.#deny(r, 'unsupported'); return false; }
     const canBind = turnId !== undefined && (confirmed || (starting && params?.turnId === turnId));
-    if (quarantined || !this.admitted(threadId) || !canBind ||
-        bytes(params) > 6144 || this.#active.size >= this.capacity || !this.protocol.request(method, params) ||
-        (method === elicitation && !elicitationFormModes.has(params.mode) && params.mode !== 'url')) {
+    if (quarantined || !this.admitted(threadId) || !canBind) {
       await this.#deny(r); return false;
     }
+    // Questions can wait indefinitely. Keep half of the existing slots available for approvals.
+    if (this.#active.size >= this.capacity || (isUserInput &&
+        [...this.#active.values()].filter(record => record.method === userInputRequest).length >= Math.floor(this.capacity / 2))) {
+      await this.#deny(r, 'stale', 'capacity'); return false;
+    }
+    if (bytes(params) > 6144 || !this.protocol.request(method, params) ||
+        (method === elicitation && !elicitationFormModes.has(params.mode) && params.mode !== 'url')) {
+      await this.#deny(r, 'stale', 'invalidRequest'); return false;
+    }
     const safeParams = this.sanitize(params);
-    if (bytes(safeParams) > 6144) { await this.#deny(r); return false; }
+    if (bytes(safeParams) > 6144) { await this.#deny(r, 'stale', 'invalidRequest'); return false; }
     if (isUserInput) {
       r.questions = userQuestions(params, this.sanitize);
-      if (!r.questions) { await this.#deny(r, 'unsupported'); return false; }
+      if (!r.questions) { await this.#deny(r, 'unsupported', 'unsafeQuestion'); return false; }
       r.awaitingTurn = !confirmed;
     }
     const handle = randomUUID();
-    Object.assign(r, { handle, params, safeParams, expiresAt: this.now() + this.ttlMs, responding: false });
+    const expiresAt = isUserInput && confirmed && params.isBlocking ? null : this.now() + this.ttlMs;
+    Object.assign(r, { handle, params, safeParams, expiresAt, responding: false });
     if (method === elicitation) {
       if (elicitationFormModes.has(params.mode)) r.form = compileElicitationForm(params.requestedSchema);
       if (params.mode === 'url') r.url = elicitationUrl(params.url);
     }
     this.#active.set(handle, r);
-    r.timer = setTimeout(() => {
-      this.#expire(r).catch(() => this.onFailure?.('native-approval-expiry-reply-failed', r.method));
-    }, this.ttlMs);
-    r.timer.unref?.();
+    if (expiresAt !== null) {
+      r.timer = setTimeout(() => {
+        this.#expire(r).catch(() => this.onFailure?.(
+          isUserInput ? 'native-user-input-reply-failed' : 'native-approval-expiry-reply-failed', r.method));
+      }, this.ttlMs);
+      r.timer.unref?.();
+    }
     return true;
+  }
+  #live(r) {
+    return r.expiresAt === null || r.expiresAt > this.now();
   }
   async #expire(r) {
     if (this.#active.get(r.handle) === r) await this.#deny(r, 'expired');
   }
   list(threadId) {
     if (this.#closed || !this.admitted(threadId)) return [];
-    return [...this.#active.values()].filter(r => r.threadId === threadId && !r.awaitingTurn && r.expiresAt > this.now() &&
+    return [...this.#active.values()].filter(r => r.threadId === threadId && !r.awaitingTurn && this.#live(r) &&
       this.canRespond(threadId, r.turnId, r.method))
       .map(r => ({ requestHandle: r.handle, method: r.method, params: this.#publicParams(r), expiresAt: r.expiresAt, responding: r.responding }));
   }
@@ -187,12 +204,25 @@ export class PendingRequests {
     let ready = false;
     for (const r of this.#active.values()) {
       if (r.threadId !== threadId || !r.awaitingTurn) continue;
-      if (r.turnId === turnId && this.canRespond(threadId, turnId, r.method) && r.expiresAt > this.now()) {
+      if (r.turnId === turnId && this.canRespond(threadId, turnId, r.method) && this.#live(r)) {
         r.awaitingTurn = false;
+        r.userInputScopeVerified = true;
+        if (r.params.isBlocking) {
+          clearTimeout(r.timer);
+          r.expiresAt = null;
+        }
         ready = true;
-      } else void this.#deny(r).catch(() => this.onFailure?.('native-approval-reply-failed', r.method));
+      } else this.#denyUserInput(r);
     }
     return ready;
+  }
+  invalidateUserInput(threadId) {
+    for (const r of this.#active.values()) {
+      if (r.threadId === threadId && r.method === userInputRequest) this.#denyUserInput(r);
+    }
+  }
+  #denyUserInput(r) {
+    void this.#deny(r).catch(() => this.onFailure?.('native-user-input-reply-failed', r.method));
   }
   hasOutstanding(threadId) {
     return [...this.#byId.values()].some(r => r.threadId === threadId);
@@ -342,7 +372,8 @@ export class PendingRequests {
     for (const r of this.#byId.values()) {
       if (r.threadId !== threadId) continue;
       this.#interruptReply(r);
-      void this.#deny(r).catch(() => this.onFailure?.('native-approval-reply-failed', r.method));
+      if (r.method === userInputRequest) this.#denyUserInput(r);
+      else void this.#deny(r).catch(() => this.onFailure?.('native-approval-reply-failed', r.method));
     }
   }
   async respond({ epoch, threadId, requestHandle, ...response }, { browser = false } = {}) {
@@ -352,7 +383,7 @@ export class PendingRequests {
     const isUserInput = r.method === userInputRequest;
     if (this.#closed || this.isolated(threadId) || r.threadId !== threadId || (browser && isUserInput) || r.awaitingTurn ||
         !this.canRespond(threadId, r.turnId, r.method)) return { state: 'stale' };
-    if (r.expiresAt <= this.now()) { await this.#expire(r); return { state: 'stale', reason: 'expired' }; }
+    if (!this.#live(r)) { await this.#expire(r); return { state: 'stale', reason: 'expired' }; }
     if (r.responding) return { state: 'pending' };
     let card;
     if (browser) {
@@ -403,7 +434,7 @@ export class PendingRequests {
         if (!allowed) return { state: 'error', error: { message: 'Local human confirmation required; decline or cancel instead' } };
       }
       const current = () => this.#active.get(r.handle) === r && this.#open(r) && !this.isolated(threadId) &&
-        r.expiresAt > this.now() && this.canRespond(threadId, r.turnId, r.method);
+        this.#live(r) && this.canRespond(threadId, r.turnId, r.method);
       const changed = () => acceptsFile && this.#preview(r).previewDigest !== card.previewDigest;
       if (!current()) return { state: 'stale' };
       if (changed()) return approvalError('previewChanged', 'Approval preview changed. Reload the card.');
@@ -436,7 +467,7 @@ export class PendingRequests {
     const state = r.reply === 'open' ? 'stale' : 'unknown';
     this.#hide(r, state);
     this.#remember(r, state);
-    this.onFailure?.('native-approval-reply-failed', r.method);
+    this.onFailure?.(r.method === userInputRequest ? 'native-user-input-reply-failed' : 'native-approval-reply-failed', r.method);
     return { state };
   }
   disconnect() {

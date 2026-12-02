@@ -34,7 +34,8 @@ const tools = [
     z.object({ method: id, params, expectedEpoch: id, requestKey: z.string().min(1).max(128) }).strict()],
   ['codex_receive', 'receive', true,
     'Read one Thread event window or an RPC receipt. A pending RPC can be polled with the same ID. If a query receipt expired, retry the scoped read. Polling never starts or cancels a Turn. ' +
-    'For item/tool/requestUserInput in pendingRequests, show the questions and available options to the person and wait for explicit answers. Never guess an answer or ask for credentials.',
+    'For item/tool/requestUserInput in pendingRequests, show the questions and available options to the person and wait for explicit answers. Never guess an answer or ask for credentials. ' +
+    'A verified blocking question has expiresAt: null. If bridge/userInputUnavailable appears, explain the reason and check the native Turn state.',
     z.object({ epoch: id, threadId: id.optional(), rpcId: id.optional(), cursor: id.optional(), waitMs: z.number().int().min(0).max(30000).optional(), limit: z.number().int().min(1).max(100).optional(), detail: z.enum(['key', 'all']).optional() }).strict()],
   ['codex_respond', 'respond', false, 'Reply to one pending native request. For item/tool/requestUserInput, send result.answers keyed by the exact question IDs with {answers: ["exact option label"]}, only after the person explicitly answers. Never infer a choice or pass secrets. ' +
     'For an approval, acceptance requires independent local human confirmation. No persistent or elevated permission grants.',
