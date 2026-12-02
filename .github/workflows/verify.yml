@@ -55,6 +55,7 @@ jobs:
           '@ | Set-Content -LiteralPath (Join-Path $codexTestHome 'config.toml')
           $env:CODEX_HOME = $codexTestHome
           $env:BRIDGE_TEST_CODEX_EXECUTABLE = $executables[0].FullName
+          $env:BRIDGE_APPROVAL_SCHEMA_EXECUTABLE = $executables[0].FullName
           $doctor = npm run doctor
           $doctorExit = $LASTEXITCODE
           $doctor | Write-Output
@@ -67,5 +68,5 @@ jobs:
           [void][System.Management.Automation.Language.Parser]::ParseFile(
               (Join-Path $PWD 'scripts/start-windows.ps1'), [ref]$tokens, [ref]$parseErrors)
           if ($parseErrors.Count) { throw ($parseErrors -join [Environment]::NewLine) }
-          node --test --test-name-pattern 'installed native executable' tests/startup.test.mjs
+          node --test --test-name-pattern 'installed native executable|installed Codex non-experimental schema' tests/startup.test.mjs tests/bridge.test.mjs
           exit $LASTEXITCODE

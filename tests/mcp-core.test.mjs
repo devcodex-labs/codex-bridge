@@ -822,12 +822,17 @@ test('actual Ajv compiles generated-style schemas and checks native request and 
     variant('thread/start', { type: 'object', properties: { approvalsReviewer: { $ref: '#/definitions/Reviewer' } } }),
     variant('turn/start', reviewerParams(['user', 'guardian_subagent']))
   ] });
-  await put('ServerRequest.json', { oneOf: [] }); await put('ServerNotification.json', { oneOf: [] });
+  const userInput = 'item/tool/requestUserInput';
+  await put('ServerRequest.json', { oneOf: [variant(userInput, { type: 'object' })] });
+  await put('ServerNotification.json', { oneOf: [] });
   await put('v2/ThreadReadResponse.json', { type: 'object', required: ['thread'], properties: { thread: { type: 'object', required: ['id'], properties: { id: { type: 'string' } } } } });
   await put('v2/ThreadStartResponse.json', { type: 'object' });
   await put('v2/TurnStartResponse.json', { type: 'object' });
   const schema = await loadProtocol(root);
   assert.equal(schema.supportsOpenaiFormElicitation, false);
+  assert.equal(schema.supportsUserInput, false);
+  assert.equal(schema.knowsRequest(userInput), true);
+  assert.equal(schema.request(userInput, {}), false);
   assert.equal(schema.params('thread/read', { threadId: 'x', includeTurns: false }), true);
   assert.equal(schema.params('thread/read', { threadId: 1 }), false);
   assert.equal(schema.params('thread/read', { threadId: 'x', injected: true }), false);

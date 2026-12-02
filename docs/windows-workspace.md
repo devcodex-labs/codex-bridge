@@ -111,7 +111,7 @@ Windows 11 上使用 PowerShell 7.2+、Node.js 22.13+ 和已登录的本机 Code
 
 历史发现按原生 `currentAccountOnly` 和精确 cwd 过滤。尚未接入的 Thread 需要在该原生列表中核验 ID。支持按 ID 查找时只查一次，旧 schema 最多查十页、每页一百，原生默认筛选可能省略已归档或非交互历史。`thread/loaded/list` 只返回原生已加载 ID 和 Bridge 已接入 ID 的交集。安装 schema 明确支持 `account/updated.reason=workspaceRoutingReady` 且内部 account/read 快照核对 ChatGPT authMode、匹配的 planType 和非空 userId 时，Bridge 保留当前 epoch 和已接入会话。同一 epoch 已核验过的 userId 必须继续匹配。核验最多等待五秒，关闭主动刷新 token。其他或无法核验的账户更新使旧游标、缓存读取和审批句柄失效，再由自有 App Server 恢复路径建立新 epoch。账户登录、登出及管理仍由本机 Codex 负责。已派发且结果不明的写入须本机核对，避免重放。
 
-公开事件和原生历史均经过作用域与字段裁剪，省略审批详情、文件补丁、MCP 输入输出和部分命令元数据。命令输出和模型文本仍可能出现，脱敏是尽力处理。配对详情仍需检查 epoch、Thread、句柄及 HMAC，配对签名证明持有配对密钥。外部链接是否完成授权由外部服务决定。已知但不支持的原生输入请求，例如 `item/tool/requestUserInput`，收到固定拒绝且不产生可远程作答的审批。无法识别的实验请求走原生连接的失败关闭路径。
+公开事件和原生历史均经过作用域与字段裁剪，省略审批详情、文件补丁、MCP 输入输出和部分命令元数据。命令输出和模型文本仍可能出现，脱敏是尽力处理。配对详情仍需检查 epoch、Thread、句柄及 HMAC，配对签名证明持有配对密钥。外部链接是否完成授权由外部服务决定。支持的原生 Plan 问答使用限定作用域的接收与回复工具。无法识别的实验请求走原生连接的失败关闭路径。 [问答回包格式](../README.zh-CN.md#回答原生-plan-问题)
 
 调用方以结果的 `state` 为准。`requestRejected` 表示本机拒绝该请求，`scopeRejected` 表示作用域陈旧或不获授权，`rpcBusy`、`nativeBusy`、`threadCapacity` 表示容量限制。通过作用域核验的原生失败会回传 `category: "nativeError"` 和安全数字码。`stage: "preflight"` 表示 Thread 核验失败，请求的操作尚未派发。无法证明作用域的 Thread 使用统一结果，省略可能透露记录是否存在的数字码。已授权 cwd 的 thread/list 在原生失败时保留安全数字码和 RPC ID，成功的空列表则返回空结果。无法核验的读取回执与意外异常分别使用固定诊断 `nativeResponseInvalid` 和 `bridgeError`。pending 可继续查询同一 RPC，unknown 应先核对，截断按响应内的指引继续。审批 forwarded 只说明回包已写入原生连接，任务是否执行以原生事件或历史为准。
 
@@ -182,7 +182,7 @@ Elicitation 模式如下。四类回包均使用 Codex 原始 JSON-RPC ID。
 
 当原生 schema 声明布尔能力 `mcpServerOpenaiFormElicitation` 并具备 elicitation 请求和回包时，Bridge 通过该 legacy opt-in 声明 `openai/form`，保持 `experimentalApi:false`。两类 MCP 卡片的拒绝和取消均返回 `content:null`。
 
-V1 禁止额外权限、会话级批准和持久策略修改。实验性 `openai/userVerification` 需要 App Server 的原生设备证明。Bridge 拒绝该模式及未知模式。`item/tool/requestUserInput` 属于交互请求，旧版 `applyPatchApproval` 和 `execCommandApproval` 留在当前四类审批范围之外。
+V1 禁止额外权限、会话级批准和持久策略修改。实验性 `openai/userVerification` 需要 App Server 的原生设备证明。Bridge 拒绝该模式及未知模式。`item/tool/requestUserInput` 走独立问答流程，旧版 `applyPatchApproval` 和 `execCommandApproval` 留在当前四类审批范围之外。
 
 ### 本机验证与真实客户端验收
 

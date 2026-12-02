@@ -331,6 +331,7 @@ for (const { sandbox, networkAccess, approvalPolicy, approvalsReviewer, defaultM
     const call = async (name, args) => (await client.callTool({ name, arguments: args })).structuredContent;
     const status = await call('codex_query', { method: 'bridge/status' });
     assert.equal(status.result.ready, true);
+    assert.equal(status.result.userInput, true);
     assert.equal(status.result.sandbox, sandbox);
     assert.equal(status.result.approvalPolicy, approvalPolicy ?? 'on-request');
     assert.equal(status.result.approvalsReviewer, approvalsReviewer ?? 'user');

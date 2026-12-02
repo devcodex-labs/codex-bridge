@@ -33,9 +33,12 @@ const tools = [
     'Turn input is forwarded as supplied. For tasks that need temporary files, specify the user’s destination or use artifactDirectory in the task itself. Existing write permissions apply.',
     z.object({ method: id, params, expectedEpoch: id, requestKey: z.string().min(1).max(128) }).strict()],
   ['codex_receive', 'receive', true,
-    'Read one Thread event window or an RPC receipt. A pending RPC can be polled with the same ID. If a query receipt expired, retry the scoped read. Polling never starts or cancels a Turn.',
+    'Read one Thread event window or an RPC receipt. A pending RPC can be polled with the same ID. If a query receipt expired, retry the scoped read. Polling never starts or cancels a Turn. ' +
+    'For item/tool/requestUserInput in pendingRequests, show the questions and available options to the person and wait for explicit answers. Never guess an answer or ask for credentials.',
     z.object({ epoch: id, threadId: id.optional(), rpcId: id.optional(), cursor: id.optional(), waitMs: z.number().int().min(0).max(30000).optional(), limit: z.number().int().min(1).max(100).optional(), detail: z.enum(['key', 'all']).optional() }).strict()],
-  ['codex_respond', 'respond', false, 'Reply to one pending native approval. Accept requires independent local human confirmation. No persistent or elevated permission grants.', z.object({ epoch: id, threadId: id, requestHandle: id, result: params.optional(), error: params.optional() }).strict()]
+  ['codex_respond', 'respond', false, 'Reply to one pending native request. For item/tool/requestUserInput, send result.answers keyed by the exact question IDs with {answers: ["exact option label"]}, only after the person explicitly answers. Never infer a choice or pass secrets. ' +
+    'For an approval, acceptance requires independent local human confirmation. No persistent or elevated permission grants.',
+    z.object({ epoch: id, threadId: id, requestHandle: id, result: params.optional(), error: params.optional() }).strict()]
 ];
 export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml) {
   const mcp = new McpServer({ name: 'codex-bridge', version: bridgeVersion });

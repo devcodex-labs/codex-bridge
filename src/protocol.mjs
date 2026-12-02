@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { queryMethods, callMethods, supportsCollaborationMode } from './boundary.mjs';
+import { userInputRequest } from './user-input.mjs';
 
 export const approvalFiles = Object.freeze({
   'item/commandExecution/requestApproval': 'CommandExecutionRequestApprovalResponse.json',
@@ -88,7 +89,8 @@ export async function loadProtocol(dir, { compile } = {}) {
     params.set(m, validateParams);
     results.set(m, compile(result));
   }
-  for (const [m, file] of Object.entries(approvalFiles)) {
+  const inputResponseFile = 'ToolRequestUserInputResponse.json';
+  for (const [m, file] of [...Object.entries(approvalFiles), [userInputRequest, inputResponseFile]]) {
     const variant = serverVariants.get(m);
     if (!variant?.properties?.params) continue;
     const response = await read(file, true);
@@ -132,7 +134,9 @@ export async function loadProtocol(dir, { compile } = {}) {
     (capabilities?.anyOf ?? capabilities?.oneOf ?? [capabilities]).some(part =>
       resolve(client, part)?.properties?.mcpServerOpenaiFormElicitation?.type === 'boolean');
   return {
-    schemaSha256: fingerprint.digest('hex'), fields, methods: [...fields.keys()], approvals: [...requests.keys()], events: [...events.keys()],
+    schemaSha256: fingerprint.digest('hex'), fields, methods: [...fields.keys()],
+    approvals: Object.keys(approvalFiles).filter(method => requests.has(method)), events: [...events.keys()],
+    supportsUserInput: requests.has(userInputRequest),
     supportsOpenaiFormElicitation, supportsWorkspaceRoutingReady, supportsStartupWorkspaceRouting,
     supportsCollaborationMode: supportsCollaborationMode(fields),
     supportsApprovalsReviewer: (method, reviewer) => {

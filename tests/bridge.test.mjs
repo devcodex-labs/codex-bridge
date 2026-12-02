@@ -1605,6 +1605,167 @@ test('R21 known unsupported requests refuse safely without publishing approval d
   assert.equal(sent.length, 1);
 });
 
+const userInput = 'item/tool/requestUserInput';
+const question = {
+  id: 'path', header: 'Plan', question: 'Which work should be planned?',
+  options: [{ label: 'Tests', description: 'Plan the tests' }, { label: 'Docs', description: 'Plan the documentation' }]
+};
+const inputNative = (id, threadId, turnId, questions = [question]) => ({
+  id, method: userInput, params: { threadId, turnId, itemId: 'input-item', isBlocking: true, questions }
+});
+const inputProtocol = { ...protocol, supportsUserInput: true,
+  knowsRequest: m => m === userInput || protocol.knowsRequest(m),
+  request: (m, p) => m === userInput || protocol.request(m, p) };
+
+test('F03 native question waits for a scoped human answer without opening the approval path', async t => {
+  const pairing = createBrowserApproval();
+  const { bridge, connection, a, b, call, start } = await fixture(t, { nativeProtocol: inputProtocol,
+    verifyBrowserApproval: pairing.verify, confirmLocal: () => assert.fail('question invoked approval confirmation') });
+  const threadId = await start(a), other = await start(b);
+  const { result: { turn } } = await call('turn/start', { threadId, input: turnInput });
+  const scope = { epoch: 'e', threadId };
+  const read = () => bridge.receive({ ...scope, waitMs: 0 });
+  const status = (await bridge.query({ method: 'bridge/status' })).result;
+  assert.deepEqual(status.approvals, protocol.approvals);
+  connection.emit('request', inputNative(0, threadId, turn.id));
+  await new Promise(resolve => setImmediate(resolve));
+  const inbox = await read();
+  assert.deepEqual(connection.sent, [], 'the native request must wait instead of receiving -32000');
+  const [pending] = inbox.pendingRequests;
+  assert.equal(status.userInput, true);
+  assert.equal(pending.method, userInput);
+  assert.deepEqual(pending.params, { threadId, turnId: turn.id, isBlocking: true, questions: [question] });
+  assert.ok(!JSON.stringify(inbox.messages).includes(question.question));
+  assert.deepEqual((await bridge.receive({ epoch: 'e', threadId: other, waitMs: 0 })).pendingRequests, []);
+  assert.equal((await bridge.progress({ ...scope, turnId: turn.id })).pendingApprovals, 0);
+
+  const reply = { ...scope, requestHandle: pending.requestHandle, result: { answers: { path: { answers: ['Tests'] } } } };
+  const { result, ...cardScope } = reply;
+  assert.deepEqual(await bridge.browserApprovalCard(cardScope), { state: 'stale', ...cardScope });
+  const { detail, argsFor } = await browserTools(bridge, pairing);
+  assert.deepEqual(await detail(cardScope), { state: 'stale', ...cardScope });
+  assert.deepEqual(await bridge.browserRespond(await argsFor(cardScope, 'accept')), { state: 'stale' });
+  assert.deepEqual(await bridge.respond({ ...reply, threadId: other }), { state: 'stale' });
+  assert.deepEqual(await bridge.respond({ ...reply, epoch: 'old' }), { state: 'stale' });
+  for (const invalid of [{ answers: {} }, { answers: { bad: { answers: ['Tests'] } } },
+    { answers: { path: { answers: ['Guess'] } } }, { answers: { path: { answers: ['Tests', 'Tests'] } } },
+    { answers: { path: { answers: ['Tests'], extra: true } } }, { ...result, approvedByUser: true },
+    { decision: 'accept' }]) {
+    await assert.rejects(bridge.respond({ ...reply, result: invalid }), { code: 'requestRejected' });
+  }
+  assert.deepEqual(await bridge.respond(reply), { state: 'forwarded', decision: 'answered' });
+  assert.deepEqual(await bridge.respond(reply), { state: 'alreadyResponded', decision: 'answered' });
+  assert.deepEqual(await bridge.browserApprovalCard(cardScope), { state: 'stale', ...cardScope });
+  assert.deepEqual(connection.sent, [{ id: 0, payload: { result } }]);
+  assert.deepEqual((await read()).pendingRequests, []);
+});
+
+test('F03 stages early questions until a matching native Turn receipt, then wakes receive', async t => {
+  const { bridge, connection, a, start, call } = await fixture(t, { nativeProtocol: inputProtocol });
+  const threadId = await start(a), scope = { threadId, epoch: 'e' };
+  const read = cursor => bridge.receive({ ...scope, cursor, waitMs: 0 });
+  const arrived = Promise.withResolvers(), release = Promise.withResolvers();
+  const request = connection.request.bind(connection);
+  connection.request = (method, params, guard) => {
+    const dispatched = request(method, params, guard);
+    if (method !== 'turn/start') return dispatched;
+    const expected = 'turn-' + (connection.next + 1);
+    connection.emit('request', inputNative(1, threadId, expected));
+    connection.emit('request', inputNative(2, threadId, 'another-turn'));
+    return { ...dispatched, promise: dispatched.promise.then(async response => {
+      connection.emit('request', inputNative(3, threadId, response.result.turn.id));
+      connection.emit('request', inputNative(4, threadId));
+      arrived.resolve();
+      await release.promise;
+      return response;
+    }) };
+  };
+  const starting = call('turn/start', { threadId, input: turnInput });
+  await arrived.promise;
+  const before = await read();
+  assert.deepEqual(before.pendingRequests, []);
+  assert.equal(before.messages.some(item => item.message.method === 'bridge/pendingRequest'), false);
+  const reading = bridge.receive({ ...scope, cursor: before.nextCursor, waitMs: 1000 });
+  release.resolve();
+  const receipt = await starting;
+  assert.equal(receipt.state, 'ok');
+  const inbox = await reading;
+  assert.equal(inbox.pendingRequests.length, 2);
+  assert.ok(inbox.pendingRequests.every(r => r.params.turnId === receipt.result.turn.id));
+  assert.equal(inbox.messages.filter(item => item.message.method === 'bridge/pendingRequest').length, 1);
+  assert.deepEqual(connection.sent.map(({ id, payload }) => [id, payload.error?.code]).sort(), [[2, -32000], [4, -32000]]);
+  connection.complete(threadId, receipt.result.turn.id);
+  assert.deepEqual((await read()).pendingRequests, []);
+  for (const { requestHandle } of inbox.pendingRequests) {
+    assert.deepEqual(await bridge.respond({ ...scope, requestHandle, result: { answers: { path: { answers: ['Tests'] } } } }),
+      { state: 'stale' });
+  }
+  assert.equal(connection.sent.length, 2);
+});
+
+test('F03 rejects sensitive or ambiguous questions and validates native selections, Other, and free text', async t => {
+  const { p, sent } = pendingFixture(t, { protocol: inputProtocol, sanitize: createSanitizer(['private-test-secret']) });
+  const request = (id, questions) => p.ingest(inputNative(id, 'a', 't', questions));
+  for (const [index, invalid] of [[{ ...question, isSecret: true }],
+    [{ ...question, question: 'Enter your password' }], [{ ...question, question: 'Explain private-test-secret' }],
+    [{ ...question, options: [question.options[0], question.options[0]] }], [question, question],
+    [{ ...question, id: '__proto__' }], [{ ...question, options: [{ label: 'x'.repeat(161), description: '' }] }]].entries()) {
+    assert.equal(await request(index, invalid), false);
+    assert.deepEqual(p.list('a'), []);
+    assert.deepEqual(sent[index].payload.error, { code: -32000, message: 'Native request is unsupported by Bridge' });
+  }
+  const free = { id: 'notes', header: 'Notes', question: 'What should be included?', options: null };
+  assert.equal(await request('multiple', [{ ...question, isOther: true }, free]), true);
+  const [{ requestHandle }] = p.list('a');
+  const respond = answers => p.respond({ epoch: 'e', threadId: 'a', requestHandle, result: { answers } });
+  const reply = (selection, note) => ({ path: { answers: selection }, notes: { answers: note } });
+  for (const invalid of [reply(['Tests'], ['']), reply(['Tests'], ['user_note: ' + 'a'.repeat(513)]),
+    reply(['Tests'], ['user_note: private-test-secret']), reply(['Tests'], ['user_note: api key']),
+    reply(['Tests'], ['user_note: ghp_' + 'x'.repeat(30)]),
+    reply(['user_note: an invented choice'], ['user_note: Include integration']), { path: { answers: ['Tests'] } }]) {
+    await assert.rejects(respond(invalid), { code: 'requestRejected' });
+  }
+  const answers = reply(['None of the above', 'user_note: Plan checks first'], ['user_note: Include integration']);
+  assert.deepEqual(await respond(answers), { state: 'forwarded', decision: 'answered' });
+  assert.deepEqual(sent.at(-1).payload, { result: { answers } });
+});
+
+test('F03 cancel, expiry, native resolution and disconnect never invent or replay an answer', async t => {
+  let clock = 1000;
+  let writeFails = false;
+  const seen = [];
+  const { p } = pendingFixture(t, { protocol: inputProtocol, now: () => clock, send: async (id, payload) => {
+    seen.push({ id, payload });
+    if (writeFails) throw new Error('fixture transport failed after dispatch');
+    return true;
+  } });
+  async function open(id) {
+    assert.equal(await p.ingest(inputNative(id, 'a', 't')), true);
+    const { requestHandle, expiresAt } = p.list('a')[0];
+    return { scope: { epoch: 'e', threadId: 'a', requestHandle }, expiresAt };
+  }
+  const error = { code: -32000, message: 'Cancelled by user' };
+  const cancel = (r, override = error) => p.respond({ ...r.scope, error: override });
+  const row = await open(1);
+  await assert.rejects(cancel(row, { ...error, data: 'arbitrary' }), { code: 'requestRejected' });
+  assert.deepEqual(await cancel(row), { state: 'forwarded', decision: 'cancel' });
+  assert.deepEqual(await cancel(row), { state: 'alreadyResponded', decision: 'cancel' });
+  assert.deepEqual(seen[0], { id: 1, payload: { error } });
+  const expires = await open(2); clock = expires.expiresAt;
+  assert.deepEqual(await cancel(expires), { state: 'stale', reason: 'expired' });
+  const resolved = await open(3); p.resolved('b', 3);
+  assert.equal(p.list('a').length, 1);
+  p.resolved('a', 3);
+  assert.deepEqual(await cancel(resolved), { state: 'stale' });
+  const uncertain = await open(4); writeFails = true;
+  const answer = { ...uncertain.scope, result: { answers: { path: { answers: ['Tests'] } } } };
+  assert.deepEqual(await p.respond(answer), { state: 'unknown' });
+  assert.deepEqual(await p.respond(answer), { state: 'unknown' });
+  const disconnected = await open(5); p.disconnect();
+  assert.deepEqual(await cancel(disconnected), { state: 'stale' });
+  assert.deepEqual(seen.map(x => x.id), [1, 2, 4]);
+});
+
 test('scope preflight rejects other-account and out-of-root history, only idle resume allowed', async t => {
   const { bridge, connection, a, outside, call } = await fixture(t);
   connection.threads.set('foreign',{id:'foreign',cwd:a,otherAccount:true,status:{type:'idle'}});
@@ -2606,13 +2767,19 @@ async function installedApprovalProtocol(t) {
   return { native: await loadProtocol(root), version: stdout.trim() };
 }
 
-test('installed Codex non-experimental schema validates all four native approval families', {
+test('installed Codex non-experimental schema validates approvals and native user input', {
   skip: !approvalSchemaExecutable, timeout: 30000
 }, async t => {
   const { native, version } = await installedApprovalProtocol(t);
   assert.deepEqual(native.approvals, [command, file, permission, elicitation]);
   if (version === 'codex-cli 0.169.1') assert.equal(native.supportsOpenaiFormElicitation, true);
   if (version === 'codex-cli 0.169.1' || version === 'codex-cli 0.172.0') {
+    assert.equal(native.supportsUserInput, true);
+    assert.equal(native.methods.includes(userInput), false);
+    assert.equal(native.request(userInput, inputNative(0, 'thread', 'turn').params), true);
+    assert.equal(native.request(userInput, inputNative(0, 'thread').params), false);
+    assert.equal(native.reply(userInput, { answers: { path: { answers: ['Tests'] } } }), true);
+    assert.equal(native.reply(userInput, { answers: { path: ['Tests'] } }), false);
     const supportsRouting = version === 'codex-cli 0.172.0';
     assert.equal(native.supportsWorkspaceRoutingReady, supportsRouting);
     assert.equal(native.params('account/read', { refreshToken: false }), supportsRouting);

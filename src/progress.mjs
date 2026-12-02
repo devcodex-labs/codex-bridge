@@ -1,5 +1,6 @@
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { BridgeRequestError } from './boundary.mjs';
+import { userInputRequest } from './user-input.mjs';
 
 const terminal = new Set(['completed', 'interrupted', 'failed']);
 const turns = 'thread/turns/list', items = 'thread/items/list';
@@ -166,7 +167,8 @@ export async function readProgress(scope, cursor, reads, resume) {
   const { epoch, threadId, turnId } = scope;
   const page = await reads.receive({ epoch, threadId, cursor, limit: 16, waitMs: 0, detail: 'key' });
   const view = { state: 'ready', scope, status: 'unknown', events: [], cursor: page.nextCursor,
-    pendingApprovals: page.pendingRequests.filter(({ params }) => params?.threadId === threadId && params?.turnId === turnId).length };
+    pendingApprovals: page.pendingRequests.filter(({ method, params }) => method !== userInputRequest &&
+      params?.threadId === threadId && params?.turnId === turnId).length };
   const notices = new Set();
   if (page.gap) notices.add('gap');
   if (page.hasMore) notices.add('eventMore');

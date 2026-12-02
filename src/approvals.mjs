@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { BridgeRequestError, localPath } from './boundary.mjs';
 import { canonicalJson } from './browser-approval.mjs';
 import { compileElicitationForm, elicitationFormModes, elicitationUrl, validApprovalContent } from './elicitation.mjs';
+import { userInputRequest, userQuestions, userInputReply } from './user-input.mjs';
 
 const commandApproval = 'item/commandExecution/requestApproval';
 const fileApproval = 'item/fileChange/requestApproval';
@@ -112,7 +113,7 @@ export class PendingRequests {
   #remember(r, status, decision) {
     if (!r.handle) return;
     this.#history.delete(r.handle);
-    this.#history.set(r.handle, { threadId: r.threadId, status, decision });
+    this.#history.set(r.handle, { threadId: r.threadId, status, decision, userInput: r.method === userInputRequest });
     while (this.#history.size > 128) this.#history.delete(this.#history.keys().next().value);
   }
   #hide(r, status) {
@@ -129,10 +130,11 @@ export class PendingRequests {
     if (this.#byId.has(key) || this.#settledIds.has(key)) {
       throw new Error('Duplicate native server request ID');
     }
-    const supported = this.protocol.approvals.includes(method);
+    const isUserInput = method === userInputRequest;
+    const supported = isUserInput ? this.protocol.supportsUserInput : this.protocol.approvals.includes(method);
     if (!supported && !this.protocol.knowsRequest?.(method)) throw new Error('Unknown native server request');
     const threadId = params?.threadId == null && !supported ? undefined : params?.threadId;
-    const turnId = params?.turnId ?? observedTurnId ?? undefined;
+    const turnId = params?.turnId ?? (isUserInput ? undefined : observedTurnId);
     if ((supported || threadId !== undefined) && !id(threadId)) throw new Error('Invalid native request scope');
     if (turnId !== undefined && !id(turnId)) throw new Error('Invalid native request turn');
     if (this.#byId.size >= this.outstandingCapacity) throw new Error('Native server request tracking capacity exhausted');
@@ -145,7 +147,8 @@ export class PendingRequests {
     this.#byId.set(key, r);
     if (turnId !== undefined && turnId === completedTurnId) { this.#nativeDone(r); return false; }
     if (!supported) { await this.#deny(r, 'unsupported'); return false; }
-    const canBind = turnId !== undefined && (this.canRespond(threadId, turnId) || (starting && params?.turnId === turnId));
+    const confirmed = turnId !== undefined && this.canRespond(threadId, turnId, method);
+    const canBind = turnId !== undefined && (confirmed || (starting && params?.turnId === turnId));
     if (quarantined || !this.admitted(threadId) || !canBind ||
         bytes(params) > 6144 || this.#active.size >= this.capacity || !this.protocol.request(method, params) ||
         (method === elicitation && !elicitationFormModes.has(params.mode) && params.mode !== 'url')) {
@@ -153,6 +156,11 @@ export class PendingRequests {
     }
     const safeParams = this.sanitize(params);
     if (bytes(safeParams) > 6144) { await this.#deny(r); return false; }
+    if (isUserInput) {
+      r.questions = userQuestions(params, this.sanitize);
+      if (!r.questions) { await this.#deny(r, 'unsupported'); return false; }
+      r.awaitingTurn = !confirmed;
+    }
     const handle = randomUUID();
     Object.assign(r, { handle, params, safeParams, expiresAt: this.now() + this.ttlMs, responding: false });
     if (method === elicitation) {
@@ -171,8 +179,20 @@ export class PendingRequests {
   }
   list(threadId) {
     if (this.#closed || !this.admitted(threadId)) return [];
-    return [...this.#active.values()].filter(r => r.threadId === threadId && r.expiresAt > this.now() && this.canRespond(threadId, r.turnId))
+    return [...this.#active.values()].filter(r => r.threadId === threadId && !r.awaitingTurn && r.expiresAt > this.now() &&
+      this.canRespond(threadId, r.turnId, r.method))
       .map(r => ({ requestHandle: r.handle, method: r.method, params: this.#publicParams(r), expiresAt: r.expiresAt, responding: r.responding }));
+  }
+  confirmUserInputTurn(threadId, turnId) {
+    let ready = false;
+    for (const r of this.#active.values()) {
+      if (r.threadId !== threadId || !r.awaitingTurn) continue;
+      if (r.turnId === turnId && this.canRespond(threadId, turnId, r.method) && r.expiresAt > this.now()) {
+        r.awaitingTurn = false;
+        ready = true;
+      } else void this.#deny(r).catch(() => this.onFailure?.('native-approval-reply-failed', r.method));
+    }
+    return ready;
   }
   hasOutstanding(threadId) {
     return [...this.#byId.values()].some(r => r.threadId === threadId);
@@ -187,6 +207,7 @@ export class PendingRequests {
     // URL secrets may appear in any query key, the path, the fragment, or the
     // message. Keep all native approval payloads out of model-visible records.
     const scope = { threadId: r.threadId, turnId: r.turnId };
+    if (r.questions) return { ...scope, isBlocking: r.params.isBlocking, questions: r.questions };
     if (r.method !== elicitation) return scope;
     return { ...scope, mode: r.safeParams.mode };
   }
@@ -197,15 +218,16 @@ export class PendingRequests {
   browserPreview(threadId, requestHandle) {
     const r = this.#active.get(requestHandle);
     if (!this.admitted(threadId)) return { state: 'stale' };
-    if (!r) return this.#past(threadId, requestHandle);
+    if (!r) return this.#past(threadId, requestHandle, true);
+    if (r.method === userInputRequest) return { state: 'stale' };
     if (this.#closed || this.isolated(threadId) || r.threadId !== threadId || !this.canRespond(threadId, r.turnId)) return { state: 'stale' };
     if (r.expiresAt <= this.now()) return { state: 'stale', reason: 'expired' };
     if (r.responding) return { state: 'pending' };
     return this.#preview(r);
   }
-  #past(threadId, requestHandle) {
+  #past(threadId, requestHandle, approvalOnly = false) {
     const history = this.#history.get(requestHandle);
-    if (history?.threadId !== threadId) return { state: 'stale' };
+    if (history?.threadId !== threadId || (approvalOnly && history.userInput)) return { state: 'stale' };
     if (history.status === 'forwarded') return { state: 'alreadyResponded', decision: history.decision };
     if (history.status === 'expired') return { state: 'stale', reason: 'expired' };
     return { state: ({ forwarding: 'pending', unknown: 'unknown' }[history.status] ?? 'stale') };
@@ -326,8 +348,10 @@ export class PendingRequests {
   async respond({ epoch, threadId, requestHandle, ...response }, { browser = false } = {}) {
     if (epoch !== this.epoch || !this.admitted(threadId)) return { state: 'stale' };
     const r = this.#active.get(requestHandle);
-    if (!r) return this.#past(threadId, requestHandle);
-    if (this.#closed || this.isolated(threadId) || r.threadId !== threadId || !this.canRespond(threadId, r.turnId)) return { state: 'stale' };
+    if (!r) return this.#past(threadId, requestHandle, browser);
+    const isUserInput = r.method === userInputRequest;
+    if (this.#closed || this.isolated(threadId) || r.threadId !== threadId || (browser && isUserInput) || r.awaitingTurn ||
+        !this.canRespond(threadId, r.turnId, r.method)) return { state: 'stale' };
     if (r.expiresAt <= this.now()) { await this.#expire(r); return { state: 'stale', reason: 'expired' }; }
     if (r.responding) return { state: 'pending' };
     let card;
@@ -342,7 +366,8 @@ export class PendingRequests {
       if (r.method === permissions) response = { result: { permissions: {}, scope: 'turn' } };
       else response = { result: r.method === elicitation ? { action: decision, content } : { decision } };
     }
-    const { payload, confirm } = approvalReply(r.method, response);
+    const { payload, confirm } = isUserInput && Object.hasOwn(response, 'result') ?
+      userInputReply(r.questions, response, this.sanitize) : approvalReply(r.method, response);
     const result = payload.result;
     if (result && !this.protocol.reply(r.method, result)) throw new BridgeRequestError('Reply does not match installed native schema');
     if (r.method === commandApproval && result && !nativeDecisions(r.params.availableDecisions).includes(result.decision)) {
@@ -362,7 +387,8 @@ export class PendingRequests {
       card = this.#preview(r);
       if (!card.decisions.includes('accept')) return approvalError('invalidDecision', 'This request cannot be approved under the local policy or with the available preview');
     }
-    const decision = result?.decision ?? result?.action ?? (r.method === permissions && result ? 'decline' : undefined);
+    const decision = isUserInput ? (result ? 'answered' : 'cancel') :
+      result?.decision ?? result?.action ?? (r.method === permissions && result ? 'decline' : undefined);
     r.responding = true;
     try {
       if (confirm && !browser) {
@@ -377,7 +403,7 @@ export class PendingRequests {
         if (!allowed) return { state: 'error', error: { message: 'Local human confirmation required; decline or cancel instead' } };
       }
       const current = () => this.#active.get(r.handle) === r && this.#open(r) && !this.isolated(threadId) &&
-        r.expiresAt > this.now() && this.canRespond(threadId, r.turnId);
+        r.expiresAt > this.now() && this.canRespond(threadId, r.turnId, r.method);
       const changed = () => acceptsFile && this.#preview(r).previewDigest !== card.previewDigest;
       if (!current()) return { state: 'stale' };
       if (changed()) return approvalError('previewChanged', 'Approval preview changed. Reload the card.');

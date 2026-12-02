@@ -5,6 +5,7 @@ import { ReleasedThreads, RpcCapacityError, RpcLedger, ThreadEvents, eventThread
 import { PendingRequests } from './approvals.mjs';
 import { BridgeRequestError, queryMethods, callMethods } from './boundary.mjs';
 import { validApprovalContent } from './elicitation.mjs';
+import { userInputRequest } from './user-input.mjs';
 import { NativeCapacityError, NativeWriteSkipped } from './app-server.mjs';
 import { nativeFault } from './diagnostics.mjs';
 import { progressContinuations, readProgress } from './progress.mjs';
@@ -162,9 +163,10 @@ export class Bridge {
       if (this.#accountScopeChanged) return false;
       return connection.respond(id, payload, () => !this.#accountRouting && !this.#accountScopeChanged && beforeWrite());
     }, idKey,
-      protocol, admitted: id => this.#threads.has(id), canRespond: (id, turnId) => {
+      protocol, admitted: id => this.#threads.has(id), canRespond: (id, turnId, method) => {
         const t = this.#threads.get(id);
-        return !!t?.active && !t.releasing && !t.uncertain && t.active === turnId;
+        return !!t?.active && !t.releasing && !t.uncertain && t.active === turnId &&
+          (method !== userInputRequest || t.verifiedTurn === turnId);
       },
       isolated: id => !!this.#threads.get(id)?.isolation,
       confirmLocal, sanitize, allowNetworkApproval: boundary.sandbox === 'danger-full-access' ||
@@ -175,9 +177,11 @@ export class Bridge {
       if (t?.releasing) t.releasing.conflict = true;
       // A missing Turn ID can only inherit a confirmed active Turn in a window with no release evidence.
       const observedTurn = t && !t.releaseRisk && (m.params?.turnId != null || t.active === t.verifiedTurn) ? t.active : undefined;
+      const isUserInput = m.method === userInputRequest;
       void this.pending.ingest(m, observedTurn,
-        t?.starting && !t.uncertain && !t.active, t?.completedTurn).then(accepted => {
+        t?.starting && !t.uncertain && (!t.active || (isUserInput && t.active === m.params?.turnId)), t?.completedTurn).then(accepted => {
         if (accepted && t && this.#threads.get(m.params.threadId) === t && !t.isolation &&
+            (!isUserInput || t.verifiedTurn === m.params.turnId) &&
             (!t.releaseRisk || (!!t.active && t.active === m.params.turnId))) {
           this.events.append({ source: 'bridge', method: 'bridge/pendingRequest', params: { threadId: m.params.threadId } });
         }
@@ -712,6 +716,9 @@ export class Bridge {
           this.pending.fileTurnStarted(prepared.threadId, id);
         }
         else if (t.active === id) t.active = null;
+        if (this.pending.confirmUserInputTurn(prepared.threadId, t.verifiedTurn)) {
+          this.events.append({ source: 'bridge', method: 'bridge/pendingRequest', params: { threadId: prepared.threadId } });
+        }
       }
       const response = { state: 'ok', result: this.sanitize(publicResult(method, result)), ...scope };
       const { tempArtifactsDir } = this.boundary;
@@ -756,6 +763,7 @@ export class Bridge {
         ready: this.connection.state === 'ready', nativeState: this.connection.state,
         disconnect: this.connection.diagnostic ?? null, bridgeVersion, codexVersion: this.codexVersion,
         version: this.codexVersion, build: this.build, nativeIdentity: this.nativeIdentity, methods, approvals: this.protocol.approvals,
+        userInput: this.protocol.supportsUserInput === true,
         rpcCapacity: { ledger: this.ledger.usage, native: this.connection.rpcCapacity ?? null, eventWindows: this.events.windowCount,
           ...(this.#releasedThreads && { releasedThreads: this.#releasedThreads.usage }),
           threads: { admitted: this.#threads.size, opening: this.#starts, unconfirmedStarts: this.#unconfirmedStarts,
