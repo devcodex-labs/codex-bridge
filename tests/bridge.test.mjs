@@ -729,6 +729,7 @@ test('progress requires the exact verified Turn and projects native events witho
   assert.equal(opened.status, 'inProgress');
   assert.equal(opened.durationMs, undefined);
   assert.equal(opened.plan, undefined);
+  assert.equal(opened.waiting, undefined);
   const other = await bridge.receive({ epoch: 'e', threadId: otherThread, waitMs: 0 });
   await assert.rejects(bridge.progress({ ...scope, cursor: other.nextCursor }), { code: 'scopeRejected' });
   await assert.rejects(bridge.progress({ ...scope, epoch: 'old' }), { code: 'scopeRejected' });
@@ -744,10 +745,43 @@ test('progress requires the exact verified Turn and projects native events witho
   const updated = await bridge.progress({ ...scope, cursor: opened.cursor });
   assert.deepEqual(updated.plan, [{ step: 'Compile', status: 'inProgress' }]);
   assert.equal(updated.pendingApprovals, 1);
+  assert.equal(updated.waiting, 'approval');
   assert.ok(updated.events.some(e => e.kind === 'commandExecution'));
   assert.doesNotMatch(JSON.stringify(updated), /private command|private output|private reasoning|Wrong plan|requestHandle/);
   assert.equal(writes(), baseline);
   assert.deepEqual(connection.sent, []);
+});
+
+test('progress marks only an exact blocking question on a verified active Turn and prefers terminal evidence', async t => {
+  const { bridge, connection, a, b, call, start } = await fixture(t, { nativeProtocol: inputProtocol });
+  const threadId = await start(a), otherThread = await start(b);
+  const current = await call('turn/start', { threadId, input: turnInput });
+  const separate = await call('turn/start', { threadId: otherThread, input: turnInput });
+  const scope = { epoch: 'e', threadId, turnId: current.result.turn.id };
+  const nonblocking = inputNative(101, threadId, scope.turnId);
+  nonblocking.params.isBlocking = false;
+  connection.emit('request', nonblocking);
+  connection.emit('request', inputNative(102, otherThread, separate.result.turn.id));
+  await new Promise(resolve => setImmediate(resolve));
+  const running = await bridge.progress(scope);
+  assert.equal(running.status, 'inProgress');
+  assert.equal(running.waiting, undefined);
+  assert.equal(running.pendingApprovals, 0);
+
+  connection.emit('request', inputNative(103, threadId, scope.turnId));
+  await new Promise(resolve => setImmediate(resolve));
+  const waiting = await bridge.progress({ ...scope, cursor: running.cursor });
+  assert.equal(waiting.status, 'inProgress');
+  assert.equal(waiting.waiting, 'userInput');
+  assert.equal(waiting.pendingApprovals, 0);
+  assert.doesNotMatch(JSON.stringify(waiting), /requestHandle|Which work|Plan the tests/);
+
+  connection.emit('notification', { method: 'turn/completed', params: {
+    threadId, turn: { id: scope.turnId, status: 'completed' }
+  } });
+  const completed = await bridge.progress({ ...scope, cursor: waiting.cursor });
+  assert.equal(completed.status, 'completed');
+  assert.equal(completed.waiting, undefined);
 });
 
 test('progress can open late from bounded exact Turn history and preserves native terminal facts', async t => {

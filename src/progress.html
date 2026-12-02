@@ -6,82 +6,178 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
 <title>Codex progress</title>
 <style>
-  :root { color-scheme: light dark; --ink: #182526; --muted: #526260; --line: #c7d3d0; --surface: #f6faf8; --accent: #006754; }
+  :root {
+    color-scheme: light dark;
+    font: 14px/1.55 "Microsoft YaHei", "Noto Sans CJK SC", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    --card: light-dark(#fff, #212121);
+    --fg: light-dark(#202123, #f1f1f1);
+    --muted: light-dark(#696b70, #aaaeb5);
+    --line: light-dark(#e1e2e4, #393939);
+    --soft: light-dark(#f5f5f6, #2a2a2a);
+    --hover: light-dark(#ededee, #333);
+    --code: light-dark(#f6f6f7, #191919);
+    --primary: light-dark(#202123, #f5f5f5);
+    --primary-text: light-dark(#fff, #171717);
+    --green: light-dark(#16794a, #75c99b);
+    --amber: light-dark(#a15c08, #e8b369);
+    --red: light-dark(#b44242, #f09292);
+    --blue: light-dark(#315ca6, #9cbbec);
+    --danger-bg: light-dark(#fceeed, #392729);
+    --warn-bg: light-dark(#fff7e8, #352b1f);
+    --ok-bg: light-dark(#edf7f0, #21352b);
+    --shadow: 0 1px 2px #00000005;
+  }
+  :root[data-theme="light"] { color-scheme: light; }
+  :root[data-theme="dark"] { color-scheme: dark; --shadow: none; }
   @media (prefers-color-scheme: dark) {
-    :root { --ink: #e6f0ed; --muted: #aabeb8; --line: #435c56; --surface: #152621; --accent: #86dbc4; }
+    :root:not([data-theme="light"]) { --shadow: none; }
   }
   * { box-sizing: border-box; }
-  body { margin: 0; padding: 12px; color: var(--ink); font: 14px/1.5 system-ui, sans-serif; overflow-wrap: anywhere; }
-  main { max-width: 660px; margin-inline: auto; padding: 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
-  header, .controls, dl { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
-  header { justify-content: space-between; align-items: flex-start; }
-  h1, h2, p, dl, ol, ul { margin: 0; }
-  h1 { font-size: 1.2rem; }
-  h2 { margin-block-end: 4px; font-size: 1rem; }
-  #status { font-weight: 600; color: var(--accent); }
-  dt, #notices, #history, .empty { color: var(--muted); }
-  dd { margin: 0; font-weight: 600; }
-  section, dl, #notices, #history { margin-top: 12px; }
-  ul, ol { padding-inline-start: 1.35em; }
-  pre { margin: 0; font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; }
-  button, select { min-height: 36px; padding: 4px 8px; border: 1px solid var(--line); border-radius: 6px; font: inherit; }
-  button:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-  @media (max-width: 360px) { body { padding: 6px; } main { padding: 12px; } }
+  [hidden] { display: none !important; }
+  body { margin: 0; padding: 8px; color: var(--fg); overflow-wrap: anywhere; }
+  main { max-width: 680px; margin-inline: auto; padding: 18px; border: 1px solid var(--line);
+    border-radius: 16px; background: var(--card); box-shadow: var(--shadow); }
+  h1, h2, p, dl, dd, ol, ul, pre { margin: 0; }
+  .card-header { display: flex; align-items: center; gap: 10px; margin-bottom: 16px; }
+  .titlebox { flex: 1; min-width: 0; }
+  .titlebox h1 { font-size: 16px; line-height: 1.45; font-weight: 650; letter-spacing: -.015em; }
+  .subtitle { margin-top: 2px; font-size: 11px; color: var(--muted); }
+  .icon { display: inline-block; width: 14px; height: 14px; flex: none; fill: none; stroke: currentColor;
+    stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; vertical-align: middle; }
+  .tile { display: grid; place-items: center; flex: none; width: 36px; height: 36px; border-radius: 10px;
+    border: 1px solid var(--line); background: var(--soft); }
+  .tile .icon, .refresh .icon { width: 18px; height: 18px; }
+  .controls { display: flex; align-items: center; gap: 4px; }
+  #language { width: 72px; min-height: 36px; padding: 2px; border: 0; border-radius: 8px;
+    font: inherit; font-size: 11px; color: var(--muted); background: var(--card); }
+  .refresh { display: grid; place-items: center; flex: none; width: 36px; height: 36px; min-height: 36px;
+    padding: 0; background: transparent; border: 0; border-radius: 8px; color: var(--muted); cursor: pointer; }
+  .refresh:enabled:hover, #language:hover { background: var(--hover); }
+  button:disabled { opacity: .55; cursor: default; }
+  :is(button, select, input, textarea, a, summary):focus-visible { outline: 2px solid var(--blue); outline-offset: 3px; }
+  .status { display: flex; align-items: baseline; gap: 7px; font-size: 12px; font-weight: 600; --tone: var(--muted); }
+  .status::before { content: ""; width: 8px; height: 8px; flex: none; border-radius: 50%; background: var(--tone); }
+  [data-tone="active"] { --tone: var(--blue); }
+  [data-tone="waiting"] { --tone: var(--amber); }
+  [data-tone="complete"] { --tone: var(--green); }
+  [data-tone="danger"] { --tone: var(--red); }
+  .rule { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line); }
+  h2, summary { font-size: 12px; font-weight: 650; }
+  summary { cursor: pointer; }
+  .notice { margin-top: 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px;
+    background: var(--warn-bg); font-size: 13px; line-height: 1.6; }
+  .notice[data-tone="danger"] { background: var(--danger-bg); }
+  @media (max-width: 420px) {
+    main { padding: 14px; border-radius: 14px; }
+    .tile { width: 32px; height: 32px; }
+    #language { width: 57px; }
+  }
+  .status-row { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 5px 12px; }
+  .metrics { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; color: var(--muted); font-size: 11px; }
+  .metrics div { display: flex; align-items: center; gap: 4px; }
+  .metrics dd { font-variant-numeric: tabular-nums; }
+  .timeline { list-style: none; padding: 0; margin-top: 10px; }
+  .timeline li { --tone: var(--muted); position: relative; display: grid; grid-template-columns: 22px minmax(0, 1fr);
+    align-items: start; gap: 8px; padding-bottom: 12px; font-size: 13px; line-height: 1.6; }
+  .timeline li:last-child { padding-bottom: 0; }
+  .timeline li:not(:last-child)::after { content: ""; position: absolute; left: 10px; top: 22px; bottom: 1px;
+    border-inline-start: 1px solid var(--line); }
+  .step-icon { display: grid; place-items: center; width: 21px; height: 21px; color: var(--tone); }
+  .step-icon .icon { width: 16px; height: 16px; }
+  .timeline li[data-tone="active"] { --tone: var(--blue); }
+  .timeline li[data-tone="waiting"] { --tone: var(--amber); }
+  .timeline li[data-tone="complete"] { --tone: var(--green); }
+  .timeline li[data-tone="danger"] { --tone: var(--red); }
+  #waitHint, #noActivity { margin-top: 5px; color: var(--muted); font-size: 13px; line-height: 1.6; }
+  #result { margin-top: 8px; font: inherit; font-size: 13px; line-height: 1.6; white-space: pre-wrap;
+    padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--soft); unicode-bidi: plaintext; }
+  #raw { padding-top: 11px; font-size: 12px; color: var(--muted); }
+  #raw summary { display: flex; align-items: center; gap: 5px; list-style: none; }
+  #raw summary::-webkit-details-marker { display: none; }
+  #raw[open] summary .icon { transform: rotate(90deg); }
+  #raw dl, #raw h2, #raw p, #raw ul { margin-top: 8px; }
+  #raw dt { font-weight: 600; }
+  #raw dd { color: var(--fg); }
+  #notices, #alerts, #events { padding-inline-start: 1.3em; }
+  #alerts li + li, #notices li + li { margin-top: 3px; }
+  #noReplay { margin-top: 5px; }
 </style>
 </head>
 <body>
+<svg width="0" height="0" aria-hidden="true" style="position:absolute">
+  <symbol id="icon-terminal" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m7 9 3 3-3 3m6 0h4"/></symbol>
+  <symbol id="icon-refresh" viewBox="0 0 24 24"><path d="M20 7v5h-5m4.6 0a8 8 0 1 0-1.8 5.1"/></symbol>
+  <symbol id="icon-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/></symbol>
+  <symbol id="icon-shield" viewBox="0 0 24 24"><path d="M12 22s7-3 7-10V5l-7-3-7 3v7c0 7 7 10 7 10Z"/></symbol>
+  <symbol id="icon-chevron" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+  <symbol id="icon-check" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="m8.5 12 2.5 2.5 4.5-5"/></symbol>
+  <symbol id="icon-running" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="m11 9 4 3-4 3z"/></symbol>
+  <symbol id="icon-wait" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M10 9v6m4-6v6"/></symbol>
+  <symbol id="icon-pending" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/></symbol>
+  <symbol id="icon-failed" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="m10 10 4 4m0-4-4 4"/></symbol>
+</svg>
 <main aria-labelledby="title">
-  <header>
-    <div>
-      <h1 id="title">Codex progress</h1>
-      <p id="status" role="status" aria-live="polite">Connecting to Chat…</p>
-    </div>
+  <header class="card-header">
+    <span class="tile"><svg class="icon" aria-hidden="true"><use href="#icon-terminal"></use></svg></span>
+    <div class="titlebox"><h1 id="title">Codex task progress</h1><p class="subtitle" id="subtitle">Local Codex · Read only</p></div>
     <div class="controls">
       <select id="language" aria-label="Language">
-        <option value="en">English</option>
-        <option value="zh-CN" lang="zh-CN">简体中文</option>
+        <option value="zh-CN" lang="zh-CN">简中</option>
+        <option value="en" lang="en">English</option>
       </select>
-      <button id="refresh" type="button" disabled>Refresh</button>
+      <button id="refresh" class="refresh" type="button" aria-label="Refresh" disabled><svg class="icon" aria-hidden="true"><use href="#icon-refresh"></use></svg></button>
     </div>
   </header>
-  <div id="view" hidden>
-    <details>
-      <summary id="scopeLabel">Turn scope</summary>
-      <dl>
-        <div><dt>Turn</dt><dd><code id="turnId"></code></dd></div>
-        <div><dt>Thread</dt><dd><code id="threadId"></code></dd></div>
-        <div><dt>Epoch</dt><dd><code id="epoch"></code></dd></div>
-      </dl>
-    </details>
-    <dl>
-      <div><dt id="elapsedLabel">Elapsed</dt><dd id="elapsed"></dd></div>
-      <div><dt id="pendingLabel">Pending approvals</dt><dd id="pending"></dd></div>
+  <div class="status-row">
+    <p id="status" class="status" role="status" aria-live="polite">Connecting to Chat…</p>
+    <dl id="metrics" class="metrics" hidden>
+      <div id="elapsedRow" hidden><dt><svg class="icon" aria-hidden="true"><use href="#icon-clock"></use></svg> <span id="elapsedLabel">Elapsed</span></dt><dd id="elapsed"></dd></div>
+      <div id="pendingRow" hidden><dt><svg class="icon" aria-hidden="true"><use href="#icon-shield"></use></svg> <span id="pendingLabel">Pending approvals</span></dt><dd id="pending"></dd></div>
     </dl>
-    <section id="planSection" aria-labelledby="planLabel" hidden>
+  </div>
+  <p id="waitHint" hidden></p>
+  <div id="warning" class="notice" hidden><ul id="alerts"></ul><p id="noReplay"></p></div>
+  <div id="view" hidden>
+    <section id="planSection" class="rule" aria-labelledby="planLabel" hidden>
       <h2 id="planLabel">Native plan</h2>
-      <ol id="plan"></ol>
+      <ol id="plan" class="timeline"></ol>
     </section>
-    <section aria-labelledby="eventsLabel">
-      <h2 id="eventsLabel">Recent native events</h2>
-      <p id="noEvents" class="empty"></p>
-      <ul id="events"></ul>
+    <section id="activitySection" class="rule" aria-labelledby="activityLabel">
+      <h2 id="activityLabel">Recent native activity</h2>
+      <p id="noActivity" class="empty"></p>
+      <ul id="activity" class="timeline"></ul>
     </section>
-    <section id="resultSection" aria-labelledby="resultLabel" hidden>
+    <section id="resultSection" class="rule" aria-labelledby="resultLabel" hidden>
       <h2 id="resultLabel">Final result</h2>
       <pre id="result"></pre>
     </section>
   </div>
-  <ul id="notices" aria-live="polite" hidden></ul>
-  <p id="history" hidden></p>
+  <details id="raw" class="rule" hidden>
+    <summary><svg class="icon" aria-hidden="true"><use href="#icon-chevron"></use></svg> <span id="scopeLabel">Native events and scope</span></summary>
+    <dl id="binding">
+      <div><dt>Turn</dt><dd><code id="turnId"></code></dd></div>
+      <div><dt>Thread</dt><dd><code id="threadId"></code></dd></div>
+      <div><dt>Epoch</dt><dd><code id="epoch"></code></dd></div>
+    </dl>
+    <section id="rawEvents" aria-labelledby="eventsLabel">
+      <h2 id="eventsLabel">Recent native events</h2>
+      <p id="noEvents"></p>
+      <ul id="events"></ul>
+    </section>
+    <ul id="notices" aria-live="polite" hidden></ul>
+    <p id="history" hidden></p>
+  </details>
 </main>
 <script type="module">
   const elements = Object.fromEntries([
-    'title', 'status', 'language', 'refresh', 'view', 'scopeLabel', 'turnId', 'threadId', 'epoch', 'elapsedLabel', 'elapsed', 'pendingLabel', 'pending',
+    'title', 'subtitle', 'status', 'language', 'refresh', 'view', 'scopeLabel', 'turnId', 'threadId', 'epoch', 'elapsedLabel', 'elapsed', 'pendingLabel', 'pending',
     'planSection', 'planLabel', 'plan', 'eventsLabel', 'noEvents', 'events', 'resultSection', 'resultLabel', 'result',
-    'notices', 'history'
+    'notices', 'history', 'raw', 'binding', 'rawEvents', 'metrics', 'elapsedRow', 'pendingRow', 'waitHint', 'warning',
+    'alerts', 'noReplay', 'activitySection', 'activityLabel', 'noActivity', 'activity'
   ].map(id => [id, document.getElementById(id)]));
   const strings = {
-    title: ['Codex progress', 'Codex 进度'], language: ['Language', '语言'], refresh: ['Refresh', '刷新'], scopeLabel: ['Turn scope', 'Turn 作用域'],
+    title: ['Codex task progress', 'Codex 任务进度'], subtitle: ['Local Codex · Read only', '本机 Codex · 只读'],
+    language: ['Language', '语言'], refresh: ['Refresh', '刷新'], scopeLabel: ['Native events and scope', '原生事件与作用域'],
     elapsedLabel: ['Elapsed', '耗时'], pendingLabel: ['Pending approvals', '待审批'],
     planLabel: ['Native plan', '原生计划'], eventsLabel: ['Recent native events', '最近原生事件'],
     resultLabel: ['Final result', '最终结果'], noResult: ['No verified final message in this view.', '本视图暂无可核实的最终消息。'],
@@ -91,6 +187,12 @@
     refreshing: ['Refreshing…', '正在刷新…'], closed: ['Card closed', '卡片已关闭'],
     unknown: ['Status unknown', '状态未知'], inProgress: ['In progress', '执行中'], completed: ['Completed', '已完成'],
     interrupted: ['Interrupted', '已中断'], failed: ['Failed', '失败'], pending: ['Pending', '待处理'],
+    waitingForInput: ['Waiting for your answer', '等待用户回答'],
+    waitingForApproval: ['Waiting for approval', '等待审批'],
+    inputHint: ['Return to this conversation to answer the native question.', '请回到当前会话回答原生问题。'],
+    approvalHint: ['Return to this conversation to review the pending request.', '请回到当前会话核对待审批请求。'],
+    activityLabel: ['Recent native activity', '最近原生动态'],
+    noReplay: ['Verify the native Turn in Chat before sending any new action. Do not replay the task.', '请先在当前会话核对原生 Turn。不要重复派发任务。'],
     declined: ['Declined', '已拒绝'], notAvailable: ['Unavailable', '不可用'],
     turnStarted: ['Turn started', 'Turn 已开始'], turnCompleted: ['Turn ended', 'Turn 已结束'],
     planUpdated: ['Plan updated', '计划已更新'], agentMessage: ['Agent message', 'Agent 消息'], commandExecution: ['Command', '命令'],
@@ -126,6 +228,12 @@
     'fileChange', 'mcpToolCall', 'dynamicToolCall', 'nativeError']);
   const terminal = new Set(['completed', 'failed', 'interrupted']);
   const statuses = new Set(['unknown', 'inProgress', ...terminal]);
+  const caution = new Set(['gap', 'threadFault', 'conflictingStatus', 'historyUnavailable', 'unverifiedTurn', 'nativeError']);
+  const uncertainWait = new Set(['gap', 'threadFault', 'conflictingStatus', 'eventTruncated']);
+  const appearance = {
+    inProgress: ['active', 'running'], completed: ['complete', 'check'], failed: ['danger', 'failed'],
+    waitingForInput: ['waiting', 'wait'], waitingForApproval: ['waiting', 'wait']
+  };
   const scopeKeys = ['epoch', 'threadId', 'turnId'];
   const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
   const id = value => typeof value === 'string' && value.length > 0 && value.length <= 512;
@@ -153,29 +261,68 @@
     item.textContent = text;
     return item;
   }
+  function timelineRow(text, status) {
+    const item = document.createElement('li');
+    const [tone, glyph] = appearance[status] ?? ['', 'pending'];
+    item.setAttribute('data-tone', tone);
+    const tile = document.createElement('span');
+    tile.className = 'step-icon';
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('class', 'icon');
+    svg.setAttribute('aria-hidden', 'true');
+    const use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
+    use.setAttribute('href', '#icon-' + glyph);
+    svg.append(use);
+    tile.append(svg);
+    const content = document.createElement('span');
+    content.textContent = text;
+    item.append(tile, content);
+    return item;
+  }
+  const eventText = event => [event.kind, event.phase, event.status].filter(Boolean).map(label).join(' · ');
+
   function render() {
     document.documentElement.lang = language;
     document.title = label('title');
-    for (const key of ['title', 'refresh', 'scopeLabel', 'elapsedLabel', 'pendingLabel', 'planLabel', 'eventsLabel', 'resultLabel', 'noEvents', 'history']) {
-      elements[key].textContent = label(key);
-    }
+    for (const key of ['title', 'subtitle', 'scopeLabel', 'elapsedLabel', 'pendingLabel', 'planLabel', 'eventsLabel',
+      'activityLabel', 'resultLabel', 'noEvents', 'history', 'noReplay']) elements[key].textContent = label(key);
+    elements.noActivity.textContent = label('noEvents');
     elements.language.value = language;
     elements.language.setAttribute('aria-label', label('language'));
-    elements.status.textContent = label(closed ? 'closed' : busy ? 'refreshing'
-      : view && (issues.length || view.unverified) ? 'unknown' : view?.status ?? screen);
+    elements.refresh.setAttribute('aria-label', label('refresh'));
+    elements.refresh.setAttribute('title', label('refresh'));
+    const activeView = view?.status === 'inProgress' && !view.unverified && !view.nativeError &&
+      !view.notices.some(n => uncertainWait.has(n));
+    const wait = activeView ? view.waiting : undefined;
+    const display = closed ? 'closed' : busy ? 'refreshing'
+      : view && (issues.length || view.unverified) ? 'unknown'
+      : wait === 'userInput' ? 'waitingForInput' : wait === 'approval' ? 'waitingForApproval' : view?.status ?? screen;
+    elements.status.textContent = label(display);
+    elements.status.setAttribute('data-tone', appearance[display]?.[0] ?? '');
+    elements.waitHint.hidden = display !== 'waitingForInput' && display !== 'waitingForApproval';
+    if (!elements.waitHint.hidden) elements.waitHint.textContent = label(display === 'waitingForInput' ? 'inputHint' : 'approvalHint');
     elements.refresh.disabled = !scope || blocked || busy || closed;
     elements.view.hidden = !view;
+    elements.metrics.hidden = !view || view.unverified || issues.length > 0 || closed;
     if (view) {
       for (const key of scopeKeys) elements[key].textContent = scope[key];
       elements.elapsed.textContent = number(view.durationMs)
         ? new Intl.NumberFormat(language, { maximumFractionDigits: 3 }).format(view.durationMs / 1000) + (language === 'zh-CN' ? ' 秒' : ' s')
         : label('notAvailable');
+      elements.elapsedRow.hidden = !number(view.durationMs);
       elements.pending.textContent = number(view.pendingApprovals) ? String(view.pendingApprovals) : label('notAvailable');
+      elements.pendingRow.hidden = !activeView || !number(view.pendingApprovals) || (view.pendingApprovals > 0 && !wait);
       elements.planSection.hidden = !view.plan?.length;
-      elements.plan.replaceChildren(...(view.plan ?? []).map(s => row(s.step + ' · ' + label(s.status))));
+      elements.plan.replaceChildren(...(view.plan ?? []).map(s => timelineRow(s.step + ' · ' + label(s.status), s.status)));
       const entries = [...eventHistory.values()];
       elements.noEvents.hidden = entries.length > 0;
-      elements.events.replaceChildren(...entries.map(e => row([e.kind, e.phase, e.status].filter(Boolean).map(label).join(' · '))));
+      elements.events.replaceChildren(...entries.map(e => row(eventText(e))));
+      const activity = entries.filter((event, index) => event.kind !== 'agentMessage' ||
+        !entries.slice(index + 1).some(later => later.kind === 'agentMessage'));
+      elements.activitySection.hidden = !!view.plan?.length;
+      elements.noActivity.hidden = activity.length > 0;
+      elements.activity.replaceChildren(...activity.map(e => timelineRow(eventText(e),
+        e.kind === 'nativeError' ? 'failed' : e.status ?? (e.phase === 'started' ? 'inProgress' : 'pending'))));
       elements.resultSection.hidden = view.unverified || !terminal.has(view.status);
       elements.result.textContent = view.result?.text ?? label('noResult');
     }
@@ -184,6 +331,16 @@
     elements.notices.replaceChildren(...notes.map(k => row(label(k))));
     elements.notices.hidden = !notes.length;
     elements.history.hidden = !notes.length && screen !== 'unavailable';
+    elements.raw.hidden = !view && elements.history.hidden;
+    elements.binding.hidden = !view;
+    elements.rawEvents.hidden = !view;
+    const alerts = notes.filter(n => issues.includes(n) || caution.has(n));
+    const warnReplay = display === 'unknown' || alerts.some(k => k !== 'nativeError');
+    elements.warning.hidden = !alerts.length && !warnReplay;
+    elements.warning.setAttribute('data-tone', view?.nativeError ? 'danger' : '');
+    elements.alerts.replaceChildren(...alerts.map(k => row(label(k))));
+    elements.alerts.hidden = !alerts.length;
+    elements.noReplay.hidden = !warnReplay;
   }
   elements.language.addEventListener('change', () => {
     language = locale(elements.language.value) ?? 'en';
@@ -263,7 +420,9 @@
     }
     view = { status, unverified: data.state === 'unverified', plan, notices: [...notices], result: terminal.has(status) ? result : undefined,
       durationMs: number(data.durationMs) ? data.durationMs : view?.durationMs, pendingApprovals: data.pendingApprovals,
-      nativeError: view?.nativeError || data.nativeError === true };
+      nativeError: view?.nativeError || data.nativeError === true,
+      waiting: data.waiting === 'userInput' || (data.waiting === 'approval' && number(data.pendingApprovals) && data.pendingApprovals > 0)
+        ? data.waiting : undefined };
     issues = [];
   }
 
@@ -341,6 +500,9 @@
   ask('ui/initialize', { appInfo: { name: 'codex-progress', version: '0.1.0' }, appCapabilities: {}, protocolVersion }).then(data => {
     if (closed) return;
     if (!pickedLanguage) language = locale(data.hostContext.locale) ?? language;
+    if (data.hostContext.theme === 'light' || data.hostContext.theme === 'dark') {
+      document.documentElement.setAttribute('data-theme', data.hostContext.theme);
+    }
     initialized = true;
     screen = 'waiting';
     render();

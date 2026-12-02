@@ -885,6 +885,7 @@ export class Bridge {
     if (admission?.isolation) {
       if (!view.notices.includes('threadFault')) view.notices.push('threadFault');
       if (view.status === 'inProgress') view.status = 'unknown';
+      delete view.waiting;
     }
     return view;
   }

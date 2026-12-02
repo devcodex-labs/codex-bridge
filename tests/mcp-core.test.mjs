@@ -185,8 +185,10 @@ async function approvalHost(t, origin, { language = 'zh-CN', resource = 'approva
     tag, children: [], attributes: new Map(), handlers: new Map(),
     hidden: markup.includes(' hidden'), disabled: markup.includes(' disabled'),
     dataset: { i18n: markup.match(/\bdata-i18n="([^"]+)"/)?.[1], i18nAria: markup.match(/\bdata-i18n-aria="([^"]+)"/)?.[1] },
+    get textContent() { return this.children.length ? this.children.map(child => child.textContent).join('') : this.text ?? ''; },
+    set textContent(text) { this.text = text; this.children = []; },
     append(...children) { this.children.push(...children); },
-    replaceChildren(...children) { this.children = [...children]; },
+    replaceChildren(...children) { this.text = ''; this.children = [...children]; },
     setAttribute(name, value) { this.attributes.set(name, value); },
     removeAttribute(name) { this.attributes.delete(name); if (name === 'href') delete this.href; },
     focus() {},
@@ -197,7 +199,8 @@ async function approvalHost(t, origin, { language = 'zh-CN', resource = 'approva
     const id = markup.match(/\bid="([^"]+)"/)?.[1];
     return id ? [[id, item]] : [];
   }));
-  const document = { documentElement: {}, getElementById: id => nodes.get(id), createElement: tag => node(tag),
+  const document = { documentElement: node('html'), getElementById: id => nodes.get(id), createElement: tag => node(tag),
+    createElementNS: (_, tag) => node(tag),
     querySelectorAll: selector => markupNodes.map(([, item]) => item).filter(item =>
       selector === '[data-i18n]' ? item.dataset.i18n : item.dataset.i18nAria) };
   const listeners = new Map();
@@ -328,6 +331,7 @@ test('progress UI binds once, refreshes with its own cursor, and renders safe bi
     const host = await openProgress(t, origin);
     assert.equal(host.nodes.get('status').textContent, '执行中');
     assert.equal(host.nodes.get('elapsed').textContent, '不可用');
+    assert.equal(host.nodes.get('elapsedRow').hidden, true);
     assert.equal(host.nodes.get('planSection').hidden, true);
     host.receive(progressNotification(progressResult({ scope: { ...progressScope, turnId: 'other' }, status: 'failed' })));
     await host.click('refresh', false);
@@ -355,6 +359,8 @@ test('progress UI binds once, refreshes with its own cursor, and renders safe bi
     assert.equal(host.nodes.get('plan').children[0].textContent, '<b>Plan</b> · 已完成');
     assert.doesNotMatch(host.nodes.get('events').children[0].textContent, /private command/);
     assert.match(host.nodes.get('notices').children.map(n => n.textContent).join(' '), /缺口.*不确定.*截取/);
+    assert.match(host.nodes.get('alerts').textContent, /缺口.*不确定/);
+    assert.match(host.nodes.get('noReplay').textContent, /不要重复派发/);
     host.selectLanguage('en');
     assert.equal(host.document.documentElement.lang, 'en');
     assert.equal(host.nodes.get('status').textContent, 'Completed');
@@ -406,6 +412,25 @@ test('progress UI clears waiters on timeout and teardown, and rejects cross-scop
   await open.click('refresh');
   assert.equal(open.sent.at(-1).message.id, 'teardown');
   assert.equal(open.nodes.get('status').textContent, '卡片已关闭');
+});
+
+test('V2 progress separates questions and approvals and does not infer a wait from unverified facts', async t => {
+  for (const [facts, expected] of [
+    [{ waiting: 'userInput', pendingApprovals: 0 }, '等待用户回答'],
+    [{ waiting: 'approval', pendingApprovals: 1 }, '等待审批'],
+    [{ waiting: 'approval', pendingApprovals: 0 }, '执行中'],
+    [{ waiting: 'userInput', notices: ['gap'] }, '执行中'],
+    [{ status: 'unknown' }, '状态未知'],
+    [{ state: 'unverified', status: 'unknown', waiting: 'userInput' }, '状态未知'],
+    [{ status: 'failed', waiting: 'approval', nativeError: true }, '失败']
+  ]) {
+    const host = await openProgress(t, undefined, progressResult(facts));
+    assert.equal(host.nodes.get('status').textContent, expected);
+    assert.equal(host.nodes.get('waitHint').hidden, !expected.startsWith('等待'));
+    if (facts.notices?.includes('gap') || facts.nativeError) assert.equal(host.nodes.get('warning').hidden, false);
+    if (expected === '状态未知') assert.equal(host.nodes.get('noReplay').hidden, false);
+    host.hide();
+  }
 });
 
 function uiDetailResult(approvalCard) {
@@ -472,6 +497,20 @@ test('approval UI ignores premature tool results and rejects invalid host initia
     assert.equal(host.nodes.get('pair').hidden, true);
     assert.match(host.nodes.get('status').textContent, /未建立审批界面连接/);
   }
+});
+
+test('approval UI clears detail waiters on teardown and ignores a late preview', async t => {
+  const { host, id, done } = await startUiDetail(t);
+  assert.equal(host.waiterCount, 1);
+  host.receive({ id: 'teardown', method: 'ui/resource-teardown' });
+  host.receive({ id, result: uiReadyDetail() });
+  await done;
+  assert.equal(host.waiterCount, 0);
+  assert.equal(host.sent.at(-1).message.id, 'teardown');
+  assert.equal(host.nodes.get('request').hidden, true);
+  assert.equal(host.nodes.get('refresh').disabled, true);
+  assert.equal(host.nodes.get('unlock').disabled, true);
+  assertUiActionsDisabled(host);
 });
 
 test('approval UI pins the parent and origin and signs a fixture form on named and opaque origins', { timeout: 5000 }, async t => {

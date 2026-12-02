@@ -215,5 +215,12 @@ export async function readProgress(scope, cursor, reads, resume) {
     if (!cursor && !page.hasMore && !view.continuation) return { state: 'unavailable', notices: [...notices] };
     view.state = 'unverified';
   }
+  if (view.state === 'ready' && view.status === 'inProgress' && reads.active() && !view.nativeError &&
+      !page.gap && !page.threadFault && !notices.has('eventTruncated')) {
+    const blockingQuestion = page.pendingRequests.some(({ method, params }) => method === userInputRequest &&
+      params?.threadId === threadId && params?.turnId === turnId && params.isBlocking === true);
+    if (blockingQuestion) view.waiting = 'userInput';
+    else if (view.pendingApprovals > 0) view.waiting = 'approval';
+  }
   return { ...view, notices: [...notices] };
 }

@@ -5,6 +5,7 @@
 - Prepare the `1.0.0` candidate metadata and document installation from a verified Git checkout.
 
 - Add an optional read-only Chat progress card for a verified Codex Turn, with manual refresh, scoped native events and plans, and terminal state.
+- Give the progress and approval cards a shared bilingual design with light and dark themes, and show verified blocking questions separately from approvals.
 
 - Present Bridge as the development collaboration link between ChatGPT Chat and local Codex. The first formal release target is `v1.0.0`.
 - Discover native models and reasoning efforts, set them on `turn/start`, and use Plan or Default when the installed schema supports native collaboration presets.

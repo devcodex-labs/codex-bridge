@@ -6,79 +6,164 @@
 <style>
   :root {
     color-scheme: light dark;
-    font: 14px/1.55 system-ui, sans-serif;
-    color: CanvasText;
-    --border: color-mix(in srgb, CanvasText 19%, Canvas);
-    --panel: color-mix(in srgb, CanvasText 5%, Canvas);
+    font: 14px/1.55 "Microsoft YaHei", "Noto Sans CJK SC", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    --card: light-dark(#fff, #212121);
+    --fg: light-dark(#202123, #f1f1f1);
+    --muted: light-dark(#696b70, #aaaeb5);
+    --line: light-dark(#e1e2e4, #393939);
+    --soft: light-dark(#f5f5f6, #2a2a2a);
+    --hover: light-dark(#ededee, #333);
+    --code: light-dark(#f6f6f7, #191919);
+    --primary: light-dark(#202123, #f5f5f5);
+    --primary-text: light-dark(#fff, #171717);
+    --green: light-dark(#16794a, #75c99b);
+    --amber: light-dark(#a15c08, #e8b369);
+    --red: light-dark(#b44242, #f09292);
+    --blue: light-dark(#315ca6, #9cbbec);
+    --danger-bg: light-dark(#fceeed, #392729);
+    --warn-bg: light-dark(#fff7e8, #352b1f);
+    --ok-bg: light-dark(#edf7f0, #21352b);
+    --shadow: 0 1px 2px #00000005;
   }
-  body { margin: 0; padding: 10px; overflow-wrap: anywhere; }
-  main { max-width: 42rem; margin: 0 auto; padding: clamp(12px, 4vw, 20px); border: 1px solid var(--border);
-    border-radius: 14px; background: var(--panel); }
-  h2 { margin: 0; font-size: 1.15rem; }
-  .language-picker { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 8px 0; }
-  #language { width: auto; max-width: 100%; margin: 0; }
-  #status { margin: 6px 0 0; line-height: 1.65; }
-  dl { margin: 14px 0 8px; border-top: 1px solid var(--border); }
-  dl div:not([hidden]) { display: grid; grid-template-columns: minmax(5.25rem, 1fr) minmax(0, 2fr); gap: 10px;
-    padding: 7px 0; border-bottom: 1px solid var(--border); }
-  dt { font-weight: 600; }
-  dd, #message { margin: 0; white-space: pre-wrap; unicode-bidi: plaintext; }
-  details { margin: 12px 0; }
-  summary { cursor: pointer; font-weight: 600; }
-  #changes summary { white-space: pre-wrap; unicode-bidi: plaintext; }
-  pre { margin: 6px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; padding: 8px 10px; background: Canvas;
-    border: 1px solid var(--border); border-radius: 6px; user-select: text; direction: ltr; }
-  #pair, #fields { margin: 12px 0; }
-  fieldset { min-width: 0; padding: 0; border: 0; }
-  .field { padding: 8px 0; border-bottom: 1px solid var(--border); }
-  .field legend { padding: 0; font-weight: 600; unicode-bidi: plaintext; }
-  .field p { margin: 0 0 4px; unicode-bidi: plaintext; }
-  .choice { display: flex; gap: 8px; align-items: baseline; min-height: 28px; }
-  input:not([type=checkbox]), select, textarea { box-sizing: border-box; width: 100%; margin-top: 4px; padding: 8px;
-    font: inherit; font-size: max(16px, 1em); color: CanvasText; background: Canvas; }
-  textarea { resize: vertical; }
-  #url-row, #refresh { margin-top: 12px; }
-  #unlock { margin-top: 8px; }
-  #open-url { display: inline-block; padding: 8px 0; }
-  #actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
-  button { flex: 1 1 5rem; min-height: 44px; padding: 6px 10px; border: 1px solid var(--border);
-    border-radius: 8px; font: inherit; cursor: pointer; background: Canvas; color: CanvasText; }
-  #accept:enabled { background: CanvasText; color: Canvas; font-weight: 600; }
-  button:disabled { opacity: 0.55; cursor: default; }
+  :root[data-theme="light"] { color-scheme: light; }
+  :root[data-theme="dark"] { color-scheme: dark; --shadow: none; }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) { --shadow: none; }
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; padding: 8px; color: var(--fg); overflow-wrap: anywhere; }
+  main { max-width: 680px; margin-inline: auto; padding: 18px; border: 1px solid var(--line);
+    border-radius: 16px; background: var(--card); box-shadow: var(--shadow); }
+  h1, h2, p, dl, dd, ol, ul, pre { margin: 0; }
+  .card-header { display: flex; align-items: center; gap: 10px; margin-bottom: 16px; }
+  .titlebox { flex: 1; min-width: 0; }
+  .titlebox h1 { font-size: 16px; line-height: 1.45; font-weight: 650; letter-spacing: -.015em; }
+  .subtitle { margin-top: 2px; font-size: 11px; color: var(--muted); }
+  .icon { display: inline-block; width: 14px; height: 14px; flex: none; fill: none; stroke: currentColor;
+    stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; vertical-align: middle; }
+  .tile { display: grid; place-items: center; flex: none; width: 36px; height: 36px; border-radius: 10px;
+    border: 1px solid var(--line); background: var(--soft); }
+  .tile .icon, .refresh .icon { width: 18px; height: 18px; }
+  .controls { display: flex; align-items: center; gap: 4px; }
+  #language { width: 72px; min-height: 36px; padding: 2px; border: 0; border-radius: 8px;
+    font: inherit; font-size: 11px; color: var(--muted); background: var(--card); }
+  .refresh { display: grid; place-items: center; flex: none; width: 36px; height: 36px; min-height: 36px;
+    padding: 0; background: transparent; border: 0; border-radius: 8px; color: var(--muted); cursor: pointer; }
+  .refresh:enabled:hover, #language:hover { background: var(--hover); }
+  button:disabled { opacity: .55; cursor: default; }
+  :is(button, select, input, textarea, a, summary):focus-visible { outline: 2px solid var(--blue); outline-offset: 3px; }
+  .status { display: flex; align-items: baseline; gap: 7px; font-size: 12px; font-weight: 600; --tone: var(--muted); }
+  .status::before { content: ""; width: 8px; height: 8px; flex: none; border-radius: 50%; background: var(--tone); }
+  [data-tone="active"] { --tone: var(--blue); }
+  [data-tone="waiting"] { --tone: var(--amber); }
+  [data-tone="complete"] { --tone: var(--green); }
+  [data-tone="danger"] { --tone: var(--red); }
+  .rule { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line); }
+  h2, summary { font-size: 12px; font-weight: 650; }
+  summary { cursor: pointer; }
+  .notice { margin-top: 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px;
+    background: var(--warn-bg); font-size: 13px; line-height: 1.6; }
+  .notice[data-tone="danger"] { background: var(--danger-bg); }
   @media (max-width: 420px) {
-    #unlock, #refresh { width: 100%; }
+    main { padding: 14px; border-radius: 14px; }
+    .tile { width: 32px; height: 32px; }
+    #language { width: 57px; }
+  }
+  :root {
+    --add-bg: light-dark(#eaf6ed, #23362a);
+    --del-bg: light-dark(#fbeceb, #392728);
+    --add: light-dark(#227044, #a1d5b0);
+    --del: light-dark(#a73838, #efa7a7);
+  }
+  #request { font-size: 13px; line-height: 1.6; }
+  .facts { display: grid; grid-template-columns: minmax(85px, auto) minmax(0, 1fr); gap: 7px 14px;
+    font-size: 12px; }
+  .facts div { display: contents; }
+  .facts dt { color: var(--muted); }
+  .facts dd { text-align: end; white-space: pre-wrap; unicode-bidi: plaintext; }
+  #message { margin-top: 12px; white-space: pre-wrap; unicode-bidi: plaintext; }
+  .codebox { margin-top: 12px; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: var(--code); }
+  .codehead { padding: 8px 11px; border-bottom: 1px solid var(--line); background: var(--soft); color: var(--muted);
+    font-size: 11px; font-weight: 550; white-space: pre-wrap; unicode-bidi: plaintext; }
+  .codebox :is(pre, .empty-patch) { padding: 11px 12px; }
+  .codebox pre { font: 12px/1.65 ui-monospace, "Cascadia Mono", Consolas, monospace;
+    white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; direction: ltr; unicode-bidi: plaintext; }
+  .diff-line.add { color: var(--add); background: var(--add-bg); }
+  .diff-line.del { color: var(--del); background: var(--del-bg); }
+  .diff-line.hunk { color: var(--muted); }
+  #pair, #fields { margin-top: 12px; }
+  .pair-hint { margin-top: 4px; color: var(--muted); font-size: 12px; }
+  #status[data-notice] { padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--warn-bg); }
+  fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
+  .field { padding: 8px 0; border-bottom: 1px solid var(--line); }
+  .field legend, #pair label { padding: 0; font-size: 12px; font-weight: 600; unicode-bidi: plaintext; }
+  .field p { margin-bottom: 4px; unicode-bidi: plaintext; }
+  .choice { display: flex; gap: 8px; align-items: baseline; min-height: 28px; }
+  input[type=checkbox], input[type=radio] { accent-color: var(--fg); }
+  input:not([type=checkbox], [type=radio]), select:not(#language), textarea { width: 100%; min-height: 40px;
+    margin-top: 4px; padding: 10px 11px; border: 1px solid var(--line); border-radius: 9px; font: inherit;
+    color: var(--fg); background: var(--card); }
+  textarea { min-height: 66px; resize: vertical; }
+  #url-row { margin-top: 12px; }
+  #url-row p { color: var(--muted); }
+  #open-url { display: inline-block; padding: 8px 0; color: var(--blue); }
+  #actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); }
+  #actions button, #unlock { flex: 1 1 80px; min-height: 40px; padding: 8px 13px; border: 1px solid var(--line);
+    border-radius: 10px; background: var(--card); color: var(--fg); font: inherit; font-weight: 550; cursor: pointer; }
+  #actions button:enabled:hover { background: var(--hover); }
+  #actions #accept, #unlock { flex-basis: 125px; background: var(--primary); color: var(--primary-text); font-weight: 650; }
+  #actions #accept:enabled:hover, #unlock:enabled:hover { background: var(--primary); opacity: .88; }
+  #actions button:disabled, #unlock:disabled { cursor: default; }
+  #unlock { margin-top: 8px; }
+  @media (max-width: 420px) {
+    input:not([type=checkbox], [type=radio]), select:not(#language), textarea { font-size: 16px; }
+    #actions button, #unlock { min-height: 44px; }
+    #unlock { width: 100%; }
   }
 </style>
-<main>
-  <h2 data-i18n="title">Codex Bridge approval request</h2>
-  <div class="language-picker">
-    <label for="language" data-i18n="language">Language</label>
-    <select id="language">
-      <option value="en" lang="en">English</option>
-      <option value="zh-CN" lang="zh-CN">简体中文</option>
-    </select>
-  </div>
-  <p id="status" role="status">Loading the pending request.</p>
+<svg width="0" height="0" aria-hidden="true" style="position:absolute">
+  <symbol id="icon-shield" viewBox="0 0 24 24"><path d="M12 22s7-3 7-10V5l-7-3-7 3v7c0 7 7 10 7 10Z"/></symbol>
+  <symbol id="icon-terminal" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m7 9 3 3-3 3m6 0h4"/></symbol>
+  <symbol id="icon-refresh" viewBox="0 0 24 24"><path d="M20 7v5h-5m4.6 0a8 8 0 1 0-1.8 5.1"/></symbol>
+  <symbol id="icon-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18 14 14 0 0 1 0-18Z"/></symbol>
+  <symbol id="icon-file" viewBox="0 0 24 24"><path d="M13 3H6a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9Zm0 0v6h6M8 13h8m-8 4h8"/></symbol>
+  <symbol id="icon-form" viewBox="0 0 24 24"><rect x="5" y="4" width="14" height="16" rx="2"/><path d="M9 8h6m-6 4h6m-6 4h3"/></symbol>
+  <symbol id="icon-external" viewBox="0 0 24 24"><path d="M13 5h6v6m0-6-9 9m7 0v5H5V7h5"/></symbol>
+  <symbol id="icon-lock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 1 1 8 0v4m-4 4v2"/></symbol>
+</svg>
+<main aria-labelledby="title">
+  <header class="card-header">
+    <span class="tile"><svg class="icon" aria-hidden="true"><use id="titleIcon" href="#icon-shield"></use></svg></span>
+    <div class="titlebox"><h1 id="title">Codex Bridge approval request</h1><p class="subtitle" id="subtitle">Local Codex · Approval request</p></div>
+    <div class="controls">
+      <select id="language" aria-label="Language">
+        <option value="zh-CN" lang="zh-CN">简中</option>
+        <option value="en" lang="en">English</option>
+      </select>
+      <button id="refresh" class="refresh" type="button" aria-label="Refresh" hidden><svg class="icon" aria-hidden="true"><use href="#icon-refresh"></use></svg></button>
+    </div>
+  </header>
+  <p id="status" class="status" role="status">Loading the pending request.</p>
   <div id="request" hidden>
-    <dl>
+    <dl class="facts rule">
       <div><dt data-i18n="source">Request source</dt><dd data-i18n="localCodex">Local Codex</dd></div>
-      <div><dt data-i18n="operation">Action</dt><dd id="operation"></dd></div>
       <div id="server-row" hidden><dt data-i18n="server">MCP server</dt><dd id="server"></dd></div>
       <div id="reason-row" hidden><dt data-i18n="reason">Reason</dt><dd id="reason"></dd></div>
       <div><dt data-i18n="scope">Approval scope</dt><dd id="grant-scope"></dd></div>
       <div><dt data-i18n="expires">Expires at</dt><dd><time id="expires"></time></dd></div>
     </dl>
-    <details id="command-details" open hidden>
-      <summary id="context-label">Command and working directory</summary>
+    <details id="command-details" class="codebox" open hidden>
+      <summary class="codehead" id="context-label">Command and working directory</summary>
       <pre id="command" aria-label="Full command" data-i18n-aria="command"></pre>
-      <pre id="cwd" aria-label="Working directory" data-i18n-aria="cwd"></pre>
+      <div id="cwd-row"><div class="codehead" data-i18n="cwd">Working directory</div><pre id="cwd" aria-label="Working directory" data-i18n-aria="cwd"></pre></div>
     </details>
-    <details id="network-details" open hidden>
-      <summary data-i18n="network">Network target</summary>
+    <details id="network-details" class="codebox" open hidden>
+      <summary class="codehead" data-i18n="network">Network target</summary>
       <pre id="network"></pre>
     </details>
-    <details id="permission-details" open hidden>
-      <summary data-i18n="permissions">Requested permissions</summary>
+    <details id="permission-details" class="codebox" open hidden>
+      <summary class="codehead" data-i18n="permissions">Requested permissions</summary>
       <pre id="permission-profile"></pre>
     </details>
     <div id="changes" hidden></div>
@@ -89,7 +174,7 @@
       <a id="open-url" target="_blank" rel="noopener noreferrer" data-i18n="openUrl">Open authorization page</a>
       <p data-i18n="urlInstructions">After authorizing on the external page, return here and choose Approve.</p>
     </div>
-    <p id="restriction" hidden></p>
+    <p id="restriction" class="notice" data-tone="danger" hidden></p>
     <div id="actions">
       <button id="decline" type="button" hidden disabled data-i18n="decline">Decline</button>
       <button id="cancel" type="button" hidden disabled data-i18n="cancel">Cancel</button>
@@ -98,14 +183,14 @@
   </div>
   <div id="pair" hidden>
     <label for="code" data-i18n="pairCode">Pairing code shown in the Bridge window</label>
+    <p class="pair-hint" data-i18n="pairFormat">Enter the 48-character pairing code shown in the Bridge window.</p>
     <input id="code" type="password" autocomplete="off" spellcheck="false" maxlength="48">
     <button id="unlock" type="button" data-i18n="unlock">View approval details</button>
   </div>
-  <button id="refresh" type="button" hidden data-i18n="refresh">Check status again</button>
 </main>
 <script type="module">
-  const elements = Object.fromEntries(['language', 'status', 'request', 'operation', 'reason-row', 'reason', 'command-details',
-    'context-label', 'command', 'cwd', 'network-details', 'network', 'permission-details', 'permission-profile', 'changes',
+  const elements = Object.fromEntries(['title', 'subtitle', 'titleIcon', 'language', 'status', 'request', 'reason-row', 'reason', 'command-details',
+    'context-label', 'command', 'cwd', 'cwd-row', 'network-details', 'network', 'permission-details', 'permission-profile', 'changes',
     'server-row', 'server', 'message', 'fields', 'url-row', 'url-host', 'open-url', 'restriction',
     'grant-scope', 'expires', 'pair', 'code', 'unlock', 'actions', 'accept', 'decline', 'cancel', 'refresh']
     .map(id => [id, document.getElementById(id)]));
@@ -118,7 +203,7 @@
   let card;
   let scope;
   let browserKey;
-  let expirationTimer;
+  let expirationTimer, resizeObserver;
   let actionsEnabled = false;
   let submitUnconfirmed = false;
   let urlOpened = false;
@@ -128,7 +213,6 @@
   const strings = {
     source: ["Request source","请求来源"],
     localCodex: ["Local Codex","本机 Codex"],
-    operation: ["Action","操作"],
     server: ["MCP server","MCP 服务"],
     reason: ["Reason","请求原因"],
     scope: ["Approval scope","授权范围"],
@@ -136,13 +220,17 @@
     network: ["Network target","网络目标"],
     permissions: ["Requested permissions","请求的权限"],
     openUrl: ["Open authorization page","打开授权页面"],
-    urlInstructions: ["After authorizing on the external page, return here and choose Approve.","完成外部授权后，返回此卡片并点「批准」。"],
+    urlInstructions: ["Opening the link does not confirm external authorization. After completing it on the official page, return here and choose Approve.",
+      "打开链接不代表外部授权成功。请在官方页面完成授权后返回此卡片并点「批准」。"],
     decline: ["Decline","拒绝"],
     cancel: ["Cancel","取消"],
     pairCode: ["Pairing code shown in the Bridge window","Bridge 窗口显示的配对码"],
     unlock: ["View approval details","查看审批详情"],
     refresh: ["Check status again","重新查询状态"],
     title: ["Codex Bridge approval request","Codex Bridge 授权请求"],
+    subtitle: ["Local Codex · Approval request","本机 Codex · 授权请求"],
+    pairTitle: ["Pair this approval view","配对审批卡片"],
+    pairSubtitle: ["Codex Bridge · Browser pairing","Codex Bridge · 浏览器配对"],
     language: ["Language","语言"],
     loading: ["Loading the pending request.","正在读取待确认的操作。"],
     command: ["Full command","完整命令"],
@@ -207,6 +295,7 @@
     pairPrompt: ["Enter the pairing code from the current Bridge window to view the request.","请输入当前 Bridge 窗口显示的配对码以查看请求。"],
     invalidProof: ["The pairing code is invalid. Enter the code shown by this Bridge session.","配对码无效，请输入本次 Bridge 启动显示的配对码。"],
     confirm: ["Waiting for confirmation. Review the request details.","等待确认。请核对请求内容。"],
+    restricted: ["Approval restricted. Review the available actions.","审批受限。请核对可用操作。"],
     pairFormat: ["Enter the 48-character pairing code shown in the Bridge window.","请输入 Bridge 窗口显示的 48 位配对码。"],
     submitting: ["Submitting the reply.","正在提交回复。"],
     invalidContent: ["The form does not meet the requirements or exceeds the size limit. Fix the input before submitting again.","表单内容不符合要求或超出大小限制，请修改后再提交。"],
@@ -218,6 +307,12 @@
   const outcomes = { accept: 'outcomeAccept', decline: 'outcomeDecline', cancel: 'outcomeCancel' };
   const restrictionKeys = new Set(['missingPatch', 'closedPatch', 'fileGrantRoot', 'redacted', 'permissionPolicy',
     'networkPolicy', 'unsafeCommand', 'stdinUnavailable', 'humanApprovalCapability', 'unknownKind', 'unknownEnvironment', 'nativeDecisions']);
+  const statusTones = {
+    loading: 'active', submitting: 'active', confirm: 'waiting', pending: 'waiting', pairPrompt: 'waiting',
+    invalidProof: 'danger', pairFormat: 'waiting', restricted: 'danger', expired: 'danger', stale: 'danger', noCrypto: 'danger',
+    hostUnavailable: 'danger', detailUnavailable: 'danger', integrityError: 'danger', invalidDecision: 'danger'
+  };
+  const unconfirmedStatuses = new Set(['submitUnknown', 'checkUnknown', 'pendingUnknown']);
 
   function supportedLanguage(locale) {
     if (typeof locale !== 'string') return undefined;
@@ -229,6 +324,7 @@
   let language = supportedLanguage(navigator.language) ?? 'en';
   let languageOverride = false;
   let statusLabel = () => translate('loading');
+  let titleKey = 'title', subtitleKey = 'subtitle';
   const cardLabels = new Map();
 
   function translate(key, ...args) {
@@ -238,6 +334,18 @@
   function setStatus(key, ...args) {
     statusLabel = () => translate(key, ...args.map(arg => typeof arg === 'function' ? arg() : arg));
     elements.status.textContent = statusLabel();
+    elements.status.setAttribute('data-tone', key === 'handledOutcome' ? (args[0]() === translate('outcomeAccept') ? 'complete' : '')
+      : statusTones[key] ?? '');
+    if (unconfirmedStatuses.has(key)) elements.status.setAttribute('data-notice', '');
+    else elements.status.removeAttribute('data-notice');
+  }
+
+  function setHeading(title, icon, subtitle = 'subtitle') {
+    titleKey = title;
+    subtitleKey = subtitle;
+    elements.title.textContent = translate(title);
+    elements.subtitle.textContent = translate(subtitle);
+    elements.titleIcon.setAttribute('href', '#icon-' + icon);
   }
 
   function localize(node, text, attribute) {
@@ -254,6 +362,11 @@
     document.documentElement.lang = language;
     elements.language.value = language;
     document.title = translate('title');
+    elements.title.textContent = translate(titleKey);
+    elements.subtitle.textContent = translate(subtitleKey);
+    elements.language.setAttribute('aria-label', translate('language'));
+    elements.refresh.setAttribute('aria-label', translate('refresh'));
+    elements.refresh.setAttribute('title', translate('refresh'));
     for (const node of document.querySelectorAll('[data-i18n]')) node.textContent = translate(node.dataset.i18n);
     for (const node of document.querySelectorAll('[data-i18n-aria]')) node.setAttribute('aria-label', translate(node.dataset.i18nAria));
     elements.status.textContent = statusLabel();
@@ -424,6 +537,18 @@
     return true;
   }
 
+  function renderPatch(diff) {
+    const patch = element('pre');
+    for (const line of diff.match(/[^\n]*\n|[^\n]+$/g)) {
+      const row = element('span', line);
+      if (line.startsWith('@@')) row.className = 'diff-line hunk';
+      else if (line.startsWith('+') && !line.startsWith('+++ ')) row.className = 'diff-line add';
+      else if (line.startsWith('-') && !line.startsWith('--- ')) row.className = 'diff-line del';
+      patch.append(row);
+    }
+    return localize(patch, () => translate('fullPatch'), 'aria-label');
+  }
+
   function renderCard(data) {
     for (const decision of decisions) elements[decision].hidden = !data.decisions.includes(decision);
     elements.actions.append(...data.decisions.map(decision => elements[decision]));
@@ -447,7 +572,7 @@
       elements.command.textContent = data.command ?? '';
       elements.command.hidden = data.command == null;
       elements.cwd.textContent = data.cwd ?? '';
-      elements.cwd.hidden = data.cwd == null;
+      elements['cwd-row'].hidden = data.cwd == null;
       elements['command-details'].hidden = false;
     }
     if (data.network != null) {
@@ -460,23 +585,27 @@
     }
     if (data.kind === 'command') {
       const labels = { command: data.network ? 'opNetwork' : 'opCommand', writeStdin: 'opStdin', humanCommand: 'opHuman' };
-      localize(elements.operation, () => translate(Object.hasOwn(labels, data.commandKind) ? labels[data.commandKind] : 'opNative'));
+      setHeading(Object.hasOwn(labels, data.commandKind) ? labels[data.commandKind] : 'opNative',
+        data.commandKind === 'command' && data.network ? 'globe' : 'terminal');
       return;
     }
     if (data.kind === 'permissions') {
-      localize(elements.operation, () => translate('opPermissions'));
+      setHeading('opPermissions', 'shield');
       return;
     }
     if (data.kind === 'fileChange') {
-      localize(elements.operation, () => translate('opFile'));
+      setHeading('opFile', 'file');
       for (const { path, kind, diff } of data.changes ?? []) {
         const section = element('details');
+        section.className = 'codebox';
         section.open = true;
+        const caption = element('summary', path);
+        caption.className = 'codehead';
         const changeKind = element('pre', JSON.stringify(kind));
         localize(changeKind, () => translate('changeType'), 'aria-label');
-        const patch = diff === '' ? localize(element('p'), () => translate('emptyPatch')) : element('pre', diff);
-        if (diff !== '') localize(patch, () => translate('fullPatch'), 'aria-label');
-        section.append(element('summary', path), changeKind, patch);
+        const patch = diff ? renderPatch(diff) : localize(element('p'), () => translate('emptyPatch'));
+        if (!diff) patch.className = 'empty-patch';
+        section.append(caption, changeKind, patch);
         elements.changes.append(section);
       }
       elements.changes.hidden = !data.changes?.length;
@@ -487,10 +616,10 @@
     elements.message.textContent = data.message ?? '';
     elements.message.hidden = !elements.message.textContent;
     if (data.mode === 'url') {
-      localize(elements.operation, () => translate('opUrl'));
+      setHeading('opUrl', 'external');
       if (!renderUrl(data.url)) restriction('unsafeUrl');
     } else if (data.mode === 'form') {
-      localize(elements.operation, () => translate('opForm'));
+      setHeading('opForm', 'form');
       if (!data.fields) restriction('unsupportedForm');
       else {
         for (const field of data.fields) renderField(field);
@@ -607,6 +736,7 @@
   function promptPairing(key) {
     if (tornDown) return;
     elements.request.hidden = true;
+    setHeading('pairTitle', 'lock', 'pairSubtitle');
     showStatus(key, true);
     elements.code.focus();
   }
@@ -632,7 +762,7 @@
     renderCard(card);
     elements.request.hidden = false;
     if (submitUnconfirmed) submitUnknown();
-    else resumeActions('confirm');
+    else resumeActions(elements.restriction.hidden ? 'confirm' : 'restricted');
     void keyStorage('put', { epoch, key: browserKey }).catch(() => {});
   }
 
@@ -642,6 +772,21 @@
       typeof result.hostInfo.name === 'string' && typeof result.hostInfo.version === 'string' &&
       record(result.hostCapabilities) && record(result.hostContext);
   }
+
+  function teardown() {
+    tornDown = true;
+    clearTimeout(expirationTimer);
+    resizeObserver?.disconnect();
+    for (const request of requests.values()) {
+      clearTimeout(request.timer);
+      request.reject(new Error('Approval view closed'));
+    }
+    requests.clear();
+    setActions(false);
+    elements.refresh.disabled = true;
+    elements.unlock.disabled = true;
+  }
+  window.addEventListener('pagehide', teardown);
 
   window.addEventListener('message', event => {
     if (tornDown || hostWindow === window || event.source !== hostWindow || event.data?.jsonrpc !== '2.0' ||
@@ -670,9 +815,7 @@
     if (method === 'ui/notifications/tool-result') {
       void openCard(params?.structuredContent).catch(() => { if (!tornDown) detailUnavailable(); });
     } else if (method === 'ui/resource-teardown' && id !== undefined) {
-      tornDown = true;
-      clearTimeout(expirationTimer);
-      if (card) setActions(false);
+      teardown();
       post({ id, result: {} });
     }
   });
@@ -706,7 +849,7 @@
     } catch {
       if (!tornDown) detailUnavailable();
     } finally {
-      elements.unlock.disabled = false;
+      elements.unlock.disabled = tornDown;
     }
   });
 
@@ -773,28 +916,33 @@
     try {
       await loadDetail();
     } finally {
-      elements.refresh.disabled = false;
+      elements.refresh.disabled = tornDown;
     }
   });
 
   call('ui/initialize', { appInfo: { name: 'codex-approval', version: '3.0.0' }, appCapabilities: {},
     protocolVersion })
     .then(result => {
+      if (tornDown) return;
       if (!languageOverride) {
         language = supportedLanguage(result.hostContext.locale) ?? language;
         applyLanguage();
+      }
+      if (result.hostContext.theme === 'light' || result.hostContext.theme === 'dark') {
+        document.documentElement.setAttribute('data-theme', result.hostContext.theme);
       }
       send('ui/notifications/initialized', {});
       initialized = true;
       if (!window.ResizeObserver) return;
       let height;
-      new ResizeObserver(() => {
+      resizeObserver = new window.ResizeObserver(() => {
         const measured = Math.ceil(document.body.getBoundingClientRect().height);
-        if (measured === height) return;
+        if (tornDown || measured === height) return;
         height = measured;
         send('ui/notifications/size-changed', { height });
-      }).observe(document.body, { box: 'border-box' });
+      });
+      resizeObserver.observe(document.body, { box: 'border-box' });
     })
-    .catch(() => setStatus('hostUnavailable'));
+    .catch(() => { if (!tornDown) setStatus('hostUnavailable'); });
 </script>
 </html>
