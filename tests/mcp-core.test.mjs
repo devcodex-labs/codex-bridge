@@ -187,7 +187,13 @@ async function approvalHost(t, origin, { language = 'zh-CN', resource = 'approva
     dataset: { i18n: markup.match(/\bdata-i18n="([^"]+)"/)?.[1], i18nAria: markup.match(/\bdata-i18n-aria="([^"]+)"/)?.[1] },
     get textContent() { return this.children.length ? this.children.map(child => child.textContent).join('') : this.text ?? ''; },
     set textContent(text) { this.text = text; this.children = []; },
-    append(...children) { this.children.push(...children); },
+    append(...children) {
+      for (const child of children) {
+        if (child.parentNode) child.parentNode.children = child.parentNode.children.filter(node => node !== child);
+        this.children.push(child);
+        child.parentNode = this;
+      }
+    },
     replaceChildren(...children) { this.text = ''; this.children = [...children]; },
     setAttribute(name, value) { this.attributes.set(name, value); },
     removeAttribute(name) { this.attributes.delete(name); if (name === 'href') delete this.href; },
@@ -357,6 +363,8 @@ test('progress UI binds once, refreshes with its own cursor, and renders safe bi
     assert.equal(host.nodes.get('result').textContent, literal);
     assert.equal(host.nodes.get('result').children.length, 0);
     assert.equal(host.nodes.get('plan').children[0].textContent, '<b>Plan</b> · 已完成');
+    assert.equal(host.nodes.get('planSection').parentNode, host.nodes.get('terminalPlan'));
+    assert.equal(host.nodes.get('activitySection').hidden, true);
     assert.doesNotMatch(host.nodes.get('events').children[0].textContent, /private command/);
     assert.match(host.nodes.get('notices').children.map(n => n.textContent).join(' '), /缺口.*不确定.*截取/);
     assert.match(host.nodes.get('alerts').textContent, /缺口.*不确定/);
@@ -431,6 +439,21 @@ test('V2 progress separates questions and approvals and does not infer a wait fr
     if (expected === '状态未知') assert.equal(host.nodes.get('noReplay').hidden, false);
     host.hide();
   }
+});
+
+test('V2 activity summarizes verified status and keeps the original phases in evidence', async t => {
+  const host = await openProgress(t, undefined, progressResult({ events: [
+    { sequence: 1, kind: 'agentMessage', phase: 'finished', status: 'completed' },
+    { sequence: 2, kind: 'commandExecution', phase: 'started', status: 'inProgress' },
+    { sequence: 3, kind: 'commandExecution', phase: 'finished' },
+    { sequence: 4, kind: 'fileChange', phase: 'finished', status: 'inProgress' }
+  ] }));
+  const rows = id => host.nodes.get(id).children.map(child => child.textContent);
+  assert.deepEqual(rows('activity'), ['消息已完成', '命令执行中', '命令已结束', '文件变更 · 已结束 · 执行中']);
+  assert.equal(rows('events')[0], 'Agent 消息 · 已结束 · 已完成');
+  host.selectLanguage('en');
+  assert.deepEqual(rows('activity'), ['Message completed', 'Command in progress', 'Command ended', 'File change · Finished · In progress']);
+  host.hide();
 });
 
 function uiDetailResult(approvalCard) {

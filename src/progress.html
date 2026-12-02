@@ -55,7 +55,8 @@
   .refresh:enabled:hover, #language:hover { background: var(--hover); }
   button:disabled { opacity: .55; cursor: default; }
   :is(button, select, input, textarea, a, summary):focus-visible { outline: 2px solid var(--blue); outline-offset: 3px; }
-  .status { display: flex; align-items: baseline; gap: 7px; font-size: 12px; font-weight: 600; --tone: var(--muted); }
+  .status { display: flex; align-items: baseline; gap: 7px; font-size: 12px; font-weight: 600;
+    --tone: var(--muted); color: var(--tone); }
   .status::before { content: ""; width: 8px; height: 8px; flex: none; border-radius: 50%; background: var(--tone); }
   [data-tone="active"] { --tone: var(--blue); }
   [data-tone="waiting"] { --tone: var(--amber); }
@@ -138,10 +139,12 @@
   <p id="waitHint" hidden></p>
   <div id="warning" class="notice" hidden><ul id="alerts"></ul><p id="noReplay"></p></div>
   <div id="view" hidden>
-    <section id="planSection" class="rule" aria-labelledby="planLabel" hidden>
-      <h2 id="planLabel">Native plan</h2>
-      <ol id="plan" class="timeline"></ol>
-    </section>
+    <div id="activePlan">
+      <section id="planSection" class="rule" aria-labelledby="planLabel" hidden>
+        <h2 id="planLabel">Native plan</h2>
+        <ol id="plan" class="timeline"></ol>
+      </section>
+    </div>
     <section id="activitySection" class="rule" aria-labelledby="activityLabel">
       <h2 id="activityLabel">Recent native activity</h2>
       <p id="noActivity" class="empty"></p>
@@ -159,6 +162,7 @@
       <div><dt>Thread</dt><dd><code id="threadId"></code></dd></div>
       <div><dt>Epoch</dt><dd><code id="epoch"></code></dd></div>
     </dl>
+    <div id="terminalPlan"></div>
     <section id="rawEvents" aria-labelledby="eventsLabel">
       <h2 id="eventsLabel">Recent native events</h2>
       <p id="noEvents"></p>
@@ -171,7 +175,7 @@
 <script type="module">
   const elements = Object.fromEntries([
     'title', 'subtitle', 'status', 'language', 'refresh', 'view', 'scopeLabel', 'turnId', 'threadId', 'epoch', 'elapsedLabel', 'elapsed', 'pendingLabel', 'pending',
-    'planSection', 'planLabel', 'plan', 'eventsLabel', 'noEvents', 'events', 'resultSection', 'resultLabel', 'result',
+    'activePlan', 'terminalPlan', 'planSection', 'planLabel', 'plan', 'eventsLabel', 'noEvents', 'events', 'resultSection', 'resultLabel', 'result',
     'notices', 'history', 'raw', 'binding', 'rawEvents', 'metrics', 'elapsedRow', 'pendingRow', 'waitHint', 'warning',
     'alerts', 'noReplay', 'activitySection', 'activityLabel', 'noActivity', 'activity'
   ].map(id => [id, document.getElementById(id)]));
@@ -198,6 +202,10 @@
     planUpdated: ['Plan updated', '计划已更新'], agentMessage: ['Agent message', 'Agent 消息'], commandExecution: ['Command', '命令'],
     fileChange: ['File change', '文件变更'], mcpToolCall: ['MCP tool', 'MCP 工具'], dynamicToolCall: ['Tool', '工具'],
     started: ['Started', '已开始'], finished: ['Finished', '已结束'],
+    message: ['Message', '消息'],
+    activityInProgress: ['in progress', '执行中'], activityCompleted: ['completed', '已完成'],
+    activityFailed: ['failed', '失败'], activityDeclined: ['declined', '已拒绝'],
+    activityStarted: ['started', '已开始'], activityFinished: ['ended', '已结束'],
     nativeError: ['Codex reported an error for this Turn.', 'Codex 报告此 Turn 出现错误。'],
     resultTruncated: ['Final message excerpt is shortened.', '最终消息仅显示截取片段。'],
     gap: ['The event window has a gap.', '事件窗口存在缺口。'],
@@ -280,6 +288,18 @@
     return item;
   }
   const eventText = event => [event.kind, event.phase, event.status].filter(Boolean).map(label).join(' · ');
+  const activityStatuses = {
+    inProgress: 'activityInProgress', completed: 'activityCompleted', failed: 'activityFailed', declined: 'activityDeclined'
+  };
+  function activityText(event) {
+    const { kind, phase, status } = event;
+    if ((phase === 'started' && status && status !== 'inProgress') ||
+        (phase === 'finished' && status === 'inProgress')) return eventText(event);
+    const action = status ? activityStatuses[status]
+      : phase === 'started' ? 'activityStarted' : phase === 'finished' ? 'activityFinished' : undefined;
+    if (!action) return label(kind);
+    return label(kind === 'agentMessage' ? 'message' : kind) + (language === 'zh-CN' ? '' : ' ') + label(action);
+  }
 
   function render() {
     document.documentElement.lang = language;
@@ -312,6 +332,9 @@
       elements.elapsedRow.hidden = !number(view.durationMs);
       elements.pending.textContent = number(view.pendingApprovals) ? String(view.pendingApprovals) : label('notAvailable');
       elements.pendingRow.hidden = !activeView || !number(view.pendingApprovals) || (view.pendingApprovals > 0 && !wait);
+      const ended = !view.unverified && terminal.has(view.status);
+      const planContainer = ended ? elements.terminalPlan : elements.activePlan;
+      if (elements.planSection.parentNode !== planContainer) planContainer.append(elements.planSection);
       elements.planSection.hidden = !view.plan?.length;
       elements.plan.replaceChildren(...(view.plan ?? []).map(s => timelineRow(s.step + ' · ' + label(s.status), s.status)));
       const entries = [...eventHistory.values()];
@@ -319,11 +342,11 @@
       elements.events.replaceChildren(...entries.map(e => row(eventText(e))));
       const activity = entries.filter((event, index) => event.kind !== 'agentMessage' ||
         !entries.slice(index + 1).some(later => later.kind === 'agentMessage'));
-      elements.activitySection.hidden = !!view.plan?.length;
+      elements.activitySection.hidden = ended || !!view.plan?.length;
       elements.noActivity.hidden = activity.length > 0;
-      elements.activity.replaceChildren(...activity.map(e => timelineRow(eventText(e),
+      elements.activity.replaceChildren(...activity.map(e => timelineRow(activityText(e),
         e.kind === 'nativeError' ? 'failed' : e.status ?? (e.phase === 'started' ? 'inProgress' : 'pending'))));
-      elements.resultSection.hidden = view.unverified || !terminal.has(view.status);
+      elements.resultSection.hidden = !ended;
       elements.result.textContent = view.result?.text ?? label('noResult');
     }
     const notes = [...new Set([...issues, ...(view?.notices ?? []), ...(view?.unverified ? ['unverifiedTurn'] : []),
