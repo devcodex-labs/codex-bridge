@@ -10,9 +10,19 @@ Codex Bridge 是连接 ChatGPT Chat 与本机 Codex 的协作开发桥梁。Chat
 
 ## 在 Windows 11 启动 Bridge
 
-使用 PowerShell 7.2 或以上、Node.js 22.13 或以上及已安装并登录的本机 Codex CLI。需要已有且经授权的私有 ChatGPT Tunnel 和 Connector。仓库不提供这两项的开通流程。[支持矩阵](docs/support-matrix.zh-CN.md)
+将 Git 加入 PATH，使用 PowerShell 7.2 或以上、带 npm 的 Node.js 22.13 或以上及已安装并登录的本机 Codex CLI。需要已有且经授权的私有 ChatGPT Tunnel 和 Connector。仓库不提供这两项的开通流程。[支持矩阵](docs/support-matrix.zh-CN.md)
 
-在仓库根目录运行以下命令。
+从 Git checkout 安装，固定到已核准的完整提交 SHA 或已发布的版本标签。GitHub 自动生成的源码归档缺少 Git 元数据，无法为 Windows doctor 提供可核验的构建身份。
+
+```powershell
+git clone --no-checkout https://github.com/devcodex-labs/codex-bridge.git
+Set-Location codex-bridge
+$bridgeRef = Read-Host '已核准的完整提交 SHA 或已发布的版本标签'
+git switch --detach $bridgeRef
+git rev-parse HEAD
+```
+
+检出成功后，确认显示的提交与核准构建一致，再在该目录运行以下命令。
 
 ```powershell
 npm run start
@@ -28,7 +38,7 @@ npm run start
 - **审批**默认 `approvalPolicy`: "`on-request`" 与 `approvalsReviewer`: "user"。配置由 `config.local.json` 控制，入口均拒绝旧的 --web-approvals。原生自动审查用 `on-request` + `auto_review`，只覆盖符合条件的请求。[Windows 配置](docs/windows-workspace.md#配置审批联网和新会话模型)
 - **网页审批**复用同一张配对卡片，处理命令、文件变更、权限请求和 MCP elicitation。符合策略的网络请求和完整原生补丁可单次批准，补丁包含明确为空的文件新增和删除。权限追加只允许拒绝。HTTPS 授权请求的批准要求配对卡片的完整预览，表单批准在卡片与终端使用同样的预览门禁。卡片提供 English 和简体中文。优先使用宿主 locale，缺失时使用浏览器语言，非中文回退英文。切换只更新界面标签，保留当前请求、预览和表单。隔离 Windows 原生拒绝回路已测，真实 ChatGPT 宿主中的人工批准尚未验收。[审批配置与验收](docs/windows-workspace.md#在-chatgpt-会话里处理审批)
 
-Runtime 就绪后刷新已有私有 Connector。四个基础工具是 `codex_query`、`codex_call`、`codex_receive`、`codex_respond`。启用网页审批时增加用于打开卡片的 `codex_approval_card`，以及仅供 App 调用的 `codex_approval_detail` 和 `codex_approval_submit`。配对签名绑定 `epoch`、请求和预览摘要。URL 请求可通过 `codex_respond` 拒绝或取消。Bridge 拒绝持久授权和提权。
+Runtime 就绪后刷新已有私有 Connector。Bridge 提供 `codex_query`、`codex_call`、`codex_receive` 和 `codex_respond`。发现 `codex_progress_card` 的 Chat 客户端可以请求只读 Turn 视图，刷新工具 `codex_progress_read` 仅供 App 调用。启用网页审批时增加 `codex_approval_card`，以及仅供 App 调用的 `codex_approval_detail` 和 `codex_approval_submit`。配对签名绑定 `epoch`、请求和预览摘要。URL 请求可通过 `codex_respond` 拒绝或取消。Bridge 拒绝持久授权和提权。
 
 本机令牌用于 Runtime 向 Bridge 认证，远端访问由私有 Connector 控制。手工启动可设置独立随机 `CODEX_BRIDGE_TOKEN`，运行 node src/index.mjs [local-configuration.json] 并独立启动 Runtime。[官方 Runtime-only 二进制](https://github.com/openai/tunnel-client/releases/tag/v0.0.21)
 
@@ -140,7 +150,7 @@ Bridge 使用一个原生进程承载多个 Thread，通信记录容量有限。
 
 ### 构建身份和升级
 
-首个正式版本目标为 `v1.0.0`，不计划发布 alpha 或 beta。私有包版本供 MCP 服务、原生客户端初始化及 `bridge/status.bridgeVersion` 使用，当前 0.0.0 是未发布开发版本。codexVersion 显示启动绑定的 CLI 版本；旧 version 字段是其弃用别名。MCP Apps 协议、审批卡片和签名各有独立版本。
+首个正式版本目标为 `v1.0.0`，通过 GitHub Releases 发行。内部版本 `1.0.0` 标识当前未发布候选，npm 包保持私有。`package.json` 的版本供 MCP 服务、原生客户端初始化和 `bridge/status.bridgeVersion` 使用。`codexVersion` 显示启动时绑定的 CLI 版本，旧 `version` 字段是其弃用别名。MCP Apps 协议、审批卡片和签名各有独立版本。
 
 `bridge/status.build` 返回启动时可核验的 Git 基准、观察到的部署 SHA-256 和依赖元数据校验结果。clean 表示运行 JavaScript、审批 HTML、启动器、包和锁文件在纳入 Git 换行规则后匹配基准，且安装的直接依赖版本与锁文件一致。本机设置、凭据和其他文件不在范围内。dirty、mismatch、unknown 分别表示纳入范围的改动、依赖元数据不一致和缺少证据。该检查不证明依赖代码、OS 或整个进程的完整性。
 

@@ -33,4 +33,4 @@ External contributors can open a pull request targeting `main`. Include the chan
 
 Keep `config.local.json`, credentials, private identifiers, raw logs and local evidence out of Git. Share a redacted reproduction or summary through an authorized channel. Use synthetic paths and IDs in examples.
 
-The repository source code is licensed under the [MIT License](LICENSE). The package remains private and unreleased. npm distribution and other release channels are separate decisions.
+The repository source code is licensed under the [MIT License](LICENSE). The npm package remains private. Use GitHub Releases for owner-approved product releases, with the release tag tied to a verified commit.

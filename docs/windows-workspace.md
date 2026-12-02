@@ -4,7 +4,7 @@
 
 ## 启动与 Tunnel 凭据
 
-Windows 11 上使用 PowerShell 7.2+、Node.js 22.13+ 和已登录的本机 Codex CLI。需要预先开通并获准使用的私有 Tunnel 与 Connector。启动器固定 Runtime-only v0.0.21，端到端部署尚未完整验收。在仓库根目录执行 `npm run start`。首次启动输入一次现有的 ChatGPT Tunnel ID 和 Runtime Key，之后自动复用。凭据保存在当前 Windows 用户的 `%LOCALAPPDATA%\CodexBridge\tunnel.local.json`。ID 为普通文本，Runtime Key 由 Windows DPAPI 加密。
+Windows 11 上将 Git 加入 PATH，使用 PowerShell 7.2+、带 npm 的 Node.js 22.13+ 和已登录的本机 Codex CLI。需要预先开通并获准使用的私有 Tunnel 与 Connector。启动器固定 Runtime-only v0.0.21，端到端部署尚未完整验收。在[已核验的 Git checkout](../README.zh-CN.md#在-windows-11-启动-bridge) 根目录执行 `npm run start`。首次启动输入一次现有的 ChatGPT Tunnel ID 和 Runtime Key，之后自动复用。凭据保存在当前 Windows 用户的 `%LOCALAPPDATA%\CodexBridge\tunnel.local.json`。ID 为普通文本，Runtime Key 由 Windows DPAPI 加密。
 
 需要更换本机保存的 Tunnel 配置时，执行 `npm run start:configure`。上游 Key 的签发、撤销与轮换由上游和操作者负责；Bridge 不提供在线轮换验证。通过 `CONTROL_PLANE_TUNNEL_ID`、`CONTROL_PLANE_API_KEY` 提供的凭据优先用于本次启动。只提供一个环境变量时，会提示补齐另一个。Bridge 的本机通信令牌由启动器自动生成并加密保存。
 
@@ -222,6 +222,6 @@ V1 禁止额外权限、会话级批准和持久策略修改。实验性 `openai
 
 ## 升级和移除
 
-安排升级前先完成或核对待处理的原生操作，并在对应窗口停止 Bridge 和 Tunnel。按 [README 的构建身份说明](../README.zh-CN.md#构建身份和升级)核对新 checkout 和本机 CLI。使用仓库根目录的 npm run start 和 npm run doctor 验证启动；若需回滚，使用另一份已知可用的 checkout 和匹配的 CLI，再执行相同流程。运行中的 Bridge 不会因 checkout 更新自动替换。
+更换版本前，记录当前可用的提交和 Codex CLI 版本，完成或核对待处理的原生操作，并在对应窗口停止 Bridge 和 Tunnel。按 [README 的构建身份说明](../README.zh-CN.md#构建身份和升级)核对目标 Git checkout 和本机 CLI，再执行 `npm run start` 和 `npm run doctor`。回滚时使用指向原提交的 Git checkout 与匹配的 CLI，重复相同检查。新的 Bridge epoch 会使旧游标和审批失效。恢复任务或处理结果未知的写入前，先读取原生历史。
 
 移除前将需保留的 config.local.json 和产物保存到 checkout 之外。停止相关进程后，移除不再使用的 checkout 与依赖目录。%LOCALAPPDATA%\CodexBridge 下的启动器缓存、保存的凭据及默认工作区应分别处理，保留所需任务数据。Codex CLI、本机 Codex 配置及历史和上游私有 Connector 按其各自流程管理。

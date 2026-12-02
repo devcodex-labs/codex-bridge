@@ -10,9 +10,19 @@ One trusted local operator and a shared private ChatGPT connector define the tru
 
 ## Start the Bridge on Windows 11
 
-Use PowerShell 7.2 or later, Node.js 22.13 or later, and a locally installed Codex CLI with your existing login. Start with an existing authorized private ChatGPT Tunnel and connector. This repository does not provision them. Use the [support matrix](docs/support-matrix.md) for verified combinations and evidence limits.
+Use Git on PATH, PowerShell 7.2 or later, Node.js 22.13 or later with npm, and a locally installed Codex CLI with your existing login. Start with an existing authorized private ChatGPT Tunnel and connector. This repository does not provision them. Use the [support matrix](docs/support-matrix.md) for verified combinations and evidence limits.
 
-From the checked-out repository, run this command.
+Install from a Git checkout pinned to an approved full commit SHA or a published release tag. GitHub's automatic source archives omit Git metadata, so they cannot provide a verified build identity for the Windows doctor.
+
+```powershell
+git clone --no-checkout https://github.com/devcodex-labs/codex-bridge.git
+Set-Location codex-bridge
+$bridgeRef = Read-Host 'Approved full commit SHA or published release tag'
+git switch --detach $bridgeRef
+git rev-parse HEAD
+```
+
+After checkout succeeds, confirm that the reported commit matches the approved build. Then run this command from the checkout.
 
 ```powershell
 npm run start
@@ -28,7 +38,7 @@ The launcher installs the locked npm dependencies when needed, verifies and cach
 - **Approvals** default to `approvalPolicy: "on-request"` and `approvalsReviewer: "user"`. Both the Windows launcher and the manual entry point reject the retired `--web-approvals` option. Set policy in `config.local.json`. Codex native automatic review of eligible requests uses `approvalsReviewer: "auto_review"` with `approvalPolicy: "on-request"`. [Windows configuration guide](docs/en/windows-workspace.md#configure-approvals-network-access-and-new-thread-models)
 - **Browser approvals** use one paired card for native command, file change, permission and MCP elicitation requests. One-time decisions cover eligible network requests and exact native file patches, including empty file additions and deletions. V1 permits refusal of additional permissions. Accepting an HTTPS URL requires an intact preview in the paired card. Form acceptance requires the same safe preview whether confirmed on the card or in the terminal. The card offers English and Simplified Chinese. It uses the host locale when available, then the browser language, with English for non-Chinese locales. Switching only changes card labels and preserves the current request, preview and form. The isolated Windows native refusal round trip passed. Real ChatGPT host approval acceptance is deferred. [Browser approval setup and acceptance](docs/en/windows-workspace.md#handle-approvals-in-chatgpt)
 
-When the Runtime is ready, refresh the existing private ChatGPT connector. The model can use `codex_query`, `codex_call`, `codex_receive`, and `codex_respond`. With browser approvals enabled, the model also gets `codex_approval_card` to open a scoped approval card. The app alone gets `codex_approval_detail` and `codex_approval_submit`. A local pairing proof protects private previews and binds acceptance to the epoch, request, and preview digest. URL requests can be declined or cancelled through `codex_respond`. The Bridge enforces scoped native methods and refuses persistent or elevated grants.
+When the Runtime is ready, refresh the existing private ChatGPT connector. Bridge exposes `codex_query`, `codex_call`, `codex_receive`, and `codex_respond`. Chat clients that discover `codex_progress_card` can request a read-only view of a Turn. Its refresh tool `codex_progress_read` is app-only. With browser approvals enabled, Bridge also exposes `codex_approval_card` and the app-only `codex_approval_detail` and `codex_approval_submit`. A local pairing proof protects private previews and binds acceptance to the epoch, request, and preview digest. URL requests can be declined or cancelled through `codex_respond`. The Bridge enforces scoped native methods and refuses persistent or elevated grants.
 
 The loopback token authenticates the Runtime to the Bridge. The private connector controls remote access. For manual operation, use `node src/index.mjs [local-configuration.json]` with a local `CODEX_BRIDGE_TOKEN` and run the Runtime separately. [Official Runtime-only binary](https://github.com/openai/tunnel-client/releases/tag/v0.0.21)
 
@@ -141,7 +151,7 @@ When the person explicitly asks to release an idle Thread, call `codex_call` wit
 
 ### Build identity and upgrades
 
-The first formal release target is `v1.0.0`, with no planned alpha or beta release. Bridge uses the private package version in `package.json` for the MCP server, the native initialize client, and `bridge/status.bridgeVersion`. The current `0.0.0` identifies an unreleased development build. `codexVersion` is the installed CLI version pinned at startup. The legacy `version` field is a deprecated alias for `codexVersion`. The MCP Apps protocol, approval card, and proof format keep their own versions.
+The first formal release target is `v1.0.0`, via GitHub Releases. The internal `1.0.0` identifies the current unpublished candidate. The npm package is private. Bridge uses the package version in `package.json` for the MCP server, the native initialize client, and `bridge/status.bridgeVersion`. `codexVersion` is the installed CLI version pinned at startup. The legacy `version` field is a deprecated alias for `codexVersion`. The MCP Apps protocol, approval card, and proof format keep their own versions.
 
 `bridge/status.build` reports the startup checkout's base commit when Git can verify it, the SHA-256 of the observed deployment, and the dependency metadata check. `clean` means the scoped source and index match that commit with Git line endings accounted for, and the direct installed package versions match the lockfile. The scope covers runtime JavaScript, the approval HTML, launchers, and the package and lock files. Other project files, local settings and credentials are outside this scope. `dirty`, `mismatch`, and `unknown` identify changed scoped source, incompatible package metadata, and incomplete evidence such as missing Git. The hash and commit describe the observed startup files. The check covers direct dependency versions and does not attest dependency code, the operating system, or the entire running process.
 

@@ -953,14 +953,26 @@ test('F01-R02 rejects forged, wrong-scope and stale-generation continuations and
   const threadId = await start(a), otherThread = await start(b);
   const write = await call('turn/start', { threadId: otherThread, input: turnInput });
   const scope = { epoch: 'e', threadId, turnId: 'historical' };
-  const hold = Promise.withResolvers(), request = connection.request.bind(connection);
+  const hold = Promise.withResolvers(), dispatched = Promise.withResolvers();
+  const request = connection.request.bind(connection);
   let reads = 0;
   connection.request = (method, params, guard) => {
-    if (method === 'thread/turns/list') { reads++; return { promise: hold.promise }; }
+    if (method === 'thread/turns/list') {
+      reads++;
+      dispatched.resolve();
+      return { promise: hold.promise };
+    }
     return request(method, params, guard);
   };
+  const originalWait = bridge.waitMs;
   bridge.waitMs = 15;
-  const card = await bridge.progress(scope);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const opening = bridge.progress(scope);
+  await dispatched.promise;
+  t.mock.timers.tick(15);
+  const card = await opening;
+  t.mock.timers.reset();
+  bridge.waitMs = originalWait;
   const args = { ...scope, cursor: card.cursor, continuation: card.continuation };
   const [body, tag] = card.continuation.split('.');
   const forged = JSON.parse(Buffer.from(body, 'base64url'));

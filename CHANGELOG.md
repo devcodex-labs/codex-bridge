@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Prepare the `1.0.0` candidate metadata and document installation from a verified Git checkout.
+
 - Add an optional read-only Chat progress card for a verified Codex Turn, with manual refresh, scoped native events and plans, and terminal state.
 
 - Present Bridge as the development collaboration link between ChatGPT Chat and local Codex. The first formal release target is `v1.0.0`.

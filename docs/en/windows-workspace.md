@@ -4,7 +4,7 @@
 
 ## Startup and Tunnel credentials
 
-On Windows 11, use PowerShell 7.2+, Node.js 22.13+, and a signed-in local Codex CLI. You need an existing authorized private Tunnel and ChatGPT connector. The launcher pins the Runtime-only v0.0.21 binary. End-to-end deployment with that Runtime is still unverified. From the repository root, run:
+On Windows 11, use Git on PATH, PowerShell 7.2+, Node.js 22.13+ with npm, and a signed-in local Codex CLI. You need an existing authorized private Tunnel and ChatGPT connector. The launcher pins the Runtime-only v0.0.21 binary. End-to-end deployment with that Runtime is still unverified. From a [verified Git checkout](../../README.md#start-the-bridge-on-windows-11), run:
 
 ```powershell
 npm run start
@@ -199,6 +199,6 @@ Real ChatGPT Web, iOS and Android tool discovery, handshake, pairing, flexible l
 
 ## Upgrade and remove
 
-Before changing versions, finish or reconcile pending native operations and stop both Bridge and Tunnel in their terminals. Check the checkout and CLI against the [deployment identity guidance](../../README.md#build-identity-and-upgrades). Start and diagnose with `npm run start` and npm run doctor. To roll back, use a known-good checkout and matching CLI, then follow the same checks. Checkout changes do not replace an already running Bridge.
+Before changing versions, record the working commit and Codex CLI version. Finish or reconcile pending native operations and stop both Bridge and Tunnel in their terminals. Verify the target Git checkout and CLI against the [deployment identity guidance](../../README.md#build-identity-and-upgrades), then run `npm run start` and `npm run doctor`. To roll back, use a Git checkout at the recorded commit with its matching CLI and repeat the checks. A new Bridge epoch invalidates old cursors and approvals. Read native history before resuming work or deciding how to handle an unknown write.
 
 Before uninstalling, keep any `config.local.json` and artifacts you need outside the checkout. Stop the processes and remove the unneeded checkout and its dependency directory. Treat the launcher cache, saved credentials and default workspace under %LOCALAPPDATA%\CodexBridge separately so you can keep needed data. Installed Codex, its own configuration and history, and the upstream private connector have their own lifecycle.
