@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { BridgeRequestError, localPath } from './boundary.mjs';
 import { canonicalJson } from './browser-approval.mjs';
-import { compileElicitationForm, elicitationFormModes, elicitationUrl, validApprovalContent } from './elicitation.mjs';
+import { compileElicitationForm, elicitationFormModes, elicitationUrl, sensitiveElicitationForm, validApprovalContent } from './elicitation.mjs';
 import { userInputRequest, userQuestions, userInputReply } from './user-input.mjs';
 
 const commandApproval = 'item/commandExecution/requestApproval';
@@ -176,7 +176,10 @@ export class PendingRequests {
     const expiresAt = isUserInput && confirmed && params.isBlocking ? null : this.now() + this.ttlMs;
     Object.assign(r, { handle, params, safeParams, expiresAt, responding: false });
     if (method === elicitation) {
-      if (elicitationFormModes.has(params.mode)) r.form = compileElicitationForm(params.requestedSchema);
+      if (elicitationFormModes.has(params.mode)) {
+        r.sensitiveForm = sensitiveElicitationForm(params);
+        if (!r.sensitiveForm) r.form = compileElicitationForm(params.requestedSchema);
+      }
       if (params.mode === 'url') r.url = elicitationUrl(params.url);
     }
     this.#active.set(handle, r);
@@ -297,6 +300,7 @@ export class PendingRequests {
       const summary = { ...base, kind: 'elicitation', serverName };
       const exactMessage = serverName === r.params.serverName && message === r.params.message;
       if (elicitationFormModes.has(mode)) {
+        if (r.sensitiveForm) return { ...summary, mode: 'form', fields: null, restriction: 'credentialHandoff', decisions: ['cancel'] };
         const supported = exactMessage && r.form &&
           JSON.stringify(r.params.requestedSchema) === JSON.stringify(r.safeParams.requestedSchema);
         return { ...summary, mode: 'form', message, fields: supported ? r.form.fields : null,
@@ -423,6 +427,9 @@ export class PendingRequests {
     const { payload, confirm } = isUserInput && Object.hasOwn(response, 'result') ?
       userInputReply(r.questions, response, this.sanitize) : approvalReply(r.method, response);
     const result = payload.result;
+    if (r.sensitiveForm && result && result.action !== 'cancel') {
+      return approvalError('invalidDecision', 'This form requires a trusted credential handoff');
+    }
     if (result && !this.protocol.reply(r.method, result)) throw new BridgeRequestError('Reply does not match installed native schema');
     if (r.method === commandApproval && result && !nativeDecisions(r.params.availableDecisions).includes(result.decision)) {
       return approvalError('invalidDecision', 'This request does not allow that decision');

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createHash, randomBytes, webcrypto } from 'node:crypto';
+import { createHash, createHmac, randomBytes, webcrypto } from 'node:crypto';
 import { EventEmitter, once } from 'node:events';
 import { mkdtemp, mkdir, readFile, writeFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -21,12 +21,27 @@ test('progress and approval cards fill their iframe and wrap long content at nar
     const html = await readFile(new URL('../src/' + name + '.html', import.meta.url), 'utf8');
     const css = html.match(/<style>([\s\S]*?)<\/style>/)[1];
     assert.match(css, /\*\s*\{\s*box-sizing:\s*border-box/);
-    assert.match(css, /html, body, main\s*\{\s*width:\s*100%;\s*max-width:\s*100%/);
+    const root = css.match(/html, body, main\s*\{([^}]+)\}/)?.[1];
+    assert.ok(root);
+    for (const declaration of [/\bwidth:\s*100%;/, /max-width:\s*100%;/, /min-width:\s*0;/,
+      /box-sizing:\s*border-box;/, /margin-inline:\s*0;/]) assert.match(root, declaration);
     assert.match(css, /body\s*\{[^}]*margin:\s*0;[^}]*padding:\s*0;[^}]*overflow-wrap:\s*anywhere/);
-    assert.doesNotMatch(css, /main\s*\{[^}]*(?:max-width:\s*\d+px|margin-inline:\s*auto)/);
+    assert.doesNotMatch(css, /\b100vw\b/);
+    assert.match(css, /\.status\s*\{[^}]*display:\s*flex;[^}]*align-items:\s*baseline/);
+    assert.match(css, /\.status::before\s*\{[^}]*width:\s*8px;[^}]*flex:\s*none/);
+    assert.match(css, /\.refresh\s*\{[^}]*display:\s*grid;[^}]*place-items:\s*center/);
+    if (name === 'progress') {
+      assert.match(css, /\.metrics dt\s*\{[^}]*display:\s*inline-flex;[^}]*min-width:\s*0/);
+      assert.match(css, /\.metrics dt \.icon\s*\{[^}]*flex:\s*none/);
+      assert.match(html, /<ol id="plan"><\/ol>/);
+    }
+    for (const [, limit] of css.matchAll(/max-width:\s*([^;{}()]+)\s*;/g)) assert.equal(limit.trim(), '100%');
+    assert.doesNotMatch(css, /main\s*\{[^}]*margin(?:-inline)?:[^;}]*\bauto\b/);
+    for (const [, block] of css.matchAll(/\bmain\s*\{([^}]+)\}/g)) {
+      for (const [, width] of block.matchAll(/(?:^|;)\s*width:\s*([^;]+)/g)) assert.equal(width.trim(), '100%');
+    }
+    assert.match(css, /\.card-header[^{}]*\{[^}]*min-width:\s*0;[^}]*max-width:\s*100%/);
     assert.match(css, /@media\s*\(max-width:\s*420px\)\s*\{\s*main\s*\{\s*padding:\s*14px;[^}]*\}\s*\.card-header\s*\{\s*flex-wrap:\s*wrap/);
-    assert.match(css, name === 'approval' ? /\.codebox pre\s*\{[^}]*white-space:\s*pre-wrap;[^}]*overflow-wrap:\s*anywhere/
-      : /#result\s*\{[^}]*white-space:\s*pre-wrap/);
   }
 });
 
@@ -69,6 +84,48 @@ test('official MCP HTTP discovery, auth, four tools and reconnect', async t => {
   assert.deepEqual(history.map(x => x.method), ['query', 'receive', 'call', 'respond']);
 });
 
+test('MCP Apps approval pairing is app-only and returns its scoped key only in private metadata', async t => {
+  const scope = { epoch: 'fixture', threadId: 'test-thread', requestHandle: 'test-handle' };
+  const pairing = createBrowserApproval();
+  const bridge = {
+    verifyBrowserApproval: pairing.verify,
+    issueBrowserApprovalKey: pairing.issueKey,
+    browserApprovalPair: async args => ({ key: pairing.issueKey(args) }),
+    browserApprovalDetail: async ({ proof, ...args }) =>
+      pairing.verify({ action: 'detail', ...args }, proof)
+        ? { state: 'ready' }
+        : { state: 'error', error: { code: 'invalidProof' } }
+  };
+  const token = randomBytes(32).toString('base64url');
+  const approvalHtml = await readFile(new URL('../src/approval.html', import.meta.url), 'utf8');
+  const http = await startMcp({ bridge, token, port: 0, approvalHtml });
+  const client = new Client({ name: 'approval-pair-integration', version: '1.0.0' });
+  t.after(async () => { await client.close(); await new Promise(resolve => http.close(resolve)); });
+  await client.connect(new StreamableHTTPClientTransport(new URL('http://127.0.0.1:' + http.address().port + '/mcp'), {
+    requestInit: { headers: { 'x-codex-bridge-token': token } }
+  }));
+  const { tools } = await client.listTools();
+  const pair = tools.find(tool => tool.name === 'codex_approval_pair');
+  assert.deepEqual(pair._meta.ui, { visibility: ['app'] });
+  assert.equal(pair.annotations.readOnlyHint, true);
+  const result = await client.callTool({ name: pair.name, arguments: scope });
+  const key = pairing.issueKey(scope);
+  assert.deepEqual(result, { content: [], _meta: { browserApproval: { key } } });
+  assert.equal(result.structuredContent, undefined);
+  const read = async ({ epoch, threadId, requestHandle }) => {
+    const proof = createHmac('sha256', Buffer.from(key, 'hex')).update(canonicalJson([
+      'codex-bridge/browser-approval/v3', 'detail', epoch, threadId, requestHandle
+    ])).digest('hex');
+    return (await client.callTool({ name: 'codex_approval_detail',
+      arguments: { epoch, threadId, requestHandle, proof } }))._meta.approvalCard;
+  };
+  assert.equal((await read(scope)).state, 'ready');
+  for (const otherScope of [{ ...scope, epoch: 'other-epoch' }, { ...scope, threadId: 'other-thread' },
+    { ...scope, requestHandle: 'other-request' }]) {
+    assert.equal((await read(otherScope)).error.code, 'invalidProof');
+  }
+});
+
 test('MCP Apps card resource and UI-only submit tool are available in browser mode', async t => {
   const seen = [];
   const scope = { epoch: 'fixture', threadId: 'test-thread', requestHandle: 'test-handle' };
@@ -103,9 +160,10 @@ test('MCP Apps card resource and UI-only submit tool are available in browser mo
   const resource = await client.readResource({ uri: card._meta.ui.resourceUri });
   assert.equal(resource.contents[0].mimeType, 'text/html;profile=mcp-app');
   const html = resource.contents[0].text;
-  for (const pattern of [/codex_approval_submit/, /codex_approval_detail/, /event\.isTrusted/, /formContent/, /open-url/, /target="_blank" rel="noopener noreferrer"/,
-    /id="decline"/, /id="cancel"/, /browser-approval\/v3/, /previewDigest/, /完整补丁/, /请求的权限/]) assert.match(html, pattern);
+  for (const pattern of [/codex_approval_submit/, /codex_approval_pair/, /codex_approval_detail/, /event\.isTrusted/, /formContent/, /open-url/, /target="_blank" rel="noopener noreferrer"/,
+    /id="decline"/, /id="cancel"/, /browser-approval\/v3/, /previewDigest/, /请求的权限/]) assert.match(html, pattern);
   assert.doesNotMatch(html, /innerHTML|window\.open|openai\/userVerification/);
+  assert.doesNotMatch(html, /\b(?:indexedDB|localStorage)\b/);
   assert.equal((await client.callTool({ name: card.name, arguments: scope })).structuredContent.fields, undefined);
   assert.equal((await client.callTool({ name: detail.name, arguments: scope })).isError, true);
   const privatePreview = await client.callTool({ name: detail.name, arguments: { ...scope, proof: '0'.repeat(64) } });
@@ -119,7 +177,7 @@ test('MCP Apps card resource and UI-only submit tool are available in browser mo
   const args = { ...scope, decision: 'accept', previewDigest: '1'.repeat(64), proof: '0'.repeat(64) };
   for (const rejected of [scope, { ...args, decision: undefined }, { ...args, decision: 'acceptForSession' },
     { ...args, previewDigest: undefined }, { ...args, content: [] }, { ...args, content: true },
-    { ...args, pairingCode: 'unexpected' }, { ...args, permissions: {} }]) {
+    { ...args, key: 'unexpected' }, { ...args, permissions: {} }]) {
     assert.equal(validate(rejected), false);
     assert.equal((await client.callTool({ name: submit.name, arguments: rejected })).isError, true);
   }
@@ -209,7 +267,10 @@ async function approvalHost(t, origin, { language = 'zh-CN', resource = 'approva
       }
     },
     replaceChildren(...children) { this.text = ''; this.children = [...children]; },
-    setAttribute(name, value) { this.attributes.set(name, value); },
+    setAttribute(name, value) {
+      this.attributes.set(name, value);
+      if (name === 'data-tone' && this === nodes.get('status')) outgoing.emit('status');
+    },
     removeAttribute(name) { this.attributes.delete(name); if (name === 'href') delete this.href; },
     focus() {},
     addEventListener(type, handler) { this.handlers.set(type, handler); }
@@ -224,6 +285,12 @@ async function approvalHost(t, origin, { language = 'zh-CN', resource = 'approva
     querySelectorAll: selector => markupNodes.map(([, item]) => item).filter(item =>
       selector === '[data-i18n]' ? item.dataset.i18n : item.dataset.i18nAria) };
   const listeners = new Map();
+  const documentListeners = new Map();
+  document.visibilityState = 'visible';
+  document.addEventListener = (type, handler) => documentListeners.set(type, handler);
+  document.removeEventListener = type => documentListeners.delete(type);
+  let fixtureNow = Date.now();
+  class FixtureDate extends Date { static now() { return fixtureNow; } }
   const window = { parent, crypto: webcrypto, addEventListener(type, handler) {
     listeners.set(type, handler);
   }, removeEventListener(type, handler) {
@@ -232,7 +299,7 @@ async function approvalHost(t, origin, { language = 'zh-CN', resource = 'approva
   const timers = new Map();
   t.after(() => { for (const timer of timers.keys()) clearTimeout(timer); });
   runInNewContext(script, {
-    window, crypto: webcrypto, TextEncoder, URL, document, navigator: { language },
+    window, crypto: webcrypto, TextEncoder, URL, document, Date: FixtureDate, navigator: { language },
     setTimeout(handler, ms) {
       const timer = setTimeout(() => { timers.delete(timer); handler(); }, ms);
       timers.set(timer, { handler, ms });
@@ -242,8 +309,12 @@ async function approvalHost(t, origin, { language = 'zh-CN', resource = 'approva
   });
   return {
     sent, nodes, document, next: async () => (await once(outgoing, 'message'))[0],
+    nextStatus: async () => { await once(outgoing, 'status'); },
     get waiterCount() { return timers.size; },
     hide() { listeners.get('pagehide')?.(); },
+    setVisibility(value) { document.visibilityState = value; documentListeners.get('visibilitychange')?.(); },
+    advanceTime(ms) { fixtureNow += ms; },
+    timerCount(ms) { return [...timers.values()].filter(pending => pending.ms === ms).length; },
     expireTimer(ms) {
       const matching = [...timers].filter(([, pending]) => pending.ms === ms);
       assert.equal(matching.length, 1, 'expected one timer for ' + ms + ' ms');
@@ -282,7 +353,7 @@ async function openProgress(t, origin = 'https://fixture.invalid', initial = pro
   const init = host.sent[0].message;
   assert.equal(init.method, 'ui/initialize');
   host.receive(progressNotification(progressResult()));
-  assert.equal(host.nodes.get('view').hidden, true);
+  assert.equal(host.nodes.get('refresh').disabled, true);
   host.receive({ id: init.id, result: uiInit }, { source: {} });
   assert.equal(host.sent.length, 1);
   host.receive({ id: init.id, result: { ...uiInit, hostContext: { locale: 'zh-CN' } } });
@@ -302,11 +373,11 @@ test('F01-R01 progress UI follows the actual unverified cursor from open or an e
     const codec = progressContinuations();
     let dispatched = 0;
     const reads = {
-      receive: ({ cursor }) => cursor === 'C1' ? {
-        nextCursor: 'C2', pendingRequests: [], messages: [{ sequence: 17, message: {
+      receive: ({ cursor }) => cursor === 'C3' ? {
+        nextCursor: 'C4', pendingRequests: [], messages: [{ sequence: 17, message: {
           method: 'turn/completed', params: { threadId: progressScope.threadId, turn: { id: progressScope.turnId, status: 'completed' } }
         } }]
-      } : { nextCursor: 'C1', pendingRequests: [], hasMore: true, messages: Array.from({ length: 16 }, (_, i) => ({
+      } : { nextCursor: cursor === 'C2' ? 'C3' : cursor === 'C1' ? 'C2' : 'C1', pendingRequests: [], hasMore: true, messages: Array.from({ length: 16 }, (_, i) => ({
         sequence: i + 1, message: { method: 'item/completed', params: { threadId: progressScope.threadId, turnId: 'other',
           item: { type: 'commandExecution', status: 'completed' } } }
       })) },
@@ -338,21 +409,20 @@ test('F01-R01 progress UI follows the actual unverified cursor from open or an e
     };
     if (alreadyBound) assert.equal(await refresh(), 'C0');
     assert.equal(host.nodes.get('status').textContent, '状态未知');
-    assert.equal(host.nodes.get('events').children.length, 0);
-    assert.equal(await refresh(), 'C1');
+    assert.equal(host.nodes.get('noReplay').textContent, '状态无法确认，请勿重复派发；刷新后再试。');
+    assert.equal(await refresh(), 'C3');
     assert.equal(host.nodes.get('status').textContent, '已完成');
     assert.equal(dispatched, alreadyBound ? 2 : 1);
     host.hide();
   }
 });
 
-test('progress UI binds once, refreshes with its own cursor, and renders safe bilingual native results', async t => {
+test('progress UI binds once, refreshes with its own cursor, and renders bilingual status and risk warnings', async t => {
   for (const origin of ['https://fixture.invalid', 'null']) {
     const host = await openProgress(t, origin);
     assert.equal(host.nodes.get('status').textContent, '执行中');
     assert.equal(host.nodes.get('elapsed').textContent, '不可用');
     assert.equal(host.nodes.get('elapsedRow').hidden, true);
-    assert.equal(host.nodes.get('planSection').hidden, true);
     host.receive(progressNotification(progressResult({ scope: { ...progressScope, turnId: 'other' }, status: 'failed' })));
     await host.click('refresh', false);
     assert.equal(host.sent.length, 2);
@@ -374,26 +444,25 @@ test('progress UI binds once, refreshes with its own cursor, and renders safe bi
     await refreshing;
     host.receive({ id: message.id, result: progressResult({ status: 'failed' }) });
     assert.equal(host.nodes.get('status').textContent, '已完成');
-    assert.equal(host.nodes.get('result').textContent, literal);
-    assert.equal(host.nodes.get('result').children.length, 0);
-    assert.equal(host.nodes.get('plan').children[0].textContent, '<b>Plan</b> · 已完成');
-    assert.equal(host.nodes.get('planSection').parentNode, host.nodes.get('terminalPlan'));
-    assert.equal(host.nodes.get('activitySection').hidden, true);
-    assert.doesNotMatch(host.nodes.get('events').children[0].textContent, /private command/);
-    assert.match(host.nodes.get('notices').children.map(n => n.textContent).join(' '), /缺口.*不确定.*截取/);
-    assert.match(host.nodes.get('alerts').textContent, /缺口.*不确定/);
-    assert.match(host.nodes.get('noReplay').textContent, /不要重复派发/);
+    for (const id of ['view', 'activePlan', 'terminalPlan', 'activity', 'activitySection',
+      'result', 'resultSection', 'raw', 'rawEvents', 'events', 'binding', 'scope', 'epoch', 'threadId', 'turnId', 'summary']) {
+      assert.equal(host.nodes.has(id), false, id);
+    }
+    assert.equal(host.nodes.get('planSection').hidden, true);
+    assert.doesNotMatch([...host.nodes.values()].map(node => node.textContent).join(' '), /onerror|<b>Plan|private command/);
+    assert.match(host.nodes.get('alerts').textContent, /无法确认任务状态/);
+    assert.doesNotMatch(host.nodes.get('alerts').textContent, /缺口/);
+    assert.match(host.nodes.get('noReplay').textContent, /请勿重复派发/);
     host.selectLanguage('en');
     assert.equal(host.document.documentElement.lang, 'en');
     assert.equal(host.nodes.get('status').textContent, 'Completed');
     assert.equal(host.nodes.get('elapsed').textContent, '4.3 s');
-    assert.equal(host.nodes.get('turnId').textContent, progressScope.turnId);
     const next = host.click('refresh');
     assert.equal(host.sent.at(-1).message.params.arguments.cursor, 'next-cursor');
     host.receive({ id: host.sent.at(-1).message.id, result: progressResult({ cursor: 'later-cursor' }) });
     await next;
     assert.equal(host.nodes.get('status').textContent, 'Completed');
-    assert.match(host.nodes.get('notices').children[0].textContent, /gap/);
+    assert.doesNotMatch(host.nodes.get('alerts').textContent, /gap/);
     host.hide();
   }
 });
@@ -405,23 +474,26 @@ test('progress UI clears waiters on timeout and teardown, and rejects cross-scop
   host.expireTimer(25000);
   await expired;
   assert.equal(host.nodes.get('refresh').disabled, false);
-  assert.match(host.nodes.get('notices').children[0].textContent, /超时/);
+  assert.match(host.nodes.get('alerts').children[0].textContent, /超时/);
   const cross = host.click('refresh');
   const second = host.sent.at(-1).message.id;
   host.receive({ id: first, result: progressResult({ status: 'completed' }) });
   host.receive({ id: second, result: progressResult({ scope: { ...progressScope, threadId: 'different' }, cursor: 'bad' }) });
   await cross;
-  assert.equal(host.nodes.get('threadId').textContent, progressScope.threadId);
-  assert.equal(host.nodes.get('resultSection').hidden, true);
-  const stale = host.click('refresh');
-  assert.equal(host.sent.at(-1).message.params.arguments.cursor, 'first-cursor');
-  host.receive({ id: host.sent.at(-1).message.id, result: { isError: true, structuredContent: {
+  assert.equal(host.nodes.get('status').textContent, '卡片已失效');
+  assert.match(host.nodes.get('alerts').textContent, /无法确认刷新结果属于此任务/);
+  assert.equal(host.nodes.get('refresh').disabled, true);
+  assert.equal(host.timerCount(60000), 0);
+  const staleHost = await openProgress(t);
+  const stale = staleHost.click('refresh');
+  assert.equal(staleHost.sent.at(-1).message.params.arguments.cursor, 'first-cursor');
+  staleHost.receive({ id: staleHost.sent.at(-1).message.id, result: { isError: true, structuredContent: {
     state: 'error', error: { code: 'scopeRejected', message: 'Stale epoch' }
   } } });
   await stale;
-  assert.match(host.nodes.get('notices').children[0].textContent, /epoch 已失效/);
-  assert.equal(host.nodes.get('refresh').disabled, true);
-  assert.equal(host.waiterCount, 0);
+  assert.match(staleHost.nodes.get('alerts').children[0].textContent, /此卡片已失效/);
+  assert.equal(staleHost.nodes.get('refresh').disabled, true);
+  assert.equal(staleHost.waiterCount, 0);
 
   const open = await openProgress(t);
   const pending = open.click('refresh');
@@ -440,8 +512,10 @@ test('V2 progress separates questions and approvals and does not infer a wait fr
   for (const [facts, expected] of [
     [{ waiting: 'userInput', pendingApprovals: 0 }, '等待用户回答'],
     [{ waiting: 'approval', pendingApprovals: 1 }, '等待审批'],
+    [{ waiting: 'form', pendingApprovals: 0 }, '等待填写表单'],
+    [{ waiting: 'url', pendingApprovals: 0 }, '等待授权'],
     [{ waiting: 'approval', pendingApprovals: 0 }, '执行中'],
-    [{ waiting: 'userInput', notices: ['gap'] }, '执行中'],
+    [{ waiting: 'userInput', notices: ['gap'] }, '等待用户回答'],
     [{ status: 'unknown' }, '状态未知'],
     [{ state: 'unverified', status: 'unknown', waiting: 'userInput' }, '状态未知'],
     [{ status: 'failed', waiting: 'approval', nativeError: true }, '失败']
@@ -449,25 +523,17 @@ test('V2 progress separates questions and approvals and does not infer a wait fr
     const host = await openProgress(t, undefined, progressResult(facts));
     assert.equal(host.nodes.get('status').textContent, expected);
     assert.equal(host.nodes.get('waitHint').hidden, !expected.startsWith('等待'));
-    if (facts.notices?.includes('gap') || facts.nativeError) assert.equal(host.nodes.get('warning').hidden, false);
+    if (expected === '等待审批') {
+      for (const id of ['metrics', 'pendingRow', 'waitHint']) assert.equal(host.nodes.get(id).hidden, false);
+      assert.equal(host.nodes.get('pendingLabel').textContent, '待审批');
+      assert.equal(host.nodes.get('pending').textContent, '1');
+      assert.match(host.nodes.get('waitHint').textContent, /待审批请求/);
+    }
+    if (facts.nativeError) assert.equal(host.nodes.get('warning').hidden, false);
+    if (facts.notices?.includes('gap')) assert.equal(host.nodes.get('warning').hidden, true);
     if (expected === '状态未知') assert.equal(host.nodes.get('noReplay').hidden, false);
     host.hide();
   }
-});
-
-test('V2 activity summarizes verified status and keeps the original phases in evidence', async t => {
-  const host = await openProgress(t, undefined, progressResult({ events: [
-    { sequence: 1, kind: 'agentMessage', phase: 'finished', status: 'completed' },
-    { sequence: 2, kind: 'commandExecution', phase: 'started', status: 'inProgress' },
-    { sequence: 3, kind: 'commandExecution', phase: 'finished' },
-    { sequence: 4, kind: 'fileChange', phase: 'finished', status: 'inProgress' }
-  ] }));
-  const rows = id => host.nodes.get(id).children.map(child => child.textContent);
-  assert.deepEqual(rows('activity'), ['消息已完成', '命令执行中', '命令已结束', '文件变更 · 已结束 · 执行中']);
-  assert.equal(rows('events')[0], 'Agent 消息 · 已结束 · 已完成');
-  host.selectLanguage('en');
-  assert.deepEqual(rows('activity'), ['Message completed', 'Command in progress', 'Command ended', 'File change · Finished · In progress']);
-  host.hide();
 });
 
 function uiDetailResult(approvalCard) {
@@ -482,23 +548,36 @@ function uiReadyDetail({ kind = 'elicitation', mode = kind === 'elicitation' ? '
   return uiDetailResult({ ...uiScope, ...view, previewVersion, previewDigest });
 }
 
-async function startUiDetail(t, { auth, language = 'zh-CN' } = {}) {
+function uiPairCall(host) {
+  const { message } = host.sent.at(-1);
+  assert.equal(message.method, 'tools/call');
+  assert.equal(message.params.name, 'codex_approval_pair');
+  assert.equal(canonicalJson(message.params.arguments), canonicalJson(uiScope));
+  return message.id;
+}
+
+function uiPairResult(pairing) {
+  return { content: [], _meta: { browserApproval: { key: pairing.issueKey(uiScope) } } };
+}
+
+async function startUiDetail(t, { language = 'zh-CN' } = {}) {
   const host = await approvalHost(t, 'https://fixture.invalid', { language });
+  const pairing = createBrowserApproval();
   host.receive({ id: host.sent[0].message.id, result: uiInit });
   await uiTick();
   host.receive(uiSummary);
-  await uiTick();
-  const { nodes } = host;
-  assert.match(nodes.get('status').textContent, language === 'zh-CN'
-    ? /请输入当前 Bridge 窗口显示的配对码/ : /Enter the pairing code/);
-  assert.equal(nodes.get('pair').hidden, false);
-  assert.equal(nodes.get('refresh').hidden, true);
-  nodes.get('code').value = auth?.pairingCode ?? '1'.repeat(48);
+  const pairId = uiPairCall(host);
+  assert.equal(host.nodes.get('refresh').hidden, true);
+  assert.deepEqual(uiToolNames(host), ['codex_approval_pair']);
   const next = host.next();
-  const done = host.click('unlock');
+  host.receive({ id: pairId, result: uiPairResult(pairing) });
   const { message } = await next;
+  assert.equal(message.method, 'tools/call');
   assert.equal(message.params.name, 'codex_approval_detail');
-  return { host, id: message.id, done };
+  const { proof, ...scope } = message.params.arguments;
+  assert.equal(canonicalJson(scope), canonicalJson(uiScope));
+  assert.equal(pairing.verify({ action: 'detail', ...scope }, proof), true);
+  return { host, id: message.id, done: host.nextStatus(), pairing };
 }
 
 const uiToolNames = host => host.sent.filter(({ message }) => message.method === 'tools/call').map(({ message }) => message.params.name);
@@ -526,36 +605,35 @@ test('approval UI ignores premature tool results and rejects invalid host initia
     assert.equal(host.sent[0].message.method, 'ui/initialize');
     host.receive(uiSummary);
     await uiTick();
-    assert.equal(host.nodes.get('pair').hidden, true);
+    assert.equal(host.nodes.get('request').hidden, true);
     host.receive({ id: host.sent[0].message.id, result });
     host.receive(uiSummary);
     await uiTick();
     assert.equal(host.sent.length, 1);
-    assert.equal(host.nodes.get('pair').hidden, true);
+    assert.equal(host.nodes.get('request').hidden, true);
     assert.match(host.nodes.get('status').textContent, /未建立审批界面连接/);
   }
 });
 
 test('approval UI clears detail waiters on teardown and ignores a late preview', async t => {
-  const { host, id, done } = await startUiDetail(t);
+  const { host, id } = await startUiDetail(t);
   assert.equal(host.waiterCount, 1);
   host.receive({ id: 'teardown', method: 'ui/resource-teardown' });
   host.receive({ id, result: uiReadyDetail() });
-  await done;
+  await uiTick();
   assert.equal(host.waiterCount, 0);
   assert.equal(host.sent.at(-1).message.id, 'teardown');
   assert.equal(host.nodes.get('request').hidden, true);
   assert.equal(host.nodes.get('refresh').disabled, true);
-  assert.equal(host.nodes.get('unlock').disabled, true);
   assertUiActionsDisabled(host);
 });
 
-test('approval UI pins the parent and origin and signs a fixture form on named and opaque origins', { timeout: 5000 }, async t => {
+test('approval UI pairs and loads details automatically on named and opaque origins and requires a trusted submit', { timeout: 5000 }, async t => {
   for (const origin of ['https://fixture.invalid', 'null']) {
     const host = await approvalHost(t, origin);
     const targetOrigin = origin === 'null' ? '*' : origin;
     const id = host.sent[0].message.id;
-    const auth = createBrowserApproval();
+    const pairing = createBrowserApproval();
     host.receive({ id, result: uiInit }, { source: {} });
     await uiTick();
     assert.equal(host.sent.length, 1);
@@ -566,29 +644,37 @@ test('approval UI pins the parent and origin and signs a fixture form on named a
     host.receive(uiSummary, { from: 'https://different.invalid' });
     host.receive(uiSummary, { source: {} });
     await uiTick();
-    assert.equal(host.nodes.get('pair').hidden, true);
+    assert.deepEqual(uiToolNames(host), []);
     host.receive(uiSummary);
+    const pairId = uiPairCall(host);
+    assert.equal(host.sent.at(-1).target, targetOrigin);
+    const pairResult = uiPairResult(pairing);
+    host.receive({ method: 'ui/notifications/tool-result', params: pairResult });
+    host.receive({ id: pairId, result: pairResult }, { from: 'https://different.invalid' });
+    host.receive({ id: pairId, result: pairResult }, { source: {} });
     await uiTick();
-    assert.equal(host.nodes.get('pair').hidden, false);
-    host.nodes.get('code').value = auth.pairingCode;
+    assert.deepEqual(uiToolNames(host), ['codex_approval_pair']);
     const detailNext = host.next();
-    const unlocked = host.click('unlock');
+    host.receive({ id: pairId, result: pairResult });
     const detail = await detailNext;
     assert.equal(detail.target, targetOrigin);
     const { proof, ...scope } = detail.message.params.arguments;
     assert.equal(detail.message.params.name, 'codex_approval_detail');
-    assert.equal(auth.verify({ action: 'detail', ...scope }, proof), true);
+    assert.equal(pairing.verify({ action: 'detail', ...scope }, proof), true);
     const result = uiReadyDetail();
     host.receive({ id: detail.message.id, result }, { from: 'https://different.invalid' });
     await uiTick();
     assert.equal(host.nodes.get('request').hidden, true);
+    const loaded = host.nextStatus();
     host.receive({ id: detail.message.id, result });
-    await unlocked;
+    await loaded;
     assert.equal(host.nodes.get('request').hidden, false);
+    assert.match(host.nodes.get('status').textContent, /等待确认/);
     assert.equal(host.nodes.get('accept').disabled, false);
     assert.equal(host.nodes.get('decline').disabled, false);
-    host.click('accept', false);
-    assert.equal(host.sent.length, 3);
+    for (const decision of ['accept', 'decline', 'cancel']) host.click(decision, false);
+    await uiTick();
+    assert.deepEqual(uiToolNames(host), ['codex_approval_pair', 'codex_approval_detail']);
     const submitNext = host.next();
     host.click('accept');
     const submit = await submitNext;
@@ -597,7 +683,7 @@ test('approval UI pins the parent and origin and signs a fixture form on named a
     const { proof: submitProof, ...decision } = submit.message.params.arguments;
     assert.equal(decision.decision, 'accept');
     assert.equal(JSON.stringify(decision.content), '{}');
-    assert.equal(auth.verify({ action: 'submit', ...decision }, submitProof), true);
+    assert.equal(pairing.verify({ action: 'submit', ...decision }, submitProof), true);
     host.receive({ id: submit.message.id, result: { structuredContent: { state: 'forwarded', decision: 'accept' } } });
     await uiTick();
     assert.match(host.nodes.get('status').textContent, /回复已转发给 Codex/);
@@ -623,7 +709,7 @@ for (const [name, result] of [
     assert.equal(nodes.get('request').hidden, true);
     assert.equal(nodes.get('refresh').hidden, false);
     assertUiActionsDisabled(host);
-    assert.deepEqual(uiToolNames(host), ['codex_approval_detail']);
+    assert.deepEqual(uiToolNames(host), ['codex_approval_pair', 'codex_approval_detail']);
   });
 }
 
@@ -645,22 +731,31 @@ test('approval UI times out the detail host call at 25 seconds and a read-only r
   assert.equal(nodes.get('accept').disabled, false);
   assert.equal(nodes.get('decline').disabled, false);
   assert.equal(nodes.get('refresh').disabled, false);
-  assert.deepEqual(uiToolNames(host), ['codex_approval_detail', 'codex_approval_detail']);
+  assert.deepEqual(uiToolNames(host), ['codex_approval_pair', 'codex_approval_detail', 'codex_approval_detail']);
 });
 
-test('approval UI keeps pairing open when the detail proof is invalid', { timeout: 5000 }, async t => {
+test('approval UI pairs again once after an invalid detail proof', { timeout: 5000 }, async t => {
   const { host, id, done } = await startUiDetail(t);
-  host.receive({ id, result: uiDetailResult({ state: 'error', error: { code: 'invalidProof' } }) });
+  const invalid = uiDetailResult({ state: 'error', error: { code: 'invalidProof' } });
+  const pairNext = host.next();
+  host.receive({ id, result: invalid });
+  await pairNext;
+  const pairId = uiPairCall(host);
+  const replacement = createBrowserApproval();
+  const detailNext = host.next();
+  host.receive({ id: pairId, result: uiPairResult(replacement) });
+  const { message } = await detailNext;
+  assert.equal(message.params.name, 'codex_approval_detail');
+  assert.equal(replacement.verify({ action: 'detail', ...uiScope }, message.params.arguments.proof), true);
+  host.receive({ id: message.id, result: invalid });
   await done;
   const { nodes } = host;
-  assert.match(nodes.get('status').textContent, /配对码无效/);
-  assert.equal(nodes.get('pair').hidden, false);
-  assert.equal(nodes.get('unlock').disabled, false);
-  assert.equal(nodes.get('code').value, '');
-  assert.equal(nodes.get('refresh').hidden, true);
+  assert.match(nodes.get('status').textContent, /未加载审批详情/);
+  assert.equal(nodes.get('refresh').hidden, false);
   assert.equal(nodes.get('request').hidden, true);
   assertUiActionsDisabled(host);
-  assert.deepEqual(uiToolNames(host), ['codex_approval_detail']);
+  assert.deepEqual(uiToolNames(host), ['codex_approval_pair', 'codex_approval_detail',
+    'codex_approval_pair', 'codex_approval_detail']);
 });
 
 for (const [response, status] of [
@@ -675,11 +770,10 @@ for (const [response, status] of [
     await done;
     const { nodes } = host;
     assert.match(nodes.get('status').textContent, status);
-    assert.equal(nodes.get('pair').hidden, true);
     assert.equal(nodes.get('refresh').hidden, true);
     assert.equal(nodes.get('request').hidden, true);
     assertUiActionsDisabled(host);
-    assert.deepEqual(uiToolNames(host), ['codex_approval_detail']);
+    assert.deepEqual(uiToolNames(host), ['codex_approval_pair', 'codex_approval_detail']);
   });
 }
 
@@ -692,7 +786,7 @@ test('approval UI keeps explicit Bridge unknown read-only even if a refresh retu
   assert.match(host.nodes.get('status').textContent, /禁止重复提交/);
   assert.equal(host.nodes.get('request').hidden, false);
   assertUiActionsDisabled(host);
-  assert.deepEqual(uiToolNames(host), ['codex_approval_detail', 'codex_approval_detail']);
+  assert.deepEqual(uiToolNames(host), ['codex_approval_pair', 'codex_approval_detail', 'codex_approval_detail']);
 });
 
 test('approval UI never repeats a timed-out submit and refresh can confirm its history', { timeout: 5000 }, async t => {
@@ -726,7 +820,7 @@ test('approval UI never repeats a timed-out submit and refresh can confirm its h
   assert.match(nodes.get('status').textContent, /已处理（已拒绝）/);
   assert.equal(nodes.get('refresh').hidden, true);
   assertUiActionsDisabled(host);
-  assert.deepEqual(uiToolNames(host), ['codex_approval_detail', 'codex_approval_submit',
+  assert.deepEqual(uiToolNames(host), ['codex_approval_pair', 'codex_approval_detail', 'codex_approval_submit',
     'codex_approval_detail', 'codex_approval_detail', 'codex_approval_detail']);
 });
 
@@ -747,7 +841,7 @@ test('approval UI selects an available host locale, falls back, and honors a man
     await uiTick();
     assert.equal(host.document.documentElement.lang, expected);
     assert.equal(host.document.title, expected === 'en' ? 'Codex Bridge approval request' : 'Codex Bridge 授权请求');
-    assert.equal(host.nodes.get('command').attributes.get('aria-label'), expected === 'en' ? 'Full command' : '完整命令');
+    assert.equal(host.nodes.get('refresh').attributes.get('aria-label'), expected === 'en' ? 'Check status again' : '重新查询状态');
     const sends = host.sent.length;
     host.selectLanguage(expected === 'en' ? 'zh-CN' : 'en');
     assert.notEqual(host.document.documentElement.lang, expected);
@@ -756,8 +850,7 @@ test('approval UI selects an available host locale, falls back, and honors a man
 });
 
 test('approval UI preserves native form values and proof while switching before and during submission', { timeout: 5000 }, async t => {
-  const auth = createBrowserApproval();
-  const { host, id, done } = await startUiDetail(t, { auth, language: 'en-US' });
+  const { host, id, done, pairing } = await startUiDetail(t, { language: 'en-US' });
   const title = '原生 title';
   const result = uiReadyDetail({
     serverName: '原生-server',
@@ -768,9 +861,9 @@ test('approval UI preserves native form values and proof while switching before 
       { name: 'nativeBool', type: 'boolean', required: false, default: true }
     ]
   });
-  assert.equal(auth.verify({ action: 'detail', ...uiScope }, host.sent.at(-1).message.params.arguments.proof), true);
+  assert.equal(pairing.verify({ action: 'detail', ...uiScope }, host.sent.at(-1).message.params.arguments.proof), true);
   host.selectLanguage('zh-CN');
-  assert.equal(host.sent.length, 3);
+  assert.deepEqual(uiToolNames(host), ['codex_approval_pair', 'codex_approval_detail']);
   host.receive({ id, result });
   await done;
   const { nodes } = host;
@@ -815,7 +908,7 @@ test('approval UI preserves native form values and proof while switching before 
     content: { nativeText: '原生 value', nativeChoice: 'unchanged', nativeBool: false }
   };
   assert.equal(canonicalJson(payload), canonicalJson(expected));
-  assert.equal(auth.verify({ action: 'submit', ...expected }, proof), true);
+  assert.equal(pairing.verify({ action: 'submit', ...expected }, proof), true);
   host.selectLanguage('en');
   assert.match(nodes.get('status').textContent, /Submitting the reply/);
   assertUiActionsDisabled(host);
@@ -824,12 +917,11 @@ test('approval UI preserves native form values and proof while switching before 
   assert.match(nodes.get('status').textContent, /handled \(Approved\)/);
   host.selectLanguage('zh-CN');
   assert.match(nodes.get('status').textContent, /已处理（已批准）/);
-  assert.deepEqual(uiToolNames(host), ['codex_approval_detail', 'codex_approval_submit']);
+  assert.deepEqual(uiToolNames(host), ['codex_approval_pair', 'codex_approval_detail', 'codex_approval_submit']);
 });
 
 test('approval UI keeps the native URL and click gate across language changes', { timeout: 5000 }, async t => {
-  const auth = createBrowserApproval();
-  const { host, id, done } = await startUiDetail(t, { auth });
+  const { host, id, done, pairing } = await startUiDetail(t);
   const url = 'https://authorization.invalid/native?value=%2B#fragment';
   const result = uiReadyDetail({ mode: 'url', url: { href: url } });
   host.receive({ id, result });
@@ -853,36 +945,313 @@ test('approval UI keeps the native URL and click gate across language changes', 
   const { proof, ...payload } = message.params.arguments;
   assert.equal(payload.previewDigest, result._meta.approvalCard.previewDigest);
   assert.equal(payload.content, null);
-  assert.equal(auth.verify({ action: 'submit', ...payload }, proof), true);
+  assert.equal(pairing.verify({ action: 'submit', ...payload }, proof), true);
   host.receive({ id: message.id, result: { structuredContent: { state: 'forwarded', decision: 'accept' } } });
   await uiTick();
   assertUiActionsDisabled(host);
-  assert.deepEqual(uiToolNames(host), ['codex_approval_detail', 'codex_approval_submit']);
+  assert.deepEqual(uiToolNames(host), ['codex_approval_pair', 'codex_approval_detail', 'codex_approval_submit']);
 });
 
-test('approval UI keeps the exact patch and stale-preview gate across language changes', { timeout: 5000 }, async t => {
+test('approval UI shows local and network targets and readable permission categories', async t => {
+  const hiddenDetails = { source: 'private source', reason: 'private AI reason', command: 'private command' };
+  for (const [details, visible] of [
+    [{ kind: 'command', commandKind: 'command', cwd: 'D:/fixture' }, 'cwd'],
+    [{ kind: 'command', commandKind: 'command', cwd: 'D:/private cwd',
+      network: { host: 'example.invalid:443', protocol: 'https' } }, 'network'],
+    [{ kind: 'permissions', restriction: 'permissionPolicy', decisions: ['decline'],
+      permissionProfile: { network: { enabled: true }, fileSystem: { write: ['private permission path'] } } }, 'permissions']
+  ]) {
+    const { host, id, done } = await startUiDetail(t);
+    host.receive({ id, result: uiReadyDetail({ ...hiddenDetails, ...details }) });
+    await done;
+    const { nodes } = host;
+    for (const target of ['cwd', 'network', 'permissions']) {
+      assert.equal(nodes.get(target + '-row').hidden, target !== visible);
+    }
+    const expected = { cwd: 'D:/fixture', network: 'example.invalid:443 · https', permissions: /网络访问\s+写入文件.*private permission path/ }[visible];
+    if (typeof expected === 'string') assert.equal(nodes.get(visible).textContent, expected);
+    else {
+      assert.match(nodes.get(visible).textContent, expected);
+      assert.equal(nodes.get('restriction').hidden, false);
+      assert.match(nodes.get('restriction').textContent, /禁止额外授权/);
+      assert.equal(nodes.get('accept').hidden, true);
+      assert.equal(nodes.get('decline').disabled, false);
+    }
+    if (visible !== 'permissions') {
+      assert.equal(nodes.get('accept').textContent, '批准一次');
+      assert.equal(nodes.get('accept').disabled, false);
+    }
+    for (const removed of ['source', 'source-row', 'reason', 'expires', 'expiry', 'command', 'codebox', 'diff', 'permissionProfile']) {
+      assert.equal(nodes.has(removed), false, removed);
+    }
+    const rendered = [...nodes.values()].map(node => node.textContent).join(' ');
+    assert.doesNotMatch(rendered, /private source|enabled|fileSystem|private cwd/);
+    if (visible === 'cwd') assert.equal(nodes.get('command-preview').textContent, 'private command');
+    if (visible === 'network') assert.equal(nodes.get('network').textContent, 'example.invalid:443 · https');
+    host.hide();
+  }
+});
+
+test('approval UI shows only file paths and change labels and keeps the stale-preview gate', { timeout: 5000 }, async t => {
   const { host, id, done } = await startUiDetail(t);
   const diff = '@@ fixture @@\n+原生 patch';
   const path = '原生/example.txt';
-  host.receive({ id, result: uiReadyDetail({ kind: 'fileChange', changes: [{ path, kind: 'update', diff }] }) });
+  host.receive({ id, result: uiReadyDetail({ kind: 'fileChange', changes: [
+    { path, kind: { type: 'update', move_path: '原生/moved.txt' }, diff },
+    { path: 'add.txt', kind: { type: 'add' }, diff },
+    { path: 'delete.txt', kind: { type: 'delete' }, diff }
+  ] }) });
   await done;
-  const section = host.nodes.get('changes').children[0];
-  assert.equal(section.children[0].textContent, path);
-  assert.equal(section.children[2].textContent, diff);
+  const changes = host.nodes.get('changes');
+  assert.equal(changes.hidden, false);
+  assert.deepEqual(changes.children.map(row => row.children.map(cell => cell.textContent)),
+    [[path + ' → 原生/moved.txt', '修改'], ['add.txt', '新增'], ['delete.txt', '删除']]);
   host.selectLanguage('en');
-  assert.equal(section.children[2].attributes.get('aria-label'), 'Full patch');
-  assert.equal(section.children[2].textContent, diff);
+  assert.deepEqual(changes.children.map(row => row.children.map(cell => cell.textContent)),
+    [[path + ' → 原生/moved.txt', 'Modified'], ['add.txt', 'Added'], ['delete.txt', 'Deleted']]);
+  assert.doesNotMatch(changes.textContent, /原生 patch/);
   const next = host.next();
   host.click('accept');
   const { message } = await next;
   host.receive({ id: message.id, result: { structuredContent: { state: 'error', error: { code: 'previewChanged' } } } });
   await uiTick();
-  assert.match(host.nodes.get('status').textContent, /latest patch/);
+  assert.match(host.nodes.get('status').textContent, /latest file changes/);
   host.selectLanguage('zh-CN');
-  assert.match(host.nodes.get('status').textContent, /最新补丁/);
+  assert.match(host.nodes.get('status').textContent, /最新文件变更/);
   assert.equal(host.nodes.get('accept').disabled, true);
   host.click('accept');
-  assert.deepEqual(uiToolNames(host), ['codex_approval_detail', 'codex_approval_submit']);
+  assert.deepEqual(uiToolNames(host), ['codex_approval_pair', 'codex_approval_detail', 'codex_approval_submit']);
+});
+
+test('V3 progress shows only a verified live plan and keeps its last successful check on failure', async t => {
+  const host = await openProgress(t, undefined, progressResult({ plan: [{ step: 'Fixture step', status: 'inProgress' }] }));
+  assert.equal(host.nodes.get('planSection').hidden, false);
+  assert.match(host.nodes.get('plan').textContent, /Fixture step/);
+  const lastRead = host.nodes.get('lastRead').textContent;
+  assert.match(lastRead, /最近成功查询/);
+  await host.click('refresh', false);
+  const pending = host.click('refresh');
+  const { id } = host.sent.at(-1).message;
+  host.receive({ id, result: { isError: true } });
+  await pending;
+  assert.equal(host.nodes.get('status').textContent, '刷新失败');
+  assert.equal(host.nodes.get('planSection').hidden, false);
+  assert.match(host.nodes.get('planLabel').textContent, /可能已过时/);
+  assert.equal(host.nodes.get('lastRead').textContent, lastRead);
+});
+
+test('progress window gap recovers verified current waiting and never reconstructs a lost plan', async () => {
+  const cursors = [];
+  const pending = { method: 'item/tool/requestUserInput', params: { ...progressScope, isBlocking: true } };
+  const view = await readProgress(progressScope, 'old', {
+    receive({ cursor }) {
+      cursors.push(cursor);
+      return { nextCursor: cursor === 'old' ? 'next' : 'tail', hasMore: cursor === 'old', gap: cursor === 'old',
+        messages: [], pendingRequests: [] };
+    },
+    pending: () => [pending],
+    active: () => true,
+    supports: () => false,
+    query: () => assert.fail('verified current Turn does not need a history retry')
+  });
+  assert.deepEqual(cursors, ['old', 'next']);
+  assert.equal(view.status, 'inProgress');
+  assert.equal(view.waiting, 'userInput');
+  assert.equal(view.plan, undefined);
+  assert.equal(view.planStale, true);
+  assert.ok(view.notices.includes('gap'));
+  assert.ok(!view.notices.includes('eventMore'));
+});
+
+test('progress auto refresh is single-flight, retries on the next tick, pauses hidden and stops at terminal', async t => {
+  const host = await openProgress(t);
+  const readRequests = () => host.sent.filter(({ message }) => message.method === 'tools/call').map(({ message }) => message);
+  assert.equal(host.timerCount(60000), 1);
+  assert.match(host.nodes.get('autoRefresh').textContent, /60 秒/);
+  host.advanceTime(60000);
+  host.expireTimer(60000);
+  await host.click('refresh');
+  assert.equal(readRequests().length, 1);
+  const reply = result => host.receive({ id: readRequests().at(-1).id, result });
+  reply({ isError: true });
+  await uiTick();
+  assert.equal(host.nodes.get('status').textContent, '刷新失败');
+  assert.equal(host.timerCount(60000), 1);
+  host.setVisibility('hidden');
+  assert.equal(host.timerCount(60000), 0);
+  host.advanceTime(60001);
+  assert.equal(readRequests().length, 1);
+  host.setVisibility('visible');
+  assert.equal(readRequests().length, 2);
+  reply(progressResult({ status: 'completed' }));
+  await uiTick();
+  assert.equal(host.nodes.get('status').textContent, '已完成');
+  assert.equal(host.timerCount(60000), 0);
+  assert.equal(host.nodes.get('autoRefresh').hidden, true);
+  for (const read of readRequests()) {
+    assert.equal(read.params.name, 'codex_progress_read');
+    assert.equal(read.params.arguments.threadId, progressScope.threadId);
+    assert.equal(read.params.arguments.turnId, progressScope.turnId);
+    assert.equal(read.params.arguments.epoch, progressScope.epoch);
+  }
+});
+
+test('sensitive form card exposes only safe cancellation', async t => {
+  const { host, id, done } = await startUiDetail(t);
+  host.receive({ id, result: uiReadyDetail({ fields: null, restriction: 'credentialHandoff', decisions: ['cancel'] }) });
+  await done;
+  assert.equal(host.nodes.get('fields').hidden, true);
+  assert.equal(host.nodes.get('accept').hidden, true);
+  assert.equal(host.nodes.get('decline').hidden, true);
+  assert.equal(host.nodes.get('cancel').disabled, false);
+  assert.match(host.nodes.get('restriction').textContent, /可信授权渠道/);
+  host.hide();
+});
+
+test('progress keeps scanning for a fourth-page terminal conflict and stops on wrong scope', async t => {
+  const makePage = (after, messages, hasMore) => ({ nextCursor: after, messages, hasMore, pendingRequests: [] });
+  const terminalEvent = (sequence, status) => ({ sequence, message: { method: 'turn/completed', params: {
+    threadId: progressScope.threadId, turn: { id: progressScope.turnId, status }
+  } } });
+  const pages = {
+    'first-cursor': makePage('p1', [terminalEvent(1, 'completed')], true),
+    p1: makePage('p2', [], true), p2: makePage('p3', [], true),
+    p3: makePage('p4', [terminalEvent(4, 'failed')], false)
+  };
+  const reads = { receive: ({ cursor }) => pages[cursor], active: () => false, supports: () => false };
+  const host = await openProgress(t);
+  async function deliver() {
+    const { message } = host.sent.at(-1);
+    const data = await readProgress(progressScope, message.params.arguments.cursor, reads);
+    host.receive({ id: message.id, result: { structuredContent: data } });
+    await uiTick();
+    return data;
+  }
+  const first = host.click('refresh');
+  const provisional = await deliver();
+  await first;
+  assert.equal(provisional.cursor, 'p3');
+  assert.equal(provisional.terminalUnconfirmed, true);
+  assert.equal(host.nodes.get('status').textContent, '状态未知');
+  host.advanceTime(60000);
+  host.expireTimer(60000);
+  await deliver();
+  assert.equal(host.nodes.get('status').textContent, '状态未知');
+  assert.match(host.nodes.get('alerts').textContent, /终态不一致/);
+  const wrong = host.click('refresh');
+  const { id } = host.sent.at(-1).message;
+  host.receive({ id, result: progressResult({ scope: { ...progressScope, turnId: 'wrong-turn' } }) });
+  await wrong;
+  assert.equal(host.nodes.get('status').textContent, '卡片已失效');
+  assert.equal(host.nodes.get('refresh').disabled, true);
+  assert.equal(host.timerCount(60000), 0);
+});
+
+test('progress keeps an old plan marked stale after a gap until a new verified plan arrives', async t => {
+  const host = await openProgress(t, undefined, progressResult({ plan: [{ step: 'Original', status: 'inProgress' }] }));
+  const refresh = async facts => {
+    const done = host.click('refresh');
+    host.receive({ id: host.sent.at(-1).message.id, result: progressResult(facts) });
+    await done;
+  };
+  await refresh({ notices: ['gap'], planStale: true, waiting: 'url', pendingApprovals: 0 });
+  assert.equal(host.nodes.get('status').textContent, '等待授权');
+  assert.equal(host.nodes.get('warning').hidden, true);
+  assert.match(host.nodes.get('planLabel').textContent, /可能已过时/);
+  await refresh({});
+  assert.match(host.nodes.get('planLabel').textContent, /可能已过时/);
+  await refresh({ plan: [{ step: 'Replacement', status: 'completed' }] });
+  assert.equal(host.nodes.get('planLabel').textContent, '当前计划');
+  assert.match(host.nodes.get('plan').textContent, /Replacement · 已完成/);
+  host.hide();
+  assert.equal(host.timerCount(60000), 0);
+});
+
+test('V3 production approval asks for the local code and never calls automatic pairing', async t => {
+  const host = await approvalHost(t, 'https://fixture.invalid');
+  host.receive({ id: host.sent[0].message.id, result: uiInit });
+  await uiTick();
+  host.receive({ ...uiSummary, params: { structuredContent: { ...uiScope, state: 'ready', pairing: 'manual' } } });
+  assert.equal(host.nodes.get('manual-pairing').hidden, false);
+  assert.deepEqual(uiToolNames(host), []);
+  const next = host.next();
+  host.nodes.get('approval-code').value = '1'.repeat(48);
+  const done = host.click('pair-confirm');
+  const { message } = await next;
+  assert.equal(message.params.name, 'codex_approval_detail');
+  assert.equal(host.nodes.get('approval-code').value, '');
+  host.receive({ id: message.id, result: uiReadyDetail({ kind: 'command', command: 'echo fixture', cwd: 'D:/fixture' }) });
+  await done;
+  assert.deepEqual(uiToolNames(host), ['codex_approval_detail']);
+  assert.equal(host.nodes.get('manual-pairing').hidden, true);
+  assert.equal(host.nodes.get('command-preview').textContent, 'echo fixture');
+});
+
+test('V3 native question card maps the selected label to the original request and sends once', async t => {
+  const host = await approvalHost(t, 'https://fixture.invalid');
+  host.receive({ id: host.sent[0].message.id, result: uiInit });
+  await uiTick();
+  const scope = { ...uiScope, turnId: 'native-turn' };
+  host.receive({ ...uiSummary, params: { structuredContent: { ...scope, state: 'ready', kind: 'userInput',
+    questions: [{ id: 'mode', header: '检查方式', question: '选择检查方式', options: [{ label: 'Exact native option' }] }] } } });
+  assert.equal(host.nodes.get('cancel').hidden, true);
+  assert.equal(host.nodes.get('decline').hidden, true);
+  assert.equal(host.nodes.get('manual-pairing').hidden, true);
+  const field = host.nodes.get('fields').children[0];
+  field.children.at(-1).children[0].selectedIndex = 1;
+  host.selectLanguage('en');
+  assert.equal(host.nodes.get('accept').textContent, 'Submit');
+  await host.click('accept', false);
+  assert.deepEqual(uiToolNames(host), []);
+  const done = host.click('accept');
+  const { message } = host.sent.at(-1);
+  assert.equal(message.params.name, 'codex_interaction_answer');
+  assert.deepEqual(JSON.parse(JSON.stringify(message.params.arguments)), { ...scope, answers: { mode: { answers: ['Exact native option'] } } });
+  host.expireTimer(25000);
+  await done;
+  await host.click('accept');
+  assert.deepEqual(uiToolNames(host), ['codex_interaction_answer']);
+  assert.match(host.nodes.get('status').textContent, /Submission outcome unknown/);
+});
+
+test('V3 receive routes pending native interactions and keeps the candidate key issuer out of production discovery', async t => {
+  const epoch = 'fixture', threadId = 'thread', turnId = 'turn';
+  const pending = (requestHandle, method, params = {}) => ({ requestHandle, method, params: { threadId, turnId, ...params } });
+  const bridge = {
+    protocol: { supportsUserInput: true }, userInputCard: () => ({}),
+    verifyBrowserApproval: () => false, manualBrowserApproval: true,
+    issueBrowserApprovalKey: () => assert.fail('candidate key issuance must be unavailable in production'),
+    receive: async () => ({ pendingRequests: [
+      pending('question', 'item/tool/requestUserInput'),
+      pending('form', 'mcpServer/elicitation/request', { mode: 'form' }),
+      pending('url', 'mcpServer/elicitation/request', { mode: 'url' }),
+      pending('file', 'item/fileChange/requestApproval'),
+      pending('unavailable', 'mcpServer/elicitation/request', { mode: 'deviceVerification' }),
+    ] }),
+  };
+  const token = randomBytes(32).toString('base64url');
+  const approvalHtml = await readFile(new URL('../src/approval.html', import.meta.url), 'utf8');
+  const http = await startMcp({ bridge, token, port: 0, approvalHtml });
+  const client = new Client({ name: 'v3-card-discovery', version: '1.0.0' });
+  t.after(async () => { await client.close(); await new Promise(resolve => http.close(resolve)); });
+  await client.connect(new StreamableHTTPClientTransport(new URL('http://127.0.0.1:' + http.address().port + '/mcp'), {
+    requestInit: { headers: { 'x-codex-bridge-token': token } }
+  }));
+  const { tools } = await client.listTools();
+  assert.equal(tools.some(tool => tool.name === 'codex_approval_pair'), false);
+  assert.equal((await client.callTool({ name: 'codex_approval_pair',
+    arguments: { epoch, threadId, requestHandle: 'file' } })).isError, true);
+  assert.equal(tools.find(tool => tool.name === 'codex_interaction_card')._meta.ui.resourceUri, 'ui://codex-bridge/approval.html');
+  assert.deepEqual(tools.find(tool => tool.name === 'codex_interaction_answer')._meta.ui.visibility, ['app']);
+  const result = await client.callTool({ name: 'codex_receive', arguments: { epoch, threadId, waitMs: 0 } });
+  const cards = result.structuredContent.cards;
+  assert.deepEqual(cards.map(({ kind, view, tool }) => [kind, view, tool]), [
+    ['question', 'interaction', 'codex_interaction_card'], ['form', 'interaction', 'codex_approval_card'],
+    ['url', 'interaction', 'codex_approval_card'], ['approval', 'approval', 'codex_approval_card']
+  ]);
+  assert.deepEqual(cards[0].scope, { epoch, threadId, turnId, requestHandle: 'question' });
+  assert.deepEqual(cards[1].scope, { epoch, threadId, requestHandle: 'form' });
+  assert.equal(cards[1].turnId, turnId);
 });
 
 test('actual Ajv compiles generated-style schemas and checks native request and response', async t => {

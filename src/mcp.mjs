@@ -2,6 +2,7 @@ import { createServer } from 'node:http';
 import { timingSafeEqual } from 'node:crypto';
 import { bridgeVersion } from './deployment.mjs';
 import { BridgeRequestError } from './boundary.mjs';
+import { nativeCardKind } from './elicitation.mjs';
 import { progressContinuationLimit } from './progress.mjs';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
@@ -10,6 +11,7 @@ import { z } from 'zod';
 const id = z.string().min(1).max(512);
 const params = z.record(z.string(), z.unknown());
 const approvalScope = { epoch: id, threadId: id, requestHandle: id };
+const questionScope = { ...approvalScope, turnId: id };
 const progressScope = { epoch: id, threadId: id, turnId: id };
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const approvalUi = 'ui://codex-bridge/approval.html';
@@ -59,15 +61,32 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml) {
           continuation: z.string().min(1).max(progressContinuationLimit).optional() }).strict(), { ui: { visibility: ['app'] } }]
     );
   }
-  if (bridge.verifyBrowserApproval) {
+  const questionUi = approvalHtml && bridge.protocol?.supportsUserInput === true && bridge.userInputCard;
+  if (bridge.verifyBrowserApproval || questionUi) {
     if (!approvalHtml?.trim()) throw new Error('Cannot read the browser approval resource at startup');
     mcp.registerResource('codex-approval-card', approvalUi, { mimeType: appMimeType }, async () => ({
       contents: [{ uri: approvalUi, mimeType: appMimeType, text: approvalHtml }]
     }));
+  }
+  if (questionUi) {
+    exposedTools.push(
+      ['codex_interaction_card', 'userInputCard', true, 'Open a pending native question using its exact request and Turn scope.',
+        z.object(questionScope).strict(), { ui: { resourceUri: approvalUi } }],
+      ['codex_interaction_read', 'userInputCard', true, 'Read current status for an existing native question card.',
+        z.object(questionScope).strict(), { ui: { visibility: ['app'] } }],
+      ['codex_interaction_answer', 'userInputAnswer', false, 'Submit the answers selected by the user for this native question.',
+        z.object({ ...questionScope, answers: z.record(id, z.object({ answers: z.array(z.string()).min(1).max(2) }).strict()) }).strict(),
+        { ui: { visibility: ['app'] } }]
+    );
+  }
+  if (bridge.verifyBrowserApproval) {
     exposedTools.push(
       ['codex_approval_card', 'browserApprovalCard', true,
         'Open the approval card for a pending native request. Get its scope from codex_receive.',
         z.object(approvalScope).strict(), { ui: { resourceUri: approvalUi } }],
+      ...(!bridge.manualBrowserApproval && bridge.issueBrowserApprovalKey ? [['codex_approval_pair', 'browserApprovalPair', true,
+        'Initialize a proof key for one active approval card.',
+        z.object(approvalScope).strict(), { ui: { visibility: ['app'] } }]] : []),
       ['codex_approval_detail', 'browserApprovalDetail', true,
         'Read the pending request preview in the approval app.',
         z.object({ ...approvalScope, proof: digest }).strict(), { ui: { visibility: ['app'] } }],
@@ -80,12 +99,30 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml) {
     mcp.registerTool(name, { description, inputSchema, ...(meta && { _meta: meta }),
       annotations: { readOnlyHint, destructiveHint: !readOnlyHint, idempotentHint: readOnlyHint, openWorldHint: !readOnlyHint } }, async args => {
       try {
-        const result = await (queryStatus && method === 'query' && args.method === 'bridge/status'
+        let result = await (queryStatus && method === 'query' && args.method === 'bridge/status'
           ? queryStatus(args) : bridge[method](args));
+        if (method === 'receive' && Array.isArray(result.pendingRequests)) {
+          const cards = result.pendingRequests.flatMap(request => {
+            const kind = nativeCardKind(request);
+            const { threadId, turnId } = request.params ?? {};
+            if (!kind || !threadId || !turnId || (kind !== 'question' && !bridge.verifyBrowserApproval) ||
+                (kind === 'question' && !questionUi)) return [];
+            const { requestHandle } = request;
+            return [{ kind, view: kind === 'approval' ? 'approval' : 'interaction',
+              tool: kind === 'question' ? 'codex_interaction_card' : 'codex_approval_card',
+              turnId, scope: { epoch: args.epoch, threadId, requestHandle, ...(kind === 'question' && { turnId }) } }];
+          });
+          if (cards.length) result = { ...result, cards };
+        }
+        if (method === 'browserApprovalPair') {
+          return typeof result?.key === 'string'
+            ? { content: [], _meta: { browserApproval: { key: result.key } } }
+            : { isError: true, content: [] };
+        }
         if (method === 'browserApprovalDetail') return { content: [], _meta: { approvalCard: result } };
         return { content: [{ type: 'text', text: JSON.stringify(result) }], structuredContent: result };
       } catch (e) {
-        if (method === 'browserApprovalDetail') return { isError: true, content: [] };
+        if (method === 'browserApprovalPair' || method === 'browserApprovalDetail') return { isError: true, content: [] };
         const result = { state: 'error', error: e instanceof BridgeRequestError
           ? { code: e.code, message: e.message }
           : { code: 'bridgeError', message: 'Bridge request failed' } };

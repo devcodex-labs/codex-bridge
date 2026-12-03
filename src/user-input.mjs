@@ -18,7 +18,20 @@ const text = (value, limit, sanitize, allowEmpty = false) => typeof value === 's
   (allowEmpty || !!value.trim()) && value.length <= limit && !/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\p{Cf}\p{Cs}]/u.test(value) &&
   sanitize(value) === value && !credentialValue.test(value) && !assignsCredential.test(value) && !/https?:\/\/[^\s]*[?@#]/iu.test(value);
 const line = (value, limit, sanitize) => text(value, limit, sanitize) && !/[\n\t\u2028\u2029]/u.test(value);
-const requestsCredential = value => asksForCredential.test(value) || asksForCredentialValue.test(value);
+export const requestsCredential = value => asksForCredential.test(value) || asksForCredentialValue.test(value);
+const formSecret = /^(?:\b(?:password|passphrase|passcode|otp|mfa code|verification code|one[- ]time code|api[-_ ]key|(?:access|refresh|session)[-_ ]token|payment credentials?|(?:credit |debit )?card number|cvv|cvc)\b|密码|口令|验证码|令牌|密钥|支付凭据|银行卡号)/iu;
+export function requestsFormCredential(value) {
+  if (typeof value !== 'string') return false;
+  const prompts = /(?:\b(?:enter|paste|provide|send|share|type|submit|give me|tell me)\b|输入|粘贴|提供|发送|填写|告诉我)/giu;
+  const qualifiers = /^\s*(?:(?:your|the|a|an|actual|valid|current|existing|raw|account|real)\s+|你(?:的)?|当前|实际|有效|真实){0,5}\s*/iu;
+  for (const match of value.matchAll(prompts)) {
+    const preceding = value.slice(0, match.index);
+    if (/(?:\b(?:do not|don't|never|must not|should not|cannot|can't)(?:\s+(?:ever|please))?\s+|不要|禁止|不得|请勿)\s*$/iu.test(preceding)) continue;
+    if (formSecret.test(value.slice(match.index + match[0].length).replace(qualifiers, ''))) return true;
+  }
+  return false;
+}
+
 const prompt = (value, limit, sanitize, allowEmpty = false) =>
   text(value, limit, sanitize, allowEmpty) && !requestsCredential(value);
 

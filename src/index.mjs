@@ -6,6 +6,13 @@ import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { bridgeVersion, readDeployment } from './deployment.mjs';
+import { createManualBrowserApproval } from './browser-approval.mjs';
+
+export function productionBrowserApproval(interactive, approvalPolicy) {
+  if (!interactive || approvalPolicy === 'never') return { bridgeOptions: {} };
+  const { pairingCode, verify } = createManualBrowserApproval();
+  return { pairingCode, bridgeOptions: { verifyBrowserApproval: verify, manualBrowserApproval: true } };
+}
 
 const exec = promisify(execFile);
 const configFields = new Set(['host', 'port', 'allowedRoots', 'codexExecutable', 'sandbox', 'approvalPolicy', 'approvalsReviewer', 'workspaceWrite', 'defaultModel', 'defaultReasoningEffort', 'tempArtifactsDir']);
@@ -159,22 +166,21 @@ async function main() {
   const token = process.env.CODEX_BRIDGE_TOKEN;
   if (!tokenPattern.test(token ?? '')) throw new Error('Set CODEX_BRIDGE_TOKEN to an independent random base64url token');
   const { build, approvalHtml, progressHtml } = await readDeployment();
-  const [appServer, boundaryModule, bridgeModule, browserModule, native, mcp, schema, controllerModule] =
+  const [appServer, boundaryModule, bridgeModule, native, mcp, schema, controllerModule] =
     await Promise.all([
-      import('./app-server.mjs'), import('./boundary.mjs'), import('./bridge.mjs'), import('./browser-approval.mjs'),
+      import('./app-server.mjs'), import('./boundary.mjs'), import('./bridge.mjs'),
       import('./codex-executable.mjs'), import('./mcp.mjs'), import('./protocol.mjs'), import('./native-controller.mjs')
     ]);
   const { filteredEnvironment, idKey, spawnAppServer } = appServer;
   const { createBoundary } = boundaryModule;
   const { Bridge, createSanitizer } = bridgeModule;
-  const { createBrowserApproval } = browserModule;
   const { NativeIdentityError, resolveCodexExecutable, verifyNativeExecutable } = native;
   const { startMcp } = mcp;
   const { NativeController } = controllerModule;
   const config = await readConfig(configPath, configArgument === undefined, boundaryModule);
   const interactive = process.stdin.isTTY && process.stderr.isTTY;
-  const browserApproval = interactive && config.approvalPolicy !== 'never' ? createBrowserApproval() : undefined;
-  if (browserApproval && !approvalHtml?.trim()) throw new Error('Cannot read the browser approval resource at startup');
+  const browserApproval = productionBrowserApproval(interactive, config.approvalPolicy);
+  if (browserApproval.pairingCode && !approvalHtml?.trim()) throw new Error('Cannot read the browser approval resource at startup');
   if (!progressHtml?.trim()) throw new Error('Cannot read the browser progress resource at startup');
   const executable = await resolveCodexExecutable(config.codexExecutable);
   const allowedRoots = config.allowedRoots ?? [await defaultWorkspace()];
@@ -189,7 +195,7 @@ async function main() {
   const boundary = await createBoundary({
     allowedRoots, nativeFields: protocol.fields, sandbox, approvalPolicy, approvalsReviewer, networkAccess, defaultModel, defaultReasoningEffort, tempArtifactsDir
   });
-  const sanitize = createSanitizer([token, browserApproval?.pairingCode, process.env.CONTROL_PLANE_API_KEY, process.env.OPENAI_API_KEY, process.env.OPENAI_ADMIN_KEY]);
+  const sanitize = createSanitizer([token, browserApproval.pairingCode, process.env.CONTROL_PLANE_API_KEY, process.env.OPENAI_API_KEY, process.env.OPENAI_ADMIN_KEY]);
   const confirmLocal = localConfirmation(sanitize);
   const controller = new NativeController({
     spawnConnection: async signal => {
@@ -205,7 +211,7 @@ async function main() {
     },
     verifyIdentity: signal => verifyNativeExecutable(executable, pinned, { signal }),
     makeBridge: connection => new Bridge({ connection, protocol, boundary, idKey, confirmLocal,
-      verifyBrowserApproval: browserApproval?.verify, sanitize, codexVersion: pinned.version, build, nativeIdentity }),
+      ...browserApproval.bridgeOptions, sanitize, codexVersion: pinned.version, build, nativeIdentity }),
     validateInitialization: protocol.initialization,
     reportDisconnect: diagnostic => process.stderr.write(`Native App Server disconnected (${diagnostic.reason}) ${JSON.stringify(diagnostic)}\n`)
   });
@@ -239,7 +245,7 @@ async function main() {
       throw new Error('Could not verify a stable Bridge deployment during startup. Retry after the checkout or install finishes.');
     }
     http = await startMcp({ capture: () => controller.capture(), token, port: config.port,
-      approvalHtml: browserApproval ? approvalHtml : null, progressHtml });
+      approvalHtml, progressHtml });
     if (shutdown) { http.close(); http.closeAllConnections(); await shutdown; return; }
     http.on('error', () => {
       process.stderr.write('Bridge loopback listener failed\n');
@@ -248,7 +254,7 @@ async function main() {
     });
     process.stdout.write(`Codex Bridge ready at http://127.0.0.1:${config.port}/mcp (Bridge ${bridgeVersion}, ${pinned.version})\n`);
     process.stdout.write(`Authorized directories (${boundary.sandbox}): ${JSON.stringify(boundary.roots)}\n`);
-    if (browserApproval) process.stderr.write(`Browser approval pairing code for this Bridge process: ${browserApproval.pairingCode}\n`);
+    if (browserApproval.pairingCode) process.stderr.write('Browser approval pairing code for this Bridge process: ' + browserApproval.pairingCode + '\n');
   } catch (error) {
     await stop();
     throw error;

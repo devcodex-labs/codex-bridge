@@ -1,5 +1,6 @@
 import Ajv from 'ajv';
 import addFormats from 'ajv-formats';
+import { requestsFormCredential } from './user-input.mjs';
 
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value) && !JSON.isRawJSON(value);
 const keys = (value, allowed) => object(value) && Object.keys(value).every(key => allowed.includes(key));
@@ -50,8 +51,20 @@ function bounds(source, target, min, max, valid) {
   check(!(target[min] > target[max]));
 }
 
+export function sensitiveFormField(name, source) {
+  const label = [name, source?.title].filter(Boolean).join(' ').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[_-]/g, ' ');
+  return /(?:\b(?:pass(?:word|phrase|code)|otp|mfa|verification code|api key|access token|payment credentials?|card number|cvv|cvc)\b|密码|口令|验证码|密钥|令牌|银行卡号)/iu.test(label) ||
+    requestsFormCredential(source?.description) || requestsFormCredential(source?.title);
+}
+
+export function sensitiveElicitationForm({ message, requestedSchema }) {
+  const properties = requestedSchema?.properties;
+  return requestsFormCredential(message) || (object(properties) && Object.entries(properties).some(([name, field]) => sensitiveFormField(name, field)));
+}
+
 function property(name, source, required) {
   check(object(source) && ['title', 'description'].every(key => !nonNull(source, key) || string(source[key])));
+  check(!sensitiveFormField(name, source));
   const schema = { type: source.type };
   let options;
   switch (source.type) {
@@ -145,4 +158,18 @@ export function validApprovalContent(content) {
   return object(content) && Object.entries(content).every(([key, value]) => key !== '__proto__' &&
     (string(value) || number(value) || typeof value === 'boolean' || (Array.isArray(value) && value.every(string)))) &&
     Buffer.byteLength(JSON.stringify(content)) <= 8192;
+}
+
+export function nativeCardKind({ method, params }) {
+  switch (method) {
+    case 'item/tool/requestUserInput': return 'question';
+    case 'mcpServer/elicitation/request':
+      if (elicitationFormModes.has(params?.mode)) return 'form';
+      if (params?.mode === 'url') return 'url';
+      return undefined;
+    case 'item/commandExecution/requestApproval':
+    case 'item/fileChange/requestApproval':
+    case 'item/permissions/requestApproval': return 'approval';
+    default: return undefined;
+  }
 }

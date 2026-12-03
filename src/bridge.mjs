@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { ReleasedThreads, RpcCapacityError, RpcLedger, ThreadEvents, eventThread } from './messages.mjs';
 import { PendingRequests } from './approvals.mjs';
 import { BridgeRequestError, queryMethods, callMethods, localCommandCwd } from './boundary.mjs';
-import { validApprovalContent } from './elicitation.mjs';
+import { nativeCardKind, validApprovalContent } from './elicitation.mjs';
 import { userInputRequest } from './user-input.mjs';
 import { NativeCapacityError, NativeWriteSkipped } from './app-server.mjs';
 import { nativeFault } from './diagnostics.mjs';
@@ -20,7 +20,7 @@ const notificationTurnId = ({ method, params }) =>
   method === 'turn/started' || method === 'turn/completed' ? params?.turn?.id : params?.turnId;
 const eventScope = risk => risk ? { eventScope: 'turnOnly', eventScopeReason: risk } : {};
 class ThreadReleaseBlocked extends Error {}
-const invalidProof = () => ({ state: 'error', error: { code: 'invalidProof', message: 'Browser approval pairing code is wrong or expired' } });
+const invalidProof = () => ({ state: 'error', error: { code: 'invalidProof', message: 'Browser approval proof is invalid' } });
 const isolatedThread = () => ({ state: 'error', error: {
   code: 'threadUncertain', message: 'Thread is read-only for this epoch; reconcile native history'
 } });
@@ -150,9 +150,9 @@ export class Bridge {
   #accountRouting;
   #accountUserId;
   #startupAccountRouting;
-  constructor({ connection, protocol, boundary, idKey, confirmLocal, verifyBrowserApproval, sanitize = createSanitizer(),
+  constructor({ connection, protocol, boundary, idKey, confirmLocal, verifyBrowserApproval, issueBrowserApprovalKey, manualBrowserApproval = false, sanitize = createSanitizer(),
     codexVersion = 'unknown', build = { state: 'unknown' }, nativeIdentity = null, waitMs = 15000, rpcLedgerOptions }) {
-    Object.assign(this, { connection, protocol, boundary, sanitize, codexVersion, build, nativeIdentity, waitMs, epoch: connection.epoch, verifyBrowserApproval });
+    Object.assign(this, { connection, protocol, boundary, sanitize, codexVersion, build, nativeIdentity, waitMs, epoch: connection.epoch, verifyBrowserApproval, issueBrowserApprovalKey, manualBrowserApproval });
     this.ledger = new RpcLedger(this.epoch, rpcLedgerOptions);
     this.events = new ThreadEvents(this.epoch);
     if (protocol.supportsStartupWorkspaceRouting) this.#startupAccountRouting = { notification: Promise.withResolvers() };
@@ -738,6 +738,10 @@ export class Bridge {
         }
       }
       const response = { state: 'ok', result: this.sanitize(publicResult(method, result)), ...scope };
+      if (start && !t.isolation && !t.uncertain && t.verifiedTurn === result.turn.id) {
+        response.card = { view: 'progress', tool: 'codex_progress_card',
+          scope: { epoch: this.epoch, threadId: prepared.threadId, turnId: t.verifiedTurn } };
+      }
       const { tempArtifactsDir } = this.boundary;
       if (tempArtifactsDir !== undefined && (reserved || method === 'thread/read')) {
         response.artifactDirectory = this.sanitize(threadArtifactDirectory(tempArtifactsDir, result.thread.id));
@@ -849,7 +853,8 @@ export class Bridge {
     if (this.#accountRouting) await this.verifyAccountRouting();
     this.#checkAccountScope();
     if (cwd !== t.cwd || this.#threads.get(args.threadId) !== t) throw scopeError('Thread not admitted');
-    return { ...r, ...eventScope(t.releaseRisk), pendingRequests: this.pending.list(args.threadId), threadFault: t.isolation ?? null };
+    const pendingRequests = this.pending.list(args.threadId);
+    return { ...r, ...eventScope(t.releaseRisk), pendingRequests, threadFault: t.isolation ?? null };
   }
   async progress(args) {
     fields(args, ['epoch', 'threadId', 'turnId', 'cursor', 'continuation']);
@@ -868,6 +873,7 @@ export class Bridge {
     };
     const view = await readProgress(scope, args.cursor, {
       receive: options => this.receive(options),
+      pending: () => { checkBinding(); return this.pending.list(threadId); },
       query: (method, params) => {
         checkBinding();
         return this.query({ method, expectedEpoch: epoch, params }, { waitMs: Math.min(this.waitMs, 1500), progress });
@@ -921,7 +927,29 @@ export class Bridge {
     const detail = await this.#approvalPreview(args);
     if (detail.state !== 'ready') return detail;
     const { state, kind, mode, method, expiresAt } = detail;
-    return { ...args, state, kind, method, expiresAt, ...(mode && { mode }) };
+    return { ...args, state, kind, method, expiresAt, ...(mode && { mode }),
+      ...(this.manualBrowserApproval && { pairing: 'manual' }) };
+  }
+  async userInputCard(scope) {
+    fields(scope, ['epoch', 'threadId', 'turnId', 'requestHandle']);
+    const { threadId, turnId, requestHandle } = scope;
+    identifier(turnId);
+    if (!await this.#checkApprovalScope(scope)) return { state: 'stale' };
+    const thread = this.#threads.get(threadId);
+    if (!thread || thread.isolation || thread.uncertain || thread.active !== turnId || thread.verifiedTurn !== turnId) {
+      return { state: 'stale' };
+    }
+    const pending = this.pending.list(threadId).find(request => request.requestHandle === requestHandle &&
+      nativeCardKind(request) === 'question' && request.params.turnId === turnId);
+    if (!pending) return { state: 'stale' };
+    if (pending.responding) return { state: 'pending' };
+    return { ...scope, state: 'ready', kind: 'userInput', questions: pending.params.questions };
+  }
+  async userInputAnswer({ answers, ...scope }) {
+    const card = await this.userInputCard(scope);
+    if (card.state !== 'ready') return card;
+    const { turnId, ...request } = scope;
+    return this.respond({ ...request, result: { answers } });
   }
   async #approvalPreview(args) {
     fields(args, ['epoch', 'threadId', 'requestHandle']);
@@ -930,6 +958,12 @@ export class Bridge {
     const preview = await this.pending.browserPreview(args.threadId, args.requestHandle);
     if (this.#accountRouting || this.#accountScopeChanged) return { state: 'stale' };
     return { ...preview, ...args };
+  }
+  async browserApprovalPair(scope) {
+    if (this.manualBrowserApproval || !this.issueBrowserApprovalKey) return error('Browser approval bootstrap is disabled');
+    const preview = await this.#approvalPreview(scope);
+    if (preview.state !== 'ready') return preview;
+    return { key: this.issueBrowserApprovalKey(scope) };
   }
   async browserApprovalDetail({ proof, ...scope }) {
     fields(scope, ['epoch', 'threadId', 'requestHandle']);

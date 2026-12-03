@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>N06-P0</title>
+  <script src="/n06-p0/app.js" defer></script>
+</head>
+<body>
+  <main>
+    <h1 id="status" role="status">LOGIN_REQUIRED</h1>
+    <p id="handoff">请本人接管此标签页。输入虚构账号 poc-user 和你临时编造的任意非空假密码。此模拟页仅验证操作交接。</p>
+    <form id="login" method="post" action="/n06-p0/login" autocomplete="off">
+      <input type="hidden" name="taskId" value="$$TASK_ID$$">
+      <p><label>虚构账号 <input name="username" required autocomplete="off"></label></p>
+      <p><label>假密码 <input name="password" type="password" required autocomplete="new-password"></label></p>
+      <button type="submit">登录</button>
+    </form>
+    <p id="user" hidden>Synthetic user</p>
+    <button id="continue" type="button" hidden>Continue</button>
+    <p id="marker" hidden>n06-p0-synthetic-task</p>
+    <p id="error" role="alert" hidden></p>
+  </main>
+</body>
+</html>

@@ -2,7 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { execFile } from 'node:child_process';
-import { createHash, webcrypto } from 'node:crypto';
+import { createHash, createHmac, webcrypto } from 'node:crypto';
+import { canonicalJson } from '../src/browser-approval.mjs';
+import { productionBrowserApproval } from '../src/index.mjs';
 import { access, mkdtemp, mkdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -840,11 +842,12 @@ test('progress reports incremental windows, truncation, partial and pending read
   });
   const window = await bridge.progress({ ...scope, cursor: first.cursor });
   assert.ok(window.notices.includes('gap'));
-  assert.ok(window.notices.includes('eventMore'));
+  assert.ok(!window.notices.includes('eventMore'));
+  assert.equal(window.planStale, true);
   assert.ok(window.notices.includes('eventTruncated'));
   assert.equal(window.events.length, 8);
   const next = await bridge.progress({ ...scope, cursor: window.cursor });
-  assert.ok(next.events[0].sequence > window.events.at(-1).sequence);
+  assert.deepEqual(next.events, []);
   assert.ok(!next.notices.includes('eventMore'));
   assert.deepEqual((await bridge.progress({ ...scope, cursor: first.cursor })).events, window.events);
 
@@ -868,7 +871,7 @@ test('progress reports incremental windows, truncation, partial and pending read
   const receipt = await bridge.progress({ ...scope, turnId: 'unseen' });
   assert.equal(receipt.state, 'unverified');
   assert.equal(receipt.status, 'unknown');
-  assert.deepEqual(receipt.notices, ['gap', 'eventMore', 'eventTruncated', 'historyPending']);
+  assert.deepEqual(receipt.notices, ['gap', 'eventTruncated', 'historyPending']);
   assert.equal(typeof receipt.continuation, 'string');
   hold.resolve({ result: { data: [] } });
   connection.close('fixture-native-disconnect');
@@ -896,9 +899,9 @@ test('F01-R01 progress advances past a page without the scoped Turn', async t =>
   connection.complete(threadId, scope.turnId);
   const firstPage = await bridge.receive({ epoch: 'e', threadId, cursor: opened.cursor, limit: 16, waitMs: 0 });
   const repeated = await bridge.progress({ ...scope, cursor: opened.cursor });
-  assert.equal(repeated.cursor, firstPage.nextCursor);
-  assert.equal(repeated.state, 'unverified');
-  assert.equal(repeated.status, 'unknown');
+  assert.notEqual(repeated.cursor, firstPage.nextCursor);
+  assert.equal(repeated.state, 'ready');
+  assert.equal(repeated.status, 'completed');
   assert.ok(repeated.notices.includes('historyPending'));
   hold.resolve({ result: { data: [] } });
   const second = await bridge.progress({ ...scope, cursor: repeated.cursor, continuation: repeated.continuation });
@@ -1807,7 +1810,8 @@ test('F03 native question waits for a scoped human answer without opening the ap
   const { bridge, connection, a, b, call, start } = await fixture(t, { nativeProtocol: inputProtocol,
     verifyBrowserApproval: pairing.verify, confirmLocal: () => assert.fail('question invoked approval confirmation') });
   const threadId = await start(a), other = await start(b);
-  const { result: { turn } } = await call('turn/start', { threadId, input: turnInput });
+  const { result: { turn }, card: progressCard } = await call('turn/start', { threadId, input: turnInput });
+  assert.deepEqual(progressCard, { view: 'progress', tool: 'codex_progress_card', scope: { epoch: 'e', threadId, turnId: turn.id } });
   const scope = { epoch: 'e', threadId };
   const read = () => bridge.receive({ ...scope, waitMs: 0 });
   const status = (await bridge.query({ method: 'bridge/status' })).result;
@@ -1827,9 +1831,9 @@ test('F03 native question waits for a scoped human answer without opening the ap
   const reply = { ...scope, requestHandle: pending.requestHandle, result: { answers: { path: { answers: ['Tests'] } } } };
   const { result, ...cardScope } = reply;
   assert.deepEqual(await bridge.browserApprovalCard(cardScope), { state: 'stale', ...cardScope });
-  const { detail, argsFor } = await browserTools(bridge, pairing);
-  assert.deepEqual(await detail(cardScope), { state: 'stale', ...cardScope });
-  assert.deepEqual(await bridge.browserRespond(await argsFor(cardScope, 'accept')), { state: 'stale' });
+  const { detail, argsFor } = browserTools(bridge, pairing, cardScope);
+  assert.deepEqual(await detail(), { state: 'stale', ...cardScope });
+  assert.deepEqual(await bridge.browserRespond(await argsFor()), { state: 'stale' });
   assert.deepEqual(await bridge.respond({ ...reply, threadId: other }), { state: 'stale' });
   assert.deepEqual(await bridge.respond({ ...reply, epoch: 'old' }), { state: 'stale' });
   for (const invalid of [{ answers: {} }, { answers: { bad: { answers: ['Tests'] } } },
@@ -1838,7 +1842,11 @@ test('F03 native question waits for a scoped human answer without opening the ap
     { decision: 'accept' }]) {
     await assert.rejects(bridge.respond({ ...reply, result: invalid }), { code: 'requestRejected' });
   }
-  assert.deepEqual(await bridge.respond(reply), { state: 'forwarded', decision: 'answered' });
+  const inputScope = { ...cardScope, turnId: turn.id };
+  assert.equal((await bridge.userInputCard({ ...inputScope, turnId: 'other' })).state, 'stale');
+  assert.deepEqual((await bridge.userInputCard(inputScope)).questions, [question]);
+  assert.deepEqual(await bridge.userInputAnswer({ ...inputScope, answers: result.answers }), { state: 'forwarded', decision: 'answered' });
+  assert.equal((await bridge.userInputAnswer({ ...inputScope, answers: result.answers })).state, 'stale');
   assert.deepEqual(await bridge.respond(reply), { state: 'alreadyResponded', decision: 'answered' });
   assert.deepEqual(await bridge.browserApprovalCard(cardScope), { state: 'stale', ...cardScope });
   assert.deepEqual(connection.sent, [{ id: 0, payload: { result } }]);
@@ -2015,9 +2023,7 @@ test('approval exposed only for owned active Turn and reply rejected after compl
   connection.complete(x,turn); assert.equal((await bridge.respond({epoch:'e',threadId:x,requestHandle:pending.requestHandle,result:{decision:'decline'}})).state,'stale');
 });
 
-async function browserTools(bridge, pairing) {
-  const key = await webcrypto.subtle.importKey('raw', Buffer.from(pairing.pairingCode, 'hex'),
-    { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+function browserTools(bridge, pairing, scope) {
   function canonical(value) {
     if (Array.isArray(value)) return '[' + value.map(canonical).join(',') + ']';
     if (value !== null && typeof value === 'object') {
@@ -2025,38 +2031,39 @@ async function browserTools(bridge, pairing) {
     }
     return JSON.stringify(value);
   }
-  const digests = new Map();
-  const scopeKey = ({ epoch, threadId, requestHandle }) => JSON.stringify([epoch, threadId, requestHandle]);
-  const proof = async (action, { epoch, threadId, requestHandle }, ...values) => Buffer.from(await webcrypto.subtle.sign(
-    'HMAC', key, Buffer.from(canonical(['codex-bridge/browser-approval/v3', action, epoch, threadId, requestHandle, ...values]))
+  const { epoch, threadId, requestHandle } = scope;
+  const key = webcrypto.subtle.importKey('raw', Buffer.from(pairing.issueKey(scope), 'hex'),
+    { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  let lastDigest;
+  const proof = async (action, ...values) => Buffer.from(await webcrypto.subtle.sign(
+    'HMAC', await key, Buffer.from(canonical(['codex-bridge/browser-approval/v3', action, epoch, threadId, requestHandle, ...values]))
   )).toString('hex');
-  const detailArgs = async scope => ({ ...scope, proof: await proof('detail', scope) });
-  const detail = async scope => {
-    const data = await bridge.browserApprovalDetail(await detailArgs(scope));
+  const detailArgs = async () => ({ ...scope, proof: await proof('detail') });
+  const detail = async () => {
+    const data = await bridge.browserApprovalDetail(await detailArgs());
     if (data.state === 'ready') {
       const { epoch, threadId, requestHandle, previewVersion, previewDigest, ...view } = data;
       const digest = Buffer.from(await webcrypto.subtle.digest('SHA-256', Buffer.from(canonical([previewVersion, view])))).toString('hex');
       assert.equal(digest, previewDigest);
-      digests.set(scopeKey(scope), digest);
+      lastDigest = digest;
     }
     return data;
   };
-  const argsFor = async ({ epoch, threadId, requestHandle, decision = 'accept', content = null, previewDigest, proof: givenProof }) => {
-    const scope = { epoch, threadId, requestHandle };
-    const digest = previewDigest ?? digests.get(scopeKey(scope)) ?? (await detail(scope)).previewDigest ?? '0'.repeat(64);
-    return { ...scope, previewDigest: digest, decision, content, proof: givenProof ?? await proof('submit', scope, digest, decision, content) };
+  const argsFor = async ({ decision = 'accept', content = null, previewDigest, proof: givenProof } = {}) => {
+    const digest = previewDigest ?? lastDigest ?? (await detail()).previewDigest ?? '0'.repeat(64);
+    return { ...scope, previewDigest: digest, decision, content, proof: givenProof ?? await proof('submit', digest, decision, content) };
   };
   return {
     detail, detailArgs, argsFor,
-    sign: async args => (await argsFor(args)).proof,
     submit: async args => bridge.browserRespond(await argsFor(args))
   };
 }
 
-test('browser command approval requires the local pairing key and one active scoped request', async t => {
+test('browser command approval requires a per-card key and an active scoped request', async t => {
   const pairing = createBrowserApproval();
-  const { bridge, connection, a, b, start, call } = await fixture(t, { verifyBrowserApproval: pairing.verify });
-  const { sign, submit, detail } = await browserTools(bridge, pairing);
+  const { bridge, connection, a, b, start, call } = await fixture(t, {
+    verifyBrowserApproval: pairing.verify, issueBrowserApprovalKey: pairing.issueKey
+  });
   const threadId = await start(a), otherThreadId = await start(b);
   const { result: { turn } } = await call('turn/start', { threadId, input: turnInput });
   const nativeId = JSON.rawJSON('9223372036854775807');
@@ -2069,24 +2076,36 @@ test('browser command approval requires the local pairing key and one active sco
   await new Promise(resolve => setImmediate(resolve));
   const [{ requestHandle }] = (await bridge.receive({ epoch: 'e', threadId, waitMs: 0 })).pendingRequests;
   const scope = { epoch: 'e', threadId, requestHandle };
-  const preview = await detail(scope);
+  const { argsFor, submit, detail } = browserTools(bridge, pairing, scope);
+  const preview = await detail();
   assert.equal(preview.state, 'ready');
   assert.equal(preview.kind, 'command');
   assert.equal(preview.command, 'echo test');
   assert.equal(preview.cwd, a);
   assert.deepEqual(preview.decisions, ['accept', 'decline', 'cancel']);
-  assert.equal(JSON.stringify(preview).includes(pairing.pairingCode), false);
-  assert.equal((await submit({ ...scope, proof: '0'.repeat(64) })).error.code, 'invalidProof');
+  const cardKey = pairing.issueKey(scope);
+  assert.deepEqual(await bridge.browserApprovalPair(scope), { key: cardKey });
+  assert.equal(Object.hasOwn(pairing, 'rootSecret'), false);
+  for (const view of [await bridge.browserApprovalCard(scope), preview]) {
+    const json = JSON.stringify(view);
+    assert.doesNotMatch(json, /"(?:rootSecret|key)"\s*:/);
+    assert.equal(json.includes(cardKey), false);
+  }
+  for (const staleScope of [{ ...scope, epoch: 'old' }, { ...scope, threadId: otherThreadId },
+    { ...scope, requestHandle: 'missing' }]) {
+    assert.equal((await bridge.browserApprovalPair(staleScope)).state, 'stale');
+  }
+  assert.equal((await submit({ proof: '0'.repeat(64) })).error.code, 'invalidProof');
   assert.equal((await bridge.respond({ ...scope, result: { decision: 'accept' } })).state, 'error');
-  const proof = await sign(scope);
-  assert.equal((await submit({ ...scope, decision: 'decline', proof })).error.code, 'invalidProof');
-  assert.equal((await submit({ ...scope, threadId: otherThreadId, proof })).error.code, 'invalidProof');
-  assert.equal((await submit({ ...scope, epoch: 'old', proof })).state, 'stale');
-  const withContent = { ...scope, content: {} };
-  assert.equal((await submit({ ...withContent, proof: await sign(withContent) })).error.code, 'invalidContent');
+  const approval = await argsFor();
+  assert.equal((await bridge.browserRespond({ ...approval, decision: 'decline' })).error.code, 'invalidProof');
+  assert.equal((await bridge.browserRespond({ ...approval, threadId: otherThreadId })).error.code, 'invalidProof');
+  assert.equal((await bridge.browserRespond({ ...approval, epoch: 'old' })).state, 'stale');
+  assert.equal((await submit({ content: {} })).error.code, 'invalidContent');
   assert.equal(connection.sent.length, 0);
-  assert.equal((await submit({ ...scope, proof })).state, 'forwarded');
-  assert.equal((await submit({ ...scope, proof })).state, 'alreadyResponded');
+  assert.equal((await bridge.browserRespond(approval)).state, 'forwarded');
+  assert.equal((await bridge.browserRespond(approval)).state, 'alreadyResponded');
+  assert.equal((await bridge.browserApprovalPair(scope)).state, 'alreadyResponded');
   assert.deepEqual(connection.sent, [{ id: nativeId, payload: { result: { decision: 'accept' } } }]);
 
   const restricted = [
@@ -2108,9 +2127,10 @@ test('browser command approval requires the local pairing key and one active sco
     await new Promise(resolve => setImmediate(resolve));
     const pending = (await bridge.receive({ epoch: 'e', threadId, waitMs: 0 })).pendingRequests;
     const next = { ...scope, requestHandle: pending.at(-1).requestHandle };
+    const restrictedCard = browserTools(bridge, pairing, next);
     assert.equal((await bridge.browserApprovalCard(next)).state, 'ready');
-    assert.ok((await detail(next)).restriction);
-    assert.equal((await submit(next)).error.code, 'invalidDecision');
+    assert.ok((await restrictedCard.detail()).restriction);
+    assert.equal((await restrictedCard.submit()).error.code, 'invalidDecision');
   }
   assert.equal(connection.sent.length, 1);
 
@@ -2118,24 +2138,23 @@ test('browser command approval requires the local pairing key and one active sco
   await new Promise(resolve => setImmediate(resolve));
   const refusal = (await bridge.receive({ epoch: 'e', threadId, waitMs: 0 })).pendingRequests.at(-1);
   const refusalScope = { ...scope, requestHandle: refusal.requestHandle };
-  assert.deepEqual((await detail(refusalScope)).decisions, ['cancel']);
+  const refusalCard = browserTools(bridge, pairing, refusalScope);
+  assert.deepEqual((await refusalCard.detail()).decisions, ['cancel']);
   assert.equal((await bridge.respond({ ...refusalScope, result: { decision: 'accept' } })).error.code, 'invalidDecision');
-  const invalidRefusal = { ...refusalScope, decision: 'decline' };
-  assert.equal((await submit({ ...invalidRefusal, proof: await sign(invalidRefusal) })).error.code, 'invalidDecision');
-  const cancel = { ...refusalScope, decision: 'cancel' };
-  const cancelProof = await sign(cancel);
-  assert.equal((await submit({ ...refusalScope, proof: cancelProof })).error.code, 'invalidProof');
-  assert.deepEqual(await submit({ ...cancel, proof: cancelProof }), { state: 'forwarded', decision: 'cancel' });
-  assert.deepEqual(await submit({ ...cancel, proof: cancelProof }), { state: 'alreadyResponded', decision: 'cancel' });
+  assert.equal((await refusalCard.submit({ decision: 'decline' })).error.code, 'invalidDecision');
+  const cancel = await refusalCard.argsFor({ decision: 'cancel' });
+  assert.equal((await bridge.browserRespond({ ...cancel, decision: 'accept' })).error.code, 'invalidProof');
+  assert.deepEqual(await bridge.browserRespond(cancel), { state: 'forwarded', decision: 'cancel' });
+  assert.deepEqual(await bridge.browserRespond(cancel), { state: 'alreadyResponded', decision: 'cancel' });
   assert.deepEqual(connection.sent[1], { id: 98, payload: { result: { decision: 'cancel' } } });
 
   connection.emit('request', commandRequest(99, { availableDecisions: ['decline', 'cancel', 'accept'] }));
   await new Promise(resolve => setImmediate(resolve));
   const pending = (await bridge.receive({ epoch: 'e', threadId, waitMs: 0 })).pendingRequests;
   const oldRequest = { ...scope, requestHandle: pending.at(-1).requestHandle };
-  assert.deepEqual((await detail(oldRequest)).decisions, ['decline', 'cancel', 'accept']);
-  const decline = { ...oldRequest, decision: 'decline' };
-  assert.deepEqual(await submit({ ...decline, proof: await sign(decline) }), { state: 'forwarded', decision: 'decline' });
+  const oldCard = browserTools(bridge, pairing, oldRequest);
+  assert.deepEqual((await oldCard.detail()).decisions, ['decline', 'cancel', 'accept']);
+  assert.deepEqual(await oldCard.submit({ decision: 'decline' }), { state: 'forwarded', decision: 'decline' });
   assert.deepEqual(connection.sent[2], { id: 99, payload: { result: { decision: 'decline' } } });
   assert.equal(connection.sent.length, 3);
 });
@@ -2143,7 +2162,13 @@ test('browser command approval requires the local pairing key and one active sco
 async function cardFixture(t, options) {
   const pairing = createBrowserApproval();
   const { bridge, connection, a, b, start, call } = await fixture(t, { ...options, verifyBrowserApproval: pairing.verify });
-  const tools = await browserTools(bridge, pairing);
+  const cards = new Map();
+  const toolsFor = ({ epoch, threadId, requestHandle }) => {
+    const key = JSON.stringify([epoch, threadId, requestHandle]);
+    if (!cards.has(key)) cards.set(key, browserTools(bridge, pairing, { epoch, threadId, requestHandle }));
+    return cards.get(key);
+  };
+  const argsFor = args => toolsFor(args).argsFor(args);
   const threadId = await start(a), otherThreadId = await start(b);
   const { result: { turn } } = await call('turn/start', { threadId, input: turnInput });
   const receive = () => bridge.receive({ epoch: 'e', threadId, waitMs: 0 });
@@ -2153,7 +2178,11 @@ async function cardFixture(t, options) {
     await new Promise(resolve => setImmediate(resolve));
     return { epoch: 'e', threadId, requestHandle: (await receive()).pendingRequests.at(-1).requestHandle };
   };
-  return { bridge, connection, a, call, threadId, otherThreadId, turn, receive, emit, request, ...tools };
+  return { bridge, connection, a, call, threadId, otherThreadId, turn, receive, emit, request, argsFor,
+    detail: scope => toolsFor(scope).detail(),
+    detailArgs: scope => toolsFor(scope).detailArgs(),
+    sign: async args => (await argsFor(args)).proof,
+    submit: async args => bridge.browserRespond(await argsFor(args)) };
 }
 
 const localEnvironment = cwd => ({ environmentId: 'local', cwd, runtimeWorkspaceRoots: [cwd] });
@@ -2637,6 +2666,70 @@ test('unsupported schemas keep only explicit refusal paths and oversized request
   assert.deepEqual((await receive()).pendingRequests, []);
   assert.equal(connection.sent.at(-1).id, 'oversized');
   assert.equal(connection.sent.at(-1).payload.error.code, -32000);
+});
+
+test('production approval assembly registers no key issuer and requires a local pairing proof', async t => {
+  const { pairingCode, bridgeOptions } = productionBrowserApproval(true, 'on-request');
+  assert.equal(productionBrowserApproval(true, 'never').pairingCode, undefined);
+  assert.equal(productionBrowserApproval(false, 'on-request').pairingCode, undefined);
+  const { bridge, connection, a, call, start } = await fixture(t, bridgeOptions);
+  const threadId = await start(a);
+  const { result: { turn } } = await call('turn/start', { threadId, input: turnInput });
+  const inbox = () => bridge.receive({ epoch: 'e', threadId, waitMs: 0 });
+  const native = nativeRequest('production-approval-fixture', threadId, turn.id);
+  native.params.cwd = a;
+  connection.emit('request', native);
+  await new Promise(resolve => setImmediate(resolve));
+  const [{ requestHandle }] = (await inbox()).pendingRequests;
+  const scope = { epoch: 'e', threadId, requestHandle };
+  const server = buildMcp(bridge, undefined, '<main>Fixture</main>');
+  const client = new Client({ name: 'production-manual-pairing-fixture', version: '1.0.0' });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  await server.connect(serverTransport);
+  await client.connect(clientTransport);
+  t.after(async () => { await client.close(); await server.close(); });
+  const tool = (name, args) => client.callTool({ name, arguments: args });
+  assert.equal((await client.listTools()).tools.some(tool => tool.name === 'codex_approval_pair'), false);
+  const rejected = await tool('codex_approval_pair', scope);
+  assert.equal(rejected.isError, true);
+  assert.equal(rejected._meta?.browserApproval, undefined);
+  assert.equal(Object.hasOwn(await bridge.browserApprovalPair(scope), 'key'), false);
+  assert.equal((await tool('codex_approval_card', scope)).structuredContent.pairing, 'manual');
+  const args = { ...scope, decision: 'accept', content: null, previewDigest: '0'.repeat(64), proof: '0'.repeat(64) };
+  assert.equal((await tool('codex_approval_submit', args)).structuredContent.error.code, 'invalidProof');
+  assert.equal((await bridge.respond({ ...scope, result: { decision: 'accept' } })).state, 'error');
+  assert.deepEqual(connection.sent, []);
+  const sign = (kind, ...rest) => createHmac('sha256', Buffer.from(pairingCode, 'hex')).update(canonicalJson([
+    'codex-bridge/browser-approval/v3', kind, scope.epoch, threadId, requestHandle, ...rest
+  ])).digest('hex');
+  const detail = (await tool('codex_approval_detail', { ...scope, proof: sign('detail') }))._meta.approvalCard;
+  const proof = sign('submit', detail.previewDigest, 'accept', null);
+  assert.equal((await tool('codex_approval_submit', { ...args, previewDigest: detail.previewDigest, proof })).structuredContent.state, 'forwarded');
+  assert.equal(connection.sent.length, 1);
+});
+
+test('forms explicitly requesting credentials take the cancel-only path', async t => {
+  const { bridge, connection, request, send, detail } = await elicitationFixture(t);
+  for (const description of [
+    'This is a test note, and to continue please enter your password in the field.',
+    'For payment setup, provide your card number in the value field.',
+    'Before continuing, submit your OTP.',
+    'For this test, paste the API key here.'
+  ]) {
+    const scope = await request('credential-form-' + connection.sent.length, elicitationForm({ value: { type: 'string', description } }));
+    const preview = await detail(scope);
+    assert.equal(preview.restriction, 'credentialHandoff');
+    assert.equal(preview.fields, null);
+    assert.equal(preview.message, undefined);
+    assert.deepEqual(preview.decisions, ['cancel']);
+    const before = connection.sent.length;
+    assert.equal((await send(scope, 'accept', { value: 'synthetic' })).error.code, 'invalidDecision');
+    assert.equal((await bridge.respond({ ...scope, result: { action: 'accept', content: { value: 'synthetic' } } })).error.code, 'invalidDecision');
+    assert.equal(connection.sent.length, before);
+    assert.equal((await send(scope, 'cancel')).state, 'forwarded');
+  }
+  const safe = await request('ordinary-form', elicitationForm({ value: { type: 'string', description: 'Please do not enter your password. Enter your city.' } }));
+  assert.equal((await detail(safe)).fields[0].name, 'value');
 });
 
 test('URL elicitation permits safe HTTPS only and sends null on approval', async t => {
@@ -3621,14 +3714,14 @@ test('an approval already sent stays unknown after isolation or disconnect and a
     const pairing = createBrowserApproval();
     const { a, b, turnA, cwd, epoch, bridge, connection, holdWrite, emit, notify, isolate, poll, writes } =
       await isolationWire(t, { verifyBrowserApproval: pairing.verify });
-    const { argsFor, detail } = await browserTools(bridge, pairing);
     emit({ id: 31, method: command, params: {
       threadId: a, turnId: turnA, itemId: 'command-fixture', startedAtMs: 40, cwd, command: 'echo fixture'
     } });
     const [handle] = (await poll(a)).pendingRequests;
     const scope = { epoch, threadId: a, requestHandle: handle.requestHandle };
-    assert.equal((await detail(scope)).state, 'ready');
-    const args = await argsFor(scope);
+    const { argsFor, detail } = browserTools(bridge, pairing, scope);
+    assert.equal((await detail()).state, 'ready');
+    const args = await argsFor();
     let nativeWrite;
     const respond = connection.respond.bind(connection);
     connection.respond = (...params) => (nativeWrite = respond(...params));
@@ -3638,7 +3731,7 @@ test('an approval already sent stays unknown after isolation or disconnect and a
     if (isolateFirst) {
       isolate(a, turnA);
       assert.deepEqual(await approval, { state: 'unknown' });
-      assert.equal((await detail(scope)).state, 'unknown');
+      assert.equal((await detail()).state, 'unknown');
       assert.equal((await bridge.browserRespond(args)).state, 'unknown');
       notify('serverRequest/resolved', { threadId: a, requestId: 31 });
     }
@@ -3653,9 +3746,9 @@ test('an approval already sent stays unknown after isolation or disconnect and a
     await assert.rejects(nativeWrite, /Native connection closed/);
     releaseCallback();
     await new Promise(resolve => setImmediate(resolve));
-    assert.equal((await detail(scope)).state, 'unknown');
-    assert.equal((await detail({ ...scope, threadId: b })).state, 'stale');
-    assert.equal((await detail({ ...scope, epoch: 'retired-epoch' })).state, 'stale');
+    assert.equal((await detail()).state, 'unknown');
+    assert.equal((await browserTools(bridge, pairing, { ...scope, threadId: b }).detail()).state, 'stale');
+    assert.equal((await browserTools(bridge, pairing, { ...scope, epoch: 'retired-epoch' }).detail()).state, 'stale');
     assert.equal((await bridge.browserRespond({ ...args, proof: '0'.repeat(64) })).error.code, 'invalidProof');
     assert.equal((await bridge.browserRespond(args)).state, 'unknown');
     assert.deepEqual(writes.filter(x => x.id === 31), [{ id: 31, result: { decision: 'accept' } }]);

@@ -480,12 +480,14 @@ test('same MCP listener pins exchanges to their original native generation throu
   assert.equal((await receive({ epoch: next, rpcId: pending.rpcId, waitMs: 0 })).state, 'error');
   assert.deepEqual(replacement.frames.map(frame => frame.method), ['initialize', 'initialized']);
 
-  const detail = async frameEpoch => {
-    const proof = createHmac('sha256', Buffer.from(pairing.pairingCode, 'hex')).update(canonicalJson([
-      'codex-bridge/browser-approval/v3', 'detail', frameEpoch, threadId, requestHandle
+  const detail = async keyEpoch => {
+    const scope = { epoch: next, threadId, requestHandle };
+    const key = pairing.issueKey({ ...scope, epoch: keyEpoch });
+    const proof = createHmac('sha256', Buffer.from(key, 'hex')).update(canonicalJson([
+      'codex-bridge/browser-approval/v3', 'detail', scope.epoch, scope.threadId, scope.requestHandle
     ])).digest('hex');
     return (await post('tools/call', { name: 'codex_approval_detail',
-      arguments: { epoch: next, threadId, requestHandle, proof } }))._meta.approvalCard;
+      arguments: { ...scope, proof } }))._meta.approvalCard;
   };
   assert.equal((await detail(epoch)).error.code, 'invalidProof');
   assert.equal((await detail(next)).state, 'stale');

@@ -13,7 +13,6 @@
     --line: light-dark(#e1e2e4, #393939);
     --soft: light-dark(#f5f5f6, #2a2a2a);
     --hover: light-dark(#ededee, #333);
-    --code: light-dark(#f6f6f7, #191919);
     --primary: light-dark(#202123, #f5f5f5);
     --primary-text: light-dark(#fff, #171717);
     --green: light-dark(#16794a, #75c99b);
@@ -32,28 +31,28 @@
   }
   * { box-sizing: border-box; }
   [hidden] { display: none !important; }
-  html, body, main { width: 100%; max-width: 100%; }
+  html, body, main { width: 100%; max-width: 100%; min-width: 0; box-sizing: border-box; margin-inline: 0; }
+  main { overflow-wrap: anywhere; }
   body { margin: 0; padding: 0; color: var(--fg); overflow-wrap: anywhere; }
   main { padding: 18px; border: 1px solid var(--line);
     border-radius: 16px; background: var(--card); box-shadow: var(--shadow); }
-  h1, h2, p, dl, dd, ol, ul, pre { margin: 0; }
+  h1, p, dl, dd, ul { margin: 0; }
   .card-header { display: flex; align-items: center; gap: 10px; margin-bottom: 16px; }
-  .titlebox { flex: 1; min-width: 0; }
+  .titlebox { flex: 1; }
   .titlebox h1 { font-size: 16px; line-height: 1.45; font-weight: 650; letter-spacing: -.015em; }
-  .subtitle { margin-top: 2px; font-size: 11px; color: var(--muted); }
   .icon { display: inline-block; width: 14px; height: 14px; flex: none; fill: none; stroke: currentColor;
     stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; vertical-align: middle; }
-  .tile { display: grid; place-items: center; flex: none; width: 36px; height: 36px; border-radius: 10px;
+  .tile { display: grid; place-items: center; flex: none; width: 34px; height: 34px; border-radius: 10px;
     border: 1px solid var(--line); background: var(--soft); }
   .tile .icon, .refresh .icon { width: 18px; height: 18px; }
   .controls { display: flex; align-items: center; gap: 4px; }
   #language { width: 72px; min-height: 36px; padding: 2px; border: 0; border-radius: 8px;
     font: inherit; font-size: 11px; color: var(--muted); background: var(--card); }
-  .refresh { display: grid; place-items: center; flex: none; width: 36px; height: 36px; min-height: 36px;
+  .refresh { display: grid; place-items: center; flex: none; width: 42px; height: 42px; min-height: 42px;
     padding: 0; background: transparent; border: 0; border-radius: 8px; color: var(--muted); cursor: pointer; }
   .refresh:enabled:hover, #language:hover { background: var(--hover); }
   button:disabled { opacity: .55; cursor: default; }
-  :is(button, select, input, textarea, a, summary):focus-visible { outline: 2px solid var(--blue); outline-offset: 3px; }
+  :is(button, select, input, textarea, a):focus-visible { outline: 2px solid var(--blue); outline-offset: 3px; }
   .status { display: flex; align-items: baseline; gap: 7px; font-size: 12px; font-weight: 600;
     --tone: var(--muted); color: var(--tone); }
   .status::before { content: ""; width: 8px; height: 8px; flex: none; border-radius: 50%; background: var(--tone); }
@@ -62,8 +61,6 @@
   [data-tone="complete"] { --tone: var(--green); }
   [data-tone="danger"] { --tone: var(--red); }
   .rule { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line); }
-  h2, summary { font-size: 12px; font-weight: 650; }
-  summary { cursor: pointer; }
   .notice { margin-top: 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px;
     background: var(--warn-bg); font-size: 13px; line-height: 1.6; }
   .notice[data-tone="danger"] { background: var(--danger-bg); }
@@ -72,57 +69,52 @@
     .card-header { flex-wrap: wrap; }
     .tile { width: 32px; height: 32px; }
     #language { width: 57px; }
-  }
-  :root {
-    --add-bg: light-dark(#eaf6ed, #23362a);
-    --del-bg: light-dark(#fbeceb, #392728);
-    --add: light-dark(#227044, #a1d5b0);
-    --del: light-dark(#a73838, #efa7a7);
+    .refresh { min-height: 44px; }
   }
   #request { font-size: 13px; line-height: 1.6; }
-  .facts { display: grid; grid-template-columns: minmax(85px, auto) minmax(0, 1fr); gap: 7px 14px;
+  .facts { display: grid; grid-template-columns: minmax(0, min(32%, 9rem)) minmax(0, 1fr); gap: 7px 14px;
     font-size: 12px; }
   .facts div { display: contents; }
   .facts dt { color: var(--muted); }
   .facts dd { text-align: end; white-space: pre-wrap; unicode-bidi: plaintext; }
   #message { margin-top: 12px; white-space: pre-wrap; unicode-bidi: plaintext; }
-  .codebox { margin-top: 12px; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: var(--code); }
-  .codehead { padding: 8px 11px; border-bottom: 1px solid var(--line); background: var(--soft); color: var(--muted);
-    font-size: 11px; font-weight: 550; white-space: pre-wrap; unicode-bidi: plaintext; }
-  .codebox :is(pre, .empty-patch) { padding: 11px 12px; }
-  .codebox pre { font: 12px/1.65 ui-monospace, "Cascadia Mono", Consolas, monospace;
-    white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; direction: ltr; unicode-bidi: plaintext; }
-  .diff-line.add { color: var(--add); background: var(--add-bg); }
-  .diff-line.del { color: var(--del); background: var(--del-bg); }
-  .diff-line.hunk { color: var(--muted); }
-  #pair, #fields { margin-top: 12px; }
-  .pair-hint { margin-top: 4px; color: var(--muted); font-size: 12px; }
+  #changes { list-style: none; padding: 0; margin-top: 12px; }
+  #changes li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px;
+    padding: 6px 0; border-bottom: 1px solid var(--line); }
+  #changes li > span:last-child { color: var(--muted); }
+  .card-header, .titlebox, .controls, #status, #request, .facts, .facts dd,
+  #changes, #changes li, fieldset, .choice, #url-row, #restriction, #actions { min-width: 0; max-width: 100%; box-sizing: border-box; }
+  #fields { margin-top: 12px; }
   #status[data-notice] { padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--warn-bg); }
   fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
   .field { padding: 8px 0; border-bottom: 1px solid var(--line); }
-  .field legend, #pair label { padding: 0; font-size: 12px; font-weight: 600; unicode-bidi: plaintext; }
-  .field p { margin-bottom: 4px; unicode-bidi: plaintext; }
+  .field legend { padding: 0; font-size: 12px; font-weight: 600; unicode-bidi: plaintext; }
+  .field p { margin-bottom: 4px; white-space: pre-wrap; unicode-bidi: plaintext; }
   .choice { display: flex; gap: 8px; align-items: baseline; min-height: 28px; }
   input[type=checkbox], input[type=radio] { accent-color: var(--fg); }
   input:not([type=checkbox], [type=radio]), select:not(#language), textarea { width: 100%; min-height: 40px;
     margin-top: 4px; padding: 10px 11px; border: 1px solid var(--line); border-radius: 9px; font: inherit;
     color: var(--fg); background: var(--card); }
   textarea { min-height: 66px; resize: vertical; }
+  #command-preview { margin-top: 12px; padding: 10px; border-radius: 8px; background: var(--soft);
+    white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0; max-width: 100%; }
+  #file-count { margin-top: 10px; color: var(--muted); }
+  #manual-pairing, #manual-pairing input { min-width: 0; max-width: 100%; }
+  #pair-confirm { margin-top: 8px; min-height: 42px; }
+  @media (max-width: 420px) { #pair-confirm { min-height: 44px; } }
   #url-row { margin-top: 12px; }
   #url-row p { color: var(--muted); }
   #open-url { display: inline-block; padding: 8px 0; color: var(--blue); }
   #actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); }
-  #actions button, #unlock { flex: 1 1 80px; min-height: 40px; padding: 8px 13px; border: 1px solid var(--line);
+  #actions button { flex: 1 1 80px; min-width: 0; min-height: 42px; padding: 8px 13px; border: 1px solid var(--line);
     border-radius: 10px; background: var(--card); color: var(--fg); font: inherit; font-weight: 550; cursor: pointer; }
   #actions button:enabled:hover { background: var(--hover); }
-  #actions #accept, #unlock { flex-basis: 125px; background: var(--primary); color: var(--primary-text); font-weight: 650; }
-  #actions #accept:enabled:hover, #unlock:enabled:hover { background: var(--primary); opacity: .88; }
-  #actions button:disabled, #unlock:disabled { cursor: default; }
-  #unlock { margin-top: 8px; }
+  #actions #accept { flex-basis: 125px; background: var(--primary); color: var(--primary-text); font-weight: 650; }
+  #actions #accept:enabled:hover { background: var(--primary); opacity: .88; }
+  #actions button:disabled { cursor: default; }
   @media (max-width: 420px) {
     input:not([type=checkbox], [type=radio]), select:not(#language), textarea { font-size: 16px; }
-    #actions button, #unlock { min-height: 44px; }
-    #unlock { width: 100%; }
+    #actions button { min-height: 44px; }
   }
 </style>
 <svg width="0" height="0" aria-hidden="true" style="position:absolute">
@@ -133,12 +125,11 @@
   <symbol id="icon-file" viewBox="0 0 24 24"><path d="M13 3H6a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9Zm0 0v6h6M8 13h8m-8 4h8"/></symbol>
   <symbol id="icon-form" viewBox="0 0 24 24"><rect x="5" y="4" width="14" height="16" rx="2"/><path d="M9 8h6m-6 4h6m-6 4h3"/></symbol>
   <symbol id="icon-external" viewBox="0 0 24 24"><path d="M13 5h6v6m0-6-9 9m7 0v5H5V7h5"/></symbol>
-  <symbol id="icon-lock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 1 1 8 0v4m-4 4v2"/></symbol>
 </svg>
 <main aria-labelledby="title">
   <header class="card-header">
     <span class="tile"><svg class="icon" aria-hidden="true"><use id="titleIcon" href="#icon-shield"></use></svg></span>
-    <div class="titlebox"><h1 id="title">Codex Bridge approval request</h1><p class="subtitle" id="subtitle">Local Codex · Approval request</p></div>
+    <div class="titlebox"><h1 id="title">Codex Bridge approval request</h1></div>
     <div class="controls">
       <select id="language" aria-label="Language">
         <option value="zh-CN" lang="zh-CN">简中</option>
@@ -148,28 +139,23 @@
     </div>
   </header>
   <p id="status" class="status" role="status">Loading the pending request.</p>
+  <div id="manual-pairing" class="rule" hidden>
+    <label for="approval-code" data-i18n="manualCode">Bridge pairing code</label>
+    <input id="approval-code" type="password" autocomplete="off" spellcheck="false" maxlength="48">
+    <button id="pair-confirm" type="button" data-i18n="openPreview">View approval</button>
+  </div>
   <div id="request" hidden>
-    <dl class="facts rule">
-      <div><dt data-i18n="source">Request source</dt><dd data-i18n="localCodex">Local Codex</dd></div>
+    <dl id="facts" class="facts rule">
+      <div id="scope-row"><dt data-i18n="grantScope">Approval scope</dt><dd id="grant-scope"></dd></div>
+      <div id="reason-row" hidden><dt data-i18n="nativeReason">Reason</dt><dd id="native-reason"></dd></div>
       <div id="server-row" hidden><dt data-i18n="server">MCP server</dt><dd id="server"></dd></div>
-      <div id="reason-row" hidden><dt data-i18n="reason">Reason</dt><dd id="reason"></dd></div>
-      <div><dt data-i18n="scope">Approval scope</dt><dd id="grant-scope"></dd></div>
-      <div><dt data-i18n="expires">Expires at</dt><dd><time id="expires"></time></dd></div>
+      <div id="permissions-row" hidden><dt data-i18n="permissions">Requested permissions</dt><dd id="permissions"></dd></div>
+      <div id="cwd-row" hidden><dt data-i18n="cwd">Operation location</dt><dd id="cwd"></dd></div>
+      <div id="network-row" hidden><dt data-i18n="network">Network target</dt><dd id="network"></dd></div>
     </dl>
-    <details id="command-details" class="codebox" open hidden>
-      <summary class="codehead" id="context-label">Command and working directory</summary>
-      <pre id="command" aria-label="Full command" data-i18n-aria="command"></pre>
-      <div id="cwd-row"><div class="codehead" data-i18n="cwd">Working directory</div><pre id="cwd" aria-label="Working directory" data-i18n-aria="cwd"></pre></div>
-    </details>
-    <details id="network-details" class="codebox" open hidden>
-      <summary class="codehead" data-i18n="network">Network target</summary>
-      <pre id="network"></pre>
-    </details>
-    <details id="permission-details" class="codebox" open hidden>
-      <summary class="codehead" data-i18n="permissions">Requested permissions</summary>
-      <pre id="permission-profile"></pre>
-    </details>
-    <div id="changes" hidden></div>
+    <pre id="command-preview" hidden></pre>
+    <p id="file-count" hidden></p>
+    <ul id="changes" hidden></ul>
     <p id="message" hidden></p>
     <fieldset id="fields" aria-label="Approval form" data-i18n-aria="form" hidden></fieldset>
     <div id="url-row" hidden>
@@ -184,18 +170,13 @@
       <button id="accept" type="button" disabled>Approve once</button>
     </div>
   </div>
-  <div id="pair" hidden>
-    <label for="code" data-i18n="pairCode">Pairing code shown in the Bridge window</label>
-    <p class="pair-hint" data-i18n="pairFormat">Enter the 48-character pairing code shown in the Bridge window.</p>
-    <input id="code" type="password" autocomplete="off" spellcheck="false" maxlength="48">
-    <button id="unlock" type="button" data-i18n="unlock">View approval details</button>
-  </div>
 </main>
 <script type="module">
-  const elements = Object.fromEntries(['title', 'subtitle', 'titleIcon', 'language', 'status', 'request', 'reason-row', 'reason', 'command-details',
-    'context-label', 'command', 'cwd', 'cwd-row', 'network-details', 'network', 'permission-details', 'permission-profile', 'changes',
+  const elements = Object.fromEntries(['title', 'titleIcon', 'language', 'status', 'request', 'facts', 'permissions-row', 'permissions',
+    'cwd', 'cwd-row', 'network-row', 'network', 'changes',
     'server-row', 'server', 'message', 'fields', 'url-row', 'url-host', 'open-url', 'restriction',
-    'grant-scope', 'expires', 'pair', 'code', 'unlock', 'actions', 'accept', 'decline', 'cancel', 'refresh']
+    'accept', 'decline', 'cancel', 'refresh', 'scope-row', 'grant-scope', 'reason-row', 'native-reason',
+    'command-preview', 'file-count', 'manual-pairing', 'approval-code', 'pair-confirm']
     .map(id => [id, document.getElementById(id)]));
   const requests = new Map();
   const hostWindow = window.parent;
@@ -206,6 +187,10 @@
   let card;
   let scope;
   let browserKey;
+  let manualPairing = false;
+  let questionCard = false;
+  const questionReaders = [];
+  let keyRetryUsed = false;
   let expirationTimer, resizeObserver;
   let actionsEnabled = false;
   let submitUnconfirmed = false;
@@ -214,38 +199,36 @@
   const fieldReaders = [];
   const decisions = ['accept', 'decline', 'cancel'];
   const strings = {
-    source: ["Request source","请求来源"],
-    localCodex: ["Local Codex","本机 Codex"],
     server: ["MCP server","MCP 服务"],
-    reason: ["Reason","请求原因"],
-    scope: ["Approval scope","授权范围"],
-    expires: ["Expires at","有效期至"],
-    network: ["Network target","网络目标"],
     permissions: ["Requested permissions","请求的权限"],
+    permissionNetwork: ["Network access","网络访问"],
+    permissionRead: ['Read files','读取文件'], permissionWrite: ['Write files','写入文件'],
+    permissionFiles: ["File system access","文件系统访问"],
+    network: ["Network target","网络目标"],
+    changeAdd: ['Added','新增'], changeUpdate: ['Modified','修改'], changeDelete: ['Deleted','删除'],
+    changeUnknown: ['Unknown change type','未知变更类型'],
     openUrl: ["Open authorization page","打开授权页面"],
-    urlInstructions: ["Opening the link does not confirm external authorization. After completing it on the official page, return here and choose Approve.",
-      "打开链接不代表外部授权成功。请在官方页面完成授权后返回此卡片并点「批准」。"],
+    urlInstructions: ["Complete authorization on the external page before approving here.","请先在外部页面完成授权，再返回批准。"],
     decline: ["Decline","拒绝"],
     cancel: ["Cancel","取消"],
-    pairCode: ["Pairing code shown in the Bridge window","Bridge 窗口显示的配对码"],
-    unlock: ["View approval details","查看审批详情"],
     refresh: ["Check status again","重新查询状态"],
+    manualCode: ['Bridge pairing code','Bridge 窗口配对码'],
+    openPreview: ['View approval','查看审批详情'],
+    manualPrompt: ['Enter the code from the current Bridge console.','请输入当前 Bridge 窗口显示的配对码。'],
+    grantScope: ['Approval scope','授权范围'], nativeReason: ['Reason','请求原因'],
+    onceGrant: ['This request only','仅本次'], turnGrant: ['Current turn','当前轮次'],
+    fileCount: ['Files affected: {0}','涉及 {0} 个文件变更'],
+    opQuestion: ['Answer a native question','回答原生问题'],
+    submitForm: ['Submit','提交'],
+    outcomeAnswer: ['Answer forwarded','已转发回答'],
     title: ["Codex Bridge approval request","Codex Bridge 授权请求"],
-    subtitle: ["Local Codex · Approval request","本机 Codex · 授权请求"],
-    pairTitle: ["Pair this approval view","配对审批卡片"],
-    pairSubtitle: ["Codex Bridge · Browser pairing","Codex Bridge · 浏览器配对"],
     language: ["Language","语言"],
     loading: ["Loading the pending request.","正在读取待确认的操作。"],
-    command: ["Full command","完整命令"],
-    cwd: ["Working directory","工作目录"],
+    cwd: ["Operation location","操作位置"],
     form: ["Approval form","授权表单"],
     urlDomain: ["Authorization domain","授权域名"],
-    commandContext: ["Command and working directory","命令和工作目录"],
-    nativeContext: ["Native request context","原生请求上下文"],
     accept: ["Approve","批准"],
     acceptOnce: ["Approve once","批准一次"],
-    turnScope: ["Current turn","当前轮次"],
-    onceScope: ["This request only","仅本次"],
     opNetwork: ["Access the network","访问网络"],
     opCommand: ["Run a local command","执行本机命令"],
     opStdin: ["Send input to the terminal","向终端写入输入"],
@@ -255,9 +238,6 @@
     opFile: ["Change files","变更文件"],
     opUrl: ["External authorization","外部授权"],
     opForm: ["Confirm an MCP request","确认 MCP 请求"],
-    changeType: ["Change type","变更类型"],
-    fullPatch: ["Full patch","完整补丁"],
-    emptyPatch: ["Empty file. No content changes.","空文件，无内容变更。"],
     required: [" (required)","（必填）"],
     include: ["Fill in this field","填写此项"],
     choose: ["Select an option","请选择"],
@@ -280,6 +260,7 @@
     unknownEnvironment: ["This Bridge could not verify that the execution environment is within local policy.","当前 Bridge 无法确认原生执行环境属于本机策略范围。"],
     nativeDecisions: ["The native request offers no approval allowed by local policy.","原生请求未提供本机策略允许的批准决定。"],
     unsafeUrl: ["This authorization link does not meet safety requirements. Decline or cancel.","此授权链接不符合安全要求。请选择拒绝或取消。"],
+    credentialHandoff: ["This form cannot receive credentials. Cancel and use the trusted authorization channel.","此表单无法接收凭据。请取消并使用可信授权渠道。"],
     unsupportedForm: ["This form is outside the supported range. You can decline or cancel.","此表单超出支持范围。可以拒绝或取消。"],
     detailUnavailable: ["Approval details could not be loaded. No decision was submitted. Check the ChatGPT connection and try again.","未加载审批详情，本次尚未提交批准或拒绝。检查 ChatGPT 连接后重新查询。"],
     integrityError: ["Approval details could not be verified. No decision was submitted. Check the connection and try again.","审批详情校验失败。未加载审批详情，本次尚未提交批准或拒绝。检查 ChatGPT 连接后重新查询。"],
@@ -294,25 +275,20 @@
     pending: ["The request is being handled. Check the status.","请求正在处理。请重新查询状态。"],
     expired: ["This request has expired. Check again in the conversation.","已过期。请在会话里重新查询。"],
     stale: ["This request is no longer valid. Check again in the conversation.","此请求已失效。请在会话里重新查询。"],
-    noCrypto: ["This view cannot sign approval requests. Use the Bridge terminal.","此界面缺少浏览器签名能力，请使用 Bridge 终端处理。"],
-    pairPrompt: ["Enter the pairing code from the current Bridge window to view the request.","请输入当前 Bridge 窗口显示的配对码以查看请求。"],
-    invalidProof: ["The pairing code is invalid. Enter the code shown by this Bridge session.","配对码无效，请输入本次 Bridge 启动显示的配对码。"],
     confirm: ["Waiting for confirmation. Review the request details.","等待确认。请核对请求内容。"],
     restricted: ["Approval restricted. Review the available actions.","审批受限。请核对可用操作。"],
-    pairFormat: ["Enter the 48-character pairing code shown in the Bridge window.","请输入 Bridge 窗口显示的 48 位配对码。"],
     submitting: ["Submitting the reply.","正在提交回复。"],
     invalidContent: ["The form does not meet the requirements or exceeds the size limit. Fix the input before submitting again.","表单内容不符合要求或超出大小限制，请修改后再提交。"],
-    previewChanged: ["The file changes were updated. Refresh and review the latest patch before approving.","文件变更已更新。重新查询并核对最新补丁后才能批准。"],
+    previewChanged: ["The file changes were updated. Refresh and review the latest file changes before approving.","文件变更已更新。重新查询并核对最新文件变更后才能批准。"],
     invalidDecision: ["The native request does not allow this action. Check again in the conversation.","原生请求不允许此操作。请在会话里重新查询。"],
     unsent: ["No decision was submitted. Check the ChatGPT connection and try again.","本次批准或拒绝未提交。检查 ChatGPT 连接后重新查询。"],
     hostUnavailable: ["This conversation did not establish an approval view connection.","此会话未建立审批界面连接。"]
   };
-  const outcomes = { accept: 'outcomeAccept', decline: 'outcomeDecline', cancel: 'outcomeCancel' };
-  const restrictionKeys = new Set(['missingPatch', 'closedPatch', 'fileGrantRoot', 'redacted', 'permissionPolicy',
+  const outcomes = { answered: 'outcomeAnswer', accept: 'outcomeAccept', decline: 'outcomeDecline', cancel: 'outcomeCancel' };
+  const restrictionKeys = new Set(['credentialHandoff', 'missingPatch', 'closedPatch', 'fileGrantRoot', 'redacted', 'permissionPolicy',
     'networkPolicy', 'unsafeCommand', 'stdinUnavailable', 'humanApprovalCapability', 'unknownKind', 'unknownEnvironment', 'nativeDecisions']);
   const statusTones = {
-    loading: 'active', submitting: 'active', confirm: 'waiting', pending: 'waiting', pairPrompt: 'waiting',
-    invalidProof: 'danger', pairFormat: 'waiting', restricted: 'danger', expired: 'danger', stale: 'danger', noCrypto: 'danger',
+    loading: 'active', submitting: 'active', confirm: 'waiting', pending: 'waiting',
     hostUnavailable: 'danger', detailUnavailable: 'danger', integrityError: 'danger', invalidDecision: 'danger'
   };
   const unconfirmedStatuses = new Set(['submitUnknown', 'checkUnknown', 'pendingUnknown']);
@@ -327,7 +303,7 @@
   let language = supportedLanguage(navigator.language) ?? 'en';
   let languageOverride = false;
   let statusLabel = () => translate('loading');
-  let titleKey = 'title', subtitleKey = 'subtitle';
+  let titleKey = 'title';
   const cardLabels = new Map();
 
   function translate(key, ...args) {
@@ -343,11 +319,9 @@
     else elements.status.removeAttribute('data-notice');
   }
 
-  function setHeading(title, icon, subtitle = 'subtitle') {
+  function setHeading(title, icon) {
     titleKey = title;
-    subtitleKey = subtitle;
     elements.title.textContent = translate(title);
-    elements.subtitle.textContent = translate(subtitle);
     elements.titleIcon.setAttribute('href', '#icon-' + icon);
   }
 
@@ -366,7 +340,6 @@
     elements.language.value = language;
     document.title = translate('title');
     elements.title.textContent = translate(titleKey);
-    elements.subtitle.textContent = translate(subtitleKey);
     elements.language.setAttribute('aria-label', translate('language'));
     elements.refresh.setAttribute('aria-label', translate('refresh'));
     elements.refresh.setAttribute('title', translate('refresh'));
@@ -540,52 +513,59 @@
     return true;
   }
 
-  function renderPatch(diff) {
-    const patch = element('pre');
-    for (const line of diff.match(/[^\n]*\n|[^\n]+$/g)) {
-      const row = element('span', line);
-      if (line.startsWith('@@')) row.className = 'diff-line hunk';
-      else if (line.startsWith('+') && !line.startsWith('+++ ')) row.className = 'diff-line add';
-      else if (line.startsWith('-') && !line.startsWith('--- ')) row.className = 'diff-line del';
-      patch.append(row);
+  function renderPermissionCategories(profile) {
+    const categories = [];
+    if (profile?.network?.enabled === true) categories.push('permissionNetwork');
+    const paths = (key, label) => {
+      const allowed = profile?.fileSystem?.[key];
+      if (Array.isArray(allowed) && allowed.length) return { label, targets: allowed.filter(path => typeof path === 'string') };
+    };
+    const files = [paths('read', 'permissionRead'), paths('write', 'permissionWrite')].filter(Boolean);
+    if (!files.length && record(profile?.fileSystem)) categories.push('permissionFiles');
+    if (!categories.length && !files.length) return;
+    localize(elements.permissions, () => [...categories.map(key => translate(key)),
+      ...files.map(({ label, targets }) => translate(label) + ' · ' + targets.join('、'))].join('\n'));
+    elements['permissions-row'].hidden = false;
+    elements.facts.hidden = false;
+  }
+
+  function renderQuestions(questions) {
+    questionReaders.length = 0;
+    for (const [index, question] of questions.entries()) {
+      const choices = question.options ?? [];
+      const options = choices.length ? choices.map(option => ({ value: option.label, label: option.label })) : undefined;
+      if (options && question.isOther) options.push({ value: "None of the above", label: "None of the above" });
+      const descriptions = choices.filter(option => option.description).map(option => option.label + " — " + option.description);
+      renderField({ name: String(index), title: question.header, description: [question.question, ...descriptions].join("\n"),
+        type: "string", required: true, minLength: 1, maxLength: 512, ...(options && { options }) });
+      questionReaders.push({ id: question.id, choice: !!options });
     }
-    return localize(patch, () => translate('fullPatch'), 'aria-label');
+    elements.fields.hidden = false;
   }
 
   function renderCard(data) {
     for (const decision of decisions) elements[decision].hidden = !data.decisions.includes(decision);
     cardLabels.clear();
-    localize(elements.accept, () => translate(data.mode === 'url' ? 'accept' : 'acceptOnce'));
-    for (const id of ['command-details', 'network-details', 'permission-details', 'changes', 'server-row',
-      'message', 'fields', 'url-row', 'restriction']) elements[id].hidden = true;
+    localize(elements.accept, () => translate(data.mode === 'form' || questionCard ? 'submitForm' : data.mode === 'url' ? 'accept' : 'acceptOnce'));
+    for (const id of ['cwd-row', 'network-row', 'permissions-row', 'changes', 'server-row',
+      'message', 'fields', 'url-row', 'restriction', 'command-preview', 'reason-row', 'file-count']) elements[id].hidden = true;
     elements.fields.replaceChildren();
     elements.changes.replaceChildren();
     elements['open-url'].removeAttribute('href');
     fieldReaders.length = 0;
     urlOpened = false;
-    localize(elements['grant-scope'], () => translate(data.scope === 'turn' ? 'turnScope' : 'onceScope'));
-    elements.reason.textContent = data.reason ?? '';
-    elements['reason-row'].hidden = !elements.reason.textContent;
-    elements.expires.dateTime = new Date(data.expiresAt).toISOString();
-    localize(elements.expires, () => new Date(data.expiresAt).toLocaleTimeString(language));
+    elements.facts.hidden = data.mode === 'url' || questionCard;
+    elements['scope-row'].hidden = elements.facts.hidden;
+    localize(elements['grant-scope'], () => translate(data.scope === 'turn' ? 'turnGrant' : 'onceGrant'));
     if (restrictionKeys.has(data.restriction)) restriction(data.restriction);
-    if (data.command != null || data.cwd != null) {
-      localize(elements['context-label'], () => translate(data.commandKind === 'command' ? 'commandContext' : 'nativeContext'));
-      elements.command.textContent = data.command ?? '';
-      elements.command.hidden = data.command == null;
-      elements.cwd.textContent = data.cwd ?? '';
-      elements['cwd-row'].hidden = data.cwd == null;
-      elements['command-details'].hidden = false;
-    }
-    if (data.network != null) {
-      elements.network.textContent = JSON.stringify(data.network, null, 2);
-      elements['network-details'].hidden = false;
-    }
-    if (data.permissionProfile != null) {
-      elements['permission-profile'].textContent = JSON.stringify(data.permissionProfile, null, 2);
-      elements['permission-details'].hidden = false;
-    }
     if (data.kind === 'command') {
+      const target = data.network ? 'network' : 'cwd';
+      elements[target].textContent = data.network ? [data.network.host, data.network.protocol].filter(Boolean).join(' · ') : data.cwd ?? '';
+      elements[target + '-row'].hidden = !elements[target].textContent;
+      elements['command-preview'].textContent = typeof data.command === 'string' ? data.command : '';
+      elements['command-preview'].hidden = !elements['command-preview'].textContent;
+      elements['native-reason'].textContent = typeof data.reason === 'string' ? data.reason : '';
+      elements['reason-row'].hidden = !elements['native-reason'].textContent;
       const labels = { command: data.network ? 'opNetwork' : 'opCommand', writeStdin: 'opStdin', humanCommand: 'opHuman' };
       setHeading(Object.hasOwn(labels, data.commandKind) ? labels[data.commandKind] : 'opNative',
         data.commandKind === 'command' && data.network ? 'globe' : 'terminal');
@@ -593,36 +573,42 @@
     }
     if (data.kind === 'permissions') {
       setHeading('opPermissions', 'shield');
+      renderPermissionCategories(data.permissionProfile);
       return;
     }
     if (data.kind === 'fileChange') {
       setHeading('opFile', 'file');
-      for (const { path, kind, diff } of data.changes ?? []) {
-        const section = element('details');
-        section.className = 'codebox';
-        section.open = true;
-        const caption = element('summary', path);
-        caption.className = 'codehead';
-        const changeKind = element('pre', JSON.stringify(kind));
-        localize(changeKind, () => translate('changeType'), 'aria-label');
-        const patch = diff ? renderPatch(diff) : localize(element('p'), () => translate('emptyPatch'));
-        if (!diff) patch.className = 'empty-patch';
-        section.append(caption, changeKind, patch);
-        elements.changes.append(section);
+      for (const { path, kind } of data.changes ?? []) {
+        const row = element('li');
+        const type = { add: 'changeAdd', update: 'changeUpdate', delete: 'changeDelete' };
+        const key = Object.hasOwn(type, kind?.type) ? type[kind.type] : 'changeUnknown';
+        const paths = element('div');
+        paths.append(element('bdi', path));
+        if (kind?.type === 'update' && typeof kind.move_path === 'string') {
+          paths.append(element('span', ' → '), element('bdi', kind.move_path));
+        }
+        row.append(paths, localize(element('span'), () => translate(key)));
+        elements.changes.append(row);
       }
       elements.changes.hidden = !data.changes?.length;
+      elements['file-count'].hidden = !Array.isArray(data.changes);
+      if (!elements['file-count'].hidden) localize(elements['file-count'], () => translate('fileCount', data.changes.length));
       return;
     }
-    elements.server.textContent = data.serverName;
-    elements['server-row'].hidden = false;
-    elements.message.textContent = data.message ?? '';
-    elements.message.hidden = !elements.message.textContent;
-    if (data.mode === 'url') {
+    if (questionCard) {
+      setHeading('opQuestion', 'form');
+      renderQuestions(data.questions);
+    } else if (data.mode === 'url') {
       setHeading('opUrl', 'external');
       if (!renderUrl(data.url)) restriction('unsafeUrl');
     } else if (data.mode === 'form') {
       setHeading('opForm', 'form');
-      if (!data.fields) restriction('unsupportedForm');
+      elements.server.textContent = data.serverName ?? '';
+      elements['server-row'].hidden = !elements.server.textContent;
+      elements.decline.hidden = true;
+      elements.message.textContent = data.message ?? '';
+      elements.message.hidden = !elements.message.textContent;
+      if (!data.fields) restriction(data.restriction === 'credentialHandoff' ? 'credentialHandoff' : 'unsupportedForm');
       else {
         for (const field of data.fields) renderField(field);
         elements.fields.hidden = data.fields.length === 0;
@@ -630,35 +616,11 @@
     } else throw new Error('Unsupported approval mode');
   }
 
-  async function keyStorage(action, value) {
-    if (!window.indexedDB) return undefined;
-    let database;
-    try {
-      database = await new Promise((resolve, reject) => {
-        const open = indexedDB.open('codex-bridge-approval', 1);
-        open.onupgradeneeded = () => open.result.createObjectStore('keys');
-        open.onsuccess = () => resolve(open.result);
-        open.onerror = () => reject(open.error);
-        open.onblocked = () => reject(new Error('Browser storage unavailable'));
-      });
-      return await new Promise((resolve, reject) => {
-        const transaction = database.transaction('keys', action === 'get' ? 'readonly' : 'readwrite');
-        const store = transaction.objectStore('keys');
-        const request = action === 'get' ? store.get('current') : store.put(value, 'current');
-        transaction.oncomplete = () => resolve(request.result);
-        transaction.onabort = () => reject(transaction.error);
-      });
-    } finally {
-      database?.close();
-    }
-  }
-
   function showStatus(key, canRead = false, ...args) {
     clearTimeout(expirationTimer);
     setActions(false);
     setStatus(key, ...args);
-    elements.pair.hidden = !(canRead && scope && !browserKey);
-    elements.refresh.hidden = !(canRead && scope && browserKey);
+    elements.refresh.hidden = !(canRead && scope && (questionCard || window.crypto?.subtle));
   }
 
   function detailUnavailable(integrityError = false) {
@@ -697,7 +659,6 @@
     if (card.expiresAt <= Date.now()) return expire();
     expirationTimer = setTimeout(expire, card.expiresAt - Date.now());
     setStatus(key);
-    elements.pair.hidden = true;
     elements.refresh.hidden = card.kind !== 'fileChange';
     setActions(true);
   }
@@ -712,9 +673,59 @@
     return result._meta.approvalCard;
   }
 
-  async function loadDetail() {
+  function promptManualPairing() {
+    browserKey = undefined;
+    elements.request.hidden = true;
+    showStatus('manualPrompt');
+    elements['manual-pairing'].hidden = false;
+  }
+
+  async function ensureBrowserKey() {
+    if (browserKey) return;
+    if (manualPairing) throw new Error('Manual pairing required');
+    const result = await call('tools/call', { name: 'codex_approval_pair', arguments: scope });
+    const key = result?._meta?.browserApproval?.key;
+    if (tornDown || result?.isError || typeof key !== 'string' || !/^[0-9a-f]{64}$/.test(key)) {
+      throw new Error('Approval key unavailable');
+    }
+    await importBrowserKey(key);
+  }
+
+  async function importBrowserKey(key) {
+    const bytes = Uint8Array.from(key.match(/../g), byte => Number.parseInt(byte, 16));
     try {
-      await show(await readDetail());
+      const imported = await crypto.subtle.importKey('raw', bytes, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+      if (tornDown) throw new Error('Approval view closed');
+      browserKey = imported;
+    } finally {
+      bytes.fill(0);
+    }
+  }
+
+  function retryKey() {
+    browserKey = undefined;
+    if (keyRetryUsed) return false;
+    keyRetryUsed = true;
+    return true;
+  }
+
+  async function loadDetail({ invalidProof = false } = {}) {
+    try {
+      if (invalidProof && manualPairing) return promptManualPairing();
+      if (invalidProof && !retryKey()) return detailUnavailable();
+      await ensureBrowserKey();
+      let data = await readDetail();
+      if (data?.error?.code === 'invalidProof') {
+        if (manualPairing) return promptManualPairing();
+        if (!retryKey()) return detailUnavailable();
+        await ensureBrowserKey();
+        data = await readDetail();
+        if (data?.error?.code === 'invalidProof') {
+          browserKey = undefined;
+          return detailUnavailable();
+        }
+      }
+      await show(data);
     } catch {
       if (!tornDown) detailUnavailable();
     }
@@ -724,31 +735,20 @@
     if (scope || !summary || tornDown) return;
     const { epoch, threadId, requestHandle } = summary;
     if (epoch && threadId && requestHandle) scope = { epoch, threadId, requestHandle };
-    if (!scope || summary.state !== 'ready') return report(summary);
-    if (!window.crypto?.subtle) {
-      setStatus('noCrypto');
-      return;
+    if (scope && summary.kind === 'userInput' && typeof summary.turnId === 'string') {
+      questionCard = true;
+      scope.turnId = summary.turnId;
+      return showQuestion(summary);
     }
-    const saved = await keyStorage('get').catch(() => undefined);
-    if (saved?.epoch === scope.epoch) browserKey = saved.key;
-    if (browserKey) await loadDetail();
-    else promptPairing('pairPrompt');
-  }
-
-  function promptPairing(key) {
-    if (tornDown) return;
-    elements.request.hidden = true;
-    setHeading('pairTitle', 'lock', 'pairSubtitle');
-    showStatus(key, true);
-    elements.code.focus();
+    if (!scope || summary.state !== 'ready') return report(summary);
+    if (!window.crypto?.subtle) return detailUnavailable();
+    manualPairing = summary.pairing === 'manual';
+    if (manualPairing) return promptManualPairing();
+    await loadDetail();
   }
 
   async function show(data) {
     if (tornDown) return;
-    if (data?.error?.code === 'invalidProof') {
-      browserKey = undefined;
-      return promptPairing('invalidProof');
-    }
     if (data?.state !== 'ready') return report(data);
     const { epoch, threadId, requestHandle, previewVersion, previewDigest, ...view } = data;
     if (epoch !== scope.epoch || threadId !== scope.threadId || requestHandle !== scope.requestHandle ||
@@ -762,10 +762,10 @@
     if (hash !== previewDigest) return detailUnavailable(true);
     card = { ...view, previewDigest: hash };
     renderCard(card);
+    elements['manual-pairing'].hidden = true;
     elements.request.hidden = false;
     if (submitUnconfirmed) submitUnknown();
     else resumeActions(elements.restriction.hidden ? 'confirm' : 'restricted');
-    void keyStorage('put', { epoch, key: browserKey }).catch(() => {});
   }
 
   const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -777,6 +777,7 @@
 
   function teardown() {
     tornDown = true;
+    browserKey = undefined;
     clearTimeout(expirationTimer);
     resizeObserver?.disconnect();
     for (const request of requests.values()) {
@@ -786,7 +787,6 @@
     requests.clear();
     setActions(false);
     elements.refresh.disabled = true;
-    elements.unlock.disabled = true;
   }
   window.addEventListener('pagehide', teardown);
 
@@ -838,25 +838,67 @@
       encode(['codex-bridge/browser-approval/v3', action, epoch, threadId, requestHandle, ...values])));
   }
 
-  elements.unlock.addEventListener('click', async event => {
-    if (!event.isTrusted || elements.pair.hidden || elements.unlock.disabled || !scope || tornDown) return;
-    const code = elements.code.value.trim().toLowerCase();
-    elements.code.value = '';
-    if (!/^[0-9a-f]{48}$/.test(code)) return promptPairing('pairFormat');
-    elements.unlock.disabled = true;
+  elements['pair-confirm'].addEventListener('click', async event => {
+    if (!event.isTrusted || tornDown || !manualPairing || elements['manual-pairing'].hidden || elements['pair-confirm'].disabled) return;
+    const input = elements['approval-code'];
+    const code = input.value.trim().toLowerCase();
+    input.value = '';
+    if (!/^[a-f0-9]{48}$/.test(code)) return promptManualPairing();
+    elements['pair-confirm'].disabled = true;
     try {
-      const bytes = Uint8Array.from(code.match(/../g), byte => Number.parseInt(byte, 16));
-      browserKey = await crypto.subtle.importKey('raw', bytes, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+      await importBrowserKey(code);
       await loadDetail();
     } catch {
       if (!tornDown) detailUnavailable();
     } finally {
-      elements.unlock.disabled = tornDown;
+      elements['pair-confirm'].disabled = tornDown;
     }
   });
 
+  function showQuestion(data) {
+    if (tornDown) return;
+    if (data?.state !== 'ready') return report(data);
+    if (!['epoch', 'threadId', 'turnId', 'requestHandle'].every(key => data[key] === scope[key]) ||
+        !Array.isArray(data.questions) || !data.questions.length) return detailUnavailable();
+    if (!card) {
+      card = { ...data, decisions: ['accept'] };
+      renderCard(card);
+    }
+    elements.request.hidden = false;
+    if (submitUnconfirmed) return showStatus('pendingUnknown', true);
+    setStatus('confirm');
+    setActions(true);
+  }
+
+  async function answerQuestion() {
+    let answers;
+    try {
+      const submitted = formContent();
+      answers = Object.fromEntries(questionReaders.map(({ id, choice }, index) => {
+        const value = submitted[index];
+        if (!choice && !value.trim()) throw new FieldError('invalidLength', card.questions[index].header);
+        return [id, { answers: [choice ? value : 'user_note: ' + value] }];
+      }));
+    } catch (error) {
+      if (error instanceof FieldError) setStatus(error.message, error.label);
+      else setStatus('invalidContent');
+      return;
+    }
+    setActions(false);
+    setStatus('submitting');
+    let sent = false;
+    try {
+      const result = await call('tools/call', { name: 'codex_interaction_answer', arguments: { ...scope, answers } },
+        () => { sent = true; });
+      if (!tornDown) report(result?.structuredContent, submitUnknown);
+    } catch {
+      if (!tornDown) sent ? submitUnknown() : showStatus('unsent', true);
+    }
+  }
+
   async function decide(event, decision) {
     if (!event.isTrusted || !actionsEnabled || event.currentTarget.disabled) return;
+    if (questionCard) return answerQuestion();
     if (card.expiresAt <= Date.now()) return report({ state: 'stale', reason: 'expired' });
     let content = null;
     try {
@@ -881,8 +923,7 @@
       if (tornDown) return;
       const response = result?.isError ? undefined : result?.structuredContent;
       if (response?.error?.code === 'invalidProof') {
-        browserKey = undefined;
-        return promptPairing('invalidProof');
+        return await loadDetail({ invalidProof: true });
       }
       if (response?.error?.code === 'invalidContent') return resumeActions('invalidContent');
       if (response?.error?.code === 'previewChanged') {
@@ -912,11 +953,16 @@
     setActions(true);
   });
   elements.refresh.addEventListener('click', async event => {
-    if (!event.isTrusted || tornDown || !scope || !browserKey || elements.refresh.hidden || elements.refresh.disabled) return;
+    if (!event.isTrusted || tornDown || !scope || elements.refresh.hidden || elements.refresh.disabled) return;
     if (card) setActions(false);
     elements.refresh.disabled = true;
     try {
-      await loadDetail();
+      if (questionCard) {
+        try {
+          const result = await call('tools/call', { name: 'codex_interaction_read', arguments: scope });
+          showQuestion(result?.structuredContent);
+        } catch { if (!tornDown) detailUnavailable(); }
+      } else await loadDetail();
     } finally {
       elements.refresh.disabled = tornDown;
     }

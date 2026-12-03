@@ -36,9 +36,9 @@ npm run start
 - **临时产物**可配置 `tempArtifactsDir`，例如 C:/path/to/artifacts。`thread/start`、`thread/read` 和 `thread/resume` 的成功回执可在 result 同级返回该 Thread 稳定的 `artifactDirectory`。[产物路径](docs/windows-workspace.md#指定任务产物的位置)
 - **重启 Tunnel**在启动器窗口按 Ctrl+C，再在同一终端运行启动命令。启动器会尝试复用仍运行的 Bridge 和其令牌。停止 Bridge 需在 Bridge 自己的窗口按 Ctrl+C。
 - **审批**默认 `approvalPolicy`: "`on-request`" 与 `approvalsReviewer`: "user"。配置由 `config.local.json` 控制，入口均拒绝旧的 --web-approvals。原生自动审查用 `on-request` + `auto_review`，只覆盖符合条件的请求。[Windows 配置](docs/windows-workspace.md#配置审批联网和新会话模型)
-- **网页审批**复用同一张配对卡片，处理命令、文件变更、权限请求和 MCP elicitation。符合策略的网络请求和完整原生补丁可单次批准，补丁包含明确为空的文件新增和删除。权限追加只允许拒绝。HTTPS 授权请求的批准要求配对卡片的完整预览，表单批准在卡片与终端使用同样的预览门禁。卡片提供 English 和简体中文。优先使用宿主 locale，缺失时使用浏览器语言，非中文回退英文。切换只更新界面标签，保留当前请求、预览和表单。隔离 Windows 原生拒绝回路已测，真实 ChatGPT 宿主中的人工批准尚未验收。[审批配置与验收](docs/windows-workspace.md#在-chatgpt-会话里处理审批)
+- **网页审批**复用同一张通过本机配对的卡片，处理命令、文件变更、权限请求和 MCP elicitation。符合策略的网络请求和完整原生补丁可单次批准，补丁包含明确为空的文件新增和删除。权限追加只允许拒绝。HTTPS 授权请求的批准要求卡片展示完整预览，表单批准在卡片与终端使用同样的预览门禁。卡片提供 English 和简体中文。优先使用宿主 locale，缺失时使用浏览器语言，非中文回退英文。切换只更新界面标签，保留当前请求、预览和表单。隔离 Windows 原生拒绝回路已测，真实 ChatGPT 宿主中的人工批准尚未验收。[审批配置与验收](docs/windows-workspace.md#在-chatgpt-会话里处理审批)
 
-Runtime 就绪后刷新已有私有 Connector。Bridge 提供 `codex_query`、`codex_call`、`codex_receive` 和 `codex_respond`。发现 `codex_progress_card` 的 Chat 客户端可以请求只读 Turn 视图，刷新工具 `codex_progress_read` 仅供 App 调用。启用网页审批时增加 `codex_approval_card`，以及仅供 App 调用的 `codex_approval_detail` 和 `codex_approval_submit`。配对签名绑定 `epoch`、请求和预览摘要。URL 请求可通过 `codex_respond` 拒绝或取消。Bridge 拒绝持久授权和提权。
+Runtime 就绪后刷新已有私有 Connector。Bridge 提供 `codex_query`、`codex_call`、`codex_receive` 和 `codex_respond`。发现 `codex_progress_card` 的 Chat 客户端可以请求只读 Turn 视图，刷新工具 `codex_progress_read` 仅供 App 调用。启用网页审批时，可用 `codex_approval_card` 打开卡片。操作者在卡片中输入可信本机 Bridge 终端显示的配对码，用 HMAC 签名读取详情和提交审批。自动配对待可信宿主复证，生产未启用。用户核对预览后点击「批准一次」才会批准。URL 请求可通过 `codex_respond` 拒绝或取消。Bridge 拒绝持久授权和提权。
 
 本机令牌用于 Runtime 向 Bridge 认证，远端访问由私有 Connector 控制。手工启动可设置独立随机 `CODEX_BRIDGE_TOKEN`，运行 node src/index.mjs [local-configuration.json] 并独立启动 Runtime。[官方 Runtime-only 二进制](https://github.com/openai/tunnel-client/releases/tag/v0.0.21)
 
@@ -94,7 +94,7 @@ Bridge 使用一个原生进程承载多个 Thread，通信记录容量有限。
 
 `turn/start` 成功后，或通过原生历史确认已接入 Thread 中的某个 Turn 后，可按需调用 `codex_progress_card`，传入准确的 `epoch`、`threadId` 和 `turnId`。Turn ID 取自 `turn/start` 或其最终 RPC 回执中的原生 `result.turn.id`。开卡和刷新都是只读操作。开卡后 ID 固定，Turn 以原生证据核验。证据仍在等待或位于后续事件页时，状态显示未知，可手动刷新续读。Chat 或 Work 仍可直接用 `codex_receive`。
 
-卡片显示已核实的原生状态、观察到的计划步骤或最近原生动态，以及可用的原生耗时。已核实的活跃 Turn 可以显示正在等待阻塞式问题的回答或等待审批。原生问答在 Chat 内回答，审批在独立审批卡内核对。原生终态可附带简短的最终回答片段和安全错误提示。展开 **原生事件与作用域** 可查看已保留的事件窗口、准确的 ID 和读取提示。重大不确定性和错误在折叠时也可见。需要另开卡时，先用作用域内的 `thread/turns/list`（summary，必要时缩页）及指定准确 Turn ID 的 `thread/items/list` 核对。卡片只按需刷新。新版卡片设计仍待真实 ChatGPT 宿主端到端验收。[架构](docs/architecture.zh-CN.md#chat-只读进度)
+卡片显示已核实状态、真实原生计划、可用的耗时及上次成功查询。只有核实后才显示等待原因。单次读取最多扫描三页可保留事件；可见且未结束的卡片每 60 秒自动只读刷新，也支持手动刷新。未收敛或冲突的终态显示为未知。真实 ChatGPT 宿主仍待验收。[架构](docs/architecture.zh-CN.md#chat-只读进度)
 
 ### 工具和状态
 
@@ -104,8 +104,8 @@ Bridge 使用一个原生进程承载多个 Thread，通信记录容量有限。
 | `codex_call` | 携带 `expectedEpoch`、`requestKey`、method、params 派发允许的原生写入。 |
 | `codex_receive` | 带 `epoch`，选择 `threadId` 和可选事件 `cursor`，或传入 `rpcId`。waitMs 为 0–30,000，轮询不会启动或取消 Turn。 |
 | `codex_respond` | 携带 `epoch`、`threadId`、`requestHandle` 和一个原生 result 或 error 回复。批准需要独立的本机人工确认。 |
-| `codex_progress_card` | 在 Chat 中按需打开已核实 Turn 的只读进度卡。App 专用的 `codex_progress_read` 只按需刷新。 |
-| `codex_approval_card` | 启用时打开待审批卡片。仅 App 可调用的 `codex_approval_detail` 和 `codex_approval_submit` 使用配对签名。 |
+| `codex_progress_card` | 在 Chat 中按需打开已核实 Turn 的只读进度卡。App 专用的 `codex_progress_read` 支持手动刷新和可见时每 60 秒自动刷新。 |
+| `codex_approval_card` | 启用时打开待审批卡片。操作者使用本机配对码解锁，并在卡片内确认决定。 |
 
 `bridge/status` 返回就绪状态、`epoch`、可用方法、Codex 和 Bridge 版本、部署身份与原生恢复状态。以运行实例的返回值发现实际可用方法。[原生方法范围](docs/architecture.zh-CN.md)
 
@@ -115,7 +115,7 @@ Bridge 使用一个原生进程承载多个 Thread，通信记录容量有限。
 
 历史发现在原生 currentAccountOnly 与精确 `cwd` 内。未接入 ID 在支持时按 ID 查询一次，旧 schema 最多查十页、每页一百。原生默认筛选可能省略归档或非交互历史。`thread/loaded/list` 仅返回原生已加载与 Bridge 已接入的交集。安装 schema 支持 account/updated.reason=workspaceRoutingReady 且内部 account/read 快照确认 ChatGPT authMode、匹配的 planType、非空 userId 时保留当前 `epoch`。已核实过的 userId 必须保持一致；核验最多五秒且关闭 token 刷新。其余或无法核实的账户更新使旧游标、缓存读取和审批失效，让自有 App Server 在新 `epoch` 恢复；已派发写入需在本机核对。账户管理、配置写入、删除归档、直接 shell 与文件系统 RPC 不在允许列表。
 
-公开事件与历史裁剪审批请求详情、文件补丁、MCP 输入输出和部分命令字段。命令输出和代理文本可能可见，脱敏为尽力处理。敏感预览通过配对卡片，其他信息用本机 Codex 查看。除工具可见性限制外，Bridge 校验 `epoch`、Thread、句柄和 HMAC。HMAC 证明密钥持有，打开外部链接不代表授权成功。Thread 与 Turn 的作用域核验不认证 Chat 用户身份。问答回复使用独立于审批的 RPC。启用原生 Guardian 时，Codex 可以把问答回复保留为自动审查使用的可信回答证据。Bridge 无法证明远端回包由本人作出。可信操作者对共享私有 Connector 上的远端回复来源负责，Guardian 如何使用这些证据由 Codex 决定。
+公开事件与历史裁剪审批请求详情、文件补丁、MCP 输入输出和部分命令字段。命令输出和代理文本可能可见，脱敏为尽力处理。打开审批卡查看敏感预览，其他信息用本机 Codex 查看。Bridge 校验按 `epoch`、Thread 和请求句柄绑定的 HMAC 签名。HMAC 证明持有本机配对密钥，打开外部链接不代表授权成功。Thread 与 Turn 的作用域核验不认证 Chat 用户身份。问答回复使用独立于审批的 RPC。启用原生 Guardian 时，Codex 可以把问答回复保留为自动审查使用的可信回答证据。Bridge 无法证明远端回包由本人作出。可信操作者对共享私有 Connector 上的远端回复来源负责，Guardian 如何使用这些证据由 Codex 决定。
 
 按结果 state 与安全错误分类处理。`requestRejected` 表示请求被本机拒绝，`scopeRejected` 表示作用域失效或不获授权；`rpcBusy`、`nativeBusy`、`threadCapacity` 表示容量限制。已核实作用域的原生失败返回 category: "`nativeError`" 与安全数字码。stage: "preflight" 表示 Thread 核验失败，请求操作尚未派发。未核实的 Thread 使用不带原生码的统一错误以免泄露记录是否存在。授权目录的 `thread/list` 原生失败包含安全码和 RPC ID，空列表是成功结果。`nativeResponseInvalid` 表示无法核实的读取响应，`bridgeError` 表示意外 Bridge 异常。pending、unknown 和截断各有后续核对路径。forwarded 仅表示审批回包已写入原生连接，后续执行以原生事件和历史为准。[Windows 安全诊断](docs/windows-workspace.md#信任边界与安全诊断)
 

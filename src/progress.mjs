@@ -1,6 +1,6 @@
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { BridgeRequestError } from './boundary.mjs';
-import { userInputRequest } from './user-input.mjs';
+import { nativeCardKind } from './elicitation.mjs';
 
 const terminal = new Set(['completed', 'interrupted', 'failed']);
 const turns = 'thread/turns/list', items = 'thread/items/list';
@@ -165,14 +165,25 @@ async function historyResult({ threadId, turnId }, { query, supports }, notices,
 // A bounded projection of the existing event window and history. It owns no Turn or cursor storage.
 export async function readProgress(scope, cursor, reads, resume) {
   const { epoch, threadId, turnId } = scope;
-  const page = await reads.receive({ epoch, threadId, cursor, limit: 16, waitMs: 0, detail: 'key' });
-  const view = { state: 'ready', scope, status: 'unknown', events: [], cursor: page.nextCursor,
-    pendingApprovals: page.pendingRequests.filter(({ method, params }) => method !== userInputRequest &&
-      params?.threadId === threadId && params?.turnId === turnId).length };
+  const readWindow = cursor => reads.receive({ epoch, threadId, cursor, limit: 16, waitMs: 0, detail: 'key' });
+  let page = await readWindow(cursor);
+  const view = { state: 'ready', scope, status: 'unknown', events: [], cursor: page.nextCursor };
   const notices = new Set();
-  if (page.gap) notices.add('gap');
+  if (resume?.terminal) turnEvidence(resume.terminal, view, notices);
+  let verified = !!resume?.terminal;
+  const cursors = new Set([cursor]);
+  // A gap is lost or truncated evidence. hasMore is a bounded unread suffix.
+  for (let count = 0; ; count++) {
+    if (page.gap) notices.add('gap');
+    if (page.threadFault) notices.add('threadFault');
+    verified = eventEvidence(page, scope, view, notices) || verified;
+    view.cursor = page.nextCursor;
+    if (!page.hasMore || count === 2 || typeof page.nextCursor !== 'string' || cursors.has(page.nextCursor)) break;
+    cursors.add(page.nextCursor);
+    page = await readWindow(page.nextCursor);
+  }
   if (page.hasMore) notices.add('eventMore');
-  if (page.threadFault) notices.add('threadFault');
+  if (page.hasMore || notices.has('eventTruncated') || notices.has('gap')) view.planStale = true;
   let pending, collecting = resume;
   const history = { supports: reads.supports, async query(method, params, remaining) {
     const continuing = collecting?.method === method ? collecting : undefined;
@@ -186,8 +197,6 @@ export async function readProgress(scope, cursor, reads, resume) {
     if (receipt.state === 'pending') pending = { method, params: { ...params }, remaining, rpcId: receipt.rpcId };
     return receipt;
   } };
-  if (resume?.terminal) turnEvidence(resume.terminal, view, notices);
-  let verified = eventEvidence(page, scope, view, notices) || !!resume?.terminal;
   if (resume?.method === turns || (!resume && !terminal.has(view.status) && !reads.active())) {
     const turn = await historyTurn(scope, history, notices, resume);
     if (turn) {
@@ -207,7 +216,7 @@ export async function readProgress(scope, cursor, reads, resume) {
   if (pending) {
     if (terminal.has(view.status)) pending.terminal = { status: view.status, durationMs: view.durationMs,
       error: view.nativeError === true };
-    const continuation = reads.seal(page.nextCursor, pending);
+    const continuation = reads.seal(view.cursor, pending);
     if (continuation) view.continuation = continuation;
     else notices.add('historyUnavailable');
   }
@@ -215,12 +224,14 @@ export async function readProgress(scope, cursor, reads, resume) {
     if (!cursor && !page.hasMore && !view.continuation) return { state: 'unavailable', notices: [...notices] };
     view.state = 'unverified';
   }
-  if (view.state === 'ready' && view.status === 'inProgress' && reads.active() && !view.nativeError &&
-      !page.gap && !page.threadFault && !notices.has('eventTruncated')) {
-    const blockingQuestion = page.pendingRequests.some(({ method, params }) => method === userInputRequest &&
-      params?.threadId === threadId && params?.turnId === turnId && params.isBlocking === true);
-    if (blockingQuestion) view.waiting = 'userInput';
-    else if (view.pendingApprovals > 0) view.waiting = 'approval';
+  const pendingHere = (reads.pending?.() ?? page.pendingRequests)
+    .filter(({ params }) => params?.threadId === threadId && params?.turnId === turnId);
+  view.pendingApprovals = pendingHere.filter(request => nativeCardKind(request) === 'approval').length;
+  if (view.state === 'ready' && view.status === 'inProgress' && reads.active() && !view.nativeError && !notices.has('threadFault')) {
+    const waiting = pendingHere.map(request => nativeCardKind(request) === 'question'
+      ? (request.params.isBlocking === true ? 'userInput' : undefined) : nativeCardKind(request));
+    view.waiting = ['userInput', 'form', 'url', 'approval'].find(kind => waiting.includes(kind));
+    if (!view.waiting) delete view.waiting;
   }
-  return { ...view, notices: [...notices] };
+  return { ...view, ...(page.hasMore && terminal.has(view.status) && { terminalUnconfirmed: true }), notices: [...notices] };
 }

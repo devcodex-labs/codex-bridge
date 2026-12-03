@@ -140,11 +140,11 @@ The card uses the host locale from MCP Apps initialization when available, other
 1. With no outstanding work to preserve, stop your old launcher and Bridge windows and run `npm run start` from the checkout. Interactive starts offer browser approvals by default and keep the local sandbox and reviewer settings. `auto_review` can settle eligible requests. never disables browser approvals. The Windows and manual entry points reject the retired --web-approvals flag.
 2. When the Runtime is ready, refresh the existing private connector. Use `bridge/status` to check browserApprovals: true and discovery for codex_approval_card.
 3. Start an authorized task that can produce a native approval. Call `codex_receive` for the pending request and open the card with its `epoch`, Thread ID and handle.
-4. Enter the local pairing code and load the preview. Review it before sending a decision. Web Crypto signs scoped detail reads and binds submission to the digest, decision and any form content. Bridge checks the current request and preview. The browser may reuse the key during the same Bridge process if storage is available.
+4. Enter the pairing code shown in the trusted local Bridge console. Review the preview and choose an action explicitly. Web Crypto binds submission to the digest, request scope, decision and form content. Production leaves automatic pairing disabled.
 5. If detail fails to load, check the connection and use the card's refresh action. Refresh only reads. Expired or handled requests disable decision buttons. An accepted, declined or cancelled reply was forwarded, which you can reconcile with native events or history.
 6. If submission is unknown, refresh state or check native history in the conversation. The card disables another submission even if a later lookup still reports the request pending.
 
-Bridge uses the installed non-experimental schemas for native requests, events and replies. The single MCP Apps card binds the parent window and origin after the 2026-01-26 handshake. An opaque origin still requires the parent and the "null" origin; replies use the browser-supported wildcard target. Restart changes the pairing code, and old epochs invalidate previous proofs and requests.
+Bridge uses the installed non-experimental schemas for native requests, events and replies. The single MCP Apps card binds the parent window and origin after the 2026-01-26 handshake. An opaque origin still requires the parent and the "null" origin; replies use the browser-supported wildcard target. A Bridge restart or epoch change invalidates previous proofs and requests. New cards require manual pairing with the local console code.
 
 | Native request | Preview and response |
 | --- | --- |
@@ -180,7 +180,7 @@ This is a historical approval-validation snapshot from before `npm test` became 
 | npm run test:integration, default | 7 / 0 / 5 | 0 |
 | Integration, isolated Windows startup | 11 / 0 / 1 | 0 |
 
-Real ChatGPT Web, iOS and Android tool discovery, handshake, pairing, flexible layout, IndexedDB key reuse and detail delivery remain unverified. Host acceptance also needs actual native requests and resolutions, exact patch updates and stale-preview prevention, one-time network decisions when locally allowed, and live HTTPS and form elicitation cases. In V1 the permissions case checks refusal. Any future `elevated` grants, requiredHumanApproval or device verification would require its own native security contract. Consult the [current support matrix](../support-matrix.md).
+Real ChatGPT Web, iOS and Android tool discovery, handshake, local manual pairing, flexible layout and metadata delivery in direct `tools/call` replies remain unverified. Host acceptance also needs actual native requests and resolutions, exact patch updates and stale-preview prevention, one-time network decisions when locally allowed, and live HTTPS and form elicitation cases. In V1 the permissions case checks refusal. Any future `elevated` grants, requiredHumanApproval or device verification would require its own native security contract. Consult the [current support matrix](../support-matrix.md).
 
 ## Apply and verify
 
