@@ -9,7 +9,7 @@ import pkg from '../package.json' with { type: 'json' };
 export const bridgeVersion = pkg.version;
 const root = fileURLToPath(new URL('..', import.meta.url));
 const files = [
-  'package.json', 'package-lock.json', 'scripts/start.mjs', 'scripts/start-windows.ps1',
+  'package.json', 'package-lock.json', 'scripts/start.mjs', 'scripts/start-windows.ps1', 'scripts/chrome-doctor.mjs',
   'src/app-server.mjs', 'src/approval.html', 'src/approvals.mjs', 'src/boundary.mjs',
   'src/bridge.mjs', 'src/browser-approval.mjs', 'src/codex-executable.mjs', 'src/deployment.mjs',
   'src/diagnostics.mjs', 'src/elicitation.mjs', 'src/index.mjs', 'src/mcp.mjs',

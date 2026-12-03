@@ -80,6 +80,10 @@ If `bridge/status.methods` includes `collaborationMode/list`, query it with empt
 
 The inner wire key is `reasoning_effort`. Bridge supplies `developer_instructions: null` for Codex's built-in instructions. A top-level `model` or `effort` can fill a missing nested value. Duplicate values must match. Bridge sends only the normalized `collaborationMode` when a mode is supplied because native Codex gives that object precedence. Use explicit `mode: "default"` to leave Plan. With no mode field, native Codex uses the Thread's current mode. Plan leaves the existing sandbox and approval policy in force.
 
+### Optional Chrome MCP
+
+Native Codex can use `chrome_dedicated` for ordinary browser work and `chrome_headless` for explicitly isolated work that needs no human interaction. The Windows doctor reads the local Codex MCP inventory and checks matching local entries. Native tool discovery and browser health require separate verification. Use the local configuration preview and conflict checks before explicitly registering an entry. [Windows Chrome MCP setup and diagnostics](docs/en/windows-workspace.md#optional-chrome-mcp)
+
 ### Collaboration and Goal metadata
 
 The MCP initialization response offers advisory instructions on capability selection and collaboration between the host, Codex and Bridge. Host handling remains pending verification.

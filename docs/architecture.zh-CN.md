@@ -38,6 +38,10 @@ MCP 初始化说明是给宿主的建议，原生 Turn 输入保持原样。读�
 
 R20-B1 是 Bridge 自身契约。Bridge 传递并固定本机支持的沙箱、审批和工作区网络设置，校验原生回执，拒绝不匹配的接入。远端不能改变策略。配置的 `cwd` 选择会话工作目录，工具访问能力由 Codex 决定。R20-B2 属于 Codex 与操作系统，包括原生审批策略、沙箱、Windows unelevated/elevated 后端、文件系统边界、防火墙和 DNS/TCP/网络执行；模型及工具也由其执行。R20-C 的上游密钥签发与轮换由外部负责。本机凭据保存是启动器的部署便利功能。
 
+## 可选浏览器能力
+
+Chrome MCP 工具由原生 Codex 发现和执行。Bridge 为 Dedicated 和 Headless 提供选择建议，并复用 Windows doctor 核对本机清单。原生 MCP 状态与工具 RPC 未加入公开允许列表。doctor 用 `codex mcp list --json` 核对固定入口的本地元数据，不启动浏览器或检查 profile。已配置、入口存在、原生已发现和实际运行健康是不同事实。用户已有条目优先。[本机配置预览](windows-workspace.md#可选-chrome-mcp)
+
 ## Thread、事件和审批
 
 接入 Thread 绑定目录和原生状态。Turn 和 item 有各自的原生身份。Bridge 在作用域内返回事件与历史，公开投影裁剪私密审批载荷、补丁、MCP 参数和结果及部分命令元数据。命令输出和模型文本仍可能含敏感内容，脱敏为尽力处理。

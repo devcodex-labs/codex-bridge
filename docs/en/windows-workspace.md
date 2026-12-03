@@ -32,6 +32,27 @@ A malformed notification whose type and scope identify an admitted Thread can is
 
 Unknown notifications, ambiguous or conflicting scope, malformed global state or resolution notifications, and JSONL or process failures can close the native connection. Installed-schema notifications that Bridge does not consume can pass. Keep the fixed diagnostic and `epoch`, then reconcile with native history. Old cursors, unknown writes and approvals belong to their original epochs.
 
+## Optional Chrome MCP
+
+The browser section of `npm run doctor` reads `codex mcp list --json` locally. It reports whether the two standard entries are absent, disabled, conflicting or configured, and whether a recognized local entry exists. It checks the installed package version and available npm lock metadata for the expected registry URL and integrity record. This does not authenticate the installed files. Configuration and files alone say nothing about native discovery or browser health. A browser warning does not affect the core doctor exit code or Bridge startup. A temporary npm cache entry can disappear without warning.
+
+Reuse a matching existing entry, including a user-managed Dedicated attachment at `http://127.0.0.1:9222`. The doctor does not connect to that endpoint or verify its profile. Preserve disabled or customized entries. For a missing entry, the preview below assumes an already approved local **chrome-devtools-mcp 1.14.0** installation outside the transient npm cache. Set the package entry to the absolute bin from its installed manifest. Choose an explicit dedicated profile under the existing local directory convention, for example `%LOCALAPPDATA%\CodexBridge\chrome-dedicated`. Keep it separate from personal Chrome. The browser POC used Node 24.22.2 and Chrome 158.0.8127.91. Broader version combinations still need verification.
+
+These commands are local previews for explicit user execution. Check the name immediately beforehand with the doctor or native CLI. Run only the command for a missing name. Native `codex mcp add` replaces an existing entry of the same name. Bridge performs no registration and provides no atomic create-if-absent guarantee.
+
+For an explicit Dedicated directory, the doctor checks its actual directory and known Personal roots, following junctions. A profile within a Personal root is a conflict. A directory that has yet to be created or whose identity cannot be verified remains unverified and is preserved.
+
+```powershell
+$n03Node = (Get-Command node.exe -CommandType Application | Select-Object -First 1).Source
+$n03Mcp = '<absolute bin of the approved local chrome-devtools-mcp 1.14.0 package>'
+$n03Chrome = Join-Path $env:ProgramFiles 'Google\Chrome\Application\chrome.exe'
+$n03Profile = Join-Path $env:LOCALAPPDATA 'CodexBridge\chrome-dedicated'
+codex mcp add --env CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS=1 chrome_dedicated -- $n03Node $n03Mcp "--executablePath=$n03Chrome" "--userDataDir=$n03Profile" --no-usage-statistics --no-performance-crux
+codex mcp add --env CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS=1 chrome_headless -- $n03Node $n03Mcp "--executablePath=$n03Chrome" --headless --isolated --no-usage-statistics --no-performance-crux
+```
+
+Dedicated is the default for ordinary browser tasks. Headless is for explicitly isolated work without human interaction. Respect the user's choice and ask before switching profiles if the requested one is unavailable. Dedicated tasks sharing a profile share its browser state. The isolated POC verified stdio tool calls, persistence of a synthetic marker across Dedicated restarts, and separation from Headless. Native Codex discovery, routing and real site login remain pending end-to-end verification. Desktop control and trusted human credential handoff are separate capabilities.
+
 ## Choose working directories
 
 Without local configuration, Bridge prepares `%LOCALAPPDATA%\CodexBridge\workspace` in `read-only` mode. The local console shows Authorized directories (`read-only`).

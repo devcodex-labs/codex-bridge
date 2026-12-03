@@ -168,7 +168,17 @@ function Get-TunnelReadiness([string]$HealthFile) {
     } catch { return @{ ready = $false; detail = 'Tunnel health endpoint is unreachable. Check the Tunnel window.' } }
 }
 
-function Get-DeploymentProbe([string]$Node, $Config) {
+function Get-DeploymentProbe([string]$Node, $Config, [switch]$WithChrome) {
+    $options = @{ codexExecutable = $Config.codexExecutable }
+    if ($WithChrome) {
+        $options.chrome = @(
+            foreach ($base in @($env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:LOCALAPPDATA)) {
+                if (!$base) { continue }
+                $file = Get-Item -LiteralPath (Join-Path $base 'Google\Chrome\Application\chrome.exe') -ErrorAction SilentlyContinue
+                if ($file -and !$file.PSIsContainer) { @{ path = $file.FullName; version = $file.VersionInfo.ProductVersion } }
+            }
+        )
+    }
     $probeScript = @'
 import path from 'node:path';
 import { filteredEnvironment } from './src/app-server.mjs';
@@ -177,15 +187,22 @@ import { bridgeVersion, readDeployment } from './src/deployment.mjs';
 
 const { build } = await readDeployment();
 let native = null;
+let browser;
 try {
-  const configured = process.argv[2] || undefined;
+  const options = JSON.parse(process.argv[2]);
+  const configured = options.codexExecutable || undefined;
   if (configured && !path.isAbsolute(configured)) throw new Error();
   const executable = await resolveCodexExecutable(configured);
-  native = await pinNativeExecutable(executable, { cwd: process.cwd(), env: filteredEnvironment() });
+  const env = filteredEnvironment();
+  native = await pinNativeExecutable(executable, { cwd: process.cwd(), env });
+  if (options.chrome) {
+    const { inspectChrome } = await import('./scripts/chrome-doctor.mjs');
+    browser = await inspectChrome(executable, { env, chrome: options.chrome });
+  }
 } catch { /* The launcher reports local diagnostics without command stderr or paths. */ }
-console.log(JSON.stringify({ bridgeVersion, build, native }));
+console.log(JSON.stringify({ bridgeVersion, build, native, browser }));
 '@
-    $json = $probeScript | & $Node --input-type=module - $Config.codexExecutable 2>$null
+    $json = $probeScript | & $Node --input-type=module - ($options | ConvertTo-Json -Compress) 2>$null
     if ($LASTEXITCODE -ne 0 -or !$json) { return $null }
     try { return ($json | ConvertFrom-Json) } catch { return $null }
 }
@@ -220,7 +237,7 @@ function Show-BridgeDeployment($Running, $Expected) {
 }
 
 function Invoke-BridgeDoctor([string]$Node, [string]$Project, [string]$Directory, $Config) {
-    $expected = Get-DeploymentProbe $Node $Config
+    $expected = Get-DeploymentProbe $Node $Config -WithChrome
     $codexReady = [bool]$expected.native.version
     if ($codexReady) { Write-Host "[OK] Codex: $($expected.native.version)" }
     else { Write-Host '[FAIL] Codex: cannot verify the native CLI identity. Check PATH or codexExecutable.' }
@@ -256,6 +273,14 @@ function Invoke-BridgeDoctor([string]$Node, [string]$Project, [string]$Directory
     $tunnel = Get-TunnelReadiness $healthFile
     $label = if ($tunnel.ready) { 'OK' } else { 'FAIL' }
     Write-Host "[$label] Tunnel Runtime: $($tunnel.detail)"
+    $browser = $expected.browser
+    Write-Host "[OPTIONAL] Chrome MCP inventory: $($browser.inventory ?? 'unavailable'); native discovery and runtime health not checked"
+    foreach ($entry in $browser.entries) {
+        Write-Host "  $($entry.name): $($entry.configuration), $($entry.action); entry=$($entry.entry)"
+        if ($entry.version) {
+            Write-Host "    MCP $($entry.version); source=$($entry.source); $($entry.location); Chrome=$($entry.chromeVersion ?? 'unknown'); $($entry.compatibility)"
+        }
+    }
     if ($codexReady -and $bridgeReady -and $tunnel.ready -and $identityReady) { return 0 }
     return 1
 }

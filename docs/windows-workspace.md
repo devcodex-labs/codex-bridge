@@ -34,6 +34,27 @@ Windows 11 上将 Git 加入 PATH，使用 PowerShell 7.2+、带 npm 的 Node.js
 
 在 Codex Bridge 仓库根目录创建或编辑 `config.local.json`，就能指定 Codex 可以操作的项目目录。目录授权由 Windows 本机配置。远程对话用 `cwd` 选择已授权的目录。
 
+## 可选 Chrome MCP
+
+`npm run doctor` 的浏览器部分在本机只读执行 `codex mcp list --json`，报告标准条目缺失、禁用、冲突或已配置，以及可识别的本地入口是否存在。检查包版本，并核对 npm lock 中是否记录预期 registry 地址和完整性字段。它不认证已安装文件。条目与文件存在不代表原生已发现工具或浏览器健康。浏览器诊断不影响核心 doctor 退出码或 Bridge 启动。临时 npm 缓存中的入口可能失效。
+
+复用匹配的已有配置，包括用户自行管理的 `http://127.0.0.1:9222` Dedicated 附着方式。doctor 不连接该端口，无法核实它的 profile。保留禁用或自定义的同名条目。只有条目缺失时才考虑下面的预览。先准备已批准的本地 **chrome-devtools-mcp 1.14.0**，从已安装包的 manifest 取 bin 的绝对路径，避免依赖临时 npm 缓存。专用 profile 可沿用 `%LOCALAPPDATA%\CodexBridge\chrome-dedicated` 的目录约定，须与个人 Chrome 分开。隔离 POC 使用 Node 24.22.2 和 Chrome 158.0.8127.91，其他版本组合仍须核实。
+
+以下命令供用户明确在本机执行。执行前用 doctor 或原生 CLI 重新核对同名条目，只执行缺失项。原生 `codex mcp add` 会替换同名条目。Bridge 不执行注册，也未提供原子防覆盖。
+
+对于显式指定的 Dedicated 目录，doctor 会解析实际目录和已知个人 profile 根目录，包括 junction。指向个人根目录或其子目录的配置会标为冲突。尚未创建或无法核实归属的目录会保留并标为未核实。
+
+```powershell
+$n03Node = (Get-Command node.exe -CommandType Application | Select-Object -First 1).Source
+$n03Mcp = '<已批准的本地 chrome-devtools-mcp 1.14.0 包的 bin 绝对路径>'
+$n03Chrome = Join-Path $env:ProgramFiles 'Google\Chrome\Application\chrome.exe'
+$n03Profile = Join-Path $env:LOCALAPPDATA 'CodexBridge\chrome-dedicated'
+codex mcp add --env CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS=1 chrome_dedicated -- $n03Node $n03Mcp "--executablePath=$n03Chrome" "--userDataDir=$n03Profile" --no-usage-statistics --no-performance-crux
+codex mcp add --env CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS=1 chrome_headless -- $n03Node $n03Mcp "--executablePath=$n03Chrome" --headless --isolated --no-usage-statistics --no-performance-crux
+```
+
+普通浏览器任务默认 Dedicated。Headless 用于明确要求隔离且无需人工交互的任务。遵循用户的显式选择，不可用时询问后再切换。共享 Dedicated profile 的任务共享浏览器状态。隔离 POC 通过了 stdio 工具调用、Dedicated 合成标记重启保留及 Headless 状态隔离。原生 Codex 工具发现、端到端路由和真实站点登录仍待验收。桌面控制和可信人工凭据交接属于独立能力。
+
 ## 选择工作目录
 
 首次使用 [Windows 启动脚本](../README.zh-CN.md#在-windows-11-启动-bridge)时，可以省略配置文件。Bridge 会创建 `%LOCALAPPDATA%\CodexBridge\workspace` 作为测试目录，并以 `read-only` 启动。Bridge 窗口的 `Authorized directories (read-only)` 一行会显示实际路径。

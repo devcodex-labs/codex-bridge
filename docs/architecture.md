@@ -38,6 +38,10 @@ MCP initialization instructions are advisory and leave native Turn input intact.
 
 R20-B1 covers Bridge's contract. It passes and pins supported local sandbox, approval and workspace network settings, verifies the native acknowledgements, and refuses a mismatching admission. Remote callers cannot change that policy. The configured `cwd` is the conversation's work directory; Codex controls what tools can access. R20-B2 covers Codex and the operating system. They implement the sandbox, native approval policy, Windows unelevated/elevated backends, filesystem boundaries, firewall and DNS/TCP/network enforcement. Model and tool execution live there as well. R20-C upstream key issuance and rotation remain external. Local launcher credential storage is a deployment convenience.
 
+## Optional browser capability
+
+Native Codex owns Chrome MCP tool discovery and execution. Bridge supplies advisory selection guidance for Dedicated and Headless and a local inventory check through the Windows doctor. Native MCP status and tool RPCs stay outside the public allowlist. The doctor checks fixed local entry metadata using `codex mcp list --json`, without starting a browser or inspecting a profile. Configuration, entry availability, native discovery and runtime health are separate facts. User-owned entries take precedence. [Local configuration preview](en/windows-workspace.md#optional-chrome-mcp)
+
 ## Threads, events and approval
 
 The admitted Thread binds a directory and native state. Turns and items carry their own native identities. The Bridge exposes scoped events and history after projecting private approval payloads, patches, MCP arguments and results, and selected command metadata out of public output. Logged command output and model text may still expose sensitive content. Treat redaction as best effort.

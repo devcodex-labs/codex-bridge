@@ -13,9 +13,161 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { createServer } from 'node:net';
 import { spawnAppServer } from '../src/app-server.mjs';
 import { executableDigest, resolveCodexExecutable, verifyNativeExecutable } from '../src/codex-executable.mjs';
+import { inspectChrome } from '../scripts/chrome-doctor.mjs';
+import { callMethods, queryMethods } from '../src/boundary.mjs';
 
 const entry = fileURLToPath(new URL('../src/index.mjs', import.meta.url));
 const token = randomBytes(32).toString('base64url');
+
+async function chromeDoctorFixture(t) {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'bridge-chrome-doctor-')));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const install = join(root, '_npx', 'fixture');
+  const name = 'chrome-devtools-mcp';
+  const pkg = join(install, 'node_modules', name);
+  const bin = join(pkg, 'out', 'chrome-devtools-mcp.js');
+  const chrome = join(root, 'chrome.exe');
+  const node = join(root, 'node.exe');
+  const lock = join(install, 'package-lock.json');
+  await mkdir(join(pkg, 'out'), { recursive: true });
+  await Promise.all([
+    writeFile(bin, 'throw new Error("diagnostic must never execute the configured program");'),
+    writeFile(chrome, 'fixture'), writeFile(node, 'fixture'),
+    writeFile(join(pkg, 'package.json'), JSON.stringify({ name, version: '1.14.0', bin: { [name]: 'out/chrome-devtools-mcp.js' } })),
+    writeFile(lock, JSON.stringify({ packages: { ['node_modules/' + name]: { version: '1.14.0',
+      resolved: 'https://registry.npmjs.org/chrome-devtools-mcp/-/chrome-devtools-mcp-1.14.0.tgz',
+      integrity: 'sha512-' + Buffer.alloc(64).toString('base64') } } }))
+  ]);
+  const entry = (name, args, overrides = {}) => ({ name, enabled: true,
+    transport: { type: 'stdio', command: node, args: [bin, '--no-usage-statistics', '--no-performance-crux', ...args], ...overrides } });
+  const rows = [
+    entry('chrome_dedicated', ['--browserUrl=http://127.0.0.1:9222']),
+    entry('chrome_headless', ['--headless', '--isolated', '--executable-path', chrome],
+      { env: { CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS: '1' } })
+  ];
+  const inspect = (rows, overrides = {}) => inspectChrome('verified-codex-fixture', {
+    chrome: [{ path: chrome, version: '158.0.8127.91' }], node, nodeVersion: '24.22.2', localAppData: root,
+    run: async (file, args, options) => {
+      assert.equal(file, 'verified-codex-fixture');
+      assert.deepEqual(args, ['mcp', 'list', '--json']);
+      assert.equal(options.timeout, 5000);
+      return { stdout: JSON.stringify(rows) };
+    }, ...overrides
+  });
+  return { rows, inspect, entry, root, bin, chrome, lock };
+}
+
+test('N03 doctor reuses matching configs, reports version evidence and leaves runtime untested', async t => {
+  const { rows, inspect, entry, root, chrome } = await chromeDoctorFixture(t);
+  const first = await inspect(rows);
+  assert.deepEqual(await inspect(rows), first);
+  assert.equal(first.inventory, 'ok');
+  assert.equal(first.runtime, 'not-checked');
+  assert.deepEqual(first.entries.map(x => [x.configuration, x.action, x.mode, x.entry, x.version, x.source, x.location, x.compatibility]), [
+    ['configured-unverified', 'reuse', 'dedicated-attachment', 'present', '1.14.0', 'npm-lock-metadata', 'temporary-npm-cache', 'unknown-chrome'],
+    ['configured-unverified', 'reuse', 'headless-isolated', 'present', '1.14.0', 'npm-lock-metadata', 'temporary-npm-cache', 'poc-version-combination']
+  ]);
+  await mkdir(join(root, 'dedicated-profile'));
+  const explicit = entry('chrome_dedicated', ['--userDataDir=' + join(root, 'dedicated-profile'), '--executablePath=' + chrome]);
+  assert.equal((await inspect([explicit])).entries[0].mode, 'dedicated-profile');
+  assert.deepEqual((await inspect([])).entries.map(x => [x.configured, x.configuration, x.action]),
+    [[false, 'missing', 'manual-preview'], [false, 'missing', 'manual-preview']]);
+  assert.equal((await inspect(rows, { nodeVersion: '22.11.0' })).entries[1].compatibility, 'incompatible-node');
+  assert.equal((await inspect(rows, { chrome: [{ path: chrome, version: '159.0.0.1' }] })).entries[1].compatibility, 'not-verified');
+  for (const name of ['mcpServerStatus/list', 'mcpServer/tool/call', 'config/mcpServer/reload']) {
+    assert.ok(!queryMethods.includes(name) && !callMethods.includes(name));
+  }
+});
+
+test('N03 doctor preserves disabled and conflicting entries and omits private CLI fields', async t => {
+  const { rows, inspect, entry, root, chrome } = await chromeDoctorFixture(t);
+  const unrelated = { name: 'chrome_personal', transport: { command: 'private-personal-entry', env: { SECRET: 'private' } } };
+  const disabled = { ...rows[0], enabled: false };
+  const custom = entry('chrome_headless', ['--headless', '--isolated', '--executablePath', chrome, '--wsHeaders=private-argument'],
+    { env: { SECRET: 'private-secret' }, command: join(root, 'private-executable.exe') });
+  const result = await inspect([unrelated, disabled, custom]);
+  assert.deepEqual(result.entries.map(x => [x.configuration, x.action]), [['disabled', 'preserve'], ['conflict', 'preserve']]);
+  assert.doesNotMatch(JSON.stringify(result), /chrome_personal|private|SECRET/);
+  const personal = join(root, 'Google', 'Chrome Beta', 'User Data');
+  await mkdir(personal, { recursive: true });
+  for (const items of [
+    [rows[0], rows[0]], [{ ...rows[0], name: 'Chrome_Dedicated' }],
+    [entry('chrome_dedicated', ['--autoConnect'])],
+    [entry('chrome_dedicated', ['--browserUrl=https://outside.invalid'])],
+    [entry('chrome_dedicated', ['--userDataDir=' + personal, '--executablePath=' + chrome])],
+    [entry('chrome_dedicated', ['--browserUrl=http://127.0.0.1:9222'], { command: 'cmd.exe' })]
+  ]) assert.equal((await inspect(items)).entries[0].configuration, 'conflict');
+});
+
+test('N03 R05 rejects Personal NTFS aliases and preserves profiles whose identity is unknown', {
+  skip: process.platform !== 'win32'
+}, async t => {
+  const { inspect, entry, root, chrome } = await chromeDoctorFixture(t);
+  const personal = join(root, 'Google', 'Chrome', 'User Data');
+  const child = join(personal, 'Profile 1');
+  const sibling = join(root, 'Google', 'Chrome', 'User Data - Dedicated');
+  const redirected = join(root, 'redirected-personal-storage');
+  const beta = join(root, 'Google', 'Chrome Beta');
+  for (const directory of [child, sibling, redirected, beta]) await mkdir(directory, { recursive: true });
+  const junctions = [];
+  async function junction(alias, target) {
+    await fs.symlink(target, alias, 'junction');
+    junctions.push(alias);
+  }
+  const dedicated = async (profile, options) => (await inspect([
+    entry('chrome_dedicated', ['--userDataDir=' + profile, '--executablePath=' + chrome])
+  ], options)).entries[0];
+  const profileAlias = join(root, 'profile-alias');
+  const parentAlias = join(root, 'parent-alias');
+  const missing = join(root, 'not-created');
+  const dangling = join(root, 'dangling-profile');
+  try {
+    await junction(profileAlias, personal);
+    await junction(parentAlias, join(root, 'Google', 'Chrome'));
+    await junction(join(beta, 'User Data'), redirected);
+    await junction(dangling, missing);
+    assert.equal(await realpath(profileAlias), await realpath(personal));
+    for (const profile of [personal, child, profileAlias, join(profileAlias, 'Profile 1'),
+      join(parentAlias, 'user data'), redirected]) {
+      const facts = await dedicated(profile);
+      assert.deepEqual([facts.configuration, facts.action], ['conflict', 'preserve']);
+    }
+    assert.equal((await dedicated(sibling)).action, 'reuse');
+    for (const facts of [await dedicated(missing), await dedicated(dangling),
+      await dedicated(sibling, { localAppData: missing })]) {
+      assert.deepEqual([facts.configuration, facts.profile, facts.action], ['unverified', 'unknown', 'preserve']);
+    }
+    // An unresolved conventional root makes disjointness unprovable.
+    await junction(join(root, 'Chromium'), missing);
+    const ambiguous = await dedicated(sibling);
+    assert.deepEqual([ambiguous.profile, ambiguous.action], ['unknown', 'preserve']);
+  } finally {
+    // Unlink only the junctions owned by this test before fixture cleanup.
+    for (const alias of junctions.reverse()) await fs.unlink(alias);
+  }
+  await access(child);
+  await access(redirected);
+});
+
+test('N03 doctor classifies unavailable entry, unknown source and bounded inventory failures', async t => {
+  const { rows, inspect, lock, bin, chrome } = await chromeDoctorFixture(t);
+  await writeFile(lock, '{}');
+  const unverifiable = await inspect(rows);
+  assert.equal(unverifiable.entries[0].source, 'unknown');
+  assert.equal(unverifiable.entries[0].compatibility, 'unknown-package-source');
+  assert.equal(unverifiable.entries[0].action, 'preserve');
+  await rm(chrome);
+  assert.equal((await inspect(rows)).entries[1].compatibility, 'chrome-missing');
+  await rm(bin);
+  assert.equal((await inspect(rows)).entries[0].entry, 'missing');
+  for (const [run, inventory] of [
+    [async () => ({ stdout: '{not-json secret' }), 'invalid-output'],
+    [async () => ({ stdout: 'null' }), 'invalid-output'],
+    [async () => { throw new Error('private stderr'); }, 'failed'],
+    [async () => { throw Object.assign(new Error('private output'), { code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' }); }, 'invalid-output'],
+    [async () => { throw Object.assign(new Error('private timeout'), { killed: true }); }, 'timeout']
+  ]) assert.deepEqual(await inspect(rows, { run }), { inventory, runtime: 'not-checked' });
+});
 
 function launch(config, overrides = {}, options = [], controlledStop = false) {
   // Windows ChildProcess.kill cannot deliver a catchable SIGTERM to this fixture CLI.

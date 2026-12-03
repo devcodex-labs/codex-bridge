@@ -80,6 +80,10 @@ Bridge 使用一个原生进程承载多个 Thread，通信记录容量有限。
 
 嵌套 wire 字段是 `reasoning_effort`。Bridge 补入 `developer_instructions: null`，由 Codex 使用内置模式指令。可用顶层 `model` 或 `effort` 补齐缺失的嵌套值，两处都传时必须一致。原生 Codex 优先采用 `collaborationMode`，因此传入模式时，Bridge 只发送归一化后的模式对象。显式使用 `mode: "default"` 退出 Plan。省略模式时，Codex 沿用当前 Thread 的模式。Plan 仍受现有沙箱和审批策略限制。
 
+### 可选 Chrome MCP
+
+原生 Codex 可用 `chrome_dedicated` 执行普通浏览器任务，用 `chrome_headless` 执行明确要求隔离且无需人工交互的任务。Windows doctor 只读核对本机 Codex MCP 清单和匹配条目。原生工具发现及浏览器运行状态须另行验收。显式注册前先核对本机配置预览和同名冲突。[Windows Chrome MCP 配置与诊断](docs/windows-workspace.md#可选-chrome-mcp)
+
 ### 协作说明与 Goal 元数据
 
 MCP 初始化响应提供给宿主的建议，说明如何选择能力，以及宿主、Codex 与 Bridge 如何分工。真实宿主对这段说明的处理仍待验收。

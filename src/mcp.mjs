@@ -24,6 +24,7 @@ const instructions = [
   'Codex performs native local execution, tests and verification, and can assist analysis. Bridge discovers capabilities and relays scoped native facts and interactions.',
   'Choose by user intent. Simple tasks can run directly in Default. Plan is native planning, Goal is a persistent Thread-level objective, and Review is native code review.',
   'Use only methods advertised by bridge/status. Goal metadata may be read when available. Bridge does not expose Goal mutations or native Review dispatch.',
+  'For browser tasks, ask native Codex to use chrome_dedicated by default, or chrome_headless for explicitly requested isolated work without human interaction. Respect the user’s explicit browser choice. If unavailable, report the limitation and ask before switching profiles. Do not select a personal profile by default or assume shared login or per-Thread isolation. Native Codex selects the actual MCP tools. Leave desktop interaction and credential entry to the appropriate user-authorized surface.',
   'Prefer continuing an existing Thread or Turn. Reconcile unknown writes before taking further action, respect native user confirmation, and report only verified outcomes.',
   'A native Review can supply evidence for independent source review and acceptance decisions.'
 ].join(' ');
@@ -38,6 +39,7 @@ const tools = [
     z.object({ method: id, params: params.optional(), expectedEpoch: id.optional() }).strict()],
   ['codex_call', 'call', false,
     'Execute an allowed native request. Use an explicit epoch and unique requestKey. Accepted write receipts are retained for 30 minutes after completion. Reconcile an expired or unknown write before taking another action. ' +
+    'Browser MCP tools run inside native Codex when available. Bridge does not invoke them directly. ' +
     'Use thread/unsubscribe with threadId only when the person explicitly asks to release the idle Thread for all Chats on this Bridge connection. ' +
     'Successful thread/start and thread/resume RPC envelopes can include the read-only artifactDirectory when configured. ' +
     'Set model and effort on turn/start using model/list. Omit them to inherit the Thread settings. Changes also become defaults for later Turns in the same Thread. turn/steer cannot change them. ' +
