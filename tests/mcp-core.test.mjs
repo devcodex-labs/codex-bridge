@@ -69,6 +69,13 @@ test('official MCP HTTP discovery, auth, four tools and reconnect', async t => {
   }
   const a = await connect(); const b = await connect();
   assert.equal(a.getServerVersion().version, pkg.version);
+  const advisory = a.getInstructions();
+  assert.match(advisory, /host independently analyzes requirements and architecture/);
+  assert.match(advisory, /Codex performs native local execution, tests and verification/);
+  assert.match(advisory, /methods advertised by bridge\/status/);
+  assert.match(advisory, /does not expose Goal mutations or native Review dispatch/);
+  assert.match(advisory, /Reconcile unknown writes/);
+  assert.equal(b.getInstructions(), advisory);
   const { tools } = await a.listTools();
   assert.deepEqual(tools.map(x => x.name).sort(), ['codex_call', 'codex_query', 'codex_receive', 'codex_respond']);
   for (const tool of tools) assert.equal(tool.annotations.readOnlyHint, ['codex_query', 'codex_receive'].includes(tool.name));

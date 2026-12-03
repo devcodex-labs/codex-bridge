@@ -11,10 +11,12 @@ export const approvalFiles = Object.freeze({
   'mcpServer/elicitation/request': 'McpServerElicitationRequestResponse.json'
 });
 export const notificationMethods = new Set(['thread/started', 'thread/closed', 'thread/status/changed', 'thread/name/updated', 'thread/tokenUsage/updated', 'turn/started', 'turn/completed', 'turn/diff/updated', 'turn/plan/updated', 'item/started', 'item/completed', 'item/agentMessage/delta', 'item/plan/delta', 'item/commandExecution/outputDelta', 'item/commandExecution/terminalInteraction', 'item/fileChange/outputDelta', 'item/fileChange/patchUpdated', 'item/mcpToolCall/progress', 'item/reasoning/summaryTextDelta', 'item/reasoning/summaryPartAdded', 'serverRequest/resolved', 'error']);
+export const goalNotifications = new Set(['thread/goal/updated', 'thread/goal/cleared']);
 const responseFiles = Object.freeze({
   'thread/start': 'ThreadStartResponse.json', 'thread/resume': 'ThreadResumeResponse.json',
   'thread/unsubscribe': 'ThreadUnsubscribeResponse.json',
   'thread/read': 'ThreadReadResponse.json', 'thread/list': 'ThreadListResponse.json',
+  'thread/goal/get': 'ThreadGoalGetResponse.json',
   'thread/loaded/list': 'ThreadLoadedListResponse.json', 'model/list': 'ModelListResponse.json',
   'collaborationMode/list': 'CollaborationModeListResponse.json',
   'thread/turns/list': 'ThreadTurnsListResponse.json', 'thread/items/list': 'ThreadItemsListResponse.json',
@@ -84,10 +86,13 @@ export async function loadProtocol(dir, { compile } = {}) {
     const requestSchema = emptyParams ? { ...resolved, properties: {}, additionalProperties: false } : part;
     const validateParams = compilePart(compile, client, requestSchema);
     if (emptyParams && !validateParams({})) continue;
+    const validateResult = compile(result);
+    if (m === 'thread/goal/get' && (!resolved.properties?.threadId ||
+        !validateParams({ threadId: 'schema-probe' }) || !validateResult({ goal: null }))) continue;
     fields.set(m, new Set(emptyParams ? [] : Object.keys(resolved.properties ?? {})));
     if (resolved.properties?.approvalsReviewer) reviewerSchemas.set(m, resolved.properties.approvalsReviewer);
     params.set(m, validateParams);
-    results.set(m, compile(result));
+    results.set(m, validateResult);
   }
   const inputResponseFile = 'ToolRequestUserInputResponse.json';
   for (const [m, file] of [...Object.entries(approvalFiles), [userInputRequest, inputResponseFile]]) {
@@ -101,7 +106,8 @@ export async function loadProtocol(dir, { compile } = {}) {
   for (const variant of notifications.oneOf ?? notifications.anyOf ?? []) {
     const m = methodOf(variant);
     if (m) nativeEvents.add(m);
-    if ((notificationMethods.has(m) || m === 'account/updated') && variant.properties?.params) {
+    if ((notificationMethods.has(m) || m === 'account/updated' ||
+        (goalNotifications.has(m) && fields.get('thread/goal/get')?.has('threadId'))) && variant.properties?.params) {
       events.set(m, compilePart(compile, notifications, variant.properties.params));
     }
     if (m === 'account/updated') {

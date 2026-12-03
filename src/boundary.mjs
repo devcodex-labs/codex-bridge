@@ -5,6 +5,7 @@ import { realpath, stat } from 'node:fs/promises';
 const queryFields = {
   'thread/list': ['cwd', 'cursor', 'limit'],
   'thread/read': ['threadId', 'includeTurns'],
+  'thread/goal/get': ['threadId'],
   'thread/loaded/list': ['cursor', 'limit'],
   'model/list': ['cursor', 'limit', 'includeHidden'],
   'collaborationMode/list': [],
@@ -159,6 +160,7 @@ export async function createBoundary({ allowedRoots, nativeFields, sandbox = 're
   const methodFields = {
     'thread/list': ['cwd', 'currentAccountOnly'],
     'thread/read': ['threadId', 'includeTurns'],
+    'thread/goal/get': ['threadId'],
     'thread/loaded/list': [],
     'model/list': [],
     ...(collaborationSupported && { 'collaborationMode/list': [] }),
@@ -264,6 +266,9 @@ export async function createBoundary({ allowedRoots, nativeFields, sandbox = 're
     }
     if (method === 'thread/items/list' && params.turnId !== undefined && result.data.some(entry => entry.turnId !== params.turnId)) {
       fail('Native Turn scope mismatch');
+    }
+    if (method === 'thread/goal/get' && result.goal != null && result.goal.threadId !== params.threadId) {
+      fail('Native Goal scope mismatch', 'scopeRejected');
     }
     return result;
   }

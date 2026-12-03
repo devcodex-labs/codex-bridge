@@ -30,9 +30,11 @@ flowchart LR
 
 Bridge 将精确 canonical `cwd` 与本机配置的根目录核对。未接入的 Thread 使用原生当前账户历史范围核验，已加载列表取原生已加载 ID 和 Bridge 接入范围的交集。请求和回执使用从已安装可执行文件生成的 schema 校验。方法同时需要 Bridge 允许与 schema 支持。账户登录、配置写入、直接 shell 和文件系统操作，以及删除或归档历史均不在工具范围内。
 
-原生读取方法是 `thread/list`、`thread/read`、`thread/loaded/list`、`thread/turns/list`、`thread/items/list`、`model/list`，以及受支持时的 `collaborationMode/list`。原生写入方法是 `thread/start`、`thread/resume`、`thread/unsubscribe`、`turn/start`、`turn/steer`、`turn/interrupt`。状态和审批工具由 Bridge 提供，实际可用原生方法以运行实例的 `bridge/status` 为准。
+原生读取方法是 `thread/list`、`thread/read`、`thread/loaded/list`、`thread/turns/list`、`thread/items/list`、`model/list`，以及受支持时的 `collaborationMode/list` 和 `thread/goal/get`。原生写入方法是 `thread/start`、`thread/resume`、`thread/unsubscribe`、`turn/start`、`turn/steer`、`turn/interrupt`。状态和审批工具由 Bridge 提供，实际可用原生方法以运行实例的 `bridge/status` 为准。
 
-CLI 帮助列出 `--experimental` 时，Bridge 用它生成 schema。较旧的生成器使用稳定 schema。加载的 schema 同时支持预设查询和 `turn/start` 模式字段时，Bridge 才开启 `initialize.params.capabilities.experimentalApi`。自身允许列表只开放这两处新增入口，预设响应只返回公开字段。`thread/settings/update` 等方法和用户自定义 developer instructions 均不在边界内。稳定的 `turn/start.model` 和 `effort` 只需原生 schema 支持，与 Plan 能力无关。
+CLI 帮助列出 `--experimental` 时，Bridge 用它生成 schema。较旧的生成器使用稳定 schema。Plan 需要 schema 同时支持预设查询和 `turn/start` 模式字段，并使用 `initialize.params.capabilities.experimentalApi`。预设响应只返回公开字段。`thread/settings/update` 等方法和用户自定义 developer instructions 均不在边界内。稳定的 `turn/start.model` 和 `effort` 只需原生 schema 支持，与 Plan 能力无关。
+
+MCP 初始化说明是给宿主的建议，原生 Turn 输入保持原样。读取 Goal 元数据需要安装 schema 和当前已接入的 Thread。通过 schema 校验的 Goal 更新与清除事件可投影到对应接入代的窗口，归属不明确的事件省略。Turn ID 为 null 的 Goal 更新只提供 Thread 元数据。Goal 写入需要可核验的用户授权，原生 Review 派发仍需真实执行证据。
 
 R20-B1 是 Bridge 自身契约。Bridge 传递并固定本机支持的沙箱、审批和工作区网络设置，校验原生回执，拒绝不匹配的接入。远端不能改变策略。配置的 `cwd` 选择会话工作目录，工具访问能力由 Codex 决定。R20-B2 属于 Codex 与操作系统，包括原生审批策略、沙箱、Windows unelevated/elevated 后端、文件系统边界、防火墙和 DNS/TCP/网络执行；模型及工具也由其执行。R20-C 的上游密钥签发与轮换由外部负责。本机凭据保存是启动器的部署便利功能。
 
@@ -54,7 +56,7 @@ R20-B1 是 Bridge 自身契约。Bridge 传递并固定本机支持的沙箱、�
 
 每次快照最多读三页事件（每页 16 条、24 KiB）、两页 Turn 历史和一页最终结果条目。卡片只展示核实状态、可用耗时、上次成功查询及最多八条真实计划步骤。原始事件及结果摘要保留在作用域内读取协议中。存在未读事件页时，观察到的终态仍属待核实。作用域不匹配立即停止刷新。宿主调用 25 秒超时。
 
-待处理的历史读取返回签名续接，绑定准确的作用域、签名事件游标和接入代、原始历史参数、剩余页数与只读回执。卡片仅在内存中保存，用于刷新。每个续接最多 16 KiB，有效期最多五分钟。刷新先查原回执且不等待；已核实回执不再保留时，Bridge 可按原范围重试读取。历史续接过期时沿用同一游标，去掉续接并重读一次。作用域或事件游标失效时，核对作用域后另开。待处理读取沿用有界的现有回执表。
+进度读取成对签发游标和签名续接，绑定 Turn 作用域和接入代，可携带终态证据和原始有界历史回执。进度读取拒绝 `codex_receive` 的事件游标。续接最多 16 KiB，有效期最多五分钟。刷新先查询仍保留的历史回执且不等待，回执已淘汰时可重试原有界读取。续接过期且未观察到终态证据或冲突时，卡片可仅用 Turn 作用域重读一次。待处理读取继续使用有界的现有回执表。
 
 ## 回执与恢复
 

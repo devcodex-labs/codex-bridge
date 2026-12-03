@@ -80,6 +80,12 @@ If `bridge/status.methods` includes `collaborationMode/list`, query it with empt
 
 The inner wire key is `reasoning_effort`. Bridge supplies `developer_instructions: null` for Codex's built-in instructions. A top-level `model` or `effort` can fill a missing nested value. Duplicate values must match. Bridge sends only the normalized `collaborationMode` when a mode is supplied because native Codex gives that object precedence. Use explicit `mode: "default"` to leave Plan. With no mode field, native Codex uses the Thread's current mode. Plan leaves the existing sandbox and approval policy in force.
 
+### Collaboration and Goal metadata
+
+The MCP initialization response offers advisory instructions on capability selection and collaboration between the host, Codex and Bridge. Host handling remains pending verification.
+
+When `bridge/status` lists `thread/goal/get`, use `codex_query` with the current epoch and an admitted `threadId` to read native Goal status, budget and usage metadata. Bridge omits objective text. Goal is persistent Thread state with its own lifecycle. Goal mutations and native Review dispatch are unavailable through Bridge. The isolated native POC verified paused Goal metadata and cleanup. Real Goal and Review execution remain pending verification.
+
 ### Answer native Plan questions
 
 When `bridge/status.result.userInput` is `true`, `codex_receive` can return an `item/tool/requestUserInput` entry in `pendingRequests` for a verified Turn. Present its questions and options to the person. Wait for an explicit answer to every question. Never guess their choice, select a recommendation automatically, or ask for credentials. Use the separate native approval flow when authorization is required.

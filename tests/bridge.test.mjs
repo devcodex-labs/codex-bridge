@@ -3281,6 +3281,129 @@ test('empty collaboration params load with Ajv and Bridge projects only validate
   assert.equal(invalid.error.code, 'nativeResponseInvalid');
 });
 
+test('N05 compiled schema and production MCP routes expose only scoped Goal reads', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'bridge-goal-schema-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(join(root, 'v2'));
+  const put = (name, value) => writeFile(join(root, name), JSON.stringify(value));
+  const readMethod = 'thread/goal/get';
+  const withheld = ['thread/goal/set', 'thread/goal/clear', 'review/start'];
+  const variant = (method, params) => ({ properties: { method: { const: method }, params } });
+  const text = { type: 'string' }, number = { type: 'integer' };
+  const record = { type: 'object' };
+  const scoped = { ...record, required: ['threadId'], properties: { threadId: text } };
+  const goal = { ...record, required: ['threadId', 'objective', 'status', 'tokensUsed', 'timeUsedSeconds', 'createdAt', 'updatedAt'],
+    properties: { threadId: text, objective: text,
+      status: { enum: ['active', 'paused', 'blocked', 'usageLimited', 'budgetLimited', 'complete'] },
+      tokenBudget: { type: ['integer', 'null'] }, tokensUsed: number, timeUsedSeconds: number, createdAt: number, updatedAt: number } };
+  const requiredMethods = ['thread/start', 'thread/resume', 'thread/read', 'thread/list', 'thread/unsubscribe', 'turn/start'];
+  const fixtureFields = releaseProtocol().fields;
+  await Promise.all([
+    put('ClientRequest.json', { oneOf: [
+      ...requiredMethods.map(method => variant(method, { ...record, properties: Object.fromEntries(
+        [...fixtureFields.get(method)].map(key => [key, {}])) })),
+      variant(readMethod, scoped), ...withheld.map(method => variant(method, scoped))
+    ] }),
+    put('ServerRequest.json', { oneOf: [] }),
+    put('ServerNotification.json', { oneOf: [
+      ...['thread/started', 'turn/started', 'turn/completed'].map(method => variant(method, record)),
+      variant('thread/goal/updated', { ...scoped, required: ['threadId', 'goal'],
+        properties: { ...scoped.properties, turnId: { type: ['string', 'null'] }, goal } }),
+      variant('thread/goal/cleared', scoped)
+    ] }),
+    ...['ThreadStart', 'ThreadResume', 'ThreadRead', 'ThreadList', 'ThreadUnsubscribe', 'TurnStart',
+      'ReviewStart', 'ThreadGoalSet', 'ThreadGoalClear'].map(name => put('v2/' + name + 'Response.json', record))
+  ]);
+  const incomplete = await loadProtocol(root);
+  assert.ok(!incomplete.methods.includes(readMethod));
+  assert.ok(!incomplete.events.includes('thread/goal/updated'));
+  const older = await fixture(t, { nativeProtocol: incomplete });
+  await assert.rejects(older.bridge.query({ method: readMethod, expectedEpoch: 'e', params: { threadId: 'unknown' } }),
+    /Method not allowed/);
+  assert.equal(older.connection.history.length, 0);
+  await put('v2/ThreadGoalGetResponse.json', { ...record, properties: { goal: { anyOf: [goal, { type: 'null' }] } } });
+  const nativeProtocol = await loadProtocol(root);
+  assert.ok(nativeProtocol.methods.includes(readMethod));
+  assert.ok(nativeProtocol.events.includes('thread/goal/updated'));
+  assert.ok(nativeProtocol.events.includes('thread/goal/cleared'));
+  const { bridge, connection, a, b, start, call } = await fixture(t, { nativeProtocol });
+  const threadId = await start(a), other = await start(b);
+  const server = buildMcp(bridge);
+  const client = new Client({ name: 'goal-fixture', version: '1' });
+  const [ct, st] = InMemoryTransport.createLinkedPair();
+  await server.connect(st); await client.connect(ct);
+  t.after(async () => { await client.close(); await server.close(); });
+  const rpc = (name, args) => client.callTool({ name, arguments: args });
+  const read = (params, expectedEpoch = 'e') => rpc('codex_query', { method: readMethod, expectedEpoch, params });
+  const listed = await rpc('codex_query', { method: 'bridge/status' });
+  assert.ok(listed.structuredContent.result.methods.includes(readMethod));
+  for (const method of withheld) assert.ok(!listed.structuredContent.result.methods.includes(method));
+  const request = connection.request.bind(connection);
+  let nativeGoal = null;
+  connection.request = (method, params, guard) => {
+    if (method !== readMethod) return request(method, params, guard);
+    assert.equal(guard(), true);
+    connection.history.push({ method, p: params });
+    return { promise: Promise.resolve({ result: { goal: nativeGoal } }) };
+  };
+  assert.deepEqual((await read({ threadId })).structuredContent.result, { goal: null });
+  const sample = { threadId, objective: 'private-objective-' + 'x'.repeat(9000), status: 'paused',
+    tokenBudget: 6000, tokensUsed: 0, timeUsedSeconds: 0, createdAt: 1, updatedAt: 2, unexpected: 'hidden' };
+  const publicFacts = { threadId, status: 'paused', tokenBudget: 6000, tokensUsed: 0, timeUsedSeconds: 0, createdAt: 1, updatedAt: 2 };
+  nativeGoal = sample;
+  assert.deepEqual((await read({ threadId })).structuredContent.result, { goal: publicFacts });
+  nativeGoal = { ...sample, threadId: other };
+  assert.equal((await read({ threadId })).structuredContent.error.code, 'scopeRejected');
+  nativeGoal = { ...sample, status: 'fabricated' };
+  assert.equal((await read({ threadId })).structuredContent.error.code, 'nativeResponseInvalid');
+  const afterValid = connection.history.length;
+  for (const result of [await read({ threadId: 'unadmitted' }), await read({ threadId }, 'old'),
+    await read({ threadId, origin: 'user' }), await read({ threadId: 97 })]) {
+    assert.equal(result.structuredContent.state, 'error');
+  }
+  for (const [method, params] of [
+    [withheld[0], { threadId, origin: 'user', status: 'paused' }],
+    [withheld[0], { threadId, origin: 'user', status: 'active' }],
+    [withheld[0], { threadId, origin: 'user' }],
+    [withheld[1], { threadId, origin: 'user' }],
+    [withheld[2], { threadId, target: { type: 'commit', sha: '1'.repeat(40) }, delivery: 'inline' }],
+    [withheld[2], { threadId: 'unadmitted', target: { type: 'commit', sha: '1'.repeat(40) }, delivery: 'detached' }]
+  ]) {
+    for (const epoch of ['e', 'e', 'old']) {
+      const reply = await rpc('codex_call', { method, params, expectedEpoch: epoch, requestKey: 'duplicate-key' });
+      assert.equal(reply.isError, true);
+    }
+    assert.equal((await rpc('codex_query', { method, params, expectedEpoch: 'e' })).isError, true);
+  }
+  assert.equal(connection.history.length, afterValid);
+  const updated = params => connection.emit('notification', { method: 'thread/goal/updated', params });
+  updated({ threadId, turnId: null, goal: sample });
+  updated({ threadId, turnId: 'unverified-turn', goal: sample });
+  updated({ threadId, turnId: null, goal: { ...sample, threadId: other } });
+  updated({ threadId, turnId: null, goal: { ...sample, status: 'fabricated' } });
+  updated({ threadId: 'unadmitted', turnId: null, goal: { ...sample, threadId: 'unadmitted' } });
+  connection.emit('notification', { method: 'thread/goal/cleared', params: { threadId, objective: 'hidden' } });
+  const events = async id => (await rpc('codex_receive', { epoch: 'e', threadId: id, waitMs: 0 }))
+    .structuredContent.messages.map(entry => entry.message).filter(event => event.method.startsWith('thread/goal/'));
+  assert.deepEqual(await events(threadId), [
+    { method: 'thread/goal/updated', params: { threadId, turnId: null, goal: publicFacts } },
+    { method: 'thread/goal/cleared', params: { threadId } }
+  ]);
+  assert.deepEqual(await events(other), []);
+  assert.equal((await call('thread/unsubscribe', { threadId })).state, 'ok');
+  assert.equal((await read({ threadId })).structuredContent.error.code, 'scopeRejected');
+  assert.equal((await call('thread/resume', { threadId })).state, 'ok');
+  updated({ threadId, turnId: null, goal: sample });
+  assert.deepEqual(await events(threadId), []);
+  nativeGoal = sample;
+  assert.deepEqual((await read({ threadId })).structuredContent.result, { goal: publicFacts });
+  connection.emit('notification', { method: 'turn/started', params: {
+    threadId: other, turn: { id: 'unexpected-native-turn', status: 'inProgress' }
+  } });
+  assert.equal((await call('turn/start', { threadId: other, input: turnInput })).state, 'error');
+  assert.equal(connection.history.filter(entry => entry.method === 'turn/start').length, 0);
+});
+
 const approvalSchemaExecutable = process.env.BRIDGE_APPROVAL_SCHEMA_EXECUTABLE;
 async function installedApprovalProtocol(t) {
   const root = await mkdtemp(join(tmpdir(), 'bridge-installed-approval-schema-'));

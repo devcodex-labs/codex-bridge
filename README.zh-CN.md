@@ -80,6 +80,12 @@ Bridge 使用一个原生进程承载多个 Thread，通信记录容量有限。
 
 嵌套 wire 字段是 `reasoning_effort`。Bridge 补入 `developer_instructions: null`，由 Codex 使用内置模式指令。可用顶层 `model` 或 `effort` 补齐缺失的嵌套值，两处都传时必须一致。原生 Codex 优先采用 `collaborationMode`，因此传入模式时，Bridge 只发送归一化后的模式对象。显式使用 `mode: "default"` 退出 Plan。省略模式时，Codex 沿用当前 Thread 的模式。Plan 仍受现有沙箱和审批策略限制。
 
+### 协作说明与 Goal 元数据
+
+MCP 初始化响应提供给宿主的建议，说明如何选择能力，以及宿主、Codex 与 Bridge 如何分工。真实宿主对这段说明的处理仍待验收。
+
+如果 `bridge/status` 列出 `thread/goal/get`，可用 `codex_query` 传入当前 epoch 和已接入的 `threadId`，只读查询原生 Goal 状态、预算和用量。Bridge 省略目标原文。Goal 是有独立生命周期的 Thread 级持久状态。Bridge 暂未开放 Goal 写入和原生 Review 派发。隔离原生 POC 已验证暂停 Goal 的元数据和清除，真实 Goal 与 Review 执行仍待验收。
+
 ### 回答原生 Plan 问题
 
 `bridge/status.result.userInput` 为 `true` 时，`codex_receive` 可在 `pendingRequests` 中返回已核实 Turn 的 `item/tool/requestUserInput`。向用户展示原生问题与可选项，等用户明确回答每个问题。不要猜测答案、自动选择推荐项或索取凭据。需要授权时，走独立的原生审批流程。

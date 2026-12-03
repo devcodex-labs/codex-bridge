@@ -19,11 +19,20 @@ const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const approvalUi = 'ui://codex-bridge/approval.html';
 const progressUi = 'ui://codex-bridge/progress.html';
 const appMimeType = 'text/html;profile=mcp-app';
+const instructions = [
+  'The host independently analyzes requirements and architecture, questions necessity and scope, reviews sources and judges acceptance from evidence.',
+  'Codex performs native local execution, tests and verification, and can assist analysis. Bridge discovers capabilities and relays scoped native facts and interactions.',
+  'Choose by user intent. Simple tasks can run directly in Default. Plan is native planning, Goal is a persistent Thread-level objective, and Review is native code review.',
+  'Use only methods advertised by bridge/status. Goal metadata may be read when available. Bridge does not expose Goal mutations or native Review dispatch.',
+  'Prefer continuing an existing Thread or Turn. Reconcile unknown writes before taking further action, respect native user confirmation, and report only verified outcomes.',
+  'A native Review can supply evidence for independent source review and acceptance decisions.'
+].join(' ');
 const tools = [
   ['codex_query', 'query', true,
     'Read native scoped state. First call bridge/status for the current epoch and configured tempArtifactsDir root. ' +
     'Before choosing task settings, use model/list (includeHidden defaults to false) and check supportedReasoningEfforts for the chosen model. ' +
     'If bridge/status lists collaborationMode/list, query it with empty params for the native Plan and Default presets. ' +
+    'If thread/goal/get is listed, read Goal metadata using an admitted threadId and current epoch. ' +
     'thread/read defaults to metadata only and can include the read-only artifactDirectory. ' +
     'Page native history with thread/turns/list or thread/items/list. For a partial result, follow recovery using the original native page position.',
     z.object({ method: id, params: params.optional(), expectedEpoch: id.optional() }).strict()],
@@ -46,7 +55,7 @@ const tools = [
     z.object({ epoch: id, threadId: id, requestHandle: id, result: params.optional(), error: params.optional() }).strict()]
 ];
 export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml) {
-  const mcp = new McpServer({ name: 'codex-bridge', version: bridgeVersion });
+  const mcp = new McpServer({ name: 'codex-bridge', version: bridgeVersion }, { instructions });
   const exposedTools = [...tools];
   if (progressHtml) {
     mcp.registerResource('codex-progress-card', progressUi, { mimeType: appMimeType }, async () => ({

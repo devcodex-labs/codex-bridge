@@ -9,6 +9,7 @@ import { userInputRequest } from './user-input.mjs';
 import { NativeCapacityError, NativeWriteSkipped } from './app-server.mjs';
 import { nativeFault } from './diagnostics.mjs';
 import { progressContinuations, readProgress } from './progress.mjs';
+import { goalNotifications } from './protocol.mjs';
 
 const object = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const rpcError = (code, message) => ({ state: 'error', error: { code, message } });
@@ -82,6 +83,17 @@ const unknownWrite = () => ({ state: 'unknown', error: {
 const nativePageMethods = new Set(['thread/list', 'thread/loaded/list', 'thread/turns/list', 'thread/items/list', 'model/list']);
 const turnError = { message: 'Native turn error' };
 const pick = (source, keys) => Object.fromEntries(keys.filter(key => Object.hasOwn(source, key)).map(key => [key, source[key]]));
+const goalStatuses = new Set(['active', 'paused', 'blocked', 'usageLimited', 'budgetLimited', 'complete']);
+
+function publicGoal(goal) {
+  if (!goalStatuses.has(goal?.status)) return;
+  const facts = { threadId: goal.threadId, status: goal.status };
+  for (const key of ['tokenBudget', 'tokensUsed', 'timeUsedSeconds', 'createdAt', 'updatedAt']) {
+    if (Number.isSafeInteger(goal[key]) && goal[key] >= 0) facts[key] = goal[key];
+  }
+  if (goal.tokenBudget === null) facts.tokenBudget = null;
+  return facts;
+}
 
 function publicItem(item) {
   if (item?.type === 'mcpToolCall') {
@@ -106,6 +118,12 @@ const publicTurn = turn => turn && {
 };
 const publicThread = thread => Array.isArray(thread?.turns) ? { ...thread, turns: thread.turns.map(publicTurn) } : thread;
 function publicResult(method, result) {
+  if (method === 'thread/goal/get') {
+    if (result.goal == null) return { goal: null };
+    const goal = publicGoal(result.goal);
+    if (!goal) throw new BridgeRequestError('Native Goal response could not be verified', 'nativeResponseInvalid');
+    return { goal };
+  }
   if (method === 'collaborationMode/list') {
     return { data: result.data.map(preset => pick(preset, ['name', 'mode', 'model', 'reasoning_effort'])) };
   }
@@ -217,6 +235,10 @@ export class Bridge {
     let reason;
     try {
       const routed = this.protocol.events.includes(m.method);
+      if (goalNotifications.has(m.method)) {
+        if (routed && this.protocol.notification(m.method, m.params)) this.#goalNotification(m);
+        return;
+      }
       if (!routed && m.method !== 'account/updated' && this.protocol.knowsNotification?.(m.method)) return;
       if (routed && this.protocol.notification(m.method, m.params)) {
         this.#notification(m);
@@ -237,6 +259,22 @@ export class Bridge {
       reason = 'native-notification-handler-failed';
     }
     this.connection.close(reason, details);
+  }
+  #goalNotification({ method, params }) {
+    const { threadId, turnId } = params;
+    const t = this.#threads.get(threadId);
+    if (!t || t.releasing || t.releaseRisk || t.releaseUnknown || t.isolation || t.uncertain ||
+        this.#accountRouting || this.#accountScopeChanged) return;
+    if (method === 'thread/goal/cleared') {
+      this.events.append(this.sanitize({ method, params: { threadId } }));
+      return;
+    }
+    if (turnId != null && (turnId !== t.verifiedTurn && turnId !== t.completedTurn ||
+        this.#turnScopeConflict(threadId, { method, params }))) return;
+    const goal = publicGoal(params.goal);
+    if (!goal || goal.threadId !== threadId) return;
+    // Metadata belongs to the admitted event window and never admits a Turn.
+    this.events.append(this.sanitize({ method, params: { threadId, turnId: turnId ?? null, goal } }));
   }
   #turnScopeConflict(threadId, { method, params }) {
     const turnId = notificationTurnId({ method, params });
@@ -573,6 +611,9 @@ export class Bridge {
   async #run(kind, method, params, { signal, markDispatched, onExpire, onOversize }) {
     let prepared, t, writeThread, meta, resumeId, reserved = false, start = false, dispatched = false;
     let scopedId, admission, releaseId, transaction;
+    const goalRead = method === 'thread/goal/get';
+    const goalScopeCurrent = () => this.#threads.get(prepared.threadId) === admission &&
+      !admission.releasing && !admission.releaseUnknown;
     const rpc = { signal, lane: kind === 'call' ? 'control' : 'query' };
     const release = () => {
       if (reserved) { this.#starts--; reserved = false; }
@@ -629,6 +670,7 @@ export class Bridge {
     try {
       prepared = await this.boundary.prepare(kind, method, params, async id => {
         admission = this.#threads.get(id);
+        if (goalRead && (!admission || admission.releasing || admission.releaseUnknown)) throw scopeError('Thread not admitted');
         if (kind === 'call') writeThread = admission;
         if (method === unsubscribeMethod) {
           if (admission?.releasing || !this.#canRelease(id, admission)) {
@@ -691,7 +733,12 @@ export class Bridge {
         markDispatched(unknownReceipt);
         return true;
       } : undefined;
-      const r = await this.#rpc(method, prepared, rpc, beforeWrite, t);
+      const r = await this.#rpc(method, prepared, rpc, goalRead ? goalScopeCurrent : beforeWrite, t);
+      if (goalRead) {
+        if (!goalScopeCurrent() || await this.boundary.directory(admission.cwd) !== admission.cwd ||
+            !goalScopeCurrent()) throw scopeError('Thread not admitted');
+        this.#check(this.epoch);
+      }
       if (Object.hasOwn(r, 'error')) {
         if (transaction?.conflict) fence();
         return nativeError(r);
