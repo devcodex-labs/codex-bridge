@@ -1,4 +1,4 @@
-import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { BridgeRequestError } from './boundary.mjs';
 import { nativeCardKind } from './elicitation.mjs';
 
@@ -11,6 +11,29 @@ const own = (value, key) => Object.hasOwn(value, key);
 const clip = (value, limit) => value.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/gu, '').slice(0, limit);
 const time = value => Number.isSafeInteger(value) && value >= 0;
 export const progressContinuationLimit = 16 * 1024;
+export const progressComponents = Object.freeze([
+  'status', 'stage', 'plan', 'completed', 'next', 'waiting', 'verification', 'updated'
+]);
+
+// Keep internal history and diagnostics out of the model-facing progress payload.
+export function progressFacts(view) {
+  const facts = {};
+  for (const key of ['state', 'scope', 'status', 'durationMs', 'pendingApprovals', 'waiting', 'plan',
+    'planStale', 'planPartial', 'verification', 'cursor', 'continuation', 'nativeError', 'terminalUnconfirmed']) {
+    if (own(view, key)) facts[key] = view[key];
+  }
+  if (view.terminalUnconfirmed && terminal.has(view.status)) {
+    facts.provisionalTerminal = view.status;
+    facts.status = 'unknown';
+  }
+  if (Array.isArray(view.notices)) facts.notices = view.notices.filter(code =>
+    ['gap', 'eventTruncated', 'eventMore', 'threadFault', 'conflictingStatus', 'nativeError'].includes(code));
+  if (facts.status === 'unknown' || facts.state !== 'ready' || facts.notices?.includes('threadFault')) {
+    if (facts.plan) facts.planStale = true;
+    if (facts.verification) facts.verification = { ...facts.verification, prior: true };
+  }
+  return facts;
+}
 
 // The signed event cursor is the admission-generation anchor. Never accept a
 // continuation without validating that exact cursor through the normal receive.
@@ -86,12 +109,18 @@ function eventEvidence(page, scope, view, notices) {
     } else if (method === 'turn/plan/updated' && Array.isArray(params.plan)) {
       const steps = params.plan.slice(0, 8).filter(step => typeof step?.step === 'string' && planStatuses.has(step.status));
       view.plan = steps.map(step => ({ step: clip(step.step, 180), status: step.status }));
-      if (steps.length !== params.plan.length || steps.some(step => step.step.length > 180)) notices.add('planTruncated');
+      view.planPartial = steps.length !== params.plan.length || steps.some(step => step.step.length > 180);
       event = { kind: 'planUpdated' };
     } else if ((method === 'item/started' || method === 'item/completed') && itemKinds.has(params.item?.type)) {
       event = { kind: params.item.type, phase: method === 'item/started' ? 'started' : 'finished',
         ...(itemStatuses.has(params.item.status) && { status: params.item.status }) };
-      if (method === 'item/completed') view.result = finalMessage(params.item) ?? view.result;
+      if (method === 'item/completed') {
+        view.result = finalMessage(params.item) ?? view.result;
+        if (params.item.type === 'commandExecution' && ['completed', 'failed'].includes(params.item.status) &&
+            Number.isSafeInteger(params.item.exitCode)) {
+          view.verification = { exitCode: params.item.exitCode };
+        }
+      }
     } else if (method === 'error') {
       view.nativeError = true;
       event = { kind: 'nativeError' };
@@ -166,12 +195,18 @@ async function historyResult({ threadId, turnId }, { query, supports }, notices,
 export async function readProgress(scope, cursor, reads, resume) {
   const { epoch, threadId, turnId } = scope;
   const readWindow = cursor => reads.receive({ epoch, threadId, cursor, limit: 16, waitMs: 0, detail: 'key' });
-  let page = await readWindow(cursor);
+  const eventCursor = resume?.eventCursor ?? cursor;
+  let page = await readWindow(eventCursor);
   const view = { state: 'ready', scope, status: 'unknown', events: [], cursor: page.nextCursor };
   const notices = new Set();
+  if (resume?.conflict) notices.add('conflictingStatus');
   if (resume?.terminal) turnEvidence(resume.terminal, view, notices);
-  let verified = !!resume?.terminal;
-  const cursors = new Set([cursor]);
+  if (resume?.plan) {
+    view.plan = resume.plan;
+    view.planPartial = resume.planPartial === true;
+  }
+  let verified = !!resume?.terminal || resume?.conflict === true;
+  const cursors = new Set([eventCursor]);
   // A gap is lost or truncated evidence. hasMore is a bounded unread suffix.
   for (let count = 0; ; count++) {
     if (page.gap) notices.add('gap');
@@ -183,7 +218,12 @@ export async function readProgress(scope, cursor, reads, resume) {
     page = await readWindow(page.nextCursor);
   }
   if (page.hasMore) notices.add('eventMore');
-  if (page.hasMore || notices.has('eventTruncated') || notices.has('gap')) view.planStale = true;
+  const lostEvents = notices.has('eventTruncated') || notices.has('gap');
+  const planUncertain = lostEvents || (view.plan === resume?.plan && resume?.planUncertain === true);
+  if (page.hasMore || planUncertain) {
+    view.planStale = true;
+    if (view.verification) view.verification.prior = true;
+  }
   let pending, collecting = resume;
   const history = { supports: reads.supports, async query(method, params, remaining) {
     const continuing = collecting?.method === method ? collecting : undefined;
@@ -197,7 +237,7 @@ export async function readProgress(scope, cursor, reads, resume) {
     if (receipt.state === 'pending') pending = { method, params: { ...params }, remaining, rpcId: receipt.rpcId };
     return receipt;
   } };
-  if (resume?.method === turns || (!resume && !terminal.has(view.status) && !reads.active())) {
+  if (resume?.method === turns || (!resume?.method && !terminal.has(view.status) && !notices.has('conflictingStatus') && !reads.active())) {
     const turn = await historyTurn(scope, history, notices, resume);
     if (turn) {
       verified = true;
@@ -213,16 +253,30 @@ export async function readProgress(scope, cursor, reads, resume) {
     view.result ??= result;
   }
   if (!terminal.has(view.status)) delete view.result;
-  if (pending) {
-    if (terminal.has(view.status)) pending.terminal = { status: view.status, durationMs: view.durationMs,
-      error: view.nativeError === true };
-    const continuation = reads.seal(view.cursor, pending);
-    if (continuation) view.continuation = continuation;
-    else notices.add('historyUnavailable');
-  }
+  const scanningTerminal = page.hasMore || resume?.provisional === true;
+  const terminalGap = resume?.terminalGap === true || (scanningTerminal && lostEvents);
+  const provisional = terminal.has(view.status) && (page.hasMore || terminalGap);
+  const conflict = notices.has('conflictingStatus');
   if (!verified) {
-    if (!cursor && !page.hasMore && !view.continuation) return { state: 'unavailable', notices: [...notices] };
+    if (!cursor && !page.hasMore && !pending) return { state: 'unavailable', notices: [...notices] };
     view.state = 'unverified';
+  }
+  if (reads.seal && typeof view.cursor === 'string') {
+    const checkpoint = { eventCursor: view.cursor, ...pending };
+    if (terminal.has(view.status)) checkpoint.terminal = { status: view.status, durationMs: view.durationMs,
+      error: view.nativeError === true };
+    if (view.plan) Object.assign(checkpoint, { plan: view.plan, planPartial: view.planPartial, planUncertain });
+    if (provisional || conflict) Object.assign(checkpoint, { provisional, conflict, terminalGap });
+    // Every exposed cursor is inseparable from its signed, Turn-bound checkpoint.
+    const nextCursor = 'progress:' + createHash('sha256').update(JSON.stringify([scope, checkpoint])).digest('base64url');
+    const continuation = reads.seal(nextCursor, checkpoint);
+    if (continuation) {
+      view.cursor = nextCursor;
+      view.continuation = continuation;
+    } else {
+      delete view.cursor;
+      notices.add('historyUnavailable');
+    }
   }
   const pendingHere = (reads.pending?.() ?? page.pendingRequests)
     .filter(({ params }) => params?.threadId === threadId && params?.turnId === turnId);
@@ -233,5 +287,5 @@ export async function readProgress(scope, cursor, reads, resume) {
     view.waiting = ['userInput', 'form', 'url', 'approval'].find(kind => waiting.includes(kind));
     if (!view.waiting) delete view.waiting;
   }
-  return { ...view, ...(page.hasMore && terminal.has(view.status) && { terminalUnconfirmed: true }), notices: [...notices] };
+  return { ...view, ...(provisional && { terminalUnconfirmed: true }), notices: [...notices] };
 }

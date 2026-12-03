@@ -3,7 +3,7 @@ import { timingSafeEqual } from 'node:crypto';
 import { bridgeVersion } from './deployment.mjs';
 import { BridgeRequestError } from './boundary.mjs';
 import { nativeCardKind } from './elicitation.mjs';
-import { progressContinuationLimit } from './progress.mjs';
+import { progressComponents, progressContinuationLimit, progressFacts } from './progress.mjs';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z } from 'zod';
@@ -13,6 +13,8 @@ const params = z.record(z.string(), z.unknown());
 const approvalScope = { epoch: id, threadId: id, requestHandle: id };
 const questionScope = { ...approvalScope, turnId: id };
 const progressScope = { epoch: id, threadId: id, turnId: id };
+const progressLayout = z.array(z.enum(progressComponents)).min(1).max(progressComponents.length)
+  .refine(components => new Set(components).size === components.length, 'Use each component at most once');
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const approvalUi = 'ui://codex-bridge/approval.html';
 const progressUi = 'ui://codex-bridge/progress.html';
@@ -53,12 +55,21 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml) {
     exposedTools.push(
       ['codex_progress_card', 'progress', true,
         'Optionally open a Chat progress card after a successful turn/start or for a known native Turn in an admitted Thread. ' +
-        'Pass the exact epoch, threadId and turnId from native evidence. This read-only card follows that Turn and refreshes on demand.',
-        z.object(progressScope).strict(), { ui: { resourceUri: progressUi } }],
+        'Pass the exact epoch, threadId and turnId. Choose and order component IDs for the user’s intent: status (Turn state and metrics), ' +
+        'stage (current native plan step), plan (native plan), completed and next (completed and pending plan steps), ' +
+        'waiting (verified native request), verification (native execution evidence), updated (last successful check). ' +
+        'Omit components for the default layout. Read codex_progress_read first when facts are needed. Prefer text if a card is unnecessary or unsupported. ' +
+        'Refresh in an existing card; do not assume that another call can update an earlier host iframe.',
+        z.object({ ...progressScope, components: progressLayout.optional() }).strict(), { ui: { resourceUri: progressUi } }],
       ['codex_progress_read', 'progress', true,
-        'Refresh one scoped read-only progress snapshot from native events and bounded history.',
+        'Read scoped progress facts without opening a card. Use the exact native Turn scope. ' +
+        'A provisional terminal state, stale plan, or missing evidence does not establish a current fact. ' +
+        'When planPartial is true, treat plan lists as partial and do not infer a unique current stage or complete lists. ' +
+        'A native command exit code describes execution only, without test counts or acceptance. Use text when cards are unsupported. ' +
+        'For a follow-up read, pass the cursor and signed continuation from the same progress response and Turn. ' +
+        'Event cursors from codex_receive are not accepted. Start a fresh read with only the Turn scope when the pair is unavailable.',
         z.object({ ...progressScope, cursor: id.optional(),
-          continuation: z.string().min(1).max(progressContinuationLimit).optional() }).strict(), { ui: { visibility: ['app'] } }]
+          continuation: z.string().min(1).max(progressContinuationLimit).optional() }).strict(), { ui: { visibility: ['model', 'app'] } }]
     );
   }
   const questionUi = approvalHtml && bridge.protocol?.supportsUserInput === true && bridge.userInputCard;
@@ -99,8 +110,10 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml) {
     mcp.registerTool(name, { description, inputSchema, ...(meta && { _meta: meta }),
       annotations: { readOnlyHint, destructiveHint: !readOnlyHint, idempotentHint: readOnlyHint, openWorldHint: !readOnlyHint } }, async args => {
       try {
+        const { components, ...progressArgs } = args;
         let result = await (queryStatus && method === 'query' && args.method === 'bridge/status'
-          ? queryStatus(args) : bridge[method](args));
+          ? queryStatus(args) : bridge[method](method === 'progress' ? progressArgs : args));
+        if (method === 'progress') result = { ...progressFacts(result), ...(components && { components }) };
         if (method === 'receive' && Array.isArray(result.pendingRequests)) {
           const cards = result.pendingRequests.flatMap(request => {
             const kind = nativeCardKind(request);

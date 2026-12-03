@@ -38,7 +38,7 @@ npm run start
 - **审批**默认 `approvalPolicy`: "`on-request`" 与 `approvalsReviewer`: "user"。配置由 `config.local.json` 控制，入口均拒绝旧的 --web-approvals。原生自动审查用 `on-request` + `auto_review`，只覆盖符合条件的请求。[Windows 配置](docs/windows-workspace.md#配置审批联网和新会话模型)
 - **网页审批**复用同一张通过本机配对的卡片，处理命令、文件变更、权限请求和 MCP elicitation。符合策略的网络请求和完整原生补丁可单次批准，补丁包含明确为空的文件新增和删除。权限追加只允许拒绝。HTTPS 授权请求的批准要求卡片展示完整预览，表单批准在卡片与终端使用同样的预览门禁。卡片提供 English 和简体中文。优先使用宿主 locale，缺失时使用浏览器语言，非中文回退英文。切换只更新界面标签，保留当前请求、预览和表单。隔离 Windows 原生拒绝回路已测，真实 ChatGPT 宿主中的人工批准尚未验收。[审批配置与验收](docs/windows-workspace.md#在-chatgpt-会话里处理审批)
 
-Runtime 就绪后刷新已有私有 Connector。Bridge 提供 `codex_query`、`codex_call`、`codex_receive` 和 `codex_respond`。发现 `codex_progress_card` 的 Chat 客户端可以请求只读 Turn 视图，刷新工具 `codex_progress_read` 仅供 App 调用。启用网页审批时，可用 `codex_approval_card` 打开卡片。操作者在卡片中输入可信本机 Bridge 终端显示的配对码，用 HMAC 签名读取详情和提交审批。自动配对待可信宿主复证，生产未启用。用户核对预览后点击「批准一次」才会批准。URL 请求可通过 `codex_respond` 拒绝或取消。Bridge 拒绝持久授权和提权。
+Runtime 就绪后刷新已有私有 Connector。Bridge 提供 `codex_query`、`codex_call`、`codex_receive` 和 `codex_respond`。Chat 客户端可以通过 `codex_progress_read` 只读查询 Turn 事实，按需调用 `codex_progress_card` 展示。启用网页审批时，可用 `codex_approval_card` 打开卡片。操作者在卡片中输入可信本机 Bridge 终端显示的配对码，用 HMAC 签名读取详情和提交审批。自动配对待可信宿主复证，生产未启用。用户核对预览后点击「批准一次」才会批准。URL 请求可通过 `codex_respond` 拒绝或取消。Bridge 拒绝持久授权和提权。
 
 本机令牌用于 Runtime 向 Bridge 认证，远端访问由私有 Connector 控制。手工启动可设置独立随机 `CODEX_BRIDGE_TOKEN`，运行 node src/index.mjs [local-configuration.json] 并独立启动 Runtime。[官方 Runtime-only 二进制](https://github.com/openai/tunnel-client/releases/tag/v0.0.21)
 
@@ -94,6 +94,12 @@ Bridge 使用一个原生进程承载多个 Thread，通信记录容量有限。
 
 `turn/start` 成功后，或通过原生历史确认已接入 Thread 中的某个 Turn 后，可按需调用 `codex_progress_card`，传入准确的 `epoch`、`threadId` 和 `turnId`。Turn ID 取自 `turn/start` 或其最终 RPC 回执中的原生 `result.turn.id`。开卡和刷新都是只读操作。开卡后 ID 固定，Turn 以原生证据核验。证据仍在等待或位于后续事件页时，状态显示未知，可手动刷新续读。Chat 或 Work 仍可直接用 `codex_receive`。
 
+可选的 `components` 数组按传入顺序展示不同的组件，支持 `status`、`stage`、`plan`、`completed`、`next`、`waiting`、`verification` 和 `updated`。默认顺序为 `status`、`waiting`、`updated`、`plan`。各组件使用同一作用域内的事实。当前阶段来自有效的原生计划。验证组件仅在有证据时展示观察到的原生命令退出码，任务验收仍须独立确认。卡片刷新保留作用域和布局，运行中的卡片在文档报告可见时每 60 秒只读刷新。
+
+`codex_progress_read` 可直接提供文字答复所需事实。若文字足够、客户端无法展示卡片，或客户端无法跨消息复用已开卡片，可直接用文字答复。iframe 的实际可见性及跨消息复用取决于客户端，仍待真实宿主验收。
+
+续读时必须成对传回同一 Turn 的同一个 `codex_progress_card` 或 `codex_progress_read` 响应签发的 `cursor` 和 `continuation`。`codex_receive` 的事件游标会被拒绝。游标与续接值不可用或过期时，可只使用 Turn 作用域重新读取，根据当前仍可取得的证据判断状态。`planPartial: true` 表示计划列表不完整，即使计划本身是当前的，也不能据此确定唯一当前阶段或完整的已完成和待处理事项。
+
 卡片显示已核实状态、真实原生计划、可用的耗时及上次成功查询。只有核实后才显示等待原因。单次读取最多扫描三页可保留事件；可见且未结束的卡片每 60 秒自动只读刷新，也支持手动刷新。未收敛或冲突的终态显示为未知。真实 ChatGPT 宿主仍待验收。[架构](docs/architecture.zh-CN.md#chat-只读进度)
 
 ### 工具和状态
@@ -104,7 +110,8 @@ Bridge 使用一个原生进程承载多个 Thread，通信记录容量有限。
 | `codex_call` | 携带 `expectedEpoch`、`requestKey`、method、params 派发允许的原生写入。 |
 | `codex_receive` | 带 `epoch`，选择 `threadId` 和可选事件 `cursor`，或传入 `rpcId`。waitMs 为 0–30,000，轮询不会启动或取消 Turn。 |
 | `codex_respond` | 携带 `epoch`、`threadId`、`requestHandle` 和一个原生 result 或 error 回复。批准需要独立的本机人工确认。 |
-| `codex_progress_card` | 在 Chat 中按需打开已核实 Turn 的只读进度卡。App 专用的 `codex_progress_read` 支持手动刷新和可见时每 60 秒自动刷新。 |
+| `codex_progress_card` | 按需打开对应 Turn 的只读卡片，可选择组件及其顺序。 |
+| `codex_progress_read` | 只读查询对应 Turn 的事实，用于文字回复或刷新已开的卡片。 |
 | `codex_approval_card` | 启用时打开待审批卡片。操作者使用本机配对码解锁，并在卡片内确认决定。 |
 
 `bridge/status` 返回就绪状态、`epoch`、可用方法、Codex 和 Bridge 版本、部署身份与原生恢复状态。以运行实例的返回值发现实际可用方法。[原生方法范围](docs/architecture.zh-CN.md)

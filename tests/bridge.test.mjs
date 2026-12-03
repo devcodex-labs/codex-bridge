@@ -716,6 +716,8 @@ async function fixture(t, { sandbox, approvalPolicy, approvalsReviewer, networkA
   return { bridge, connection, a, b, outside, call, start, tempArtifactsDir };
 }
 
+const progressPosition = ({ cursor, continuation }) => ({ cursor, continuation });
+
 test('progress requires the exact verified Turn and projects native events without dispatching writes', async t => {
   const nativeProtocol = { ...protocol, events: [...protocol.events, 'turn/plan/updated'],
     notification: (m, p) => protocol.notification(m, p) || m === 'turn/plan/updated' };
@@ -739,19 +741,149 @@ test('progress requires the exact verified Turn and projects native events witho
   function event(method, params) { connection.emit('notification', { method, params: { threadId, turnId: scope.turnId, ...params } }); }
   event('turn/plan/updated', { plan: [{ step: 'Compile', status: 'inProgress' }] });
   event('turn/plan/updated', { turnId: 'other-turn', plan: [{ step: 'Wrong plan', status: 'completed' }] });
-  event('item/completed', { item: { type: 'commandExecution', command: 'private command', aggregatedOutput: 'private output', status: 'completed' } });
+  event('item/completed', { item: { type: 'commandExecution', command: 'private command', aggregatedOutput: 'private output',
+    status: 'completed', exitCode: 0 } });
+  event('item/completed', { turnId: 'other-turn', item: { type: 'commandExecution', status: 'failed', exitCode: 7 } });
   event('item/completed', { item: { type: 'reasoning', text: 'private reasoning' } });
   connection.emit('request', nativeRequest(91, threadId, scope.turnId));
   connection.emit('request', nativeRequest(92, otherThread, separate.result.turn.id));
   await new Promise(resolve => setImmediate(resolve));
-  const updated = await bridge.progress({ ...scope, cursor: opened.cursor });
+  const updated = await bridge.progress({ ...scope, ...progressPosition(opened) });
   assert.deepEqual(updated.plan, [{ step: 'Compile', status: 'inProgress' }]);
   assert.equal(updated.pendingApprovals, 1);
   assert.equal(updated.waiting, 'approval');
+  assert.deepEqual(updated.verification, { exitCode: 0 });
   assert.ok(updated.events.some(e => e.kind === 'commandExecution'));
   assert.doesNotMatch(JSON.stringify(updated), /private command|private output|private reasoning|Wrong plan|requestHandle/);
   assert.equal(writes(), baseline);
   assert.deepEqual(connection.sent, []);
+});
+
+async function progressSdk(t, bridge) {
+  const server = buildMcp(bridge, undefined, undefined, '<title>Progress fixture</title>');
+  const client = new Client({ name: 'progress-review', version: '1.0.0' });
+  const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+  await server.connect(serverSide);
+  await client.connect(clientSide);
+  t.after(async () => { await client.close(); await server.close(); });
+  return {
+    read: args => client.callTool({ name: 'codex_progress_read', arguments: args }),
+    receive: args => client.callTool({ name: 'codex_receive', arguments: args })
+  };
+}
+
+test('V4-R01 SDK progress reconciles terminal pages and rejects cross-tool event cursors', async t => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const { bridge, connection, a, call, start } = await fixture(t);
+  const { read, receive } = await progressSdk(t, bridge);
+  for (const fourth of ['completed', 'failed']) {
+    const threadId = await start(a);
+    const opened = await call('turn/start', { threadId, input: turnInput });
+    const scope = { epoch: 'e', threadId, turnId: opened.result.turn.id };
+    const startView = (await read(scope)).structuredContent;
+    assert.equal(startView.status, 'inProgress');
+    const unchanged = (await read({ ...scope, ...progressPosition(startView) })).structuredContent;
+    assert.equal(unchanged.status, 'inProgress');
+    assert.equal(unchanged.cursor, startView.cursor);
+    const eventScope = { epoch: scope.epoch, threadId, waitMs: 0 };
+    const rawStart = (await receive({ ...eventScope, limit: 100 })).structuredContent;
+    const complete = status => connection.emit('notification', { method: 'turn/completed',
+      params: { threadId, turn: { id: scope.turnId, status } } });
+    complete('completed');
+    for (let i = 0; i < 47; i++) connection.emit('notification', { method: 'item/completed',
+      params: { threadId, turnId: scope.turnId, item: { type: 'commandExecution', status: 'completed' } } });
+    complete(fourth);
+    const first = (await read({ ...scope, ...progressPosition(unchanged) })).structuredContent;
+    assert.equal(first.status, 'unknown');
+    assert.equal(first.provisionalTerminal, 'completed');
+    assert.ok(first.notices.includes('eventMore'));
+    assert.match(first.cursor, /^progress:/);
+    assert.equal(typeof first.continuation, 'string');
+    const args = { ...scope, cursor: first.cursor, continuation: first.continuation };
+    const rawBoundary = (await receive({ ...eventScope, cursor: rawStart.nextCursor, limit: 48 })).structuredContent;
+    assert.equal(rawBoundary.messages.length, 48);
+    assert.equal(rawBoundary.messages[0].message.params.turn.status, 'completed');
+    assert.equal(rawBoundary.hasMore, true);
+    const rawTail = (await receive({ ...eventScope, cursor: rawBoundary.nextCursor })).structuredContent;
+    assert.equal(rawTail.messages[0].message.params.turn.status, fourth);
+    const confirmed = (await read(args)).structuredContent;
+    assert.equal(confirmed.status, fourth === 'completed' ? 'completed' : 'unknown');
+    assert.equal(confirmed.notices.includes('conflictingStatus'), fourth === 'failed');
+    assert.ok(!confirmed.notices.includes('eventMore'));
+    const repeated = (await read({ ...scope, ...progressPosition(confirmed) })).structuredContent;
+    assert.equal(repeated.status, confirmed.status);
+    assert.equal(repeated.notices.includes('conflictingStatus'), fourth === 'failed');
+    const fresh = (await read(scope)).structuredContent;
+    assert.equal(fresh.status, 'unknown');
+    assert.equal(fresh.provisionalTerminal, 'completed');
+    const freshTail = (await read({ ...scope, ...progressPosition(fresh) })).structuredContent;
+    assert.equal(freshTail.status, confirmed.status);
+    assert.equal(freshTail.notices.includes('conflictingStatus'), fourth === 'failed');
+    for (const invalid of [{ ...args, continuation: undefined }, { ...args, turnId: 'other-turn' },
+      { ...args, threadId: 'other-thread' }, { ...args, cursor: startView.cursor }, { ...args, epoch: 'old' },
+      { ...args, cursor: undefined }, { ...args, continuation: 'x' + args.continuation },
+      { ...scope, cursor: rawBoundary.nextCursor },
+      { ...scope, turnId: 'other-turn', cursor: rawBoundary.nextCursor },
+      { ...args, cursor: rawBoundary.nextCursor },
+      { ...args, cursor: 'progress:' + rawBoundary.nextCursor }]) {
+      const reply = await read(invalid);
+      assert.equal(reply.isError, true);
+      assert.equal(reply.structuredContent.error.code, 'scopeRejected');
+    }
+    now += 300001;
+    const expired = await read(args);
+    assert.equal(expired.isError, true);
+    assert.equal(expired.structuredContent.error.message, 'Progress continuation expired');
+    assert.equal((await read({ ...scope, ...progressPosition(startView) })).structuredContent.error.message,
+      'Progress continuation expired');
+  }
+  assert.equal(connection.history.filter(({ method }) => method === 'turn/start').length, 2);
+  assert.deepEqual(connection.sent, []);
+});
+
+test('V4-R02 SDK progress carries a partial plan across pages until a new complete plan arrives', async t => {
+  const nativeProtocol = { ...protocol, events: [...protocol.events, 'turn/plan/updated'],
+    notification: m => protocol.notification(m) || m === 'turn/plan/updated' };
+  const { bridge, connection, a, call, start } = await fixture(t, { nativeProtocol });
+  const { read } = await progressSdk(t, bridge);
+  const threadId = await start(a);
+  const opened = await call('turn/start', { threadId, input: turnInput });
+  const scope = { epoch: 'e', threadId, turnId: opened.result.turn.id };
+  const advance = async ({ cursor, continuation } = {}) => (await read({ ...scope, cursor, continuation })).structuredContent;
+  const initial = await advance();
+  assert.equal(initial.plan, undefined);
+  assert.equal(initial.planPartial, undefined);
+  const plan = Array.from({ length: 9 }, (_, i) => ({ step: 'Inventory review ' + (i + 1),
+    status: i === 2 || i === 8 ? 'inProgress' : i < 2 ? 'completed' : 'pending' }));
+  const update = plan => connection.emit('notification', { method: 'turn/plan/updated', params: { threadId, turnId: scope.turnId, plan } });
+  function fillPageBudget() {
+    for (let i = 0; i < 48; i++) connection.emit('notification', { method: 'item/completed',
+      params: { threadId, turnId: scope.turnId, item: { type: 'commandExecution', status: 'completed' } } });
+  }
+  update(plan);
+  fillPageBudget();
+  const partial = await advance(initial);
+  assert.equal(partial.planPartial, true);
+  assert.equal(partial.planStale, true);
+  assert.deepEqual(partial.plan, plan.slice(0, 8));
+  const drained = await advance(partial);
+  assert.equal(drained.planPartial, true);
+  assert.equal(drained.planStale, undefined);
+  assert.deepEqual(drained.plan, partial.plan);
+  const unchanged = await advance(drained);
+  assert.equal(unchanged.planPartial, true);
+  assert.deepEqual(unchanged.plan, partial.plan);
+  fillPageBudget();
+  update(plan.slice(0, 5));
+  const beforeUpdate = await advance(unchanged);
+  assert.equal(beforeUpdate.planStale, true);
+  assert.equal(beforeUpdate.planPartial, true);
+  const complete = await advance(beforeUpdate);
+  assert.equal(complete.planPartial, false);
+  assert.deepEqual(complete.plan, plan.slice(0, 5));
+  update(plan);
+  assert.equal((await advance(complete)).planPartial, true);
 });
 
 test('progress marks only an exact blocking question on a verified active Turn and prefers terminal evidence', async t => {
@@ -772,7 +904,7 @@ test('progress marks only an exact blocking question on a verified active Turn a
 
   connection.emit('request', inputNative(103, threadId, scope.turnId));
   await new Promise(resolve => setImmediate(resolve));
-  const waiting = await bridge.progress({ ...scope, cursor: running.cursor });
+  const waiting = await bridge.progress({ ...scope, ...progressPosition(running) });
   assert.equal(waiting.status, 'inProgress');
   assert.equal(waiting.waiting, 'userInput');
   assert.equal(waiting.pendingApprovals, 0);
@@ -781,7 +913,7 @@ test('progress marks only an exact blocking question on a verified active Turn a
   connection.emit('notification', { method: 'turn/completed', params: {
     threadId, turn: { id: scope.turnId, status: 'completed' }
   } });
-  const completed = await bridge.progress({ ...scope, cursor: waiting.cursor });
+  const completed = await bridge.progress({ ...scope, ...progressPosition(waiting) });
   assert.equal(completed.status, 'completed');
   assert.equal(completed.waiting, undefined);
 });
@@ -840,16 +972,16 @@ test('progress reports incremental windows, truncation, partial and pending read
     method: 'item/completed', params: { threadId, turnId: scope.turnId,
       item: { type: 'commandExecution', status: 'completed', aggregatedOutput: i === 10 ? 'x'.repeat(28_000) : '' } }
   });
-  const window = await bridge.progress({ ...scope, cursor: first.cursor });
+  const window = await bridge.progress({ ...scope, ...progressPosition(first) });
   assert.ok(window.notices.includes('gap'));
   assert.ok(!window.notices.includes('eventMore'));
   assert.equal(window.planStale, true);
   assert.ok(window.notices.includes('eventTruncated'));
   assert.equal(window.events.length, 8);
-  const next = await bridge.progress({ ...scope, cursor: window.cursor });
+  const next = await bridge.progress({ ...scope, ...progressPosition(window) });
   assert.deepEqual(next.events, []);
   assert.ok(!next.notices.includes('eventMore'));
-  assert.deepEqual((await bridge.progress({ ...scope, cursor: first.cursor })).events, window.events);
+  assert.deepEqual((await bridge.progress({ ...scope, ...progressPosition(first) })).events, window.events);
 
   const request = connection.request.bind(connection);
   const limits = [], hold = Promise.withResolvers();
@@ -884,6 +1016,7 @@ test('F01-R01 progress advances past a page without the scoped Turn', async t =>
   const first = await call('turn/start', { threadId, input: turnInput });
   const scope = { epoch: 'e', threadId, turnId: first.result.turn.id };
   const opened = await bridge.progress(scope);
+  const raw = await bridge.receive({ epoch: 'e', threadId, waitMs: 0 });
   const hold = Promise.withResolvers(), final = Promise.withResolvers();
   const request = connection.request.bind(connection);
   let itemReads = 0;
@@ -897,9 +1030,9 @@ test('F01-R01 progress advances past a page without the scoped Turn', async t =>
     threadId, turnId: 'unrelated', item: { type: 'commandExecution', status: 'completed' }
   } });
   connection.complete(threadId, scope.turnId);
-  const firstPage = await bridge.receive({ epoch: 'e', threadId, cursor: opened.cursor, limit: 16, waitMs: 0 });
-  const repeated = await bridge.progress({ ...scope, cursor: opened.cursor });
-  assert.notEqual(repeated.cursor, firstPage.nextCursor);
+  const firstPage = await bridge.receive({ epoch: 'e', threadId, cursor: raw.nextCursor, limit: 16, waitMs: 0 });
+  assert.equal(firstPage.hasMore, true);
+  const repeated = await bridge.progress({ ...scope, ...progressPosition(opened) });
   assert.equal(repeated.state, 'ready');
   assert.equal(repeated.status, 'completed');
   assert.ok(repeated.notices.includes('historyPending'));
@@ -1052,7 +1185,7 @@ test('F01-R02 a verified evicted receipt retries exactly its original bounded qu
   const args = { ...scope, cursor: first.cursor, continuation: first.continuation };
   const expired = await Promise.all([bridge.progress(args), bridge.progress(args)]);
   assert.ok(expired.every(view => view.notices.includes('historyExpired') && !view.notices.includes('historyPending')));
-  assert.ok(expired.every(view => view.state === 'unverified' && !view.continuation && !view.notices.includes('eventMore')));
+  assert.ok(expired.every(view => view.state === 'unverified' && view.continuation && !view.notices.includes('eventMore')));
   assert.deepEqual(reads, [reads[0], reads[0]]);
   now += 300001;
   await assert.rejects(bridge.progress(args), /Progress continuation expired/);

@@ -861,8 +861,11 @@ export class Bridge {
     const scope = { epoch: identifier(args.epoch), threadId: identifier(args.threadId), turnId: identifier(args.turnId) };
     const { epoch, threadId, turnId } = scope;
     if (epoch !== this.epoch) throw scopeError('Stale epoch');
+    if (args.cursor !== undefined && args.continuation === undefined) {
+      throw scopeError('Progress continuation required');
+    }
     const resume = args.continuation === undefined ? undefined : this.#progressContinuations.open(args.continuation, scope, args.cursor);
-    if (args.continuation !== undefined && !resume) throw scopeError('Invalid progress continuation');
+    if (args.continuation !== undefined && typeof resume?.eventCursor !== 'string') throw scopeError('Invalid progress continuation');
     const admission = this.#threads.get(threadId);
     const progress = { admission, turnId, fromReceipt: resume?.rpcId };
     const checkBinding = () => {
