@@ -35,7 +35,8 @@ jobs:
           $launchExit = $LASTEXITCODE
           $help | Write-Output
           if ($launchExit -ne 0 -or ($help -join "`n") -notmatch 'Usage: npm run start') { throw 'npm start did not reach the Windows launcher' }
-          & ./tests/windows-startup.test.ps1
+          pwsh -NoProfile -File ./tests/windows-startup.test.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Windows native App Server smoke
         if: runner.os == 'Windows'
         shell: pwsh
