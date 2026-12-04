@@ -146,7 +146,7 @@ Use the response state. `requestRejected` is a local rejection and `scopeRejecte
 | `defaultModel` | Optional for new Threads only. Use a model identifier from `model/list`. Codex chooses when omitted. |
 | `defaultReasoningEffort` | Optional for new Threads only. Defaults to `high`. Use `supportedReasoningEfforts[].reasoningEffort` from `model/list` for the selected model when setting an explicit value. |
 
-The following example uses automatic review and requests workspace network access. Replace the example directory. The native configuration selects the provider and model when you omit `defaultModel`. Bridge applies `high` when you omit `defaultReasoningEffort`.
+The following example uses automatic review and requests workspace network access. Replace the example directory. Native Codex configuration selects the provider and model when you omit `defaultModel`. Bridge defaults to `high` reasoning effort for new Threads. Set `defaultReasoningEffort` to override it.
 
 ```json
 {

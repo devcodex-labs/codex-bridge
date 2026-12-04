@@ -154,7 +154,7 @@ codex mcp add --env CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS=1 chrome_headless -- $n
 | `defaultModel` | 可选，只用于新建会话。使用 `model/list` 返回的 `model` 值。省略时由原生 Codex 选择。 |
 | `defaultReasoningEffort` | 可选，只用于新建会话，省略时为 `high`。显式设置时，选择对应模型在 `model/list` 中的 `supportedReasoningEfforts[].reasoningEffort`。 |
 
-以下示例启用原生自动审查并允许工作区任务联网。请替换占位目录。模型和推理等级仍由 Codex 选择。
+以下示例启用原生自动审查并允许工作区任务联网。请替换占位目录。省略 defaultModel 时，模型和供应商由 Codex 原生配置选择。Bridge 对新 Thread 默认使用 high 推理等级，可通过 defaultReasoningEffort 显式覆盖。
 
 ```json
 {

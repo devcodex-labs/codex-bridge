@@ -254,14 +254,32 @@ test('config edit creates a Windows template once and opens existing files witho
     queueMicrotask(() => child.emit('spawn'));
     return child;
   };
-  const options = { dataRoot: join(root, 'user data', 'CodexBridge'), cwd: root, spawnEditor, warn: text => warnings.push(text) };
+  const systemRoot = join(root, 'Windows');
+  const notepad = join(systemRoot, 'System32', 'notepad.exe');
+  await mkdir(join(systemRoot, 'System32'), { recursive: true });
+  await writeFile(notepad, 'synthetic system executable');
+  await writeFile(join(root, 'notepad.exe'), 'synthetic caller executable');
+  const options = { dataRoot: join(root, 'user data', 'CodexBridge'), systemRoot, cwd: root, spawnEditor, warn: text => warnings.push(text) };
+  for (const invalidRoot of ['', 'relative-windows', join(root, 'missing Notepad')]) {
+    await assert.rejects(editConfig([], { ...options, systemRoot: invalidRoot }), /Could not locate Notepad.*SystemRoot/);
+    assert.equal(launches.length, 0);
+  }
   const file = join(options.dataRoot, 'config.json');
-  await Promise.all([editConfig([], options), editConfig([], options)]);
+  let busyStats = 0;
+  const concurrent = { ...options, statConfig: async file => {
+    if (busyStats < 2) {
+      busyStats++;
+      throw Object.assign(new Error('synthetic Windows sharing violation'), { code: 'EBUSY' });
+    }
+    return fs.stat(file);
+  } };
+  await Promise.all([editConfig([], concurrent), editConfig([], concurrent)]);
+  assert.equal(busyStats, 2);
   assert.deepEqual(await readFile(file), await readFile(new URL('../config.example.json', import.meta.url)));
   assert.equal(warnings.filter(warning => warning.includes('Created an advanced configuration template')).length, 1);
   assert.match(warnings.join('\n'), /allowedRoots.*existing absolute.*danger-full-access.*file and network/);
   const notepadOptions = { shell: false, detached: true, stdio: 'ignore' };
-  const expectedLaunch = ['notepad.exe', [await realpath(file)], notepadOptions];
+  const expectedLaunch = [notepad, [await realpath(file)], notepadOptions];
   assert.deepEqual(launches, [expectedLaunch, expectedLaunch]);
 
   const personal = '{"defaultReasoningEffort":"xhigh"}\n';
@@ -276,14 +294,14 @@ test('config edit creates a Windows template once and opens existing files witho
   const customFile = join(root, custom);
   await editConfig(['--config', custom], options);
   assert.deepEqual(await readFile(customFile), await readFile(new URL('../config.example.json', import.meta.url)));
-  assert.deepEqual(launches.at(-1), ['notepad.exe', [await realpath(customFile)], notepadOptions]);
+  assert.deepEqual(launches.at(-1), [notepad, [await realpath(customFile)], notepadOptions]);
 
   await writeFile(customFile, '{bad json');
   warnings.length = 0;
   await editConfig(['--config', customFile], options);
   assert.deepEqual(warnings, ['The Bridge configuration contains invalid JSON. You can fix it in Notepad.']);
   assert.equal(await readFile(customFile, 'utf8'), '{bad json');
-  assert.deepEqual(launches.at(-1), ['notepad.exe', [await realpath(customFile)], notepadOptions]);
+  assert.deepEqual(launches.at(-1), [notepad, [await realpath(customFile)], notepadOptions]);
 
   for (const args of [['--config'], ['--config', ''], ['--config', ' '], ['--config', '--help'], ['--unknown', file],
     ['--config', file, 'extra']]) {
@@ -302,6 +320,72 @@ test('config edit creates a Windows template once and opens existing files witho
   };
   await assert.rejects(editConfig([], { ...options, spawnEditor: failedEditor }), /Could not start Notepad/);
   assert.equal(await readFile(file, 'utf8'), personal);
+});
+
+test('config edit rejects NTFS credential hard links and unverifiable link counts', {
+  skip: process.platform !== 'win32'
+}, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'bridge-config-links-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const systemRoot = join(root, 'Windows');
+  await mkdir(join(systemRoot, 'System32'), { recursive: true });
+  await writeFile(join(systemRoot, 'System32', 'notepad.exe'), 'synthetic executable');
+  let launches = 0;
+  const options = { systemRoot, cwd: root, spawnEditor: () => { launches++; assert.fail('opened protected file'); },
+    warn: () => assert.fail('read protected fixture contents') };
+  for (const [name, alias] of [['tunnel.local.json', 'tunnel-alias.json'], ['bridge-token', 'token-alias.json']]) {
+    await writeFile(join(root, name), 'synthetic non-JSON credential');
+    await fs.link(join(root, name), join(root, alias));
+    assert.equal((await fs.stat(join(root, alias))).nlink, 2);
+    await assert.rejects(editConfig(['--config', name], options), /Credential files cannot be opened/);
+    await assert.rejects(editConfig(['--config', alias], options), /exactly one hard link/);
+  }
+  await writeFile(join(root, 'ordinary.json'), '{}');
+  await assert.rejects(editConfig(['--config', 'ordinary.json'], {
+    ...options, statConfig: async () => ({ isFile: () => true })
+  }), /exactly one hard link/);
+  let checks = 0;
+  await assert.rejects(editConfig(['--config', 'ordinary.json'], {
+    ...options, statConfig: async () => ({ isFile: () => true, nlink: ++checks === 1 ? 1 : undefined })
+  }), /exactly one hard link/);
+  assert.equal(checks, 2);
+  assert.equal(launches, 0);
+});
+
+test('config edit rejects a relative LOCALAPPDATA for the default and preserves explicit local paths', {
+  skip: process.platform !== 'win32'
+}, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'bridge-config-root-'));
+  const previous = process.env.LOCALAPPDATA;
+  t.after(async () => {
+    if (previous === undefined) delete process.env.LOCALAPPDATA;
+    else process.env.LOCALAPPDATA = previous;
+    await rm(root, { recursive: true, force: true });
+  });
+  const systemRoot = join(root, 'Windows');
+  const notepad = join(systemRoot, 'System32', 'notepad.exe');
+  await mkdir(join(systemRoot, 'System32'), { recursive: true });
+  await writeFile(notepad, 'synthetic executable');
+  const launches = [];
+  const options = { systemRoot, cwd: root, warn: () => {}, spawnEditor: (command, args) => {
+    launches.push([command, args]);
+    const child = new EventEmitter();
+    child.unref = () => {};
+    queueMicrotask(() => child.emit('spawn'));
+    return child;
+  } };
+  process.env.LOCALAPPDATA = 'relative-local';
+  await assert.rejects(editConfig([], options), /Invalid local Bridge data directory/);
+  await assert.rejects(access(join(root, 'relative-local')), { code: 'ENOENT' });
+  await assert.rejects(access(join(root, 'CodexBridge')), { code: 'ENOENT' });
+  assert.deepEqual(launches, []);
+  await editConfig(['--config', 'explicit.json'], options);
+  process.env.LOCALAPPDATA = join(root, 'absolute-local');
+  await editConfig([], options);
+  assert.deepEqual(launches, [
+    [notepad, [await realpath(join(root, 'explicit.json'))]],
+    [notepad, [await realpath(join(process.env.LOCALAPPDATA, 'CodexBridge/config.json'))]]
+  ]);
 });
 
 test('config edit declines on non-Windows before spawning an editor', async () => {

@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { constants } from 'node:fs';
 import { copyFile, mkdir, readFile, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const configEditUsage = 'codex-bridge config edit [--config <path>]';
@@ -10,8 +11,21 @@ export const packageUsage = 'Usage: codex-bridge [--help | --version | start [--
   'config edit opens the Bridge JSON configuration in Notepad on Windows.\n' +
   'configure is equivalent to start --configure and may start Bridge and Tunnel.\n';
 
+async function retrySharingViolation(operation) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await operation();
+    } catch (error) {
+      if (error.code !== 'EBUSY' || attempt === 8) throw error;
+      // A concurrent, exclusive template copy can briefly prevent Windows reads.
+      await delay(25);
+    }
+  }
+}
+
 export async function editConfig(args, {
   platform = process.platform, cwd = process.cwd(), dataRoot, spawnEditor = spawn,
+  systemRoot = process.env.SystemRoot, statConfig = stat,
   warn = message => process.stderr.write(message + '\n')
 } = {}) {
   if (platform !== 'win32') throw new Error('Notepad configuration editing is only available on Windows.');
@@ -34,10 +48,25 @@ export async function editConfig(args, {
     }
   };
   if (argument && /^(?:[A-Za-z]:(?![\\/])|[\\/](?![\\/]))/.test(argument)) throw new Error(invalidPath);
-  const target = path.resolve(cwd, argument ?? path.join(dataRoot ?? userDataRoot(), 'config.json'));
+  let selection = argument;
+  if (selection === undefined) {
+    const root = dataRoot ?? userDataRoot();
+    try { localPath(root, platform); } catch { throw new Error('Invalid local Bridge data directory. Set LOCALAPPDATA to a local absolute Windows directory.'); }
+    selection = path.join(root, 'config.json');
+  }
+  const target = path.resolve(cwd, selection);
   checkPath(target);
 
-  let file = await realpath(target).catch(error => {
+  let notepad;
+  try {
+    localPath(systemRoot, platform);
+    notepad = path.join(systemRoot, 'System32', 'notepad.exe');
+    if (path.relative(notepad, await realpath(notepad)) || !(await stat(notepad)).isFile()) throw new Error();
+  } catch {
+    throw new Error('Could not locate Notepad in the absolute Windows SystemRoot/System32 directory.');
+  }
+
+  let file = await retrySharingViolation(() => realpath(target)).catch(error => {
     if (error.code !== 'ENOENT') throw new Error('Could not locate the selected Bridge configuration.');
   });
   if (file === undefined) {
@@ -48,23 +77,40 @@ export async function editConfig(args, {
     } catch (error) {
       if (error.code !== 'EEXIST') throw new Error('Could not create the Bridge configuration from the packaged template.');
     }
-    file = await realpath(target).catch(() => { throw new Error('Could not locate the selected Bridge configuration.'); });
+    file = await retrySharingViolation(() => realpath(target)).catch(() => { throw new Error('Could not locate the selected Bridge configuration.'); });
   }
   checkPath(file);
+  const linkError = 'Could not verify the selected configuration as a regular file with exactly one hard link. Refusing to open it.';
+  const verifySingleLink = async () => {
+    const info = await statConfig(file);
+    if (!info?.isFile() || info.nlink !== 1) {
+      throw new Error(linkError);
+    }
+  };
   let content;
+  let verified = false;
   try {
-    if (!(await stat(file)).isFile()) throw new Error();
-    content = await readFile(file, 'utf8');
+    content = await retrySharingViolation(async () => {
+      verified = false;
+      await verifySingleLink();
+      verified = true;
+      return readFile(file, 'utf8');
+    });
   } catch {
-    throw new Error('Could not read the selected Bridge configuration as a file.');
+    throw new Error(verified ? 'Could not read the selected Bridge configuration as a file.' : linkError);
   }
   try { JSON.parse(content); } catch {
     warn('The Bridge configuration contains invalid JSON. You can fix it in Notepad.');
   }
 
+  const currentFile = await retrySharingViolation(() => realpath(file)).catch(() => null);
+  if (!currentFile || path.relative(file, currentFile)) {
+    throw new Error('The selected Bridge configuration path changed before opening.');
+  }
+  await retrySharingViolation(verifySingleLink).catch(() => { throw new Error(linkError); });
   try {
     await new Promise((resolve, reject) => {
-      const child = spawnEditor('notepad.exe', [file], { shell: false, detached: true, stdio: 'ignore' });
+      const child = spawnEditor(notepad, [file], { shell: false, detached: true, stdio: 'ignore' });
       child.once('error', reject);
       child.once('spawn', () => { child.unref(); resolve(); });
     });
