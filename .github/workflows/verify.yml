@@ -61,7 +61,7 @@ jobs:
           $doctorExit = $LASTEXITCODE
           $doctor | Write-Output
           if ($doctorExit -ne 1 -or !($doctor -match '\[OK\] Codex: codex-cli 0\.172\.0') -or
-              !($doctor -match '\[FAIL\] Bridge:') -or !($doctor -match '\[FAIL\] Tunnel Runtime:')) {
+              !($doctor -match '\[FAIL\] Bridge:') -or !($doctor -match '\[FAIL\] Tunnel Runtime local readiness:')) {
             throw 'Doctor must detect the installed Codex and report stopped services.'
           }
           $tokens = $null
