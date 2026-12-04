@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { packageFiles } from '../src/deployment.mjs';
-import { checkInstalledIdentity, checkPackBytes, checkPackFiles, checkRegistry, releaseVersion } from '../scripts/release-package.mjs';
+import { checkInstalledIdentity, checkPackBytes, checkPackFiles, checkRegistry, checkReleaseInventory, releaseVersion } from '../scripts/release-package.mjs';
 
 const readJson = name => JSON.parse(readFileSync(new URL('../' + name, import.meta.url)));
 const release = '1.0.2';
@@ -38,6 +38,39 @@ test('registry gate distinguishes bootstrap, existing version, HTTP errors and a
   assert.throws(() => checkRegistry(200, { ...packument, 'dist-tags': { latest: '1.0.3' } }, release));
 });
 
+test('authenticated release inventory fails closed on missing draft visibility and paginates canonical URLs', async () => {
+  const api = 'https://api.github.com/repos/devcodex-labs/codex-bridge';
+  const repo = { id: 15, full_name: 'devcodex-labs/codex-bridge', visibility: 'public', permissions: { push: true } };
+  const old = { id: 1, tag_name: 'v1.0.0', name: 'Codex Bridge v1.0.0', draft: false, prerelease: false };
+  const next = '<https://api.github.com/repositories/15/releases?per_page=100&page=2>; rel="next"';
+  async function run(results) {
+    const seen = [];
+    await checkReleaseInventory(release, 'fixture', async (url, options) => {
+      assert(url === api || url.startsWith(api + '/releases?per_page=100&page='));
+      assert.equal(options.headers.authorization, 'Bearer fixture');
+      assert.equal(options.redirect, 'error');
+      seen.push(url);
+      const [body, status = 200, link] = results.shift() ?? [];
+      return Response.json(body, { status, headers: link ? { link } : {} });
+    });
+    return seen;
+  }
+  assert.deepEqual(await run([[repo], [[old], 200, next], [[]]]),
+    [api, api + '/releases?per_page=100&page=1', api + '/releases?per_page=100&page=2']);
+  await assert.rejects(run([[{ ...repo, permissions: { pull: true, push: false } }]]), /draft visibility/);
+  await assert.rejects(run([[repo], [[old], 200, next],
+    [[{ ...old, id: 2, tag_name: 'v' + release, draft: true }]]]), /Conflicting/);
+  await assert.rejects(run([[repo], [[{ ...old, name: 'Codex Bridge v' + release, draft: true }]]]), /Conflicting/);
+  await assert.rejects(run([[repo], [[old], 200, next], [[old]]]), /overlapping/);
+  await assert.rejects(run([[repo], [[old], 200, next.replace('api.github.com', 'example.invalid')]]), /pagination target/);
+  await assert.rejects(run([[repo], [[old], 200, next], [null, 403]]), /inventory query failed/);
+  await assert.rejects(run([[repo], [[{ ...old, name: 'Codex Bridge v' + release, draft: true }]]]), /Conflicting/);
+  await assert.rejects(run([[repo], [[old], 200, next], [[old]]]), /overlapping/);
+  await assert.rejects(run([[repo], [[old], 200, next.replace('page=2', 'page=3')]]), /pagination target/);
+  await assert.rejects(run([[repo], [[old], 200, next], [{}, 403]]), /inventory query failed/);
+  await assert.rejects(run([[repo], [{ releases: [old] }]]), /Invalid GitHub release page/);
+});
+
 test('archive and installed artifact checks fail closed on altered metadata, paths or bytes', () => {
   const bytes = Buffer.from('fixture');
   const integrity = 'sha512-' + createHash('sha512').update(bytes).digest('base64');
@@ -64,6 +97,8 @@ test('release workflow is tag-only and grants write privileges in separate jobs'
   const npm = yaml.slice(yaml.indexOf('\n  npm:\n'), yaml.indexOf('\n  release:\n'));
   const releaseJob = yaml.slice(yaml.indexOf('\n  release:\n'));
   assert.match(npm, /environment: npm-release\n    permissions:\n      contents: read\n      id-token: write/);
+  assert.match(npm, /needs: \[guard, build, release-inventory\]/);
+  assert.match(yaml, /release-inventory:[\s\S]+contents: read[\s\S]+check-releases "\$VERSION"/);
   assert.match(npm, /npm publish "\.\/codex-bridge-\$VERSION\.tgz" --ignore-scripts/);
   assert.match(releaseJob, /needs: \[guard, build, npm\][\s\S]+permissions:\n      contents: write/);
   assert.equal((yaml.match(/id-token: write/g) ?? []).length, 1);

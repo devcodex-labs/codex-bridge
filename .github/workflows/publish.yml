@@ -97,8 +97,29 @@ jobs:
             ${{ runner.temp }}/release-artifact/release-notes.md
             ${{ runner.temp }}/release-artifact/verified.sha256
 
-  npm:
+  release-inventory:
     needs: [guard, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ needs.guard.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24.22.2'
+          package-manager-cache: false
+      - name: Verify draft visibility and absence of a conflicting release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.guard.outputs.version }}
+        run: node scripts/release-package.mjs check-releases "$VERSION"
+
+  npm:
+    needs: [guard, build, release-inventory]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment: npm-release
@@ -135,8 +156,8 @@ jobs:
           [[ "$object" == "$TAG_OBJECT" && "${peeled:-$object}" == "$COMMIT" ]]
           registry=https://registry.npmjs.org
           # Verify the manual bootstrap and distinguish a missing version from a failed registry request.
-          curl --silent --show-error --fail --max-time 20 "$registry/codex-bridge/1.0.1" | jq -e '.name == "codex-bridge" and .version == "1.0.1"'
-          status=$(curl --silent --show-error --max-time 20 --output /dev/null --write-out '%{http_code}' "$registry/codex-bridge/$VERSION")
+          curl -q --silent --show-error --fail --proto '=https' --max-time 20 "$registry/codex-bridge/1.0.1" | jq -e '.name == "codex-bridge" and .version == "1.0.1"'
+          status=$(curl -q --silent --show-error --proto '=https' --max-time 20 --output /dev/null --write-out '%{http_code}' "$registry/codex-bridge/$VERSION")
           [[ "$status" == 404 ]] || { echo "Target version is not confirmed absent (HTTP $status)"; exit 1; }
           node -e 'const v=process.argv[1]; if (!/^\d+\.\d+\.\d+$/.test(v)) process.exit(1); const [a,b,c]=v.split(".").map(Number); if (a<11 || (a===11 && (b<5 || (b===5 && c<1)))) process.exit(1)' "$(npm --version)"
           npm publish "./codex-bridge-$VERSION.tgz" --ignore-scripts --access public --registry "$registry/" --provenance
@@ -175,12 +196,32 @@ jobs:
           peeled=$(awk -v ref="$ref^{}" '$2 == ref {print $1}' <<<"$refs")
           [[ "$object" == "$TAG_OBJECT" && "${peeled:-$object}" == "$COMMIT" ]]
           tarball="codex-bridge-$VERSION.tgz"
+          scratch=$(mktemp -d "${RUNNER_TEMP:?}/registry-download.XXXXXX")
+          trap 'rm -f -- "$scratch/"{registry.json,download.tgz,npm-latest.json,github-releases.json,github-latest.json}; rmdir -- "$scratch"' EXIT
+          registry=https://registry.npmjs.org
+          expected_url="$registry/codex-bridge/-/$tarball"
+          size=$(stat -c %s -- "$tarball")
+          sha256=$(sha256sum "$tarball" | cut -d ' ' -f1)
           integrity="sha512-$(openssl dgst -sha512 -binary "$tarball" | openssl base64 -A)"
-          curl --silent --show-error --fail --max-time 20 --retry 3 --retry-all-errors "https://registry.npmjs.org/codex-bridge/$VERSION" |
-            jq --exit-status --arg version "$VERSION" --arg integrity "$integrity" \
-              '.name == "codex-bridge" and .version == $version and .dist.integrity == $integrity'
+          http=$(curl -q --silent --show-error --fail --proto '=https' --max-time 20 --max-redirs 0 \
+            --output "$scratch/registry.json" --write-out '%{http_code}' "$registry/codex-bridge/$VERSION")
+          [[ "$http" == 200 ]]
+          node --input-type=module - "$scratch/registry.json" "$VERSION" "$integrity" "$expected_url" <<'NODE'
+          import assert from 'node:assert/strict';
+          import {readFileSync} from 'node:fs';
+          const [file, version, integrity, url] = process.argv.slice(2);
+          const pkg = JSON.parse(readFileSync(file, 'utf8'));
+          assert(pkg.name === 'codex-bridge' && pkg.version === version &&
+            pkg.dist?.integrity === integrity && pkg.dist?.tarball === url, 'Registry metadata does not match the frozen tarball');
+          NODE
+          # Fetch the fixed URL, never a URL taken directly from metadata. Redirects are not followed.
+          http=$(curl -q --silent --show-error --fail --proto '=https' --max-time 60 --max-redirs 0 \
+            --max-filesize "$size" --output "$scratch/download.tgz" --write-out '%{http_code}' "$expected_url")
+          [[ "$http" == 200 && "$(stat -c %s -- "$scratch/download.tgz")" == "$size" ]]
+          [[ "$(sha256sum "$scratch/download.tgz" | cut -d ' ' -f1)" == "$sha256" ]]
+          [[ "sha512-$(openssl dgst -sha512 -binary "$scratch/download.tgz" | openssl base64 -A)" == "$integrity" ]]
           gh api --paginate --slurp "repos/$repo/releases?per_page=100" |
-            jq --exit-status --arg tag "$tag" 'flatten | all(.tag_name != $tag)'
+            jq --exit-status --arg tag "$tag" 'flatten | all(.tag_name != $tag and .name != $tag and .name != ("Codex Bridge " + $tag))'
           gh release create "$tag" --repo "$repo" --verify-tag --draft --title "Codex Bridge $tag" \
             --notes-file release-notes.md "$tarball" SHA256SUMS THIRD-PARTY-LICENSES.md
           draft=$(gh api --paginate --slurp "repos/$repo/releases?per_page=100" |
@@ -193,4 +234,45 @@ jobs:
             jq --exit-status --arg name "$asset" --argjson size "$size" --arg digest "sha256:$digest" \
               'any(.assets[]; .name == $name and .state == "uploaded" and .size == $size and (.digest == null or .digest == $digest))' <<<"$draft"
           done
-          gh release edit "$tag" --repo "$repo" --draft=false --latest
+          http=$(curl -q --silent --show-error --fail --proto '=https' --max-time 20 --max-redirs 0 \
+            --output "$scratch/npm-latest.json" --write-out '%{http_code}' "$registry/codex-bridge/latest")
+          [[ "$http" == 200 ]]
+          gh api --paginate --slurp "repos/$repo/releases?per_page=100" > "$scratch/github-releases.json"
+          gh api "repos/$repo/releases/latest" > "$scratch/github-latest.json"
+          latest=$(node --input-type=module - "$VERSION" "$scratch" <<'NODE'
+          import assert from 'node:assert/strict';
+          import {readFileSync} from 'node:fs';
+          import {join} from 'node:path';
+          const [version, directory] = process.argv.slice(2);
+          const read = name => JSON.parse(readFileSync(join(directory, name + '.json'), 'utf8'));
+          function parts(tag) {
+            const version = typeof tag === 'string' && tag.replace(/^v/, '');
+            const match = version && version.match(/^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/);
+            assert(match && match[0] === version, 'Expected a stable SemVer');
+            return match.slice(1).map(BigInt);
+          }
+          const target = parts(version);
+          function higher(tag) {
+            const value = parts(tag);
+            const first = value.findIndex((part, i) => part !== target[i]);
+            return first >= 0 && value[first] > target[first];
+          }
+          const npm = read('npm-latest');
+          assert.equal(npm.name, 'codex-bridge');
+          assert.equal(typeof npm.version, 'string');
+          parts(npm.version);
+          const pages = read('github-releases');
+          assert(Array.isArray(pages) && pages.length && pages.every(Array.isArray));
+          const all = pages.flat();
+          assert(all.every(r => r && Number.isSafeInteger(r.id) && typeof r.tag_name === 'string' &&
+            typeof r.draft === 'boolean' && typeof r.prerelease === 'boolean'));
+          assert.equal(new Set(all.map(r => r.id)).size, all.length);
+          const stable = all.filter(r => !r.draft && !r.prerelease);
+          const current = read('github-latest');
+          assert(current.draft === false && current.prerelease === false &&
+            stable.some(r => r.id === current.id && r.tag_name === current.tag_name));
+          const newer = stable.map(r => higher(r.tag_name)).includes(true) || higher(current.tag_name);
+          console.log(npm.version === version && !newer);
+          NODE
+          )
+          gh release edit "$tag" --repo "$repo" --draft=false "--latest=$latest"

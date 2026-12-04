@@ -60,6 +60,62 @@ export function checkRegistry(status, packument, version) {
   assert(isNewer(version, packument['dist-tags']?.latest), 'Release must advance the npm latest version');
 }
 
+export async function checkReleaseInventory(version, token, request = fetch) {
+  parts(version);
+  assert(typeof token === 'string' && token.trim(), 'Missing read-only GitHub credential');
+  const api = 'https://api.github.com/repos/' + repository;
+  const options = {
+    headers: { authorization: 'Bearer ' + token, accept: 'application/vnd.github+json',
+      'x-github-api-version': '2022-11-28' },
+    redirect: 'error'
+  };
+  const get = async url => {
+    const response = await request(url, { ...options, signal: AbortSignal.timeout(20_000) });
+    assert.equal(response.status, 200, 'Authenticated GitHub release inventory query failed');
+    return response;
+  };
+  const repo = await (await get(api)).json();
+  // The list endpoint is readable without push access, but hides drafts from those callers.
+  assert(repo?.full_name === repository && Number.isSafeInteger(repo.id) &&
+    repo.visibility === 'public' && repo.permissions?.push === true,
+    'Cannot establish draft visibility for the read-only GitHub credential; npm publish is blocked');
+  const seen = new Set();
+  const tag = 'v' + version;
+  for (let page = 1; page <= 100; page++) {
+    const response = await get(api + '/releases?per_page=100&page=' + page);
+    const releases = await response.json();
+    assert(Array.isArray(releases) && releases.length <= 100, 'Invalid GitHub release page');
+    for (const release of releases) {
+      assert(release && Number.isSafeInteger(release.id) && release.id > 0 && !seen.has(release.id) &&
+        typeof release.tag_name === 'string' && release.tag_name.length > 0 &&
+        (release.name === null || typeof release.name === 'string') &&
+        typeof release.draft === 'boolean' && typeof release.prerelease === 'boolean',
+      'Invalid or overlapping GitHub release page');
+      seen.add(release.id);
+      assert(release.tag_name !== tag && !['Codex Bridge ' + tag, tag].includes(release.name),
+        'Conflicting GitHub release or draft');
+    }
+    const link = response.headers.get('link');
+    assert(link === null || /^<[^<>]+>; rel="(?:first|prev|next|last)"(?:,\s*<[^<>]+>; rel="(?:first|prev|next|last)")*$/.test(link),
+      'Invalid GitHub release pagination header');
+    const next = [...(link ?? '').matchAll(/<([^<>]+)>; rel="next"/g)];
+    assert(next.length <= 1, 'Ambiguous GitHub release pagination');
+    const hasNext = next.length === 1;
+    if (hasNext) {
+      const url = new URL(next[0][1]);
+      assert(url.origin === 'https://api.github.com' && !url.username && !url.password && !url.hash &&
+        [new URL(api).pathname + '/releases', '/repositories/' + repo.id + '/releases'].includes(url.pathname) &&
+        [...url.searchParams.keys()].sort().join(',') === 'page,per_page' &&
+        url.searchParams.get('page') === String(page + 1) && url.searchParams.get('per_page') === '100',
+      'Unexpected GitHub release pagination target');
+    }
+    assert(releases.length > 0 || !hasNext, 'Empty GitHub release page has a next link');
+    // Construct the next canonical request ourselves. Never send the credential to a Link URL.
+    if (!hasNext && releases.length < 100) return;
+  }
+  throw new Error('GitHub release inventory exceeds pagination budget');
+}
+
 export function checkPackFiles(pack, version) {
   assert.equal(pack.name, 'codex-bridge');
   assert.equal(pack.version, version);
@@ -215,6 +271,7 @@ async function pack(stage, output, expectedVersion) {
 if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
   const [mode, ...args] = process.argv.slice(2);
   if (mode === 'guard' && args.length === 0) await guard();
+  else if (mode === 'check-releases' && args.length === 1) await checkReleaseInventory(args[0], process.env.GH_TOKEN);
   else if (mode === 'pack' && args.length === 3) await pack(...args);
-  else throw new Error('Expected guard or pack <stage> <output> <version>');
+  else throw new Error('Expected guard, check-releases <version>, or pack <stage> <output> <version>');
 }
