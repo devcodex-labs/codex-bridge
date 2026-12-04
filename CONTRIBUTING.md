@@ -33,4 +33,44 @@ External contributors can open a pull request targeting `main`. Include the chan
 
 Keep private `config.json` and legacy `config.local.json`, credentials, private identifiers, raw logs and local evidence out of Git. Share a redacted reproduction or summary through an authorized channel. Use synthetic paths and IDs in examples.
 
-The repository source code is licensed under the [MIT License](LICENSE). The npm package remains private. Use GitHub Releases for owner-approved product releases, with the release tag tied to a verified commit.
+The repository source code is licensed under the [MIT License](LICENSE).
+
+## npm releases
+
+The GitHub-only `v1.0.0` release, tag and assets stay in place. The first npm version, `1.0.1`, is a one-time bootstrap. The maintainer first approves the commit and frozen tarball, publishes that tarball interactively with their npm account and 2FA, then verifies install from the registry and compares its digest. npm requires an existing package before a trusted publisher can be configured. After separate release approval, create the `v1.0.1` GitHub release with that same tarball, checksum and [license notes](docs/release-licenses.md). The automatic workflow refuses versions through `1.0.1`; a later rerun cannot publish the bootstrap.
+
+### Build and verify a tarball
+
+From a checkout of the exact reviewed commit, confirm a clean worktree and use Git lock bytes (check out with `core.autocrlf=false`). Use Windows for the installed shim checks. Choose distinct new directories outside the checkout; the verification script uses direct children of `RUNNER_TEMP`.
+
+```powershell
+git clone -c core.autocrlf=false --branch main https://github.com/devcodex-labs/codex-bridge.git
+cd codex-bridge
+$commit = Read-Host 'Reviewed full commit SHA'
+git switch --detach $commit
+$env:RUNNER_TEMP = [System.IO.Directory]::CreateTempSubdirectory('bridge-release-').FullName
+$stage = Join-Path $env:RUNNER_TEMP 'stage'
+$output = Join-Path $env:RUNNER_TEMP 'artifact'
+node scripts/prepare-package.mjs $stage
+```
+
+In the new stage, install locked production dependencies with `npm ci --omit=dev --ignore-scripts --no-audit --no-fund --registry https://registry.npmjs.org/`. Return to the checkout, then run `node scripts/release-package.mjs pack $stage $output 1.0.1` (use the actual package version). It packs offline, verifies files, installs in an isolated prefix and cache, and checks both Windows shims and installed integrity. It emits the tarball, checksum, license notes and release body. Only these first three files are GitHub assets. The release notes go in the body; the internal checksums and verification prefix stay local.
+
+### Enable GitHub Trusted Publishing
+
+After registering the npm package and merging the workflow to GitHub, configure the package's trusted publisher under its npm settings.
+
+| Setting | Value |
+| --- | --- |
+| Provider | GitHub Actions |
+| Organization | `devcodex-labs` |
+| Repository | `codex-bridge` |
+| Workflow filename | `publish.yml` |
+| Environment | `npm-release` |
+| Allowed publishing action | Direct `npm publish` |
+
+Create the matching GitHub environment and limit deployment to approved stable release tags. Restrict creation, update and deletion of release tags to trusted maintainers. Require environment approval if desired. The workflow uses GitHub-hosted runners and a Node/npm pair meeting the npm minimum (Node 22.14 and npm 11.5.1). Only the npm job may request an OIDC token. No npm token is needed. Public OIDC publishing from this public repository requests provenance. Complete the first successful OIDC publish within two days of creating the trusted publisher configuration. This deadline applies to that new configuration; if it expires, recreate it before trying a new eligible release. [npm Trusted Publishing](https://docs.npmjs.com/trusted-publishers/) · [npm 2FA](https://docs.npmjs.com/requiring-2fa-for-package-publishing-and-settings-modification/)
+
+Starting at `v1.0.2`, update the package and both lock versions together, and add a matching version section to [CHANGELOG](CHANGELOG.md) with English and Chinese release notes. After reviewing and merging to `main`, push only the approved stable tag. The tag workflow verifies ancestry and the tag target, runs both platforms' regression checks, builds and tests one release tarball, publishes it to npm through OIDC, compares registry integrity and creates the corresponding GitHub release. Ordinary branch pushes only run regression checks.
+
+npm and GitHub Releases are separate operations. If publishing stops after one succeeds, check the workflow logs, registry version and dist integrity, tag and release state (including drafts) before acting. Use the same verified workflow artifact to complete missing GitHub work under separate approval. An existing npm version blocks automatic re-publication. Compare bytes before manually completing a partial release; never overwrite assets or move a tag.

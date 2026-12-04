@@ -1,0 +1,220 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { appendFile, mkdir, readFile, readdir, realpath, stat, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { packageFiles } from '../src/deployment.mjs';
+
+const repository = 'devcodex-labs/codex-bridge';
+const origin = 'https://github.com/' + repository;
+const registry = 'https://registry.npmjs.org';
+const bootstrap = '1.0.1';
+const hex = /^[0-9a-f]{40}$/;
+const stable = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/;
+const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
+const readJson = async file => JSON.parse(await readFile(file, 'utf8'));
+
+function parts(version) {
+  const match = typeof version === 'string' && version.match(stable);
+  assert(match && match[0] === version, 'Expected a stable SemVer version');
+  return match.slice(1).map(BigInt);
+}
+
+function isNewer(version, previous) {
+  const before = parts(previous);
+  const after = parts(version);
+  const first = after.findIndex((value, index) => value !== before[index]);
+  return first >= 0 && after[first] > before[first];
+}
+
+export function releaseVersion({ ref, repo, event, created, forced, after }, pkg, lock) {
+  assert(repo === repository && event === 'push' && created === true && forced === false && hex.test(after),
+    'Expected a new, non-forced tag push in the canonical repository');
+  assert(typeof ref === 'string' && ref.startsWith('refs/tags/v'), 'Expected a v-prefixed tag');
+  const version = ref.slice('refs/tags/v'.length);
+  assert(isNewer(version, bootstrap), 'Versions through v1.0.1 are reserved for manual releases');
+  checkPackage(pkg, lock, version);
+  return version;
+}
+
+export function checkPackage(pkg, lock, version) {
+  parts(version);
+  assert(pkg.name === 'codex-bridge' && pkg.version === version && (pkg.private === undefined || pkg.private === false) &&
+    pkg.license === 'MIT' && pkg.repository?.url === 'git+' + origin + '.git' &&
+    pkg.publishConfig?.access === 'public' && pkg.publishConfig?.registry === registry + '/',
+  'Unexpected package publication metadata');
+  const root = lock.packages?.[''];
+  assert(lock.name === pkg.name && lock.version === version && lock.lockfileVersion === 3 &&
+    root?.name === pkg.name && root.version === version, 'Package and lock versions or names do not match');
+  for (const field of ['bin', 'dependencies', 'bundleDependencies', 'engines']) {
+    assert.deepEqual(root[field], pkg[field], 'Package and lock differ at ' + field);
+  }
+}
+
+export function checkRegistry(status, packument, version) {
+  assert(status === 200, status === 404 ? 'Manual npm bootstrap must complete first' : 'npm registry check failed: ' + status);
+  assert(packument?.name === 'codex-bridge' && packument.versions?.[bootstrap]?.version === bootstrap,
+    'Cannot verify the registered bootstrap version');
+  assert(!Object.hasOwn(packument.versions, version), 'npm version already exists; inspect the existing release manually');
+  assert(isNewer(version, packument['dist-tags']?.latest), 'Release must advance the npm latest version');
+}
+
+export function checkPackFiles(pack, version) {
+  assert.equal(pack.name, 'codex-bridge');
+  assert.equal(pack.version, version);
+  assert.equal(pack.filename, 'codex-bridge-' + version + '.tgz');
+  assert(Array.isArray(pack.files), 'Missing npm pack file list');
+  const files = pack.files.map(file => file.path);
+  assert.equal(new Set(files.map(file => file.toLowerCase())).size, files.length, 'Duplicate archive path');
+  for (const file of files) {
+    assert(!/[:\\\x00-\x1f]/.test(file) &&
+      file.split('/').every(part => part && !/[. ]$/.test(part)), 'Unsafe archive path');
+    assert(!/(^|\/)(?:\.env(?:\.[^/]+)?|\.git|config(?:\.local)?\.json|tunnel\.local\.json|bridge-token)(?:\/|$)/i.test(file),
+      'Private file in archive');
+    assert(!/\.(?:exe|dll|node|msi|so|dylib|pem|pfx|key)$/i.test(file), 'Unexpected binary or key in archive');
+  }
+  const ownFiles = files.filter(file => !file.startsWith('node_modules/')).sort();
+  assert.deepEqual(ownFiles, [...packageFiles, 'package-integrity.json'].sort());
+}
+
+export function checkInstalledIdentity(identity, commit) {
+  assert(hex.test(commit) && identity.sourceBase === commit && identity.state === 'package-match' &&
+    identity.dependencies === 'match' && identity.packageFiles === 'match' &&
+    identity.source === 'unverified' && identity.commit === null, 'Installed artifact identity did not match');
+}
+
+export function checkPackBytes(pack, bytes) {
+  const integrity = 'sha512-' + createHash('sha512').update(bytes).digest('base64');
+  assert(pack.size === bytes.length && pack.integrity === integrity, 'Tarball bytes differ from npm pack metadata');
+}
+
+function run(executable, args, cwd, env = process.env) {
+  return execFileSync(executable, args, { cwd, env, encoding: 'utf8', timeout: 180_000, windowsHide: true, maxBuffer: 8 * 1024 * 1024 }).trim();
+}
+
+async function guard() {
+  const env = process.env;
+  const event = await readJson(env.GITHUB_EVENT_PATH);
+  const pkg = await readJson('package.json');
+  const lock = await readJson('package-lock.json');
+  const version = releaseVersion({ ref: env.GITHUB_REF, repo: env.GITHUB_REPOSITORY,
+    event: env.GITHUB_EVENT_NAME, created: event.created, forced: event.forced, after: event.after }, pkg, lock);
+  assert.equal(event.ref, env.GITHUB_REF);
+  assert.equal(event.deleted, false);
+  const tagRef = 'refs/tags/v' + version;
+  const git = (...args) => run('git', args, process.cwd());
+  git('fetch', '--no-tags', origin + '.git', 'refs/heads/main:refs/remotes/release/main', tagRef + ':' + tagRef);
+  const commit = git('rev-parse', '--verify', tagRef + '^{commit}');
+  const tagObject = git('rev-parse', '--verify', tagRef);
+  assert(hex.test(commit) && hex.test(tagObject) && [commit, tagObject].includes(event.after), 'Remote tag target differs from push event');
+  assert.equal(git('rev-parse', 'HEAD'), commit);
+  git('merge-base', '--is-ancestor', commit, 'refs/remotes/release/main');
+  const [npm, release, repoInfo] = await Promise.all([
+    fetch(registry + '/codex-bridge', { headers: { accept: 'application/vnd.npm.install-v1+json' }, redirect: 'error', signal: AbortSignal.timeout(20_000) }),
+    fetch('https://api.github.com/repos/' + repository + '/releases/tags/v' + version,
+      { redirect: 'error', signal: AbortSignal.timeout(20_000) }),
+    fetch('https://api.github.com/repos/' + repository,
+      { redirect: 'error', signal: AbortSignal.timeout(20_000) })
+  ]);
+  checkRegistry(npm.status, npm.ok ? await npm.json() : null, version);
+  assert.equal(release.status, 404, 'GitHub Release already exists or its absence could not be verified');
+  assert(repoInfo.ok, 'GitHub repository visibility could not be verified');
+  const canonicalRepo = await repoInfo.json();
+  assert(canonicalRepo.full_name === repository && canonicalRepo.visibility === 'public', 'Expected the canonical public repository');
+  await appendFile(env.GITHUB_OUTPUT, 'version=' + version + '\ncommit=' + commit + '\ntag_object=' + tagObject + '\n');
+}
+
+async function pack(stage, output, expectedVersion) {
+  assert(process.platform === 'win32', 'Release packaging requires Windows shim verification');
+  const repo = await realpath(process.cwd());
+  const root = await realpath(process.env.RUNNER_TEMP);
+  for (const dir of [stage, output]) {
+    assert(path.isAbsolute(dir) && path.dirname(path.resolve(dir)).toLowerCase() === root.toLowerCase(),
+      'The staging and artifact directories must be distinct children of RUNNER_TEMP');
+    assert(path.relative(repo, dir).startsWith('..' + path.sep) || path.isAbsolute(path.relative(repo, dir)),
+      'Release files must be outside the checkout');
+  }
+  assert.notEqual(path.resolve(stage).toLowerCase(), path.resolve(output).toLowerCase());
+  assert.equal((await realpath(stage)).toLowerCase(), path.resolve(stage).toLowerCase(), 'Unexpected stage link');
+  await mkdir(output);
+  const commit = run('git', ['rev-parse', 'HEAD'], repo);
+  const pkg = await readJson(path.join(stage, 'package.json'));
+  const lockBytes = await readFile(path.join(repo, 'package-lock.json'));
+  const shrinkwrap = await readFile(path.join(stage, 'npm-shrinkwrap.json'));
+  assert.deepEqual(shrinkwrap, lockBytes);
+  checkPackage(pkg, JSON.parse(shrinkwrap), expectedVersion);
+  const sourceManifest = await readJson(path.join(stage, 'package-integrity.json'));
+  assert.equal(sourceManifest.version, expectedVersion);
+  assert.equal(sourceManifest.sourceBase, commit);
+
+  const scratch = path.join(output, '.verification');
+  const prefix = path.join(scratch, 'prefix');
+  const cache = path.join(scratch, 'empty-cache');
+  const npmrc = path.join(scratch, 'empty-user.npmrc');
+  const globalrc = path.join(scratch, 'empty-global.npmrc');
+  for (const dir of [prefix, cache]) await mkdir(dir, { recursive: true });
+  for (const file of [npmrc, globalrc]) await writeFile(file, '', { flag: 'wx' });
+  const isolated = Object.fromEntries(Object.keys(process.env)
+    .filter(key => /^(path|pathext|systemroot|windir|systemdrive|comspec|programfiles(?:\(x86\))?)$/i.test(key))
+    .map(key => [key, process.env[key]]));
+  for (const key of ['HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'TEMP', 'TMP', 'CODEX_HOME', 'CODEX_SQLITE_HOME']) {
+    isolated[key] = path.join(scratch, key);
+    await mkdir(isolated[key]);
+  }
+  const npm = path.join(path.dirname(process.execPath), 'node_modules/npm/bin/npm-cli.js');
+  const flags = ['--offline', '--ignore-scripts', '--no-audit', '--no-fund', '--update-notifier=false',
+    '--userconfig', npmrc, '--globalconfig', globalrc];
+  const npmRun = (args, cwd) => run(process.execPath, [npm, ...args, ...flags], cwd, isolated);
+  const [result] = JSON.parse(npmRun(['pack', '--json', '--pack-destination', output, '--cache', path.join(scratch, 'pack-cache')], stage));
+  checkPackFiles(result, expectedVersion);
+  const tarball = path.join(output, result.filename);
+  const bytes = await readFile(tarball);
+  checkPackBytes(result, bytes);
+  const global = ['--global', '--prefix', prefix];
+  assert.equal(npmRun(['prefix', ...global, '--cache', path.join(scratch, 'prefix-probe')], scratch).toLowerCase(), prefix.toLowerCase());
+  assert.deepEqual(await readdir(cache), [], 'Expected an empty npm install cache');
+  npmRun(['install', ...global, '--cache', cache, tarball], scratch);
+  const installed = path.join(prefix, 'node_modules/codex-bridge');
+  const entry = path.join(installed, 'src/index.mjs');
+  checkInstalledIdentity(JSON.parse(run(process.execPath, [entry, '--package-check'], scratch, isolated)), commit);
+  assert.deepEqual(await readFile(path.join(installed, 'npm-shrinkwrap.json')), lockBytes);
+  const wincmd = path.join(process.env.SystemRoot, 'System32/cmd.exe');
+  for (const [command, args, shim] of [
+    [wincmd, ['/d', '/c'], path.join(prefix, 'codex-bridge.cmd')],
+    ['pwsh.exe', ['-NoProfile', '-File'], path.join(prefix, 'codex-bridge.ps1')]
+  ]) {
+    assert((await stat(shim)).isFile());
+    assert.equal(run(command, [...args, shim, '--version'], scratch, isolated), expectedVersion);
+    assert.match(run(command, [...args, shim, '--help'], scratch, isolated), /codex-bridge config edit/);
+  }
+  const changelog = (await readFile('CHANGELOG.md', 'utf8')).replaceAll('\r\n', '\n').split(/^## /m);
+  const heading = expectedVersion === bootstrap ? bootstrap + ' (planned)' : expectedVersion;
+  const matching = changelog.filter(section => section.split('\n', 1)[0] === heading);
+  assert.equal(matching.length, 1, 'Expected one matching CHANGELOG version section');
+  const changes = matching[0].slice(heading.length).trim();
+  assert(changes, 'CHANGELOG entry is empty');
+  const notes = '# Codex Bridge v' + expectedVersion + '\n\n' + changes +
+    '\n\nInstall on Windows / Windows 安装：\n\n' +
+    '\x60\x60\x60powershell\nnpm install -g codex-bridge@' + expectedVersion + '\n\x60\x60\x60\n\n' +
+    'An authorized private ChatGPT Connector and Tunnel are required. / 需要已有且获授权的私有 ChatGPT Connector 和 Tunnel。\n\n' +
+    '[Windows guide](' + origin + '/blob/v' + expectedVersion + '/docs/en/windows-workspace.md) · ' +
+    '[Windows 指南](' + origin + '/blob/v' + expectedVersion + '/docs/windows-workspace.md)\n';
+  await writeFile(path.join(output, 'release-notes.md'), notes, { flag: 'wx' });
+  await writeFile(path.join(output, 'THIRD-PARTY-LICENSES.md'), await readFile('docs/release-licenses.md'), { flag: 'wx' });
+  await writeFile(path.join(output, 'SHA256SUMS'), sha256(bytes) + '  ' + result.filename + '\n', { flag: 'wx' });
+  const assets = [result.filename, 'SHA256SUMS', 'THIRD-PARTY-LICENSES.md', 'release-notes.md'];
+  const checks = await Promise.all(assets.map(async name => sha256(await readFile(path.join(output, name))) + '  ' + name));
+  const freeze = checks.join('\n') + '\n';
+  await writeFile(path.join(output, 'verified.sha256'), freeze, { flag: 'wx' });
+  if (process.env.GITHUB_OUTPUT) await appendFile(process.env.GITHUB_OUTPUT, 'digest=' + sha256(freeze) + '\n');
+  console.log(JSON.stringify({ version: expectedVersion, commit, files: result.files.length, bytes: bytes.length,
+    sha256: sha256(bytes), windowsShims: 'match', installedPackage: 'package-match' }));
+}
+
+if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
+  const [mode, ...args] = process.argv.slice(2);
+  if (mode === 'guard' && args.length === 0) await guard();
+  else if (mode === 'pack' && args.length === 3) await pack(...args);
+  else throw new Error('Expected guard or pack <stage> <output> <version>');
+}

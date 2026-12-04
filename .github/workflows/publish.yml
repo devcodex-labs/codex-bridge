@@ -1,0 +1,196 @@
+name: Publish stable release
+
+on:
+  push:
+    tags: ['v*.*.*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: codex-bridge-stable-release
+  cancel-in-progress: false
+
+jobs:
+  guard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.tag.outputs.version }}
+      commit: ${{ steps.tag.outputs.commit }}
+      tag_object: ${{ steps.tag.outputs.tag_object }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24.22.2'
+          package-manager-cache: false
+      - id: tag
+        run: node scripts/release-package.mjs guard
+
+  verify:
+    needs: guard
+    uses: ./.github/workflows/verify.yml
+    with:
+      commit: ${{ needs.guard.outputs.commit }}
+    permissions:
+      contents: read
+
+  build:
+    needs: [guard, verify]
+    runs-on: windows-latest
+    timeout-minutes: 15
+    env:
+      GIT_CONFIG_COUNT: '1'
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: 'false'
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      digest: ${{ steps.pack.outputs.digest }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ needs.guard.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24.22.2'
+          package-manager-cache: false
+      - id: pack
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.guard.outputs.version }}
+          EXPECTED_COMMIT: ${{ needs.guard.outputs.commit }}
+        run: |
+          $stage = Join-Path $env:RUNNER_TEMP 'release-stage'
+          $out = Join-Path $env:RUNNER_TEMP 'release-artifact'
+          if ((git rev-parse HEAD) -ne $env:EXPECTED_COMMIT -or (git status --porcelain)) { throw 'Unexpected release checkout' }
+          # Hash the Git checkout bytes, independent of the runner's autocrlf setting.
+          $lock = git rev-parse 'HEAD:package-lock.json'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $checkedOut = git hash-object --no-filters package-lock.json
+          if ($LASTEXITCODE -ne 0 -or $checkedOut -ne $lock) { throw 'Release lock does not match Git bytes' }
+          node scripts/prepare-package.mjs $stage
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Push-Location -LiteralPath $stage
+          try {
+            npm.cmd ci --omit=dev --ignore-scripts --no-audit --no-fund --update-notifier=false --registry https://registry.npmjs.org/
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            Pop-Location
+          }
+          node scripts/release-package.mjs pack $stage $out $env:VERSION
+          exit $LASTEXITCODE
+      - id: upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: verified-release
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/release-artifact/codex-bridge-${{ needs.guard.outputs.version }}.tgz
+            ${{ runner.temp }}/release-artifact/SHA256SUMS
+            ${{ runner.temp }}/release-artifact/THIRD-PARTY-LICENSES.md
+            ${{ runner.temp }}/release-artifact/release-notes.md
+            ${{ runner.temp }}/release-artifact/verified.sha256
+
+  npm:
+    needs: [guard, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: npm-release
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24.22.2'
+          package-manager-cache: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact_id }}
+          path: ${{ runner.temp }}/release
+      - name: Verify frozen files and publish through npm OIDC
+        shell: bash
+        working-directory: ${{ runner.temp }}/release
+        env:
+          VERSION: ${{ needs.guard.outputs.version }}
+          COMMIT: ${{ needs.guard.outputs.commit }}
+          TAG_OBJECT: ${{ needs.guard.outputs.tag_object }}
+          FREEZE_DIGEST: ${{ needs.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          [[ "$FREEZE_DIGEST" =~ ^[0-9a-f]{64}$ ]]
+          printf '%s  verified.sha256\n' "$FREEZE_DIGEST" | sha256sum --check --strict
+          sha256sum --check --strict verified.sha256
+          ref="refs/tags/v$VERSION"
+          refs=$(git ls-remote --exit-code https://github.com/devcodex-labs/codex-bridge.git "$ref" "$ref^{}")
+          object=$(awk -v ref="$ref" '$2 == ref {print $1}' <<<"$refs")
+          peeled=$(awk -v ref="$ref^{}" '$2 == ref {print $1}' <<<"$refs")
+          [[ "$object" == "$TAG_OBJECT" && "${peeled:-$object}" == "$COMMIT" ]]
+          registry=https://registry.npmjs.org
+          # Verify the manual bootstrap and distinguish a missing version from a failed registry request.
+          curl --silent --show-error --fail --max-time 20 "$registry/codex-bridge/1.0.1" | jq -e '.name == "codex-bridge" and .version == "1.0.1"'
+          status=$(curl --silent --show-error --max-time 20 --output /dev/null --write-out '%{http_code}' "$registry/codex-bridge/$VERSION")
+          [[ "$status" == 404 ]] || { echo "Target version is not confirmed absent (HTTP $status)"; exit 1; }
+          node -e 'const v=process.argv[1]; if (!/^\d+\.\d+\.\d+$/.test(v)) process.exit(1); const [a,b,c]=v.split(".").map(Number); if (a<11 || (a===11 && (b<5 || (b===5 && c<1)))) process.exit(1)' "$(npm --version)"
+          npm publish "./codex-bridge-$VERSION.tgz" --ignore-scripts --access public --registry "$registry/" --provenance
+
+  release:
+    needs: [guard, build, npm]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact_id }}
+          path: ${{ runner.temp }}/release
+      - name: Verify registry integrity and publish the matching GitHub Release
+        shell: bash
+        working-directory: ${{ runner.temp }}/release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.guard.outputs.version }}
+          COMMIT: ${{ needs.guard.outputs.commit }}
+          TAG_OBJECT: ${{ needs.guard.outputs.tag_object }}
+          FREEZE_DIGEST: ${{ needs.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          [[ "$FREEZE_DIGEST" =~ ^[0-9a-f]{64}$ ]]
+          printf '%s  verified.sha256\n' "$FREEZE_DIGEST" | sha256sum --check --strict
+          sha256sum --check --strict verified.sha256
+          repo=devcodex-labs/codex-bridge
+          tag="v$VERSION"
+          ref="refs/tags/$tag"
+          refs=$(git ls-remote --exit-code "https://github.com/$repo.git" "$ref" "$ref^{}")
+          object=$(awk -v ref="$ref" '$2 == ref {print $1}' <<<"$refs")
+          peeled=$(awk -v ref="$ref^{}" '$2 == ref {print $1}' <<<"$refs")
+          [[ "$object" == "$TAG_OBJECT" && "${peeled:-$object}" == "$COMMIT" ]]
+          tarball="codex-bridge-$VERSION.tgz"
+          integrity="sha512-$(openssl dgst -sha512 -binary "$tarball" | openssl base64 -A)"
+          curl --silent --show-error --fail --max-time 20 --retry 3 --retry-all-errors "https://registry.npmjs.org/codex-bridge/$VERSION" |
+            jq --exit-status --arg version "$VERSION" --arg integrity "$integrity" \
+              '.name == "codex-bridge" and .version == $version and .dist.integrity == $integrity'
+          gh api --paginate --slurp "repos/$repo/releases?per_page=100" |
+            jq --exit-status --arg tag "$tag" 'flatten | all(.tag_name != $tag)'
+          gh release create "$tag" --repo "$repo" --verify-tag --draft --title "Codex Bridge $tag" \
+            --notes-file release-notes.md "$tarball" SHA256SUMS THIRD-PARTY-LICENSES.md
+          draft=$(gh api --paginate --slurp "repos/$repo/releases?per_page=100" |
+            jq --compact-output --exit-status --arg tag "$tag" 'flatten | map(select(.tag_name == $tag)) | if length == 1 then .[0] else error("Expected one draft") end')
+          jq --exit-status --rawfile body release-notes.md \
+            'def normalized: gsub("\r\n"; "\n") | sub("\n*$"; ""); .draft and (.prerelease | not) and ((.body | normalized) == ($body | normalized)) and (.assets | length == 3)' <<<"$draft"
+          for asset in "$tarball" SHA256SUMS THIRD-PARTY-LICENSES.md; do
+            size=$(stat -c '%s' -- "$asset")
+            digest=$(sha256sum "$asset" | cut -d ' ' -f1)
+            jq --exit-status --arg name "$asset" --argjson size "$size" --arg digest "sha256:$digest" \
+              'any(.assets[]; .name == $name and .state == "uploaded" and .size == $size and (.digest == null or .digest == $digest))' <<<"$draft"
+          done
+          gh release edit "$tag" --repo "$repo" --draft=false --latest

@@ -203,7 +203,7 @@ H04 在本次 ChatGPT 宿主回答了原生问题，同一 Turn 正常完成。�
 
 ### 构建身份和升级
 
-首个正式版本目标为 `v1.0.0`，通过 GitHub Releases 发行。内部版本 `1.0.0` 标识当前未发布候选，npm 包保持私有。`package.json` 的版本供 MCP 服务、原生客户端初始化和 `bridge/status.bridgeVersion` 使用。`codexVersion` 显示启动时绑定的 CLI 版本，旧 `version` 字段是其弃用别名。MCP Apps 协议、审批卡片和签名各有独立版本。
+首个正式版本 `v1.0.0` 通过 GitHub Releases 发行。npm 分发从 `1.0.1` 开始。`package.json` 的版本供 MCP 服务、原生客户端初始化和 `bridge/status.bridgeVersion` 使用。`codexVersion` 显示启动时绑定的 CLI 版本，旧 `version` 字段是其弃用别名。MCP Apps 协议、审批卡片和签名各有独立版本。
 
 `bridge/status.build` 返回启动时可核验的 Git 基准、观察到的部署 SHA-256 和依赖元数据校验结果。clean 表示运行 JavaScript、审批 HTML、启动器、包和锁文件在纳入 Git 换行规则后匹配基准，且安装的直接依赖版本与锁文件一致。本机设置、凭据和其他文件不在范围内。dirty、mismatch、unknown 分别表示纳入范围的改动、依赖元数据不一致和缺少证据。该检查不证明依赖代码、OS 或整个进程的完整性。
 

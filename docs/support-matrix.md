@@ -22,8 +22,8 @@
 | Windows sandbox enforcement (R20-B2) | Platform dependency; partial native evidence | With Windows unelevated, controlled loopback was reachable at both network flag values in isolated checks. External HTTPS/DNS/TCP and the elevated backend were not verified. Loopback and proxy observations give no external isolation guarantee. |
 | Key issuance, revocation and rotation (R20-C) | External operational responsibility | The Windows launcher can replace saved local credentials. No online rotation contract or isolated upstream identity rotation was verified. |
 
-The package requires Node.js 22.13.0 or later with npm. The [Windows installation paths](../README.md#install) require PowerShell 7.2+ and a locally installed Codex CLI. Only the source path requires Git on PATH. Supported version ranges beyond measured cases should be confirmed with the installed schema and regression tests.
+The package requires Node.js 22.13.0 or later with npm. The [Windows installation guide](../README.md#install) requires PowerShell 7.2+ and a locally installed Codex CLI. Supported version ranges beyond measured cases should be confirmed with the installed schema and regression tests.
 
 Evidence is available in the [workflow](https://github.com/devcodex-labs/codex-bridge/blob/main/.github/workflows/verify.yml), [native smoke tests](https://github.com/devcodex-labs/codex-bridge/blob/main/tests/startup.test.mjs), [historical Windows checks](https://github.com/devcodex-labs/codex-bridge/blob/main/docs/evidence/R2-verification.md) and [Windows approval notes](en/windows-workspace.md#local-validation-and-real-host-acceptance).
 
-The first release supports approved fixed source and offline packages. The npm package stays private. Deferred items retain their acceptance status. Publication still requires the final A0 security preflight and separate release approval.
+The first release used GitHub Releases. Public npm distribution starts with 1.0.1. Deferred items retain their acceptance status.

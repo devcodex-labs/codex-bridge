@@ -22,8 +22,8 @@
 | Windows 沙箱实际执行（R20-B2） | 平台依赖；部分原生证据 | Windows unelevated 隔离探针中，网络开关两种值均可访问受控回环。外部 HTTPS、DNS、TCP 和 elevated 后端未验证。回环或代理观测不保证外网隔离。 |
 | 密钥签发、撤销及轮换（R20-C） | 外部运维职责 | Windows 启动器可替换本机保存的凭据。在线轮换契约和隔离上游身份轮换均未实测。 |
 
-包要求带 npm 的 Node.js 22.13.0 或以上。[Windows 安装方式](../README.zh-CN.md#安装)均要求 PowerShell 7.2+ 及已安装的本机 Codex CLI；仅源码方式要求 Git 加入 PATH。超过本文实测范围的版本，需核对安装 schema 并做回归。
+包要求带 npm 的 Node.js 22.13.0 或以上。[Windows 安装指南](../README.zh-CN.md#安装)要求 PowerShell 7.2+ 及已安装的本机 Codex CLI。超过本文实测范围的版本，需核对安装 schema 并做回归。
 
 证据见 [CI 工作流](https://github.com/devcodex-labs/codex-bridge/blob/main/.github/workflows/verify.yml)、[原生 smoke 测试](https://github.com/devcodex-labs/codex-bridge/blob/main/tests/startup.test.mjs)、[历史 Windows 验收](https://github.com/devcodex-labs/codex-bridge/blob/main/docs/evidence/R2-verification.md) 和 [Windows 审批验证](windows-workspace.md#本机验证与真实客户端验收)。
 
-首发支持获准的固定源码和离线包，npm 包仍为私有。延期项保留其验收状态。正式发布仍需完成最终 A0 安全预检，并单独获准。
+首发通过 GitHub Releases 分发。公开 npm 分发从 1.0.1 开始。延期项保留其验收状态。

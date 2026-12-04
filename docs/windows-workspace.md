@@ -4,7 +4,7 @@
 
 ## 启动与 Tunnel 凭据
 
-Windows 11 上使用 PowerShell 7.2+、带 npm 的 Node.js 22.13+ 和已登录的本机 Codex CLI。需要预先开通并获准使用的私有 Tunnel 与 Connector。启动器固定 Runtime-only v0.0.21，已用现有授权私有连接实测，全新绑定仍待验收。tarball 安装后运行 `codex-bridge start`。[从源码安装](../README.zh-CN.md#从发布标签安装源码)时将 Git 加入 PATH，再从 checkout 根目录运行 `npm run start`。首次启动输入现有的 ChatGPT Tunnel ID 和 Runtime Key。启动器最多等待 90 秒，只有确认本次启动的 Runtime 在 `/health/control-plane` 报告成功 poll，且监听和健康地址记录仍归属该进程，才会持久化凭据供后续复用。凭据保存在当前 Windows 用户的 `%LOCALAPPDATA%\CodexBridge\instances\<instance-id>\tunnel.local.json`。ID 为普通文本，Runtime Key 由 Windows DPAPI 加密。
+Windows 11 上使用 PowerShell 7.2+、带 npm 的 Node.js 22.13+ 和已登录的本机 Codex CLI。需要预先开通并获准使用的私有 Tunnel 与 Connector。启动器固定 Runtime-only v0.0.21，已用现有授权私有连接实测，全新绑定仍待验收。npm 安装后运行 `codex-bridge start`。维护者从源码运行时将 Git 加入 PATH，再从 checkout 根目录运行 `npm run start`。首次启动输入现有的 ChatGPT Tunnel ID 和 Runtime Key。启动器最多等待 90 秒，只有确认本次启动的 Runtime 在 `/health/control-plane` 报告成功 poll，且监听和健康地址记录仍归属该进程，才会持久化凭据供后续复用。凭据保存在当前 Windows 用户的 `%LOCALAPPDATA%\CodexBridge\instances\<instance-id>\tunnel.local.json`。ID 为普通文本，Runtime Key 由 Windows DPAPI 加密。
 
 需要更换本机保存的 Tunnel 配置时，执行 `npm run start:configure`。遇到验证失败或在确认成功 poll 前退出，原有凭据会保留。`/readyz` 仅报告启动就绪。Key 的签发、撤销和轮换由上游及操作者负责。普通启动时，通过 `CONTROL_PLANE_TUNNEL_ID`、`CONTROL_PLANE_API_KEY` 提供的凭据优先且仅用于本次启动。只提供一个环境变量时，会提示补齐另一个。Bridge 的本机通信令牌由启动器自动生成并加密保存。
 
@@ -57,7 +57,7 @@ codex mcp add --env CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS=1 chrome_headless -- $n
 
 ## 选择工作目录
 
-首次使用 [Windows 启动脚本](../README.zh-CN.md#从发布标签安装源码)时，可以省略配置文件。Bridge 会创建 `%LOCALAPPDATA%\CodexBridge\workspace` 作为测试目录，并以 `read-only` 启动。Bridge 窗口的 `Authorized directories (read-only)` 一行会显示实际路径。
+首次使用 [Windows 安装指南](../README.zh-CN.md#安装)时，可以省略配置文件。Bridge 会创建 `%LOCALAPPDATA%\CodexBridge\workspace` 作为测试目录，并以 `read-only` 启动。Bridge 窗口的 `Authorized directories (read-only)` 一行会显示实际路径。
 
 使用真实项目时，把 `allowedRoots` 设为 1 到 32 个已存在的绝对目录。`workspace-write` 和 `danger-full-access` 都要求显式列出目录。调用 `thread/start` 或 `thread/list` 时，通过 `params.cwd` 传入列表中解析后的精确目录。例如只授权 `D:/Worker` 时，Thread 的 `cwd` 应使用 `D:/Worker`。要把 `D:/Worker/codex-bridge` 用作独立的 `cwd`，须单独授权。这份列表只限制会话工作目录的选择。`danger-full-access` 下，Codex 可使用当前 Windows 用户的文件和网络权限，包括访问列表之外的目录。
 
@@ -76,7 +76,7 @@ codex mcp add --env CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS=1 chrome_headless -- $n
 
 实例按规范化用户数据根、配置文件真实路径（默认实例为保留标识）和端口确定，安装树搬移不换键。同端口的另一个实例不会被接受。实例目录内分别保存 DPAPI 凭据、本机 token 与就绪记录，Tunnel 版本缓存仍在原目录。旧 checkout 范围的 token、全局旧 Tunnel 凭据文件和健康记录留在原处。计划切换时，用同一 `--config` 运行 `npm run start:configure` 并重新输入现有 Tunnel ID 和 Runtime Key，新实例会生成自己的本机 token 并重新验证就绪。无需读取或解密旧文件，现有运行实例应等用户批准的维护窗口再切换。
 
-可从 checkout 使用源码启动器，也可从获准离线包使用安装版 CLI。有 Git 的部署身份检查继续生效。参见[包身份及隔离验收](#npm-包候选先验收-windows)。省略 `defaultModel` 时由 Codex 选择模型，省略 `defaultReasoningEffort` 时 Bridge 使用 `high`。启动器会自动查找 Codex 可执行文件。[配置模板](../config.example.json)
+用户使用 npm 安装的 CLI，维护者也可从 checkout 使用源码启动器。有 Git 的部署身份检查继续生效。参见[包身份及隔离验收](#npm-包与维护者打包windows)。省略 `defaultModel` 时由 Codex 选择模型，省略 `defaultReasoningEffort` 时 Bridge 使用 `high`。启动器会自动查找 Codex 可执行文件。[配置模板](../config.example.json)
 
 监听固定为 `127.0.0.1`。可选 `host` 须使用该地址。`port` 默认 `8765`，接受 1–65535。启动器通常自动查找 CLI，也可在 `codexExecutable` 指定本机可执行文件的绝对路径。
 
@@ -246,7 +246,7 @@ H05 无副作用命令未产生人工审批，H07 本机 TTY 正向验收并入 
 
 ## 升级和移除
 
-更换版本前，记录当前可用的提交和 Codex CLI 版本，完成或核对待处理的原生操作，并在对应窗口停止 Bridge 和 Tunnel。按[构建身份说明](architecture.zh-CN.md#构建身份和升级)核对目标 Git checkout 和本机 CLI，再执行 `npm run start` 和 `npm run doctor`。回滚时使用指向原提交的 Git checkout 与匹配的 CLI，重复相同检查。新的 Bridge epoch 会使旧游标和审批失效。恢复任务或处理结果未知的写入前，先读取原生历史。
+更换版本前，记录当前可用的 Bridge 和 Codex CLI 版本，完成或核对待处理的原生操作，并在对应窗口停止 Bridge 和 Tunnel。执行 `npm install -g codex-bridge@latest` 升级，再使用原配置运行 `codex-bridge start` 和 `codex-bridge doctor`。源码维护者可回到记录的 checkout 和匹配的 CLI。详见[构建身份说明](architecture.zh-CN.md#构建身份和升级)。新的 Bridge epoch 会使旧游标和审批失效。恢复任务或处理结果未知的写入前，先读取原生历史。
 
 移除前将需保留的私有 `config.json`（或旧 `config.local.json`）和产物保存到 checkout 之外。停止相关进程后，移除不再使用的 checkout 与依赖目录。%LOCALAPPDATA%\CodexBridge 下的启动器缓存、保存的凭据及默认工作区应分别处理，保留所需任务数据。Codex CLI、本机 Codex 配置及历史和上游私有 Connector 按其各自流程管理。
 
@@ -261,12 +261,12 @@ Chrome 检查沿用 N03。临时 npm `_npx` 缓存可能被清理。入口丢失
 配置、入口、启动、原生发现和实际操作是不同状态。N04 已验证一次合成 WinForms 窗口的原生 `App` 启动及模型选路，窗口内操作和通用选路延期。H06 仍延期，固定端口 9222 的运行配置文件归属未证实，原生工具没有端点覆盖参数。详见[支持矩阵](support-matrix.zh-CN.md)。
 
 
-## npm 包候选（先验收 Windows）
+## npm 包与维护者打包（Windows）
 
-使用 GitHub 发布页对应的本地 tarball 并核对 SHA-256，或使用对应发布标签的源码 checkout。包不通过 npm Registry 分发。见[离线安装](../README.zh-CN.md#从-github-releases-安装推荐)。
+用户安装请参阅 [npm 安装](../README.zh-CN.md#安装)。以下离线打包说明供维护者复核发行资产。
 
-按上述链接使用 npm 离线安装发布页对应的本地 tarball。`codex-bridge` 无参时与 `--help` 同样显示帮助，`--version` 显示包版本。可从任意工作目录运行 `codex-bridge start` 或 `codex-bridge doctor`，也可传入 `--config <path>`。例如 `codex-bridge doctor --config --workspace.json` 会选择该相对文件。文件名恰好与 CLI 选项相同时可加 `.\\` 前缀。`codex-bridge configure` 与 `codex-bridge start --configure` 等效，沿用启动与 Tunnel 凭据交互，可能启动 Bridge 和 Tunnel。旧凭据仍由用户按原策略重新录入。N02 的 config.json、调用目录相对路径及实例作用域继续生效。
+使用 npm 安装后，`codex-bridge` 无参时与 `--help` 同样显示帮助，`--version` 显示包版本。可从任意工作目录运行 `codex-bridge start` 或 `codex-bridge doctor`，也可传入 `--config <path>`。例如 `codex-bridge doctor --config --workspace.json` 会选择该相对文件。文件名恰好与 CLI 选项相同时可加 `.\\` 前缀。`codex-bridge configure` 与 `codex-bridge start --configure` 等效，沿用启动与 Tunnel 凭据交互，可能启动 Bridge 和 Tunnel。旧凭据仍由用户按原策略重新录入。N02 的 config.json、调用目录相对路径及实例作用域继续生效。
 
-在源码 checkout 运行 `node scripts/prepare-package.mjs <新暂存目录>`，目标须在 checkout 之外，先在新暂存目录针对固定 npm registry tarball 执行 `npm ci --omit=dev --ignore-scripts --no-audit --no-fund`，再执行 `npm pack --offline --ignore-scripts`。npm 将暂存目录中的生产依赖一并打包。应使用全新隔离前缀离线安装复核候选包。准备脚本按允许清单复制文件，由源码锁逐字节生成 npm-shrinkwrap.json，保留所有解析版本，并生成 package-integrity.json，记录格式、版本、构建基线及每个包文件的 SHA-256。基线是复审记录，允许包含未提交工作树内容。相同文件可复现同一份清单。包内匹配与外部来源证明独立，本候选的来源不可验证。正式来源证明和发布等待发行门禁。
+在源码 checkout 运行 `node scripts/prepare-package.mjs <新暂存目录>`，目标须在 checkout 之外，先在新暂存目录针对固定 npm registry tarball 执行 `npm ci --omit=dev --ignore-scripts --no-audit --no-fund`，再执行 `npm pack --offline --ignore-scripts`。npm 将暂存目录中的生产依赖一并打包。应使用全新隔离前缀离线安装复核候选包。准备脚本按允许清单复制文件，由源码锁逐字节生成 npm-shrinkwrap.json，保留所有解析版本，并生成 package-integrity.json，记录格式、版本、构建基线及每个包文件的 SHA-256。正式构建基线为干净且核验过的版本提交。相同文件可复现同一份清单。包内匹配与外部来源证明独立，本地包身份仍将来源标为不可验证。npm 的来源证明与本地匹配独立。
 
 安装版核对包内锁定依赖的名称、版本和解析路径。缺失、不一致或布局无法核实会停止启动，由用户通过 npm 修复。核验覆盖清单中的包文件与锁定 bundle 的依赖名称、版本和解析路径，对依赖文件级篡改有已知限制。匹配包返回 `package-match`、`source: unverified`、`commit: null`。清单内基线是标签，外部来源需独立核验。doctor 区分 package-match 和 Git clean，并继续核对运行与预期包身份、原生身份和 Tunnel 实际就绪。用户数据仍使用现有根目录及固定 Tunnel Runtime 缓存/初始化流程。升级或卸载前由用户择机停止对应进程，再使用 npm 标准升级或卸载，保留 %LOCALAPPDATA%/CodexBridge、选定配置和产物。R10 实测了隔离 Windows 离线安装及 shim、单独的只读解包运行（合成回环模型）和隔离卸载（保留合成用户数据）。这些试次不证明最新包全局运行或真实旧版升级。其他操作系统暂无本安装启动器支持。

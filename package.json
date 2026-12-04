@@ -1,9 +1,20 @@
 {
   "name": "codex-bridge",
   "description": "Lightweight MCP adapter for the local Codex App Server",
-  "version": "1.0.0",
-  "private": true,
+  "version": "1.0.1",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/devcodex-labs/codex-bridge.git"
+  },
+  "homepage": "https://github.com/devcodex-labs/codex-bridge#readme",
+  "bugs": {
+    "url": "https://github.com/devcodex-labs/codex-bridge/issues"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
   "type": "module",
   "engines": {
     "node": ">=22.13.0"
@@ -13,7 +24,7 @@
     "start:configure": "node scripts/start.mjs --configure",
     "doctor": "node scripts/start.mjs --doctor",
     "poc:g01": "node poc/g01/server.mjs",
-    "test": "node --test poc/g01/markers.test.mjs tests/app-server.test.mjs tests/boundary-messages.test.mjs tests/bridge.test.mjs poc/g01/mcp.test.mjs tests/mcp-core.test.mjs tests/native-controller.test.mjs tests/startup.test.mjs",
+    "test": "node --test poc/g01/markers.test.mjs tests/app-server.test.mjs tests/boundary-messages.test.mjs tests/bridge.test.mjs poc/g01/mcp.test.mjs tests/mcp-core.test.mjs tests/native-controller.test.mjs tests/startup.test.mjs tests/release-package.test.mjs",
     "test:mcp": "node --test poc/g01/mcp.test.mjs",
     "test:core": "node --test tests/app-server.test.mjs tests/boundary-messages.test.mjs tests/bridge.test.mjs",
     "test:integration": "node --test poc/g01/mcp.test.mjs tests/mcp-core.test.mjs tests/native-controller.test.mjs tests/startup.test.mjs"

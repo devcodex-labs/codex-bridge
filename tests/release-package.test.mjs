@@ -1,0 +1,73 @@
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { packageFiles } from '../src/deployment.mjs';
+import { checkInstalledIdentity, checkPackBytes, checkPackFiles, checkRegistry, releaseVersion } from '../scripts/release-package.mjs';
+
+const readJson = name => JSON.parse(readFileSync(new URL('../' + name, import.meta.url)));
+const release = '1.0.2';
+const pkg = { ...readJson('package.json'), version: release };
+const lock = readJson('package-lock.json');
+lock.version = release;
+lock.packages[''].version = release;
+const push = { ref: 'refs/tags/v' + release, repo: 'devcodex-labs/codex-bridge', event: 'push',
+  created: true, forced: false, after: 'a'.repeat(40) };
+
+test('public stable release gate binds a new canonical tag to package and both lock versions', () => {
+  assert.equal(releaseVersion(push, pkg, lock), release);
+  for (const ref of ['refs/heads/main', 'refs/tags/v01.0.2', 'refs/tags/v1.0.2-beta',
+    'refs/tags/v1.0.2+build', 'refs/tags/v1.0.2\n', 'refs/tags/v1.0.2$(x)', 'refs/tags/v1.0.1']) {
+    assert.throws(() => releaseVersion({ ...push, ref }, pkg, lock), ref);
+  }
+  for (const invalid of [{ forced: true }, { created: false }, { repo: 'other/codex-bridge' }, { event: 'pull_request' }]) {
+    assert.throws(() => releaseVersion({ ...push, ...invalid }, pkg, lock));
+  }
+  assert.throws(() => releaseVersion(push, { ...pkg, private: true }, lock));
+  assert.throws(() => releaseVersion(push, { ...pkg, version: '1.0.3' }, lock));
+  assert.throws(() => releaseVersion(push, pkg, { ...lock, version: '1.0.3' }));
+  assert.throws(() => releaseVersion(push, pkg, { ...lock, packages: { '': { ...lock.packages[''], version: '1.0.3' } } }));
+});
+
+test('registry gate distinguishes bootstrap, existing version, HTTP errors and a backward latest tag', () => {
+  const packument = { name: 'codex-bridge', versions: { '1.0.1': { version: '1.0.1' } }, 'dist-tags': { latest: '1.0.1' } };
+  assert.doesNotThrow(() => checkRegistry(200, packument, release));
+  for (const status of [404, 429, 500]) assert.throws(() => checkRegistry(status, null, release));
+  assert.throws(() => checkRegistry(200, { ...packument, versions: {} }, release));
+  assert.throws(() => checkRegistry(200, { ...packument, versions: { ...packument.versions, [release]: {} } }, release));
+  assert.throws(() => checkRegistry(200, { ...packument, 'dist-tags': { latest: '1.0.3' } }, release));
+});
+
+test('archive and installed artifact checks fail closed on altered metadata, paths or bytes', () => {
+  const bytes = Buffer.from('fixture');
+  const integrity = 'sha512-' + createHash('sha512').update(bytes).digest('base64');
+  const pack = { name: 'codex-bridge', version: release, filename: 'codex-bridge-' + release + '.tgz', size: bytes.length,
+    integrity, files: [...packageFiles, 'package-integrity.json', 'node_modules/ajv/LICENSE'].map(path => ({ path })) };
+  assert.doesNotThrow(() => checkPackFiles(pack, release));
+  assert.doesNotThrow(() => checkPackBytes(pack, bytes));
+  assert.throws(() => checkPackBytes(pack, Buffer.from('changed')));
+  assert.throws(() => checkPackFiles({ ...pack, filename: 'other.tgz' }, release));
+  for (const path of ['README.md', 'readme.md', 'config.json', 'tests/smoke.js', '../foo', 'node_modules/a/../../foo', 'node_modules/a/tool.exe']) {
+    assert.throws(() => checkPackFiles({ ...pack, files: [...pack.files, { path }] }, release), path);
+  }
+  const identity = { sourceBase: push.after, source: 'unverified', commit: null,
+    state: 'package-match', dependencies: 'match', packageFiles: 'match' };
+  assert.doesNotThrow(() => checkInstalledIdentity(identity, push.after));
+  assert.throws(() => checkInstalledIdentity(identity, 'b'.repeat(40)));
+  assert.throws(() => checkInstalledIdentity({ ...identity, dependencies: 'mismatch' }, push.after));
+});
+
+test('release workflow is tag-only and grants write privileges in separate jobs', () => {
+  const yaml = readFileSync(new URL('../.github/workflows/publish.yml', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
+  assert.match(yaml, /^on:\n  push:\n    tags: \['v\*\.\*\.\*'\]\n\npermissions:\n  contents: read$/m);
+  assert.match(yaml, /cancel-in-progress: false/);
+  const npm = yaml.slice(yaml.indexOf('\n  npm:\n'), yaml.indexOf('\n  release:\n'));
+  const releaseJob = yaml.slice(yaml.indexOf('\n  release:\n'));
+  assert.match(npm, /environment: npm-release\n    permissions:\n      contents: read\n      id-token: write/);
+  assert.match(npm, /npm publish "\.\/codex-bridge-\$VERSION\.tgz" --ignore-scripts/);
+  assert.match(releaseJob, /needs: \[guard, build, npm\][\s\S]+permissions:\n      contents: write/);
+  assert.equal((yaml.match(/id-token: write/g) ?? []).length, 1);
+  assert.equal((yaml.match(/contents: write/g) ?? []).length, 1);
+  assert.doesNotMatch(npm + releaseJob, /actions\/checkout|--clobber|NPM_TOKEN|NODE_AUTH_TOKEN/);
+  for (const job of [npm, releaseJob]) assert.match(job, /sha256sum --check --strict verified\.sha256/);
+});

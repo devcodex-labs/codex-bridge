@@ -2,18 +2,27 @@
 
 ## Unreleased
 
-- Document the approved fixed-source and offline Windows installation paths. The npm candidate remains private.
+## 1.0.1 (planned)
+
+- Add public npm distribution for Windows and switch the user guides to npm installation.
+- Verify one immutable tarball before tag-driven npm and GitHub publishing. npm uses Trusted Publishing, with no long-lived token.
+- 增加 Windows npm 公开分发，用户指南统一使用 npm 安装。
+- 从稳定版本标签核验同一份 tarball，再通过可信发布提交 npm 和 GitHub。
+
+## 1.0.0
+
+- Document the approved fixed-source and offline Windows installation paths. That release was distributed on GitHub.
 - Add the Windows launcher and installed CLI configuration workflow, including the advanced-template editor, bundled lock and package identity checks.
 - Check the pinned Tunnel Runtime identity and local health before reusing its readiness or saving credentials.
 - Keep native terminal durations stable, retain verified plan steps, and refresh scoped progress without resubmitting work. Document the measured H03 and H04 host results separately from deferred acceptance.
 - Show bounded approval previews and require independent local confirmation before forwarding supported accept decisions.
 
-- Prepare the `1.0.0` candidate metadata and document installation from a verified Git checkout.
+- Ship the `1.0.0` package metadata and document installation from a verified Git checkout.
 
 - Add an optional read-only Chat progress card for a verified Codex Turn, with manual refresh, scoped native events and plans, and terminal state.
 - Give the progress and approval cards a shared bilingual design with light and dark themes, and show verified blocking questions separately from approvals.
 
-- Present Bridge as the development collaboration link between ChatGPT Chat and local Codex. The first formal release target is `v1.0.0`.
+- Present Bridge as the development collaboration link between ChatGPT Chat and local Codex. The first release was `v1.0.0`.
 - Discover native models and reasoning efforts, set them on `turn/start`, and use Plan or Default when the installed schema supports native collaboration presets.
 - Forward scoped native Plan questions and validated user answers through the existing receive and respond tools, separately from approvals.
 - Keep verified blocking questions open without the approval deadline, reserve queue slots for approvals, and report scoped reasons when questions cannot be forwarded.
