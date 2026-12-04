@@ -21,6 +21,26 @@ import { createPackageManifest, packageFiles, packageManifestName, readDeploymen
 const entry = fileURLToPath(new URL('../src/index.mjs', import.meta.url));
 const token = randomBytes(32).toString('base64url');
 
+test('Windows example opts into full access with explicit project and artifact placeholders', {
+  skip: process.platform !== 'win32'
+}, async () => {
+  const exampleURL = new URL('../config.example.json', import.meta.url);
+  assert.deepEqual(JSON.parse(await readFile(exampleURL, 'utf8')), {
+    host: '127.0.0.1',
+    port: 8765,
+    allowedRoots: ['C:/path/to/your/workspace'],
+    sandbox: 'danger-full-access',
+    approvalPolicy: 'on-request',
+    approvalsReviewer: 'auto_review',
+    defaultModel: 'gpt-6.2-sol',
+    defaultReasoningEffort: 'xhigh',
+    tempArtifactsDir: 'C:/CodexBridge/temp-artifacts'
+  });
+  const { config } = await loadStartupConfig(fileURLToPath(exampleURL));
+  assert.equal(config.sandbox, 'danger-full-access');
+  assert.equal(config.codexExecutable, undefined);
+});
+
 test('N02 Windows config uses only the user default or an explicit caller-relative path', {
   skip: process.platform !== 'win32'
 }, async t => {

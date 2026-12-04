@@ -30,9 +30,9 @@ npm run start
 
 启动器按需安装锁定的 npm 依赖，校验并缓存官方 Tunnel Runtime-only v0.0.21 二进制文件，生成本机通信令牌，并在独立控制台启动 Bridge。Runtime-only 部署的端到端兼容性尚未完整验收。Bridge 在 PATH 或 Windows npm 安装中查找原生 Codex，用同一可执行文件生成 schema 并启动其自有的 stdio App Server。
 
-- **首次连接**输入已有的 ChatGPT Tunnel ID 和 Runtime Key。启动器遮蔽输入并使用 Windows DPAPI 把 key 保存到 `%LOCALAPPDATA%\CodexBridge\instances\<instance-id>\tunnel.local.json`。后续启动复用。`npm run start:configure` 可替换本机保存的凭据。环境变量提供的凭据仅作用于本次启动，Runtime 通过环境变量接收 key。
+- **首次连接**输入已有的 ChatGPT Tunnel ID 和 Runtime Key。启动器遮蔽 Key，确认本次启动的 Runtime 完成一次 control-plane poll 后，使用 Windows DPAPI 把 Key 保存到 `%LOCALAPPDATA%\CodexBridge\instances\<instance-id>\tunnel.local.json`，供后续启动复用。`npm run start:configure` 可输入替换凭据。验证失败时保留原有文件。环境变量提供的凭据仅作用于本次启动。
 - **默认配置**使用 `%LOCALAPPDATA%\CodexBridge\workspace`、`read-only` 与 127.0.0.1:8765。默认启动无需配置文件。
-- **项目配置**可将 `config.example.json` 用作 `%LOCALAPPDATA%/CodexBridge/config.json` 的模板，再按需添加绝对路径 `allowedRoots`。若未配置新 Thread 的模型和推理等级偏好，由原生 Codex 选择。使用 `npm run start -- --config ".\config.local.json"` 可显式复用旧配置。[配置模板](config.example.json) · [Windows 配置](docs/windows-workspace.md)
+- **项目配置** `config.example.json` 是高级模板。将 `allowedRoots` 中的占位符替换为已存在的绝对目录。将 `tempArtifactsDir` 改为本机绝对路径，或删除该字段。模板启用 `danger-full-access`，Codex 可使用当前 Windows 用户的文件和网络权限。`allowedRoots` 限定会话的精确 `cwd`。将填写后的模板复制到 `%LOCALAPPDATA%\CodexBridge\config.json`，或在仓库根保留个人 `config.json`，用 `npm run start -- --config .\config.json` 显式选用。旧 `config.local.json` 也可用 `--config` 选用。省略显式配置且默认路径无文件时，Bridge 使用 `%LOCALAPPDATA%\CodexBridge\workspace` 并以 `read-only` 启动。[配置模板](config.example.json) · [Windows 配置](docs/windows-workspace.md)
 - **临时产物**可配置 `tempArtifactsDir`，例如 C:/path/to/artifacts。`thread/start`、`thread/read` 和 `thread/resume` 的成功回执可在 result 同级返回该 Thread 稳定的 `artifactDirectory`。[产物路径](docs/windows-workspace.md#指定任务产物的位置)
 - **重启 Tunnel**在启动器窗口按 Ctrl+C，再在同一终端运行启动命令。启动器会尝试复用仍运行的 Bridge 和其令牌。停止 Bridge 需在 Bridge 自己的窗口按 Ctrl+C。
 - **审批**默认 `approvalPolicy`: "`on-request`" 与 `approvalsReviewer`: "user"。由选定的 Bridge 配置文件控制，入口均拒绝旧的 --web-approvals。原生自动审查用 `on-request` + `auto_review`，只覆盖符合条件的请求。[Windows 配置](docs/windows-workspace.md#配置审批联网和新会话模型)

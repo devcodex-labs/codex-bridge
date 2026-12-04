@@ -4,9 +4,9 @@
 
 ## 启动与 Tunnel 凭据
 
-Windows 11 上将 Git 加入 PATH，使用 PowerShell 7.2+、带 npm 的 Node.js 22.13+ 和已登录的本机 Codex CLI。需要预先开通并获准使用的私有 Tunnel 与 Connector。启动器固定 Runtime-only v0.0.21，端到端部署尚未完整验收。在[已核验的 Git checkout](../README.zh-CN.md#在-windows-11-启动-bridge) 根目录执行 `npm run start`。首次启动输入一次现有的 ChatGPT Tunnel ID 和 Runtime Key，之后自动复用。凭据保存在当前 Windows 用户的 `%LOCALAPPDATA%\CodexBridge\instances\<instance-id>\tunnel.local.json`。ID 为普通文本，Runtime Key 由 Windows DPAPI 加密。
+Windows 11 上将 Git 加入 PATH，使用 PowerShell 7.2+、带 npm 的 Node.js 22.13+ 和已登录的本机 Codex CLI。需要预先开通并获准使用的私有 Tunnel 与 Connector。启动器固定 Runtime-only v0.0.21，端到端部署尚未完整验收。在[已核验的 Git checkout](../README.zh-CN.md#在-windows-11-启动-bridge) 根目录执行 `npm run start`。首次启动输入现有的 ChatGPT Tunnel ID 和 Runtime Key。启动器最多等待 90 秒，只有确认本次启动的 Runtime 在 `/health/control-plane` 报告成功 poll，且监听和健康地址记录仍归属该进程，才会持久化凭据供后续复用。凭据保存在当前 Windows 用户的 `%LOCALAPPDATA%\CodexBridge\instances\<instance-id>\tunnel.local.json`。ID 为普通文本，Runtime Key 由 Windows DPAPI 加密。
 
-需要更换本机保存的 Tunnel 配置时，执行 `npm run start:configure`。上游 Key 的签发、撤销与轮换由上游和操作者负责；Bridge 不提供在线轮换验证。通过 `CONTROL_PLANE_TUNNEL_ID`、`CONTROL_PLANE_API_KEY` 提供的凭据优先用于本次启动。只提供一个环境变量时，会提示补齐另一个。Bridge 的本机通信令牌由启动器自动生成并加密保存。
+需要更换本机保存的 Tunnel 配置时，执行 `npm run start:configure`。遇到验证失败或在确认成功 poll 前退出，原有凭据会保留。`/readyz` 仅报告启动就绪。Key 的签发、撤销和轮换由上游及操作者负责。普通启动时，通过 `CONTROL_PLANE_TUNNEL_ID`、`CONTROL_PLANE_API_KEY` 提供的凭据优先且仅用于本次启动。只提供一个环境变量时，会提示补齐另一个。Bridge 的本机通信令牌由启动器自动生成并加密保存。
 
 首次从旧启动方式升级时，先结束旧 Tunnel 和 Bridge 的两个窗口，再执行 npm 命令。
 
@@ -59,7 +59,7 @@ codex mcp add --env CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS=1 chrome_headless -- $n
 
 首次使用 [Windows 启动脚本](../README.zh-CN.md#在-windows-11-启动-bridge)时，可以省略配置文件。Bridge 会创建 `%LOCALAPPDATA%\CodexBridge\workspace` 作为测试目录，并以 `read-only` 启动。Bridge 窗口的 `Authorized directories (read-only)` 一行会显示实际路径。
 
-使用真实项目时，把 `allowedRoots` 设为 1 到 32 个已存在的绝对目录。下面的两个路径是示例，请按本机情况替换。每次调用 `thread/start` 或 `thread/list` 时，通过 `params.cwd` 传入要使用的项目目录。授权匹配使用解析后的目录，父目录的授权不会自动允许把任意子目录作为独立的 `cwd`。
+使用真实项目时，把 `allowedRoots` 设为 1 到 32 个已存在的绝对目录。`workspace-write` 和 `danger-full-access` 都要求显式列出目录。调用 `thread/start` 或 `thread/list` 时，通过 `params.cwd` 传入列表中解析后的精确目录。例如只授权 `D:/Worker` 时，Thread 的 `cwd` 应使用 `D:/Worker`。要把 `D:/Worker/codex-bridge` 用作独立的 `cwd`，须单独授权。这份列表只限制会话工作目录的选择。`danger-full-access` 下，Codex 可使用当前 Windows 用户的文件和网络权限，包括访问列表之外的目录。
 
 ```json
 {
@@ -68,9 +68,9 @@ codex mcp add --env CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS=1 chrome_headless -- $n
 }
 ```
 
-首次配置可用 `config.example.json` 作为模板，并填写绝对路径 `allowedRoots`。Windows 启动器、doctor 与 Node 入口优先读取显式配置，省略后仅查 `%LOCALAPPDATA%/CodexBridge/config.json`。只有默认文件不存在才使用内建只读默认值。显式路径缺失或文件无效时启动失败。
+`config.example.json` 是高级模板，启用 `danger-full-access`，配置符合条件的请求自动审查，以及新会话的模型和推理等级。使用前，必须把 `allowedRoots` 中的 `C:/path/to/your/workspace` 替换为已存在的绝对工作目录。将 `tempArtifactsDir` 改成本机绝对路径，或删除该字段。省略 `codexExecutable` 时，启动器会自动查找。将填写后的模板复制到 `%LOCALAPPDATA%\CodexBridge\config.json`，或显式选择该文件。
 
-从原 checkout 运行 `npm run start -- --config ".\\config.local.json"` 可复用旧配置，诊断使用 `npm run doctor -- --config ".\\config.local.json"`。直接 Node 入口仍接收位置参数。相对配置路径以调用目录解析，项目目录和自定义产物路径仍须为绝对路径。
+在仓库根使用 `npm run start -- --config .\config.json` 和 `npm run doctor -- --config .\config.json`，显式选用仓库根的个人配置。旧 `config.local.json` 也可用 `--config` 选用。省略该参数时只查 `%LOCALAPPDATA%\CodexBridge\config.json`，该文件不存在时使用内建只读默认值。显式路径缺失或选中的文件无效时启动失败。直接运行 Node 入口时使用位置参数。相对配置路径以调用目录解析，项目目录和自定义产物路径仍须为绝对路径。
 
 实例按规范化用户数据根、配置文件真实路径（默认实例为保留标识）和端口确定，安装树搬移不换键。同端口的另一个实例不会被接受。实例目录内分别保存 DPAPI 凭据、本机 token 与就绪记录，Tunnel 版本缓存仍在原目录。旧 checkout 范围的 token、全局旧 Tunnel 凭据文件和健康记录留在原处。计划切换时，用同一 `--config` 运行 `npm run start:configure` 并重新输入现有 Tunnel ID 和 Runtime Key，新实例会生成自己的本机 token 并重新验证就绪。无需读取或解密旧文件，现有运行实例应等用户批准的维护窗口再切换。
 
@@ -148,7 +148,7 @@ codex mcp add --env CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS=1 chrome_headless -- $n
 | --- | --- |
 | `approvalPolicy` | 默认 `on-request`，Codex 按需请求审批。显式设置 `never` 会关闭原生提示，需要审批的操作可能被拒绝。 |
 | `approvalsReviewer` | 默认 `user`，由本机操作者确认。设为 `auto_review` 后，符合条件的请求由 Codex 原生审查代理处理，要求 `approvalPolicy` 为 `on-request`。 |
-| `workspaceWrite.networkAccess` | 仅用于 `workspace-write`，默认 `false`。需要从工作区运行联网命令时显式设为 `true`。 |
+| `workspaceWrite` | 可选对象，仅用于 `workspace-write`。其中 `networkAccess` 是布尔值，默认 `false`。需要按原生策略联网时显式设为 `true`。 |
 | `defaultModel` | 可选，只用于新建会话。使用 `model/list` 返回的 `model` 值。省略时由原生 Codex 选择。 |
 | `defaultReasoningEffort` | 可选，只用于新建会话。选择对应模型在 `model/list` 中的 `supportedReasoningEfforts[].reasoningEffort`。省略时由 Codex 选择。 |
 

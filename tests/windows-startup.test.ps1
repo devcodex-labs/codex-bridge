@@ -15,29 +15,124 @@ function Read-Host([string]$Prompt, [switch]$AsSecureString) {
 
 try {
     $first = Get-TunnelCredentials $root
-    if ($first.UserName -cne $script:tunnelId -or $first.GetNetworkCredential().Password -cne $script:fixtureKey) {
+    if (!$first.save -or $first.credential.UserName -cne $script:tunnelId -or
+        $first.credential.GetNetworkCredential().Password -cne $script:fixtureKey) {
         throw 'First launch did not use the entered credentials.'
     }
     $path = Join-Path $root 'tunnel.local.json'
+    if ((Test-Path -LiteralPath $path) -or $script:prompts -ne 2) {
+        throw 'Collecting candidate credentials must leave the store untouched.'
+    }
+    New-Item -ItemType Directory -Path $root | Out-Null
+    $credentialHealthFile = Join-Path $root 'health-url'
+    Set-Content -LiteralPath $credentialHealthFile -Value 'http://127.0.0.1:8124'
+    $birth = [datetime]::UtcNow.AddSeconds(-5)
+    $runtime = @{ Id = 730; StartTime = $birth; HasExited = $false }
+    try {
+        & {
+            $script:credentialScenario = 'success'
+            $script:credentialReads = 0
+            function Get-TunnelListenerIdentity($HealthPort, $Spec, $HealthFile, $BridgePort) {
+                if ($HealthPort -ne 8124 -or $HealthFile -cne $credentialHealthFile -or $BridgePort -ne 8765) {
+                    throw 'Credential verification did not bind the expected process and health record.'
+                }
+                $script:credentialReads++
+                if ($script:credentialScenario -eq 'changed' -and $script:credentialReads -eq 2) {
+                    return @{ state = 'match'; id = 731; started = $birth }
+                }
+                return @{ state = 'match'; id = 730; started = $birth }
+            }
+            function Invoke-WebRequest($Uri, [switch]$NoProxy, $MaximumRedirection, [switch]$DisableKeepAlive, $TimeoutSec, [switch]$SkipHttpErrorCheck) {
+                if (!$NoProxy -or $MaximumRedirection -ne 0 -or !$DisableKeepAlive -or !$SkipHttpErrorCheck) {
+                    throw 'Credential verification must keep the health request on the bound loopback listener.'
+                }
+                if ($Uri -ceq 'http://127.0.0.1:8124/readyz') { return @{ StatusCode = 200 } }
+                if ($Uri -ceq 'http://127.0.0.1:8124/health') {
+                    $start = if ($script:credentialScenario -eq 'before-runtime-start') { $birth.AddSeconds(1) } else { $birth }
+                    $health = @{ schema_version = 1; runtime = @{ started_at = $start.ToString('o') } }
+                    return @{ StatusCode = 200; Content = ($health | ConvertTo-Json -Compress) }
+                }
+                if ($Uri -cne 'http://127.0.0.1:8124/health/control-plane') { throw 'Unexpected credential health route.' }
+                if ($script:credentialScenario -eq 'unavailable') { return @{ StatusCode = 404 } }
+                $body = @{ schema_version = 1; component = 'control-plane'; status = 'ok'; state = 'polling'
+                    details = @{ consecutive_failures = 0 } }
+                if ($script:credentialScenario -ne 'readiness-only') {
+                    $time = if ($script:credentialScenario -eq 'stale') { $birth.AddSeconds(-1) } else { $birth.AddSeconds(1) }
+                    $body.details.last_success = $time.ToString('o')
+                }
+                if ($script:credentialScenario -in '401','403') { $body.details.http_status = [int]$script:credentialScenario }
+                if ($script:credentialScenario -eq 'stopped') { $body.state = 'stopped' }
+                if ($script:credentialScenario -eq 'unknown-schema') { $body.schema_version = 2 }
+                if ($script:credentialScenario -eq 'runtime-exited') { $runtime.HasExited = $true }
+                return @{ StatusCode = 200; Content = ($body | ConvertTo-Json -Depth 4 -Compress) }
+            }
+            $script:credentialScenario = 'readiness-only'
+            if (!(Get-TunnelReadiness $credentialHealthFile @{} 8765).ready) {
+                throw 'The synthetic Tunnel was expected to be locally ready.'
+            }
+            $script:credentialScenario = '401'
+            if ((Save-VerifiedTunnelCredentials $first $credentialHealthFile @{} 8765 $runtime) -ne 'authorization-failed' -or
+                (Test-Path -LiteralPath $path)) {
+                throw 'A rejected first launch wrote a credential file.'
+            }
+            $script:credentialScenario = 'success'
+            if ((Save-VerifiedTunnelCredentials $first $credentialHealthFile @{} 8765 $runtime) -ne 'saved') {
+                throw 'A verified successful poll did not save the candidate.'
+            }
+            $bytes = [Convert]::ToBase64String([IO.File]::ReadAllBytes($path))
+            $script:fixtureKey = 'fixture-runtime-key-rotated'
+            $replacement = Get-TunnelCredentials $root -Configure
+            foreach ($case in @{
+                'readiness-only' = 'unverified'; 'stale' = 'unverified'; 'before-runtime-start' = 'unverified'; '401' = 'authorization-failed'
+                '403' = 'authorization-failed'; 'stopped' = 'runtime-stopped'; 'unavailable' = 'health-unavailable'
+                'changed' = 'listener-changed'; 'unknown-schema' = 'health-unavailable'; 'runtime-exited' = 'unverified'
+            }.GetEnumerator()) {
+                $script:credentialScenario = $case.Key
+                $script:credentialReads = 0
+                $runtime.HasExited = $false
+                $result = Save-VerifiedTunnelCredentials $replacement $credentialHealthFile @{} 8765 $runtime 1
+                if ($result -ne $case.Value -or [Convert]::ToBase64String([IO.File]::ReadAllBytes($path)) -cne $bytes) {
+                    throw "Unverified replacement changed the credential file or returned the wrong result for $($case.Key): $result."
+                }
+            }
+        }
+    } finally {
+        Remove-Item -LiteralPath $credentialHealthFile
+    }
+    $script:fixtureKey = 'fixture-runtime-key-first'
     $saved = Get-Content -LiteralPath $path -Raw
-    if ($saved.Contains($script:fixtureKey) -or $script:prompts -ne 2) {
+    if ($saved.Contains($script:fixtureKey) -or $script:prompts -ne 4) {
         throw 'Credential storage must protect the key and prompt once for each field.'
     }
     $again = Get-TunnelCredentials $root
-    if ($again.GetNetworkCredential().Password -cne $script:fixtureKey -or $again.UserName -cne $first.UserName -or $script:prompts -ne 2) {
+    if ($again.save -or $again.credential.GetNetworkCredential().Password -cne $script:fixtureKey -or
+        $again.credential.UserName -cne $script:tunnelId -or $script:prompts -ne 4) {
         throw 'Saved credentials were not loaded on the second start.'
     }
     $envId = 'tunnel_' + ('b' * 32)
     $envKey = 'fixture-runtime-key-from-environment'
     $environment = Get-TunnelCredentials $root $envId $envKey
-    if ($environment.UserName -cne $envId -or $environment.GetNetworkCredential().Password -cne $envKey -or
-        (Get-Content -LiteralPath $path -Raw) -cne $saved -or $script:prompts -ne 2) {
+    if ($environment.save -or $environment.credential.UserName -cne $envId -or $environment.credential.GetNetworkCredential().Password -cne $envKey -or
+        (Get-Content -LiteralPath $path -Raw) -cne $saved -or $script:prompts -ne 4) {
         throw 'Environment credentials must take precedence without replacing saved credentials.'
     }
-    $script:fixtureKey = 'fixture-runtime-key-rotated'
-    $null = Get-TunnelCredentials $root $envId $envKey -Configure
-    if ($script:prompts -ne 4 -or (Get-TunnelCredentials $root).GetNetworkCredential().Password -cne $script:fixtureKey) {
-        throw 'Configure did not refresh the saved credentials.'
+    $node = (Get-Command node.exe -CommandType Application | Select-Object -First 1).Source
+    $priorKey = $env:CONTROL_PLANE_API_KEY
+    $priorId = $env:CONTROL_PLANE_TUNNEL_ID
+    try {
+        $env:CONTROL_PLANE_API_KEY = 'fixture-outer-key'
+        $env:CONTROL_PLANE_TUNNEL_ID = 'fixture-outer-id'
+        $exitMessage = $null
+        try {
+            Invoke-TunnelRuntime @{ path = $node } @('-e', 'process.exit(process.env.CONTROL_PLANE_API_KEY === "fixture-runtime-key-first" ? 37 : 38)') $first $credentialHealthFile 8765
+        } catch { $exitMessage = $_.Exception.Message }
+        if ($exitMessage -cne 'Tunnel Runtime exited with code 37.' -or $env:CONTROL_PLANE_API_KEY -cne 'fixture-outer-key' -or
+            $env:CONTROL_PLANE_TUNNEL_ID -cne 'fixture-outer-id' -or (Get-Content -LiteralPath $path -Raw) -cne $saved) {
+            throw 'Early Runtime exit failed to preserve the saved credentials or restore the environment.'
+        }
+    } finally {
+        $env:CONTROL_PLANE_API_KEY = $priorKey
+        $env:CONTROL_PLANE_TUNNEL_ID = $priorId
     }
 
     $token = Get-LoopbackToken $root
@@ -108,10 +203,11 @@ try {
             $legacyBytes = [IO.File]::ReadAllBytes($path)
             $instance = Join-Path $root ('instances/' + $relative.instanceId)
             $before = $script:prompts
-            $null = Get-TunnelCredentials $instance -Configure
+            $candidate = Get-TunnelCredentials $instance -Configure
             if ($script:prompts -ne ($before + 2) -or
+                !$candidate.save -or
                 [Convert]::ToBase64String([IO.File]::ReadAllBytes($path)) -cne [Convert]::ToBase64String($legacyBytes) -or
-                (Get-Content -LiteralPath (Join-Path $instance 'tunnel.local.json') -Raw).Contains($script:fixtureKey) -or
+                (Test-Path -LiteralPath (Join-Path $instance 'tunnel.local.json')) -or
                 (Test-Path -LiteralPath (Join-Path $instance 'health-url'))) {
                 throw 'N02 explicit reconfiguration changed the legacy store, exposed its key or inherited health.'
             }

@@ -28,7 +28,7 @@ function Get-TunnelCredentials([string]$Directory, [string]$TunnelId, [string]$S
             if ($saved.tunnelId -isnot [string] -or $saved.tunnelId -cnotmatch '^tunnel_([a-z0-9]{4}_)?[a-z0-9]{32}$') { throw 'Invalid Tunnel ID.' }
             $key = ConvertTo-SecureString -String $saved.runtimeKeyDpapi
             if (!$key.Length) { throw 'Empty Tunnel Runtime Key.' }
-            return [PSCredential]::new($saved.tunnelId, $key)
+            return @{ credential = [PSCredential]::new($saved.tunnelId, $key); save = $false }
         } catch { throw 'Cannot load saved Tunnel credentials. Run npm run start:configure.' }
     }
 
@@ -38,12 +38,7 @@ function Get-TunnelCredentials([string]$Directory, [string]$TunnelId, [string]$S
         else { Read-Host 'Existing ChatGPT Tunnel Runtime Key' -AsSecureString }
     $credential = [PSCredential]::new($TunnelId, $key)
     if ([string]::IsNullOrWhiteSpace($credential.GetNetworkCredential().Password)) { throw 'Tunnel Runtime Key is required.' }
-    if (!$fromEnvironment) {
-        $state = @{ tunnelId = $TunnelId; runtimeKeyDpapi = (ConvertFrom-SecureString -SecureString $key) }
-        Write-LocalState -Path $path -Content ($state | ConvertTo-Json -Compress) -Replace
-        Write-Host 'Saved Tunnel credentials for this Windows user.'
-    }
-    return $credential
+    return @{ credential = $credential; save = !$fromEnvironment }
 }
 
 function Get-LoopbackToken([string]$Directory, [switch]$ReadOnly) {
@@ -252,7 +247,7 @@ function Get-BridgeCommand([string]$Node, [string]$Project, $Config) {
     return [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
 }
 
-function Get-TunnelReadiness([string]$HealthFile, $Spec, [int]$BridgePort) {
+function Get-TunnelHealthAddress([string]$HealthFile) {
     try {
         $record = Get-Item -LiteralPath $HealthFile -ErrorAction Stop
         if ($record.PSIsContainer -or $record.LinkType -or $record.Length -gt 64) {
@@ -268,7 +263,13 @@ function Get-TunnelReadiness([string]$HealthFile, $Spec, [int]$BridgePort) {
     if ($address -cnotmatch '^http://127\.0\.0\.1:([1-9][0-9]{0,4})/?$' -or [int]$Matches[1] -gt 65535) {
         return @{ ready = $false; detail = 'Invalid loopback Tunnel health address. Restart the Tunnel.' }
     }
-    $healthPort = [int]$Matches[1]
+    return @{ port = [int]$Matches[1] }
+}
+
+function Get-TunnelReadiness([string]$HealthFile, $Spec, [int]$BridgePort) {
+    $health = Get-TunnelHealthAddress $HealthFile
+    if (!$health.port) { return $health }
+    $healthPort = $health.port
     $before = Get-TunnelListenerIdentity $healthPort $Spec $HealthFile $BridgePort
     if ($before.state -ne 'match') {
         $detail = if ($before.state -eq 'mismatch') { 'Loopback listener does not match the pinned Tunnel Runtime.' }
@@ -276,7 +277,7 @@ function Get-TunnelReadiness([string]$HealthFile, $Spec, [int]$BridgePort) {
         return @{ ready = $false; binding = $before.state; detail = $detail }
     }
     try {
-        $response = Invoke-WebRequest -Uri ($address.TrimEnd('/') + '/readyz') -NoProxy -MaximumRedirection 0 -DisableKeepAlive -TimeoutSec 2 -SkipHttpErrorCheck
+        $response = Invoke-WebRequest -Uri "http://127.0.0.1:$healthPort/readyz" -NoProxy -MaximumRedirection 0 -DisableKeepAlive -TimeoutSec 2 -SkipHttpErrorCheck
         $status = [int]$response.StatusCode
     } catch {
         $status = [int]$_.Exception.Response.StatusCode
@@ -292,6 +293,103 @@ function Get-TunnelReadiness([string]$HealthFile, $Spec, [int]$BridgePort) {
     }
     if ($status -eq 200) { return @{ ready = $true; binding = 'match'; httpStatus = $status; detail = 'Verified local Tunnel listener returned HTTP 200.' } }
     return @{ ready = $false; binding = 'match'; httpStatus = $status; detail = "Verified local Tunnel listener returned HTTP $status. Check the Tunnel window." }
+}
+
+function Save-VerifiedTunnelCredentials($Candidate, [string]$HealthFile, $Spec, [int]$BridgePort,
+    $RuntimeProcess, [double]$TimeoutSeconds = 90) {
+    if (!$Candidate.save) { return 'not-requested' }
+    if ($RuntimeProcess.HasExited) { return 'unverified' }
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    $started = $RuntimeProcess.StartTime.ToUniversalTime()
+    $boundPort = $null
+    while (!$RuntimeProcess.HasExited -and $timer.Elapsed.TotalSeconds -lt $TimeoutSeconds) {
+        $port = (Get-TunnelHealthAddress $HealthFile).port
+        $before = if ($port) { Get-TunnelListenerIdentity $port $Spec $HealthFile $BridgePort }
+        $ownsListener = $before.state -eq 'match' -and $before.id -eq $RuntimeProcess.Id -and $before.started -eq $started
+        if ($boundPort -and ($port -ne $boundPort -or !$ownsListener)) { return 'listener-changed' }
+        if ($ownsListener) {
+            $boundPort = $port
+            try {
+                $http = @{ NoProxy = $true; MaximumRedirection = 0; DisableKeepAlive = $true; TimeoutSec = 2; SkipHttpErrorCheck = $true }
+                $response = Invoke-WebRequest -Uri "http://127.0.0.1:$port/health/control-plane" @http
+                if ($response.StatusCode -in 401,403) { return 'authorization-failed' }
+                if ($response.StatusCode -ne 200) { return 'health-unavailable' }
+                $poll = ConvertFrom-Json -InputObject $response.Content -AsHashtable
+            } catch { return 'health-unavailable' }
+            if ($poll -isnot [Collections.IDictionary] -or $poll.schema_version -isnot [long] -or
+                $poll.schema_version -ne 1 -or 'control-plane' -cne $poll.component -or
+                $poll.details -isnot [Collections.IDictionary] -or $poll.limited) {
+                return 'health-unavailable'
+            }
+            if ($poll.details.http_status -in 401,403) { return 'authorization-failed' }
+            if ($poll.state -eq 'stopped') { return 'runtime-stopped' }
+            # In v0.0.21, only a completed, successful remote poll sets last_success.
+            $success = ConvertFrom-TunnelHealthTime $poll.details.last_success
+            $failures = $poll.details.consecutive_failures
+            if ('ok' -ceq $poll.status -and $poll.state -cin 'idle','polling','backpressured' -and
+                ($failures -is [long] -or $failures -is [int]) -and $failures -eq 0 -and
+                $success -and $success -ge $started -and $success -le [datetime]::UtcNow) {
+                # The component response has no runtime metadata. Read the start time from the same listener.
+                try {
+                    $response = Invoke-WebRequest -Uri "http://127.0.0.1:$port/health" @http
+                    if ($response.StatusCode -ne 200) { return 'health-unavailable' }
+                    $health = ConvertFrom-Json -InputObject $response.Content -AsHashtable
+                    $runtimeStarted = ConvertFrom-TunnelHealthTime $health.runtime.started_at
+                } catch { return 'health-unavailable' }
+                if ($health.schema_version -ne 1 -or !$runtimeStarted -or $runtimeStarted -lt $started -or
+                    $success -le $runtimeStarted) { return 'unverified' }
+                $credential = $Candidate.credential
+                $state = @{ tunnelId = $credential.UserName
+                    runtimeKeyDpapi = (ConvertFrom-SecureString -SecureString $credential.Password) }
+                $after = Get-TunnelListenerIdentity $port $Spec $HealthFile $BridgePort
+                if ($after.state -ne 'match' -or $after.id -ne $before.id -or $after.started -ne $before.started -or
+                    (Get-TunnelHealthAddress $HealthFile).port -ne $port) { return 'listener-changed' }
+                if ($RuntimeProcess.HasExited -or $timer.Elapsed.TotalSeconds -ge $TimeoutSeconds) { break }
+                $path = Join-Path (Split-Path -Parent $HealthFile) 'tunnel.local.json'
+                Write-LocalState -Path $path -Content ($state | ConvertTo-Json -Compress) -Replace
+                return 'saved'
+            }
+        }
+        Start-Sleep -Milliseconds 250
+    }
+    return 'unverified'
+}
+
+function ConvertFrom-TunnelHealthTime($Value) {
+    if ($Value -is [datetime]) { return $Value.ToUniversalTime() }
+    $time = [DateTimeOffset]::MinValue
+    if ($Value -is [string] -and $Value -cmatch '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?Z$' -and
+        [DateTimeOffset]::TryParse($Value, [Globalization.CultureInfo]::InvariantCulture,
+        [Globalization.DateTimeStyles]::AssumeUniversal, [ref]$time)) { return $time.UtcDateTime }
+}
+
+function Invoke-TunnelRuntime($Spec, [string[]]$RuntimeArguments, $Candidate, [string]$HealthFile, [int]$BridgePort) {
+    $start = [Diagnostics.ProcessStartInfo]::new($Spec.path)
+    $start.UseShellExecute = $false
+    $start.WorkingDirectory = (Get-Location).ProviderPath
+    foreach ($argument in $RuntimeArguments) { $start.ArgumentList.Add($argument) }
+    $start.Environment['CONTROL_PLANE_API_KEY'] = $Candidate.credential.GetNetworkCredential().Password
+    $start.Environment['CONTROL_PLANE_TUNNEL_ID'] = $Candidate.credential.UserName
+    # Share the launcher's console and standard handles so output streams live and Ctrl+C reaches the Runtime.
+    $runtime = [Diagnostics.Process]::Start($start)
+    try {
+        if ($Candidate.save) {
+            Write-Host 'Waiting for a successful Tunnel control-plane poll before saving credentials.'
+            try { $result = Save-VerifiedTunnelCredentials $Candidate $HealthFile $Spec $BridgePort $runtime }
+            catch { $result = 'verification-error' }
+            if ($result -eq 'saved') { Write-Host 'Saved Tunnel credentials for this Windows user.' }
+            else { Write-Host "Tunnel credentials were not saved ($result)." }
+        }
+        while (!$runtime.HasExited) { Start-Sleep -Milliseconds 250 }
+        if ($runtime.ExitCode -ne 0) { throw "Tunnel Runtime exited with code $($runtime.ExitCode)." }
+    } finally {
+        try {
+            # Give the shared console's Ctrl+C event time to stop this child gracefully.
+            if (!$runtime.WaitForExit(1500)) {
+                try { $runtime.Kill() } catch [InvalidOperationException] { if (!$runtime.HasExited) { throw } }
+            }
+        } finally { $runtime.Dispose() }
+    }
 }
 
 function Show-TunnelRuntimeDiagnostics([string]$Directory, [string]$HealthFile, [int]$BridgePort) {
@@ -519,12 +617,11 @@ try {
         throw 'Bridge did not become ready. Check the other PowerShell window for the Codex startup error, then close it after reading the error.'
     }
     Write-Host 'Bridge ready. The Bridge window stays open when the Tunnel stops.'
-    $credentials = Get-TunnelCredentials $instanceDirectory $suppliedTunnelId $suppliedKey -Configure:$Configure
-    $runtime = Install-TunnelRuntime $stateDirectory
+    $candidate = Get-TunnelCredentials $instanceDirectory $suppliedTunnelId $suppliedKey -Configure:$Configure
+    $null = Install-TunnelRuntime $stateDirectory
+    $spec = Get-TunnelRuntimeSpec $stateDirectory
 
     $healthFile = Join-Path $instanceDirectory 'health-url'
-    $env:CONTROL_PLANE_API_KEY = $credentials.GetNetworkCredential().Password
-    $env:CONTROL_PLANE_TUNNEL_ID = $credentials.UserName
     Write-Host 'Keep this window open and refresh the existing private ChatGPT connector when the Runtime is ready.'
     $runtimeArgs = @(
         'run'
@@ -536,8 +633,7 @@ try {
         '--health.listen-addr=127.0.0.1:0'
         "--health.url-file=$healthFile"
     )
-    & $runtime @runtimeArgs
-    if ($LASTEXITCODE -ne 0) { throw "Tunnel Runtime exited with code $LASTEXITCODE." }
+    Invoke-TunnelRuntime $spec $runtimeArgs $candidate $healthFile $port
 } finally {
     if ($launcherLock) { $launcherLock.Dispose() }
     if ($null -ne $suppliedKey) { $env:CONTROL_PLANE_API_KEY = $suppliedKey }

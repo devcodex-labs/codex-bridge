@@ -10,9 +10,9 @@ On Windows 11, use Git on PATH, PowerShell 7.2+, Node.js 22.13+ with npm, and a 
 npm run start
 ```
 
-At first launch, enter the existing ChatGPT Tunnel ID and Runtime Key. The launcher masks entry and stores the ID in plain text and the key encrypted with Windows DPAPI for the current Windows user in `%LOCALAPPDATA%\CodexBridge\instances\<instance-id>\tunnel.local.json`. It separately generates and protects the local Bridge transport token.
+At first launch, enter the existing ChatGPT Tunnel ID and Runtime Key. The launcher masks the key and waits up to 90 seconds for the launched Runtime’s `/health/control-plane` to report a successful poll. It checks ownership of the loopback listener and health record before saving. The ID is stored as plain text and the key is encrypted with Windows DPAPI for the current user in `%LOCALAPPDATA%\CodexBridge\instances\<instance-id>\tunnel.local.json`. The launcher separately generates and protects the local Bridge transport token.
 
-Use `npm run start:configure` to replace the locally saved Tunnel configuration. Key issuance, revocation and rotation belong to the upstream control plane and its operator. Bridge does not verify online rotation. `CONTROL_PLANE_TUNNEL_ID` and `CONTROL_PLANE_API_KEY` take precedence for the current launch. If only one is supplied, the launcher prompts for the other. When migrating a legacy setup, stop its Tunnel and Bridge in their own windows before starting the npm launcher.
+Use `npm run start:configure` to enter replacement credentials. If verification fails or the Runtime stops before a successful poll is verified, any existing credentials stay in place. `/readyz` reports startup readiness only. Key issuance, revocation and rotation belong to the upstream control plane and its operator. `CONTROL_PLANE_TUNNEL_ID` and `CONTROL_PLANE_API_KEY` take precedence for a regular launch and apply to that launch only. If only one is supplied, the launcher prompts for the other. When migrating a legacy setup, stop its Tunnel and Bridge in their own windows before starting the npm launcher.
 
 ## Startup diagnostics
 
@@ -57,15 +57,15 @@ Dedicated is the default for ordinary browser tasks. Headless is for explicitly 
 
 Without local configuration, Bridge prepares `%LOCALAPPDATA%\CodexBridge\workspace` in `read-only` mode. The local console shows Authorized directories (`read-only`).
 
-Use `config.example.json` as the template. The Windows launcher, doctor and Node entry all prefer an explicit configuration path, then look only at `%LOCALAPPDATA%/CodexBridge/config.json`. Built-in read-only defaults apply only when the default file is absent. An invalid file or a missing explicit file fails.
+`config.example.json` is an advanced template for `danger-full-access`, automatic review of eligible requests, and model and reasoning preferences for new Threads. Replace `C:/path/to/your/workspace` in `allowedRoots` with an existing absolute working directory before use. Replace `tempArtifactsDir` with an absolute local path or remove the field. Omit `codexExecutable` to let the launcher find it automatically. Copy the edited template to `%LOCALAPPDATA%\CodexBridge\config.json` or select the file explicitly. [Configuration template](../../config.example.json)
 
-To reuse an existing checkout configuration, run `npm run start -- --config ".\\config.local.json"` and `npm run doctor -- --config ".\\config.local.json"` from that checkout. Direct Node invocation takes a positional path. A relative configuration path uses the caller's working directory. Project and artifact paths stay absolute.
+From the checkout, select a personal repository-root `config.json` with `npm run start -- --config .\config.json` and `npm run doctor -- --config .\config.json`. The same option selects a legacy `config.local.json`. With the option omitted, both commands look only for `%LOCALAPPDATA%\CodexBridge\config.json`. When that file is absent, the built-in read-only defaults apply. A missing explicit file or an invalid selected file fails. Direct Node invocation takes a positional path. Relative configuration paths use the caller's working directory. Project and artifact paths stay absolute.
 
 The data root, canonical configuration file (or the reserved default instance) and port identify the instance across code relocations. An authenticated listener with a different instance ID still fails the check. Credentials, the local token and the health record stay in the instance directory. The pinned Tunnel cache keeps its existing location. The launcher leaves the legacy files in place. At an approved cutover, run `npm run start:configure` with the same configuration selection and re-enter the existing Tunnel ID and Runtime Key. The new instance generates its own local token and proves readiness independently.
 
 This is the source launcher. Source deployments retain the Git identity check. Package identity and a read-only installed layout belong to N01/R10.
 
- Add 1–32 existing absolute directories to allowedRoots. Supply an exact resolved directory as params.cwd for `thread/start` or thread/list. Authorizing a parent directory does not authorize remote callers to choose every child as a separate cwd. Omit optional model and reasoning preferences to use native defaults. The launcher resolves Codex automatically unless you configure its absolute codexExecutable. [Configuration template](../../config.example.json)
+Add 1–32 existing absolute directories to `allowedRoots`. Both `workspace-write` and `danger-full-access` require this explicit list. Supply an exact resolved directory as `params.cwd` for `thread/start` or `thread/list`. For example, if the only entry is `D:/Worker`, use `D:/Worker` as the Thread’s `cwd`. To use `D:/Worker/codex-bridge` as a separate `cwd`, explicitly authorize it. The list controls Thread working directories only. In `danger-full-access`, Codex uses the current Windows user’s filesystem and network permissions, including access outside the listed directories.
 
 ```json
 {
@@ -140,9 +140,9 @@ Use the response state. `requestRejected` is a local rejection and `scopeRejecte
 | --- | --- |
 | `approvalPolicy` | `on-request` by default. An explicit never disables native prompts, so actions requiring approval may be refused. |
 | `approvalsReviewer` | user by default. Codex `auto_review` requires `on-request` and can handle eligible requests. |
-| `workspaceWrite.networkAccess` | Only valid with `workspace-write`; default false. Explicit true requests network access under native policy. |
-| defaultModel | Optional for new Threads only. Use the model identifier from model/list. |
-| defaultReasoningEffort | Optional for new Threads only. Use supportedReasoningEfforts[].reasoningEffort from `model/list` for the selected model. |
+| `workspaceWrite` | Optional object for `workspace-write` only. Its `networkAccess` boolean defaults to `false`. Set it to `true` to request network access under native policy. |
+| `defaultModel` | Optional for new Threads only. Use a model identifier from `model/list`. Codex chooses when omitted. |
+| `defaultReasoningEffort` | Optional for new Threads only. Use `supportedReasoningEfforts[].reasoningEffort` from `model/list` for the selected model. Codex chooses when omitted. |
 
 The following example uses automatic review and requests workspace network access. Replace the example directory. The native configuration selects the provider, model and effort unless you set new-Thread preferences.
 

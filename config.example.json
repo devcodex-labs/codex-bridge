@@ -1,6 +1,11 @@
 {
+  "host": "127.0.0.1",
   "port": 8765,
-  "sandbox": "read-only",
+  "allowedRoots": ["C:/path/to/your/workspace"],
+  "sandbox": "danger-full-access",
   "approvalPolicy": "on-request",
-  "approvalsReviewer": "user"
+  "approvalsReviewer": "auto_review",
+  "defaultModel": "gpt-6.2-sol",
+  "defaultReasoningEffort": "xhigh",
+  "tempArtifactsDir": "C:/CodexBridge/temp-artifacts"
 }
