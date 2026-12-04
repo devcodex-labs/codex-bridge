@@ -32,6 +32,8 @@ npm install -g --offline --ignore-scripts .\codex-bridge-1.0.0.tgz
 codex-bridge --version
 ```
 
+离线安装仅涵盖 npm 包。若尚未缓存固定版本的 Tunnel Runtime，启动器会在首次启动时下载它。连接仍需访问已获授权的上游服务。
+
 ### 从发布标签安装源码
 
 使用发布页上的标签。以 v1.0.0 为例：
@@ -39,17 +41,16 @@ codex-bridge --version
 ```powershell
 git clone --branch v1.0.0 https://github.com/devcodex-labs/codex-bridge.git
 cd codex-bridge
-npm run start
 ```
 
-源码启动器会按需安装锁定的依赖并启动 Bridge。随后按下方说明在本机操作。其他源码命令也在该 checkout 中运行。
+下方源码命令均在该 checkout 中运行。启动时，启动器会按需安装锁定的依赖。
 
 ## 快速开始
 
-1. **以只读模式启动。** 安装 tarball 后运行 `codex-bridge start`。源码方式使用上面的 `npm run start`。首次运行可不指定配置。若默认用户配置也不存在，Bridge 使用只读工作区 `%LOCALAPPDATA%\CodexBridge\workspace`。任务可在原生权限范围内读取文件，但不能写入。
+1. **启动前核对配置。** 未传入 `--config` 时，若 `%LOCALAPPDATA%\CodexBridge\config.json` 存在，Bridge 会读取它。使用前先核对其沙箱和 `allowedRoots`。只有该文件不存在且未传入 `--config`，才使用内建 `read-only` 沙箱和 `%LOCALAPPDATA%\CodexBridge\workspace`。核对后，tarball 安装运行 `codex-bridge start`，源码安装从 checkout 运行 `npm run start`。
 2. **在本机输入 Tunnel 凭据。** 首次出现 PowerShell 提示时，输入已有的 Tunnel ID 和 Runtime Key，请勿在 ChatGPT 中输入。核实 Runtime 就绪后，启动器会在当前 Windows 用户目录保存凭据供下次复用，密钥由 Windows DPAPI 保护。
 3. **连接并检查。** 在 ChatGPT 中启用已有私有 Connector。在另一个 PowerShell 运行 `codex-bridge doctor`（tarball 安装）或 `npm run doctor`（源码安装）。再请 ChatGPT「检查我的 Codex Bridge 是否就绪」。前者检查本机组件，后者确认已有 Connector 能访问 Bridge。工具不可见或就绪检查失败时，参阅 [Windows 启动诊断](docs/windows-workspace.md#启动诊断)。
-4. **试运行第一个任务。** 请 ChatGPT「用本机 Codex 在已授权的默认工作区运行 `Write-Output 'BRIDGE-HELLO'`，并报告任务是否完成」。核对返回的标记和完成状态。
+4. **试运行第一个任务。** 从 Bridge 启动输出的 `Authorized directories` 中选一个路径。请 ChatGPT「用本机 Codex 在 `<已授权路径>` 中运行 `Write-Output 'BRIDGE-HELLO'`，并报告任务是否完成」。核对返回的标记和完成状态。
 
 ## 在 ChatGPT 中使用
 
@@ -62,7 +63,7 @@ npm run start
 
 ## 配置自己的项目
 
-未显式指定配置时，若文件存在，Bridge 会读取 `%LOCALAPPDATA%\CodexBridge\config.json`。试用只读工作区后，可运行：
+未显式指定配置时，若文件存在，Bridge 会读取 `%LOCALAPPDATA%\CodexBridge\config.json`。使用 tarball 安装时，可用编辑器打开它。
 
 ```powershell
 codex-bridge config edit
@@ -74,10 +75,17 @@ codex-bridge config edit
 - 仅检查代码时用 `read-only`。按原生工作区规则修改时用 `workspace-write`。只有明确需要授予当前 Windows 用户的文件和网络访问能力时才用 `danger-full-access`。
 - 新会话默认使用 `high` 推理强度。仅在原生 Codex 支持时显式设为 `xhigh`。
 
-使用独立配置文件时，全程使用同一个 `--config` 路径。相对路径从调用目录解析。先在编辑器核对文件再启动，Bridge 运行时另开终端执行 doctor。
+切换配置之前，先完成或核对进行中的任务及待处理审批。**分别在旧启动器和 Bridge 控制台按 Ctrl+C**，确认两者均已停止。配置不会热加载，旧实例仍可能占用同一端口。
+
+使用独立配置文件时，全程使用同一个 `--config` 路径。相对路径从调用目录解析。使用 tarball 安装时，先打开并核对所选文件。
 
 ```powershell
 codex-bridge config edit --config .\bridge-config.json
+```
+
+核对并保存配置后再启动。在另一个 PowerShell 中从同一目录运行 doctor。
+
+```powershell
 codex-bridge start --config .\bridge-config.json
 codex-bridge doctor --config .\bridge-config.json
 ```
@@ -88,6 +96,8 @@ codex-bridge doctor --config .\bridge-config.json
 npm run start -- --config .\bridge-config.json
 npm run doctor -- --config .\bridge-config.json
 ```
+
+启动时如提示输入 Tunnel 凭据，只在本机终端输入。使用同一个 `--config` 运行 doctor，核对 `Sandbox`。再从 Bridge 启动输出的 `Authorized directories` 核对实际项目路径。
 
 如需更换已保存的 Tunnel 凭据，运行 `codex-bridge configure`，源码方式用 `npm run start:configure`。显式指定配置时沿用同一个 `--config` 路径（npm 脚本在 `--` 后传入）。配置凭据过程可能启动 Bridge 和 Tunnel。详见 [Windows 配置](docs/windows-workspace.md#选择工作目录)。
 

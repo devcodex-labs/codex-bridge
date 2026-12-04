@@ -32,6 +32,8 @@ npm install -g --offline --ignore-scripts .\codex-bridge-1.0.0.tgz
 codex-bridge --version
 ```
 
+Offline installation covers the npm package only. If the pinned Tunnel Runtime is not cached, the launcher downloads it on first start. Connecting requires access to the authorized upstream service.
+
 ### From a release tag
 
 Use the tag shown on the release page. For example, for v1.0.0:
@@ -39,17 +41,16 @@ Use the tag shown on the release page. For example, for v1.0.0:
 ```powershell
 git clone --branch v1.0.0 https://github.com/devcodex-labs/codex-bridge.git
 cd codex-bridge
-npm run start
 ```
 
-The source launcher installs locked dependencies when needed. It also starts the Bridge, so continue with the local prompts below. Run the other source commands from this checkout.
+Run the source commands below from this checkout. On start, the launcher installs locked dependencies when needed.
 
 ## Quick start
 
-1. **Start in read-only mode.** After installing the tarball, run `codex-bridge start`. If starting from source, use `npm run start` as above. For a first run, leave the configuration unset. If you do not already have a default user config, Bridge uses the read-only workspace at `%LOCALAPPDATA%\CodexBridge\workspace`. Tasks can read files within their native permissions but cannot write in this mode.
+1. **Check the configuration before starting.** Without `--config`, Bridge reads `%LOCALAPPDATA%\CodexBridge\config.json` if it exists. Review its sandbox and `allowedRoots` before using it. Only when that file is absent and you omit `--config` does Bridge use the built-in `read-only` sandbox and `%LOCALAPPDATA%\CodexBridge\workspace`. Then run `codex-bridge start` for a tarball installation or `npm run start` from the source checkout.
 2. **Enter Tunnel credentials locally.** At the first prompts in PowerShell, enter the existing Tunnel ID and Runtime Key. Keep both out of ChatGPT. After verifying the Runtime is ready, the launcher saves credentials for reuse under your Windows account and protects the key with Windows DPAPI.
 3. **Connect and check.** Open ChatGPT with your existing private Connector enabled. In a second PowerShell, run `codex-bridge doctor` (tarball) or `npm run doctor` (source). Then ask ChatGPT, “Check whether my Codex Bridge is ready.” Doctor checks the local components. The ChatGPT check verifies that the existing Connector can reach Bridge. If the tools are missing or readiness fails, see [Windows startup diagnostics](docs/en/windows-workspace.md#startup-diagnostics).
-4. **Try your first task.** Ask, “Use local Codex in the authorized default workspace. Run `Write-Output 'BRIDGE-HELLO'` and report whether the task completed.” Check that the response contains the marker and a completed status.
+4. **Try your first task.** Pick a path from `Authorized directories` in the Bridge startup output. Ask, “Use local Codex in `<authorized path>`. Run `Write-Output 'BRIDGE-HELLO'` and report whether the task completed.” Check that the response contains the marker and a completed status.
 
 ## Use it from ChatGPT
 
@@ -62,7 +63,7 @@ You can request a native model and reasoning effort supported by your Codex inst
 
 ## Configure a project
 
-With no explicit config, Bridge reads `%LOCALAPPDATA%\CodexBridge\config.json` if it exists. Run the editor after trying the read-only workspace:
+With no explicit config, Bridge reads `%LOCALAPPDATA%\CodexBridge\config.json` if it exists. For a tarball installation, open it with the editor.
 
 ```powershell
 codex-bridge config edit
@@ -74,10 +75,17 @@ The editor opens Notepad and preserves existing files. If the file is missing, i
 - Choose `read-only` for inspection, `workspace-write` for edits under native workspace rules, or `danger-full-access` only when you intend to grant the Windows user's file and network access.
 - New sessions default to `high` reasoning effort. Set `xhigh` explicitly only where native Codex supports it.
 
-For a separate config, use the same `--config` path throughout. Relative paths are resolved from the calling directory. Review the file in the editor before running the start command. Run doctor separately while Bridge is up.
+Before switching configurations, finish or reconcile active tasks and pending approvals. Press **Ctrl+C in both the old launcher and Bridge consoles** and confirm both have stopped. Changes do not hot-reload, and an old instance can still hold the same port.
+
+For a separate config, use the same `--config` path throughout. Relative paths are resolved from the calling directory. For a tarball installation, open and review the selected file first.
 
 ```powershell
 codex-bridge config edit --config .\bridge-config.json
+```
+
+Save the reviewed config, then start Bridge. Run doctor in a second PowerShell from the same directory.
+
+```powershell
 codex-bridge start --config .\bridge-config.json
 codex-bridge doctor --config .\bridge-config.json
 ```
@@ -88,6 +96,8 @@ From a source checkout, edit the JSON locally and run:
 npm run start -- --config .\bridge-config.json
 npm run doctor -- --config .\bridge-config.json
 ```
+
+If prompted at startup, enter Tunnel credentials only in the local terminal. Run doctor with the same `--config` and check `Sandbox`. Check `Authorized directories` in the Bridge startup output for the actual project paths.
 
 To replace the saved Tunnel credentials, use `codex-bridge configure` or `npm run start:configure` from source. Pass the same `--config` path (after `--` for npm scripts) when using an explicit file. Configure may start Bridge and Tunnel. See [Windows configuration](docs/en/windows-workspace.md#choose-working-directories).
 
