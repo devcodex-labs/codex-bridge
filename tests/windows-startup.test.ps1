@@ -46,21 +46,30 @@ try {
                 if (!$NoProxy -or $MaximumRedirection -ne 0 -or !$DisableKeepAlive -or !$SkipHttpErrorCheck) {
                     throw 'Credential verification must keep the health request on the bound loopback listener.'
                 }
-                if ($Uri -ceq 'http://127.0.0.1:8124/readyz') { return @{ StatusCode = 200 } }
+                if ($Uri -ceq 'http://127.0.0.1:8124/readyz') {
+                    return @{ StatusCode = $(if ($script:credentialScenario -eq 'unready') { 503 } else { 200 }) }
+                }
                 if ($Uri -ceq 'http://127.0.0.1:8124/health') {
-                    $start = if ($script:credentialScenario -eq 'before-runtime-start') { $birth.AddSeconds(1) } else { $birth }
-                    $health = @{ schema_version = 1; runtime = @{ started_at = $start.ToString('o') } }
+                    $start = if ($script:credentialScenario -eq 'before-runtime-start') { $birth.AddSeconds(2) } else { $birth }
+                    $health = @{ schema_version = 1; ready = ($script:credentialScenario -ne 'unready')
+                        runtime = @{ started_at = $start.ToString('o') } }
                     return @{ StatusCode = 200; Content = ($health | ConvertTo-Json -Compress) }
                 }
                 if ($Uri -cne 'http://127.0.0.1:8124/health/control-plane') { throw 'Unexpected credential health route.' }
                 if ($script:credentialScenario -eq 'unavailable') { return @{ StatusCode = 404 } }
+                if ($script:credentialScenario -eq 'health-http-401') { return @{ StatusCode = 401 } }
                 $body = @{ schema_version = 1; component = 'control-plane'; status = 'ok'; state = 'polling'
                     details = @{ consecutive_failures = 0 } }
                 if ($script:credentialScenario -ne 'readiness-only') {
                     $time = if ($script:credentialScenario -eq 'stale') { $birth.AddSeconds(-1) } else { $birth.AddSeconds(1) }
                     $body.details.last_success = $time.ToString('o')
                 }
-                if ($script:credentialScenario -in '401','403') { $body.details.http_status = [int]$script:credentialScenario }
+                if ($script:credentialScenario -in '401','403','404','poll-failed') {
+                    $body.status = 'degraded'
+                    $body.state = 'backoff'
+                    $body.details = @{ consecutive_failures = 1 }
+                    if ($script:credentialScenario -ne 'poll-failed') { $body.details.http_status = [int]$script:credentialScenario }
+                }
                 if ($script:credentialScenario -eq 'stopped') { $body.state = 'stopped' }
                 if ($script:credentialScenario -eq 'unknown-schema') { $body.schema_version = 2 }
                 if ($script:credentialScenario -eq 'runtime-exited') { $runtime.HasExited = $true }
@@ -70,10 +79,14 @@ try {
             if (!(Get-TunnelReadiness $credentialHealthFile @{} 8765).ready) {
                 throw 'The synthetic Tunnel was expected to be locally ready.'
             }
-            $script:credentialScenario = '401'
-            if ((Save-VerifiedTunnelCredentials $first $credentialHealthFile @{} 8765 $runtime) -ne 'authorization-failed' -or
-                (Test-Path -LiteralPath $path)) {
-                throw 'A rejected first launch wrote a credential file.'
+            foreach ($scenario in '401','403','health-http-401') {
+                if (Test-Path -LiteralPath $path) { throw "Unexpected credential file before first launch ($scenario)." }
+                $script:credentialScenario = $scenario
+                $expected = if ($scenario -eq 'health-http-401') { 'health-unavailable' } else { 'authorization-failed' }
+                $result = Save-VerifiedTunnelCredentials $first $credentialHealthFile @{} 8765 $runtime
+                if ($result -ne $expected -or (Test-Path -LiteralPath $path)) {
+                    throw "Rejected first launch returned $result or wrote a credential file ($scenario)."
+                }
             }
             $script:credentialScenario = 'success'
             if ((Save-VerifiedTunnelCredentials $first $credentialHealthFile @{} 8765 $runtime) -ne 'saved') {
@@ -86,6 +99,8 @@ try {
                 'readiness-only' = 'unverified'; 'stale' = 'unverified'; 'before-runtime-start' = 'unverified'; '401' = 'authorization-failed'
                 '403' = 'authorization-failed'; 'stopped' = 'runtime-stopped'; 'unavailable' = 'health-unavailable'
                 'changed' = 'listener-changed'; 'unknown-schema' = 'health-unavailable'; 'runtime-exited' = 'unverified'
+                '404' = 'authorization-failed'; 'unready' = 'unverified'; 'poll-failed' = 'unverified'
+                'health-http-401' = 'health-unavailable'
             }.GetEnumerator()) {
                 $script:credentialScenario = $case.Key
                 $script:credentialReads = 0

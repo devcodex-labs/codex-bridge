@@ -312,7 +312,6 @@ function Save-VerifiedTunnelCredentials($Candidate, [string]$HealthFile, $Spec, 
             try {
                 $http = @{ NoProxy = $true; MaximumRedirection = 0; DisableKeepAlive = $true; TimeoutSec = 2; SkipHttpErrorCheck = $true }
                 $response = Invoke-WebRequest -Uri "http://127.0.0.1:$port/health/control-plane" @http
-                if ($response.StatusCode -in 401,403) { return 'authorization-failed' }
                 if ($response.StatusCode -ne 200) { return 'health-unavailable' }
                 $poll = ConvertFrom-Json -InputObject $response.Content -AsHashtable
             } catch { return 'health-unavailable' }
@@ -321,23 +320,25 @@ function Save-VerifiedTunnelCredentials($Candidate, [string]$HealthFile, $Spec, 
                 $poll.details -isnot [Collections.IDictionary] -or $poll.limited) {
                 return 'health-unavailable'
             }
-            if ($poll.details.http_status -in 401,403) { return 'authorization-failed' }
+            if ($poll.details.http_status -in 401,403,404) { return 'authorization-failed' }
             if ($poll.state -eq 'stopped') { return 'runtime-stopped' }
-            # In v0.0.21, only a completed, successful remote poll sets last_success.
+            # v0.0.21 sets last_success after a successful control-plane poll.
             $success = ConvertFrom-TunnelHealthTime $poll.details.last_success
             $failures = $poll.details.consecutive_failures
             if ('ok' -ceq $poll.status -and $poll.state -cin 'idle','polling','backpressured' -and
                 ($failures -is [long] -or $failures -is [int]) -and $failures -eq 0 -and
                 $success -and $success -ge $started -and $success -le [datetime]::UtcNow) {
-                # The component response has no runtime metadata. Read the start time from the same listener.
+                # The component response has no runtime metadata. Read it from the same listener.
                 try {
+                    $ready = Invoke-WebRequest -Uri "http://127.0.0.1:$port/readyz" @http
                     $response = Invoke-WebRequest -Uri "http://127.0.0.1:$port/health" @http
                     if ($response.StatusCode -ne 200) { return 'health-unavailable' }
                     $health = ConvertFrom-Json -InputObject $response.Content -AsHashtable
                     $runtimeStarted = ConvertFrom-TunnelHealthTime $health.runtime.started_at
                 } catch { return 'health-unavailable' }
-                if ($health.schema_version -ne 1 -or !$runtimeStarted -or $runtimeStarted -lt $started -or
-                    $success -le $runtimeStarted) { return 'unverified' }
+                if ($ready.StatusCode -ne 200 -or $health.ready -ne $true -or
+                    $health.schema_version -ne 1 -or !$runtimeStarted -or $runtimeStarted -lt $started -or
+                    $success -lt $runtimeStarted) { return 'unverified' }
                 $credential = $Candidate.credential
                 $state = @{ tunnelId = $credential.UserName
                     runtimeKeyDpapi = (ConvertFrom-SecureString -SecureString $credential.Password) }
