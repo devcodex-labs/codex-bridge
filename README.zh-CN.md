@@ -8,6 +8,19 @@ Codex Bridge 是连接 ChatGPT Chat 与本机 Codex 的协作开发桥梁。Chat
 
 信任边界是单个可信本机操作者和共享的私有 ChatGPT Connector。执行、原生审批、文件沙箱和网络限制由 Codex App Server 与操作系统负责。Bridge 固定并验证原生策略，不提供第二个 Agent Loop、执行引擎、任务管理器或 OS 沙箱。[架构](docs/architecture.zh-CN.md)
 
+## Windows 11 快速开始
+
+| 安装方式 | 命令 |
+| --- | --- |
+| 源码 checkout | `npm run start`、`npm run start:configure`、`npm run doctor` |
+| 私有 npm 候选（未发布） | 用 `npm install --global ./codex-bridge-1.0.0.tgz` 安装已获准的 tarball。使用 `codex-bridge start`、`codex-bridge configure`、`codex-bridge doctor`、`codex-bridge config edit`。 |
+
+1. 准备 PowerShell 7.2+、带 npm 的 Node.js 22.13+、已登录的本机 Codex CLI，以及已有且经授权的私有 ChatGPT Tunnel 和 Connector。Bridge 不负责开通后两项。源码方式还需要 Git。
+2. 用对应的 start 命令启动，首次在本机提示中输入已有的 Tunnel ID 和 Runtime Key。需要更换凭据时使用对应的 configure 命令，它可能启动 Bridge 和 Tunnel。
+3. 没有配置文件时，Bridge 使用 `read-only`，工作区为 `%LOCALAPPDATA%\CodexBridge\workspace`。只有任务需要不同权限时，再显式配置。
+4. 用 `--config <path>` 显式选配置，或使用默认用户配置路径。安装版 `config edit` 用记事本打开 JSON，仅在文件缺失时创建高级模板，不覆盖已有文件。生成或复制的 `config.example.json` 模板会启用 `danger-full-access`，使用当前 Windows 用户的文件和网络权限。启动前请设定所需策略，并在 `allowedRoots` 中填写允许的精确 Thread 工作目录。
+5. 运行对应的 doctor，再通过私有 Connector 调用 `bridge/status`。tarball 安装成功、包身份校验通过和真实宿主连接验证是三项独立检查。
+
 ## 在 Windows 11 启动 Bridge
 
 将 Git 加入 PATH，使用 PowerShell 7.2 或以上、带 npm 的 Node.js 22.13 或以上及已安装并登录的本机 Codex CLI。需要已有且经授权的私有 ChatGPT Tunnel 和 Connector。仓库不提供这两项的开通流程。[支持矩阵](docs/support-matrix.zh-CN.md)
@@ -47,6 +60,8 @@ Bridge 用环境变量白名单启动 Codex，包括路径、home、临时目录
 审批句柄最长有效 120 秒，届时若请求仍待处理，Bridge 尝试拒绝。Codex 可以先结束请求。终端确认等候最多 20 秒，且不超过句柄剩余时间。网页每次宿主工具调用等候最多 25 秒。发送决定后超时表示结果未知，先查询请求或原生状态。这些窗口约束审批和界面调用，Turn 按原生行为运行。
 
 在另一个 Windows 终端运行 `npm run doctor` 检查 CLI、Bridge 和本机 Tunnel Runtime。结果包括已加载的默认模型与推理等级。所有检查通过返回 0；检查失败或部署身份告警返回 1。用 ChatGPT 中的 `bridge/status` 检查端到端连接。
+
+## 高级集成参考
 
 ### 调用和观察
 

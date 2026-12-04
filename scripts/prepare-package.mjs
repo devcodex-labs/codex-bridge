@@ -36,12 +36,25 @@ for (const [file, entry] of Object.entries(parsed.packages)) {
     throw new Error('Expected a pinned npm registry tarball for ' + file);
   }
 }
+const binFiles = new Set(Object.values(pkg.bin).map(file => path.posix.normalize(file)));
+if ([...binFiles].some(file => !packageFiles.includes(file))) {
+  throw new Error('Every npm bin entry must be included in the package manifest');
+}
 
 await mkdir(target);
 for (const file of packageFiles) {
   const dest = path.join(target, file);
   await mkdir(path.dirname(dest), { recursive: true });
   if (file === 'npm-shrinkwrap.json') await writeFile(dest, lock, { flag: 'wx' });
+  else if (binFiles.has(file)) {
+    const bytes = await readFile(path.join(source, file));
+    const lf = bytes.indexOf(0x0a);
+    // npm bin-links removes the CR from the shebang on install. Hash that form.
+    const staged = bytes[0] === 0x23 && bytes[1] === 0x21 && lf > 2 && bytes[lf - 1] === 0x0d
+      ? Buffer.concat([bytes.subarray(0, lf - 1), bytes.subarray(lf)])
+      : bytes;
+    await writeFile(dest, staged, { flag: 'wx' });
+  }
   else await copyFile(path.join(source, file), dest);
 }
 if (git('rev-parse', '--verify', 'HEAD^{commit}') !== base) throw new Error('Source HEAD changed during staging');

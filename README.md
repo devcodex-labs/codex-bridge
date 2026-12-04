@@ -8,6 +8,19 @@ Codex Bridge connects ChatGPT Chat and local Codex for collaborative software de
 
 One trusted local operator and a shared private ChatGPT connector define the trust boundary. Codex App Server and the operating system handle execution, native approvals, the filesystem sandbox and network enforcement. Bridge pins and verifies native policy. It does not provide a second Agent Loop, execution engine, task manager or OS sandbox. [Architecture](docs/architecture.md)
 
+## Quick Start on Windows 11
+
+| Install method | Commands |
+| --- | --- |
+| Source checkout | `npm run start`, `npm run start:configure`, `npm run doctor` |
+| Private npm candidate (unpublished) | Install an approved tarball with `npm install --global ./codex-bridge-1.0.0.tgz`. Use `codex-bridge start`, `codex-bridge configure`, `codex-bridge doctor`, and `codex-bridge config edit`. |
+
+1. Have PowerShell 7.2+, Node.js 22.13+ with npm, a signed-in local Codex CLI, and an existing authorized private ChatGPT Tunnel and Connector. The Bridge does not provision them. Git is required for the source checkout.
+2. Launch using the matching start command. At the first local prompt, enter the existing Tunnel ID and Runtime Key. To replace credentials, use the matching configure command, which may start Bridge and Tunnel.
+3. With no configuration file, Bridge uses `read-only` and `%LOCALAPPDATA%\CodexBridge\workspace`. Keep this default unless your task requires a different policy.
+4. For explicit configuration, use `--config <path>` or the default user config path. The packaged `config edit` opens JSON in Notepad, creates the advanced template only if missing, and preserves existing files. Both generated and copied `config.example.json` templates enable `danger-full-access`, which uses your Windows user's file and network permissions. Set the intended policy and exact Thread working directories in `allowedRoots` before launching.
+5. Run the matching doctor command, then call `bridge/status` through the private Connector. Installing the tarball, passing package identity checks, and verifying an actual host connection are separate checks.
+
 ## Start the Bridge on Windows 11
 
 Use Git on PATH, PowerShell 7.2 or later, Node.js 22.13 or later with npm, and a locally installed Codex CLI with your existing login. Start with an existing authorized private ChatGPT Tunnel and connector. This repository does not provision them. Use the [support matrix](docs/support-matrix.md) for verified combinations and evidence limits.
@@ -47,6 +60,8 @@ Bridge starts Codex with an allowlist of environment variables for paths, home a
 A Bridge approval handle is available for up to 120 seconds. If the request is still open when the handle expires, Bridge attempts to refuse it. Codex can resolve the request earlier. Terminal confirmation waits for up to 20 seconds or the remaining handle lifetime, whichever is shorter. The browser card waits up to 25 seconds for each host tool call. If the browser times out after sending a decision, the submission outcome is unknown. Query the request or native state before taking further action. These waits apply to approvals and UI calls, leaving the Turn to run according to native Codex behavior.
 
 Run `npm run doctor` in a second Windows terminal to check the installed Codex CLI, the running Bridge, and local Tunnel Runtime readiness. The Bridge check shows the loaded default model and reasoning effort. Doctor exits with 0 when all checks pass and 1 for a failed check or a deployment identity warning. The end-to-end connection is verified by calling `bridge/status` from ChatGPT.
+
+## Advanced reference
 
 ### Call and observe
 
