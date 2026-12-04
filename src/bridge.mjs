@@ -21,7 +21,6 @@ const notificationTurnId = ({ method, params }) =>
   method === 'turn/started' || method === 'turn/completed' ? params?.turn?.id : params?.turnId;
 const eventScope = risk => risk ? { eventScope: 'turnOnly', eventScopeReason: risk } : {};
 class ThreadReleaseBlocked extends Error {}
-const invalidProof = () => ({ state: 'error', error: { code: 'invalidProof', message: 'Browser approval proof is invalid' } });
 const isolatedThread = () => ({ state: 'error', error: {
   code: 'threadUncertain', message: 'Thread is read-only for this epoch; reconcile native history'
 } });
@@ -168,9 +167,9 @@ export class Bridge {
   #accountRouting;
   #accountUserId;
   #startupAccountRouting;
-  constructor({ connection, protocol, boundary, idKey, confirmLocal, verifyBrowserApproval, issueBrowserApprovalKey, manualBrowserApproval = false, sanitize = createSanitizer(),
+  constructor({ connection, protocol, boundary, idKey, confirmLocal, browserApprovals = false, sanitize = createSanitizer(),
     codexVersion = 'unknown', build = { state: 'unknown' }, nativeIdentity = null, waitMs = 15000, rpcLedgerOptions }) {
-    Object.assign(this, { connection, protocol, boundary, sanitize, codexVersion, build, nativeIdentity, waitMs, epoch: connection.epoch, verifyBrowserApproval, issueBrowserApprovalKey, manualBrowserApproval });
+    Object.assign(this, { connection, protocol, boundary, sanitize, codexVersion, build, nativeIdentity, waitMs, epoch: connection.epoch, browserApprovals });
     this.ledger = new RpcLedger(this.epoch, rpcLedgerOptions);
     this.events = new ThreadEvents(this.epoch);
     if (protocol.supportsStartupWorkspaceRouting) this.#startupAccountRouting = { notification: Promise.withResolvers() };
@@ -836,7 +835,7 @@ export class Bridge {
           ...(this.#releasedThreads && { releasedThreads: this.#releasedThreads.usage }),
           threads: { admitted: this.#threads.size, opening: this.#starts, unconfirmedStarts: this.#unconfirmedStarts,
             unconfirmedResumes: this.#unconfirmedResumes.size, limit: 32 } },
-        sandbox, approvalPolicy, approvalsReviewer, browserApprovals: !!this.verifyBrowserApproval,
+        sandbox, approvalPolicy, approvalsReviewer, browserApprovals: this.browserApprovals,
         defaultModel: defaultModel ?? null, defaultReasoningEffort: defaultReasoningEffort ?? null,
         tempArtifactsDir: this.sanitize(tempArtifactsDir ?? null),
         ...(sandbox === 'workspace-write' ? { workspaceWrite: { networkAccess } } : {})
@@ -953,6 +952,16 @@ export class Bridge {
     if (this.#accountRouting) await this.verifyAccountRouting();
     return this.#threads.get(threadId) === t && !t.releasing && !this.#accountScopeChanged && !this.#accountRouting;
   }
+  async #approvalScopeGuard(scope) {
+    const thread = this.#threads.get(identifier(scope.threadId));
+    if (!thread || !await this.#checkApprovalScope(scope) || this.#threads.get(scope.threadId) !== thread) return;
+    // Retain terminal receipts across connection retirement. This guard is
+    // evaluated only when a live native reply can still be dispatched.
+    const current = () => this.#threads.get(scope.threadId) === thread && !thread.releasing &&
+      !this.#accountRouting && !this.#accountScopeChanged && this.connection.state === 'ready' &&
+      this.boundary.isCurrentDirectory(thread.cwd);
+    return current;
+  }
   async #verifyCommandEnvironment({ threadId, turnId, cwd }) {
     const t = this.#threads.get(threadId);
     const current = () => t && this.#threads.get(threadId) === t && !t.releasing && !t.uncertain &&
@@ -970,15 +979,12 @@ export class Bridge {
   }
   async respond(args) {
     fields(args, ['epoch', 'threadId', 'requestHandle', 'result', 'error']);
-    if (!await this.#checkApprovalScope(args) || this.#accountRouting || this.#accountScopeChanged) return { state: 'stale' };
-    return this.pending.respond(args);
+    const recheckScope = await this.#approvalScopeGuard(args);
+    if (!recheckScope) return { state: 'stale' };
+    return this.pending.respond(args, { recheckScope });
   }
   async browserApprovalCard(args) {
-    const detail = await this.#approvalPreview(args);
-    if (detail.state !== 'ready') return detail;
-    const { state, kind, mode, method, expiresAt } = detail;
-    return { ...args, state, kind, method, expiresAt, ...(mode && { mode }),
-      ...(this.manualBrowserApproval && { pairing: 'manual' }) };
+    return this.#approvalPreview(args);
   }
   async userInputCard(scope) {
     fields(scope, ['epoch', 'threadId', 'turnId', 'requestHandle']);
@@ -1003,35 +1009,22 @@ export class Bridge {
   }
   async #approvalPreview(args) {
     fields(args, ['epoch', 'threadId', 'requestHandle']);
-    if (!this.verifyBrowserApproval) return error('Browser approvals are disabled');
+    if (!this.browserApprovals) return error('Browser approvals are disabled');
     if (!await this.#checkApprovalScope(args) || this.#accountRouting || this.#accountScopeChanged) return { state: 'stale' };
     const preview = await this.pending.browserPreview(args.threadId, args.requestHandle);
     if (this.#accountRouting || this.#accountScopeChanged) return { state: 'stale' };
     return { ...preview, ...args };
   }
-  async browserApprovalPair(scope) {
-    if (this.manualBrowserApproval || !this.issueBrowserApprovalKey) return error('Browser approval bootstrap is disabled');
-    const preview = await this.#approvalPreview(scope);
-    if (preview.state !== 'ready') return preview;
-    return { key: this.issueBrowserApprovalKey(scope) };
-  }
-  async browserApprovalDetail({ proof, ...scope }) {
+  async browserRespond({ previewDigest, decision, content = null, ...scope }) {
     fields(scope, ['epoch', 'threadId', 'requestHandle']);
-    if (!this.verifyBrowserApproval) return error('Browser approvals are disabled');
-    if (scope.epoch !== this.epoch) return { state: 'stale' };
-    if (!this.verifyBrowserApproval({ action: 'detail', ...scope }, proof)) return invalidProof();
-    return this.#approvalPreview(scope);
-  }
-  async browserRespond({ proof, previewDigest, decision, content = null, ...scope }) {
-    fields(scope, ['epoch', 'threadId', 'requestHandle']);
-    if (!this.verifyBrowserApproval) return error('Browser approvals are disabled');
-    if (!await this.#checkApprovalScope(scope) || this.#accountRouting || this.#accountScopeChanged) return { state: 'stale' };
+    if (!this.browserApprovals) return error('Browser approvals are disabled');
+    const recheckScope = await this.#approvalScopeGuard(scope);
+    if (!recheckScope) return { state: 'stale' };
     if (!['accept', 'decline', 'cancel'].includes(decision)) return error('Unsupported browser decision');
-    if (typeof previewDigest !== 'string' || !/^[a-f0-9]{64}$/.test(previewDigest)) return invalidProof();
+    if (typeof previewDigest !== 'string' || !/^[a-f0-9]{64}$/.test(previewDigest)) return error('Invalid approval preview digest');
     if (!validApprovalContent(content)) {
       return { state: 'error', error: { code: 'invalidContent', message: 'Invalid or oversized approval content' } };
     }
-    if (!this.verifyBrowserApproval({ action: 'submit', ...scope, previewDigest, decision, content }, proof)) return invalidProof();
-    return this.pending.respond({ ...scope, previewDigest, decision, content }, { browser: true });
+    return this.pending.respond({ ...scope, previewDigest, decision, content }, { browser: true, recheckScope });
   }
 }

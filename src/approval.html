@@ -83,7 +83,7 @@
     padding: 6px 0; border-bottom: 1px solid var(--line); }
   #changes li > span:last-child { color: var(--muted); }
   .card-header, .titlebox, .controls, #status, #request, .facts, .facts dd,
-  #changes, #changes li, fieldset, .choice, #url-row, #restriction, #actions { min-width: 0; max-width: 100%; box-sizing: border-box; }
+  #changes, #changes li, fieldset, .choice, #restriction, #actions { min-width: 0; max-width: 100%; box-sizing: border-box; }
   #fields { margin-top: 12px; }
   #status[data-notice] { padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--warn-bg); }
   fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
@@ -96,15 +96,7 @@
     margin-top: 4px; padding: 10px 11px; border: 1px solid var(--line); border-radius: 9px; font: inherit;
     color: var(--fg); background: var(--card); }
   textarea { min-height: 66px; resize: vertical; }
-  #command-preview { margin-top: 12px; padding: 10px; border-radius: 8px; background: var(--soft);
-    white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0; max-width: 100%; }
   #file-count { margin-top: 10px; color: var(--muted); }
-  #manual-pairing, #manual-pairing input { min-width: 0; max-width: 100%; }
-  #pair-confirm { margin-top: 8px; min-height: 42px; }
-  @media (max-width: 420px) { #pair-confirm { min-height: 44px; } }
-  #url-row { margin-top: 12px; }
-  #url-row p { color: var(--muted); }
-  #open-url { display: inline-block; padding: 8px 0; color: var(--blue); }
   #actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); }
   #actions button { flex: 1 1 80px; min-width: 0; min-height: 42px; padding: 8px 13px; border: 1px solid var(--line);
     border-radius: 10px; background: var(--card); color: var(--fg); font: inherit; font-weight: 550; cursor: pointer; }
@@ -139,30 +131,17 @@
     </div>
   </header>
   <p id="status" class="status" role="status">Loading the pending request.</p>
-  <div id="manual-pairing" class="rule" hidden>
-    <label for="approval-code" data-i18n="manualCode">Bridge pairing code</label>
-    <input id="approval-code" type="password" autocomplete="off" spellcheck="false" maxlength="48">
-    <button id="pair-confirm" type="button" data-i18n="openPreview">View approval</button>
-  </div>
   <div id="request" hidden>
     <dl id="facts" class="facts rule">
       <div id="scope-row"><dt data-i18n="grantScope">Approval scope</dt><dd id="grant-scope"></dd></div>
-      <div id="reason-row" hidden><dt data-i18n="nativeReason">Reason</dt><dd id="native-reason"></dd></div>
       <div id="server-row" hidden><dt data-i18n="server">MCP server</dt><dd id="server"></dd></div>
-      <div id="permissions-row" hidden><dt data-i18n="permissions">Requested permissions</dt><dd id="permissions"></dd></div>
       <div id="cwd-row" hidden><dt data-i18n="cwd">Operation location</dt><dd id="cwd"></dd></div>
       <div id="network-row" hidden><dt data-i18n="network">Network target</dt><dd id="network"></dd></div>
     </dl>
-    <pre id="command-preview" hidden></pre>
     <p id="file-count" hidden></p>
     <ul id="changes" hidden></ul>
     <p id="message" hidden></p>
     <fieldset id="fields" aria-label="Approval form" data-i18n-aria="form" hidden></fieldset>
-    <div id="url-row" hidden>
-      <div><span data-i18n="urlDomain">Authorization domain</span> <bdi id="url-host"></bdi></div>
-      <a id="open-url" target="_blank" rel="noopener noreferrer" data-i18n="openUrl">Open authorization page</a>
-      <p data-i18n="urlInstructions">After authorizing on the external page, return here and choose Approve.</p>
-    </div>
     <p id="restriction" class="notice" data-tone="danger" hidden></p>
     <div id="actions">
       <button id="cancel" type="button" hidden disabled data-i18n="cancel">Cancel</button>
@@ -172,11 +151,9 @@
   </div>
 </main>
 <script type="module">
-  const elements = Object.fromEntries(['title', 'titleIcon', 'language', 'status', 'request', 'facts', 'permissions-row', 'permissions',
-    'cwd', 'cwd-row', 'network-row', 'network', 'changes',
-    'server-row', 'server', 'message', 'fields', 'url-row', 'url-host', 'open-url', 'restriction',
-    'accept', 'decline', 'cancel', 'refresh', 'scope-row', 'grant-scope', 'reason-row', 'native-reason',
-    'command-preview', 'file-count', 'manual-pairing', 'approval-code', 'pair-confirm']
+  const elements = Object.fromEntries(['title', 'titleIcon', 'language', 'status', 'request', 'facts', 'cwd', 'cwd-row', 'network-row', 'network', 'changes',
+    'server-row', 'server', 'message', 'fields', 'restriction',
+    'accept', 'decline', 'cancel', 'refresh', 'scope-row', 'grant-scope', 'file-count']
     .map(id => [id, document.getElementById(id)]));
   const requests = new Map();
   const hostWindow = window.parent;
@@ -186,36 +163,23 @@
   let sequence = 0;
   let card;
   let scope;
-  let browserKey;
-  let manualPairing = false;
   let questionCard = false;
   const questionReaders = [];
-  let keyRetryUsed = false;
   let expirationTimer, resizeObserver;
   let actionsEnabled = false;
   let submitUnconfirmed = false;
-  let urlOpened = false;
   let tornDown = false;
   const fieldReaders = [];
   const decisions = ['accept', 'decline', 'cancel'];
   const strings = {
     server: ["MCP server","MCP 服务"],
-    permissions: ["Requested permissions","请求的权限"],
-    permissionNetwork: ["Network access","网络访问"],
-    permissionRead: ['Read files','读取文件'], permissionWrite: ['Write files','写入文件'],
-    permissionFiles: ["File system access","文件系统访问"],
     network: ["Network target","网络目标"],
     changeAdd: ['Added','新增'], changeUpdate: ['Modified','修改'], changeDelete: ['Deleted','删除'],
     changeUnknown: ['Unknown change type','未知变更类型'],
-    openUrl: ["Open authorization page","打开授权页面"],
-    urlInstructions: ["Complete authorization on the external page before approving here.","请先在外部页面完成授权，再返回批准。"],
     decline: ["Decline","拒绝"],
     cancel: ["Cancel","取消"],
     refresh: ["Check status again","重新查询状态"],
-    manualCode: ['Bridge pairing code','Bridge 窗口配对码'],
-    openPreview: ['View approval','查看审批详情'],
-    manualPrompt: ['Enter the code from the current Bridge console.','请输入当前 Bridge 窗口显示的配对码。'],
-    grantScope: ['Approval scope','授权范围'], nativeReason: ['Reason','请求原因'],
+    grantScope: ['Approval scope','授权范围'],
     onceGrant: ['This request only','仅本次'], turnGrant: ['Current turn','当前轮次'],
     fileCount: ['Files affected: {0}','涉及 {0} 个文件变更'],
     opQuestion: ['Answer a native question','回答原生问题'],
@@ -226,7 +190,6 @@
     loading: ["Loading the pending request.","正在读取待确认的操作。"],
     cwd: ["Operation location","操作位置"],
     form: ["Approval form","授权表单"],
-    urlDomain: ["Authorization domain","授权域名"],
     accept: ["Approve","批准"],
     acceptOnce: ["Approve once","批准一次"],
     opNetwork: ["Access the network","访问网络"],
@@ -259,11 +222,10 @@
     unknownKind: ["This Bridge could not verify the type of native approval.","当前 Bridge 无法确认此原生审批类型。"],
     unknownEnvironment: ["This Bridge could not verify that the execution environment is within local policy.","当前 Bridge 无法确认原生执行环境属于本机策略范围。"],
     nativeDecisions: ["The native request offers no approval allowed by local policy.","原生请求未提供本机策略允许的批准决定。"],
-    unsafeUrl: ["This authorization link does not meet safety requirements. Decline or cancel.","此授权链接不符合安全要求。请选择拒绝或取消。"],
+    unsafeUrl: ["No verified authorization handoff is available. Decline or cancel.","当前没有可验证的授权交接。请选择拒绝或取消。"],
     credentialHandoff: ["This form cannot receive credentials. Cancel and use the trusted authorization channel.","此表单无法接收凭据。请取消并使用可信授权渠道。"],
     unsupportedForm: ["This form is outside the supported range. You can decline or cancel.","此表单超出支持范围。可以拒绝或取消。"],
     detailUnavailable: ["Approval details could not be loaded. No decision was submitted. Check the ChatGPT connection and try again.","未加载审批详情，本次尚未提交批准或拒绝。检查 ChatGPT 连接后重新查询。"],
-    integrityError: ["Approval details could not be verified. No decision was submitted. Check the connection and try again.","审批详情校验失败。未加载审批详情，本次尚未提交批准或拒绝。检查 ChatGPT 连接后重新查询。"],
     checkUnknown: ["Could not check submission status. The write is unconfirmed. Do not submit again. Check the ChatGPT connection and try again.","未能查询提交状态。未确认是否写入，禁止重复提交。检查 ChatGPT 连接后重新查询。"],
     submitUnknown: ["Submission outcome unknown. The write is unconfirmed. Do not submit again. Check the status or return to the conversation to check native state.","提交结果未知。未确认是否写入，禁止重复提交。请重新查询状态，或回到会话查询原生状态。"],
     outcomeAccept: ["Approved","已批准"],
@@ -275,11 +237,13 @@
     pending: ["The request is being handled. Check the status.","请求正在处理。请重新查询状态。"],
     expired: ["This request has expired. Check again in the conversation.","已过期。请在会话里重新查询。"],
     stale: ["This request is no longer valid. Check again in the conversation.","此请求已失效。请在会话里重新查询。"],
-    confirm: ["Waiting for confirmation. Review the request details.","等待确认。请核对请求内容。"],
+    waitingLocal: ['Waiting for confirmation in the local Bridge console.','正在等待本机 Bridge 窗口确认。'],
+    localNotConfirmed: ['Local approval was not confirmed. Check status before trying again.','未获本机确认。请先查询状态。'],
+    confirm: ["Review the request and choose a decision.","请核对请求内容后选择决定。"],
     restricted: ["Approval restricted. Review the available actions.","审批受限。请核对可用操作。"],
     submitting: ["Submitting the reply.","正在提交回复。"],
     invalidContent: ["The form does not meet the requirements or exceeds the size limit. Fix the input before submitting again.","表单内容不符合要求或超出大小限制，请修改后再提交。"],
-    previewChanged: ["The file changes were updated. Refresh and review the latest file changes before approving.","文件变更已更新。重新查询并核对最新文件变更后才能批准。"],
+    previewChanged: ["The request preview changed. Refresh and review it before approving.","请求预览已变更。重新查询并核对最新预览后才能批准。"],
     invalidDecision: ["The native request does not allow this action. Check again in the conversation.","原生请求不允许此操作。请在会话里重新查询。"],
     unsent: ["No decision was submitted. Check the ChatGPT connection and try again.","本次批准或拒绝未提交。检查 ChatGPT 连接后重新查询。"],
     hostUnavailable: ["This conversation did not establish an approval view connection.","此会话未建立审批界面连接。"]
@@ -288,8 +252,8 @@
   const restrictionKeys = new Set(['credentialHandoff', 'missingPatch', 'closedPatch', 'fileGrantRoot', 'redacted', 'permissionPolicy',
     'networkPolicy', 'unsafeCommand', 'stdinUnavailable', 'humanApprovalCapability', 'unknownKind', 'unknownEnvironment', 'nativeDecisions']);
   const statusTones = {
-    loading: 'active', submitting: 'active', confirm: 'waiting', pending: 'waiting',
-    hostUnavailable: 'danger', detailUnavailable: 'danger', integrityError: 'danger', invalidDecision: 'danger'
+    loading: 'active', submitting: 'active', waitingLocal: 'waiting', confirm: 'waiting', pending: 'waiting',
+    hostUnavailable: 'danger', detailUnavailable: 'danger', invalidDecision: 'danger'
   };
   const unconfirmedStatuses = new Set(['submitUnknown', 'checkUnknown', 'pendingUnknown']);
 
@@ -393,8 +357,7 @@
   function setActions(enabled) {
     actionsEnabled = enabled && !submitUnconfirmed;
     elements.fields.disabled = !actionsEnabled;
-    for (const decision of decisions) elements[decision].disabled = !actionsEnabled || !card.decisions.includes(decision) ||
-      (decision === 'accept' && card.mode === 'url' && !urlOpened);
+    for (const decision of decisions) elements[decision].disabled = !actionsEnabled || !card.decisions.includes(decision);
   }
 
   function element(tag, text) {
@@ -503,32 +466,6 @@
     elements.restriction.hidden = false;
   }
 
-  function renderUrl(detail) {
-    if (!detail) return false;
-    const url = new URL(detail.href);
-    if (url.protocol !== 'https:' || url.username || url.password || !url.hostname) return false;
-    elements['url-host'].textContent = url.host;
-    elements['open-url'].href = url.href;
-    elements['url-row'].hidden = false;
-    return true;
-  }
-
-  function renderPermissionCategories(profile) {
-    const categories = [];
-    if (profile?.network?.enabled === true) categories.push('permissionNetwork');
-    const paths = (key, label) => {
-      const allowed = profile?.fileSystem?.[key];
-      if (Array.isArray(allowed) && allowed.length) return { label, targets: allowed.filter(path => typeof path === 'string') };
-    };
-    const files = [paths('read', 'permissionRead'), paths('write', 'permissionWrite')].filter(Boolean);
-    if (!files.length && record(profile?.fileSystem)) categories.push('permissionFiles');
-    if (!categories.length && !files.length) return;
-    localize(elements.permissions, () => [...categories.map(key => translate(key)),
-      ...files.map(({ label, targets }) => translate(label) + ' · ' + targets.join('、'))].join('\n'));
-    elements['permissions-row'].hidden = false;
-    elements.facts.hidden = false;
-  }
-
   function renderQuestions(questions) {
     questionReaders.length = 0;
     for (const [index, question] of questions.entries()) {
@@ -547,13 +484,11 @@
     for (const decision of decisions) elements[decision].hidden = !data.decisions.includes(decision);
     cardLabels.clear();
     localize(elements.accept, () => translate(data.mode === 'form' || questionCard ? 'submitForm' : data.mode === 'url' ? 'accept' : 'acceptOnce'));
-    for (const id of ['cwd-row', 'network-row', 'permissions-row', 'changes', 'server-row',
-      'message', 'fields', 'url-row', 'restriction', 'command-preview', 'reason-row', 'file-count']) elements[id].hidden = true;
+    for (const id of ['cwd-row', 'network-row', 'changes', 'server-row',
+      'message', 'fields', 'restriction', 'file-count']) elements[id].hidden = true;
     elements.fields.replaceChildren();
     elements.changes.replaceChildren();
-    elements['open-url'].removeAttribute('href');
     fieldReaders.length = 0;
-    urlOpened = false;
     elements.facts.hidden = data.mode === 'url' || questionCard;
     elements['scope-row'].hidden = elements.facts.hidden;
     localize(elements['grant-scope'], () => translate(data.scope === 'turn' ? 'turnGrant' : 'onceGrant'));
@@ -562,10 +497,6 @@
       const target = data.network ? 'network' : 'cwd';
       elements[target].textContent = data.network ? [data.network.host, data.network.protocol].filter(Boolean).join(' · ') : data.cwd ?? '';
       elements[target + '-row'].hidden = !elements[target].textContent;
-      elements['command-preview'].textContent = typeof data.command === 'string' ? data.command : '';
-      elements['command-preview'].hidden = !elements['command-preview'].textContent;
-      elements['native-reason'].textContent = typeof data.reason === 'string' ? data.reason : '';
-      elements['reason-row'].hidden = !elements['native-reason'].textContent;
       const labels = { command: data.network ? 'opNetwork' : 'opCommand', writeStdin: 'opStdin', humanCommand: 'opHuman' };
       setHeading(Object.hasOwn(labels, data.commandKind) ? labels[data.commandKind] : 'opNative',
         data.commandKind === 'command' && data.network ? 'globe' : 'terminal');
@@ -573,7 +504,6 @@
     }
     if (data.kind === 'permissions') {
       setHeading('opPermissions', 'shield');
-      renderPermissionCategories(data.permissionProfile);
       return;
     }
     if (data.kind === 'fileChange') {
@@ -600,12 +530,11 @@
       renderQuestions(data.questions);
     } else if (data.mode === 'url') {
       setHeading('opUrl', 'external');
-      if (!renderUrl(data.url)) restriction('unsafeUrl');
+      restriction('unsafeUrl');
     } else if (data.mode === 'form') {
       setHeading('opForm', 'form');
       elements.server.textContent = data.serverName ?? '';
       elements['server-row'].hidden = !elements.server.textContent;
-      elements.decline.hidden = true;
       elements.message.textContent = data.message ?? '';
       elements.message.hidden = !elements.message.textContent;
       if (!data.fields) restriction(data.restriction === 'credentialHandoff' ? 'credentialHandoff' : 'unsupportedForm');
@@ -620,12 +549,12 @@
     clearTimeout(expirationTimer);
     setActions(false);
     setStatus(key, ...args);
-    elements.refresh.hidden = !(canRead && scope && (questionCard || window.crypto?.subtle));
+    elements.refresh.hidden = !(canRead && scope);
   }
 
-  function detailUnavailable(integrityError = false) {
+  function detailUnavailable() {
     elements.request.hidden = true;
-    const key = submitUnconfirmed ? 'checkUnknown' : integrityError ? 'integrityError' : 'detailUnavailable';
+    const key = submitUnconfirmed ? 'checkUnknown' : 'detailUnavailable';
     showStatus(key, true);
   }
 
@@ -659,73 +588,15 @@
     if (card.expiresAt <= Date.now()) return expire();
     expirationTimer = setTimeout(expire, card.expiresAt - Date.now());
     setStatus(key);
-    elements.refresh.hidden = card.kind !== 'fileChange';
+    elements.refresh.hidden = card.kind !== 'fileChange' && key !== 'previewChanged';
     setActions(true);
   }
 
-  async function readDetail() {
-    const proof = await sign('detail');
-    const result = await call('tools/call', { name: 'codex_approval_detail', arguments: { ...scope, proof } });
-    if (!record(result) || result.isError || !record(result._meta) ||
-        !record(result._meta.approvalCard) || typeof result._meta.approvalCard.state !== 'string') {
-      throw new Error('Invalid approval detail response');
-    }
-    return result._meta.approvalCard;
-  }
-
-  function promptManualPairing() {
-    browserKey = undefined;
-    elements.request.hidden = true;
-    showStatus('manualPrompt');
-    elements['manual-pairing'].hidden = false;
-  }
-
-  async function ensureBrowserKey() {
-    if (browserKey) return;
-    if (manualPairing) throw new Error('Manual pairing required');
-    const result = await call('tools/call', { name: 'codex_approval_pair', arguments: scope });
-    const key = result?._meta?.browserApproval?.key;
-    if (tornDown || result?.isError || typeof key !== 'string' || !/^[0-9a-f]{64}$/.test(key)) {
-      throw new Error('Approval key unavailable');
-    }
-    await importBrowserKey(key);
-  }
-
-  async function importBrowserKey(key) {
-    const bytes = Uint8Array.from(key.match(/../g), byte => Number.parseInt(byte, 16));
+  async function loadDetail() {
     try {
-      const imported = await crypto.subtle.importKey('raw', bytes, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
-      if (tornDown) throw new Error('Approval view closed');
-      browserKey = imported;
-    } finally {
-      bytes.fill(0);
-    }
-  }
-
-  function retryKey() {
-    browserKey = undefined;
-    if (keyRetryUsed) return false;
-    keyRetryUsed = true;
-    return true;
-  }
-
-  async function loadDetail({ invalidProof = false } = {}) {
-    try {
-      if (invalidProof && manualPairing) return promptManualPairing();
-      if (invalidProof && !retryKey()) return detailUnavailable();
-      await ensureBrowserKey();
-      let data = await readDetail();
-      if (data?.error?.code === 'invalidProof') {
-        if (manualPairing) return promptManualPairing();
-        if (!retryKey()) return detailUnavailable();
-        await ensureBrowserKey();
-        data = await readDetail();
-        if (data?.error?.code === 'invalidProof') {
-          browserKey = undefined;
-          return detailUnavailable();
-        }
-      }
-      await show(data);
+      const result = await call('tools/call', { name: 'codex_approval_read', arguments: scope });
+      if (result?.isError || !record(result?.structuredContent)) return detailUnavailable();
+      show(result.structuredContent);
     } catch {
       if (!tornDown) detailUnavailable();
     }
@@ -741,13 +612,10 @@
       return showQuestion(summary);
     }
     if (!scope || summary.state !== 'ready') return report(summary);
-    if (!window.crypto?.subtle) return detailUnavailable();
-    manualPairing = summary.pairing === 'manual';
-    if (manualPairing) return promptManualPairing();
-    await loadDetail();
+    show(summary);
   }
 
-  async function show(data) {
+  function show(data) {
     if (tornDown) return;
     if (data?.state !== 'ready') return report(data);
     const { epoch, threadId, requestHandle, previewVersion, previewDigest, ...view } = data;
@@ -757,12 +625,8 @@
         !Number.isFinite(view.expiresAt) || !['command', 'permissions', 'fileChange', 'elicitation'].includes(view.kind) ||
         !Array.isArray(view.decisions) ||
         !view.decisions.every(decision => decisions.includes(decision))) return detailUnavailable();
-    const hash = hex(await crypto.subtle.digest('SHA-256', encode([previewVersion, view])));
-    if (tornDown) return;
-    if (hash !== previewDigest) return detailUnavailable(true);
-    card = { ...view, previewDigest: hash };
+    card = { ...view, previewDigest };
     renderCard(card);
-    elements['manual-pairing'].hidden = true;
     elements.request.hidden = false;
     if (submitUnconfirmed) submitUnknown();
     else resumeActions(elements.restriction.hidden ? 'confirm' : 'restricted');
@@ -777,7 +641,6 @@
 
   function teardown() {
     tornDown = true;
-    browserKey = undefined;
     clearTimeout(expirationTimer);
     resizeObserver?.disconnect();
     for (const request of requests.values()) {
@@ -819,39 +682,6 @@
     } else if (method === 'ui/resource-teardown' && id !== undefined) {
       teardown();
       post({ id, result: {} });
-    }
-  });
-
-  // Keep this encoder in sync with browser-approval.mjs.
-  function canonicalJson(value) {
-    if (Array.isArray(value)) return '[' + value.map(canonicalJson).join(',') + ']';
-    if (value !== null && typeof value === 'object') {
-      return '{' + Object.keys(value).sort().map(key => JSON.stringify(key) + ':' + canonicalJson(value[key])).join(',') + '}';
-    }
-    return JSON.stringify(value);
-  }
-  const encode = value => new TextEncoder().encode(canonicalJson(value));
-  const hex = bytes => Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, '0')).join('');
-  async function sign(action, ...values) {
-    const { epoch, threadId, requestHandle } = scope;
-    return hex(await crypto.subtle.sign('HMAC', browserKey,
-      encode(['codex-bridge/browser-approval/v3', action, epoch, threadId, requestHandle, ...values])));
-  }
-
-  elements['pair-confirm'].addEventListener('click', async event => {
-    if (!event.isTrusted || tornDown || !manualPairing || elements['manual-pairing'].hidden || elements['pair-confirm'].disabled) return;
-    const input = elements['approval-code'];
-    const code = input.value.trim().toLowerCase();
-    input.value = '';
-    if (!/^[a-f0-9]{48}$/.test(code)) return promptManualPairing();
-    elements['pair-confirm'].disabled = true;
-    try {
-      await importBrowserKey(code);
-      await loadDetail();
-    } catch {
-      if (!tornDown) detailUnavailable();
-    } finally {
-      elements['pair-confirm'].disabled = tornDown;
     }
   });
 
@@ -914,17 +744,14 @@
     let sent = false;
     try {
       const { previewDigest } = card;
-      const proof = await sign('submit', previewDigest, decision, content);
       if (tornDown) return;
       if (card.expiresAt <= Date.now()) return report({ state: 'stale', reason: 'expired' });
-      setStatus('submitting');
-      const result = await call('tools/call', { name: 'codex_approval_submit', arguments: { ...scope, previewDigest, decision, content, proof } },
+      setStatus(decision === 'accept' ? 'waitingLocal' : 'submitting');
+      const result = await call('tools/call', { name: 'codex_approval_submit', arguments: { ...scope, previewDigest, decision, content } },
         () => { sent = true; });
       if (tornDown) return;
       const response = result?.isError ? undefined : result?.structuredContent;
-      if (response?.error?.code === 'invalidProof') {
-        return await loadDetail({ invalidProof: true });
-      }
+      if (response?.error?.code === 'localConfirmationRequired') return showStatus('localNotConfirmed', true);
       if (response?.error?.code === 'invalidContent') return resumeActions('invalidContent');
       if (response?.error?.code === 'previewChanged') {
         resumeActions('previewChanged');
@@ -944,14 +771,6 @@
   }
 
   for (const decision of decisions) elements[decision].addEventListener('click', event => void decide(event, decision));
-  elements['open-url'].addEventListener('click', event => {
-    if (!event.isTrusted || !actionsEnabled || card.expiresAt <= Date.now()) {
-      event.preventDefault();
-      return;
-    }
-    urlOpened = true;
-    setActions(true);
-  });
   elements.refresh.addEventListener('click', async event => {
     if (!event.isTrusted || tornDown || !scope || elements.refresh.hidden || elements.refresh.disabled) return;
     if (card) setActions(false);
@@ -968,7 +787,7 @@
     }
   });
 
-  call('ui/initialize', { appInfo: { name: 'codex-approval', version: '3.0.0' }, appCapabilities: {},
+  call('ui/initialize', { appInfo: { name: 'codex-approval', version: '4.0.0' }, appCapabilities: {},
     protocolVersion })
     .then(result => {
       if (tornDown) return;

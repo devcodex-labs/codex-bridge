@@ -1,6 +1,7 @@
 #Requires -Version 7.2
 [CmdletBinding()]
-param([switch]$Configure, [switch]$Doctor, [switch]$Help, [switch]$WebApprovals, [switch]$InitializeFunctionsOnly)
+param([switch]$Configure, [switch]$Doctor, [switch]$Help, [switch]$WebApprovals, [switch]$InitializeFunctionsOnly, [switch]$Installed,
+    [Alias('Config')][string]$ConfigurationPath)
 
 $ErrorActionPreference = 'Stop'
 if (-not $IsWindows) { throw 'Run this launcher on Windows in PowerShell 7.2 or later.' }
@@ -45,13 +46,8 @@ function Get-TunnelCredentials([string]$Directory, [string]$TunnelId, [string]$S
     return $credential
 }
 
-function Get-LaunchScope([string]$Project, [int]$Port) {
-    $scope = [Text.Encoding]::UTF8.GetBytes("$($Project.ToUpperInvariant())|$Port")
-    return [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($scope))
-}
-
-function Get-LoopbackToken([string]$Directory, [string]$Project, [int]$Port, [switch]$ReadOnly) {
-    $path = Join-Path $Directory ("bridge-token-" + (Get-LaunchScope $Project $Port))
+function Get-LoopbackToken([string]$Directory, [switch]$ReadOnly) {
+    $path = Join-Path $Directory 'bridge-token'
     if (!(Test-Path -LiteralPath $path)) {
         if ($ReadOnly) { return $null }
         $token = [Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
@@ -69,7 +65,7 @@ function Get-LoopbackToken([string]$Directory, [string]$Project, [int]$Port, [sw
     } catch { throw "Cannot read the saved loopback token. Stop the Bridge before removing this file: $path" }
 }
 
-function Install-TunnelRuntime {
+function Get-TunnelRuntimeSpec([string]$StateDirectory) {
     $version = '0.0.21'
     $arch = switch ([Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()) {
         'X64' { 'amd64' }
@@ -85,10 +81,117 @@ function Install-TunnelRuntime {
         amd64 = 'db590a52993c830a4c806108c3f25345ea986c6248210b86df640e5081ff6a0b'
         arm64 = 'c0a761e328ed9c60ed92688a31013c647af222be1e7fecd700f41cd661c9b8e1'
     }
-    $directory = Join-Path $env:LOCALAPPDATA "CodexBridge\runtime\$version\$arch"
-    $runtime = Join-Path $directory 'tunnel-client-runtime.exe'
+    $directory = Join-Path $StateDirectory "runtime\$version\$arch"
+    return @{ version = $version; arch = $arch; directory = $directory
+        path = Join-Path $directory 'tunnel-client-runtime.exe'; zipHash = $zipHashes[$arch]; exeHash = $exeHashes[$arch] }
+}
+
+function Get-TunnelRuntimeIdentity($Spec) {
+    try {
+        $file = Get-Item -LiteralPath $Spec.path -ErrorAction Stop
+        if ($file.PSIsContainer) { return 'unknown' }
+        if ((Get-FileHash -Algorithm SHA256 -LiteralPath $Spec.path -ErrorAction Stop).Hash -ne $Spec.exeHash) { return 'mismatch' }
+        return 'match'
+    } catch {
+        if ($_.CategoryInfo.Category -eq 'ObjectNotFound') { return 'missing' }
+        return 'unknown'
+    }
+}
+
+function Test-TunnelProcessScope([int]$ProcessId, [string]$HealthFile, [int]$BridgePort) {
+    # Called only after checking the listener PID, image path and pinned file digest.
+    # The target command line stays in local memory and is never returned or logged.
+    $process = @(Get-CimInstance -ClassName Win32_Process -Filter "ProcessId = $ProcessId" `
+        -Property ProcessId,CommandLine -OperationTimeoutSec 2 -ErrorAction Stop)
+    if ($process.Count -ne 1 -or $process[0].ProcessId -ne $ProcessId -or !$process[0].CommandLine) { return $false }
+    if (!('CodexBridge.TunnelLaunchArguments' -as [type])) {
+        Add-Type -ErrorAction Stop -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+
+namespace CodexBridge {
+    public static class TunnelLaunchArguments {
+        [DllImport("shell32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+        private static extern IntPtr CommandLineToArgvW(string commandLine, out int count);
+        [DllImport("kernel32.dll", ExactSpelling = true)]
+        private static extern IntPtr LocalFree(IntPtr memory);
+
+        public static bool Match(string commandLine, string endpoint, string healthFile) {
+            if (String.IsNullOrWhiteSpace(commandLine) || Char.IsWhiteSpace(commandLine[0])) return false;
+            // The native parser tolerates an open quote at end of input. Refuse it
+            // here rather than accepting arguments from an ambiguous launch string.
+            bool quoted = false;
+            int slashes = 0;
+            foreach (char c in commandLine) {
+                if (c == '\\') { slashes++; continue; }
+                if (c == '"' && slashes % 2 == 0) quoted = !quoted;
+                if (c == '\0' || c == '\r' || c == '\n') return false;
+                slashes = 0;
+            }
+            if (quoted) return false;
+
+            IntPtr arguments = CommandLineToArgvW(commandLine, out int count);
+            if (arguments == IntPtr.Zero) return false;
+            try {
+                bool endpointSeen = false, healthSeen = false;
+                for (int i = 1; i < count; i++) {
+                    string argument = Marshal.PtrToStringUni(Marshal.ReadIntPtr(arguments, i * IntPtr.Size));
+                    if (argument == "--") return false;
+                    int equals = argument.IndexOf('=');
+                    string name = equals < 0 ? argument : argument.Substring(0, equals);
+                    if (name.Equals("--mcp.server-url", StringComparison.OrdinalIgnoreCase) ||
+                        name.Equals("-mcp.server-url", StringComparison.OrdinalIgnoreCase)) {
+                        if (endpointSeen || !argument.Equals("--mcp.server-url=" + endpoint, StringComparison.Ordinal)) return false;
+                        endpointSeen = true;
+                    } else if (name.Equals("--health.url-file", StringComparison.OrdinalIgnoreCase) ||
+                               name.Equals("-health.url-file", StringComparison.OrdinalIgnoreCase)) {
+                        if (healthSeen || name != "--health.url-file" || equals < 0 ||
+                            !argument.Substring(equals + 1).Equals(healthFile, StringComparison.OrdinalIgnoreCase)) return false;
+                        healthSeen = true;
+                    }
+                }
+                return endpointSeen && healthSeen;
+            } finally { LocalFree(arguments); }
+        }
+    }
+}
+'@
+    }
+    return [CodexBridge.TunnelLaunchArguments]::Match($process[0].CommandLine,
+        "channel=main,url=http://127.0.0.1:$BridgePort/mcp", [IO.Path]::GetFullPath($HealthFile))
+}
+
+function Get-TunnelListenerIdentity([int]$HealthPort, $Spec, [string]$HealthFile, [int]$BridgePort) {
+    $unknown = @{ state = 'unknown' }
+    try {
+        # An IPv4 wildcard or a dual-stack listener could answer the IPv4 request.
+        $listeners = @(Get-NetTCPConnection -LocalPort $HealthPort -State Listen -ErrorAction Stop | Where-Object {
+            $ip = $null
+            if (![Net.IPAddress]::TryParse($_.LocalAddress, [ref]$ip)) { return $true }
+            if ($ip.IsIPv4MappedToIPv6) { $ip = $ip.MapToIPv4() }
+            $ip.Equals([Net.IPAddress]::Loopback) -or $ip.Equals([Net.IPAddress]::Any) -or $ip.Equals([Net.IPAddress]::IPv6Any)
+        })
+        if ($listeners.Count -ne 1 -or $listeners[0].LocalAddress -ne '127.0.0.1' -or $listeners[0].OwningProcess -le 0) {
+            return $unknown
+        }
+        $owner = Get-Process -Id $listeners[0].OwningProcess -ErrorAction Stop
+        if (!$owner.Path -or !$owner.StartTime) { return $unknown }
+        if ($owner.Path -ine $Spec.path) { return @{ state = 'mismatch' } }
+        $disk = Get-TunnelRuntimeIdentity $Spec
+        if ($disk -ne 'match') { return @{ state = $(if ($disk -eq 'mismatch') { 'mismatch' } else { 'unknown' }) } }
+        if (!(Test-TunnelProcessScope $owner.Id $HealthFile $BridgePort)) { return $unknown }
+        return @{ state = 'match'; id = $owner.Id; started = $owner.StartTime.ToUniversalTime() }
+    } catch { return $unknown }
+}
+
+function Install-TunnelRuntime([string]$StateDirectory) {
+    $spec = Get-TunnelRuntimeSpec $StateDirectory
+    $version = $spec.version
+    $arch = $spec.arch
+    $directory = $spec.directory
+    $runtime = $spec.path
     if (Test-Path -LiteralPath $runtime -PathType Leaf) {
-        if ((Get-FileHash -Algorithm SHA256 -LiteralPath $runtime).Hash -ne $exeHashes[$arch]) {
+        if ((Get-TunnelRuntimeIdentity $spec) -ne 'match') {
             throw "Cached Tunnel Runtime checksum mismatch. Inspect or remove the file at $runtime before trying again."
         }
         return $runtime
@@ -101,12 +204,12 @@ function Install-TunnelRuntime {
         Write-Host "Downloading official Tunnel Runtime-only v$version ($arch)."
         $zip = Join-Path $staging $asset
         Invoke-WebRequest -Uri "https://github.com/openai/tunnel-client/releases/download/v$version/$asset" -OutFile $zip -TimeoutSec 120
-        if ((Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash -ne $zipHashes[$arch]) {
+        if ((Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash -ne $spec.zipHash) {
             throw 'Downloaded Tunnel Runtime archive checksum mismatch.'
         }
         Expand-Archive -LiteralPath $zip -DestinationPath $staging
         $extracted = Join-Path $staging 'tunnel-client-runtime.exe'
-        if ((Get-FileHash -Algorithm SHA256 -LiteralPath $extracted).Hash -ne $exeHashes[$arch]) {
+        if ((Get-FileHash -Algorithm SHA256 -LiteralPath $extracted).Hash -ne $spec.exeHash) {
             throw 'Extracted Tunnel Runtime executable checksum mismatch.'
         }
         New-Item -ItemType Directory -Force -Path $directory | Out-Null
@@ -133,43 +236,83 @@ function Get-BridgeProbe($Endpoint, $Token) {
     }
 }
 
-function Get-LauncherConfig {
-    $config = @{ port = 8765 }
-    if (Test-Path -LiteralPath 'config.local.json') {
-        try {
-            $loaded = Get-Content -LiteralPath 'config.local.json' -Raw | ConvertFrom-Json -AsHashtable
-            if ($loaded -isnot [Collections.IDictionary]) { throw 'Expected a JSON object.' }
-        } catch { throw 'Cannot read config.local.json as a JSON object.' }
-        if ($loaded.Contains('port')) { $config.port = $loaded.port }
-        if (($config.port -isnot [long] -and $config.port -isnot [int]) -or $config.port -lt 1 -or $config.port -gt 65535) {
-            throw 'The local Bridge port must be an integer from 1 to 65535.'
-        }
-        if ($loaded.Contains('codexExecutable') -and ($loaded.codexExecutable -isnot [string] -or !$loaded.codexExecutable)) {
-            throw 'The local codexExecutable must be an absolute path to the native executable.'
-        }
-        $config.codexExecutable = $loaded.codexExecutable
-    }
-    return $config
+function Get-LauncherConfig([string]$Node, [string]$Project, [string[]]$ConfigArguments) {
+    # Run before Push-Location so Node resolves relative paths against the caller's directory.
+    $json = & $Node (Join-Path $Project 'src/index.mjs') --launcher-config @ConfigArguments
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot load the Bridge configuration.' }
+    return ($json | ConvertFrom-Json -AsHashtable)
 }
 
-function Get-TunnelReadiness([string]$HealthFile) {
-    if (!(Test-Path -LiteralPath $HealthFile -PathType Leaf)) {
-        return @{ ready = $false; detail = 'No health address recorded. Launch the Tunnel with npm run start.' }
+function Get-BridgeCommand([string]$Node, [string]$Project, $Config) {
+    $entry = (Join-Path $Project 'src/index.mjs').Replace("'", "''")
+    $command = '$env:CODEX_BRIDGE_EXPECT_INSTANCE = ''{0}''; & ''{1}'' ''{2}''' -f
+        $Config.instanceId, $Node.Replace("'", "''"), $entry
+    if ($Config.installed) { $command += ' --installed' }
+    if ($Config.configPath) { $command += " '$($Config.configPath.Replace("'", "''"))'" }
+    return [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
+}
+
+function Get-TunnelReadiness([string]$HealthFile, $Spec, [int]$BridgePort) {
+    try {
+        $record = Get-Item -LiteralPath $HealthFile -ErrorAction Stop
+        if ($record.PSIsContainer -or $record.LinkType -or $record.Length -gt 64) {
+            return @{ ready = $false; detail = 'Invalid local Tunnel health record. Check the launcher state.' }
+        }
+        $address = (Get-Content -LiteralPath $HealthFile -Raw -ErrorAction Stop).Trim()
+    } catch {
+        if ($_.CategoryInfo.Category -eq 'ObjectNotFound') {
+            return @{ ready = $false; detail = 'No health address recorded. Launch the Tunnel with npm run start.' }
+        }
+        return @{ ready = $false; detail = 'Cannot read the saved Tunnel health address.' }
     }
-    try { $address = (Get-Content -LiteralPath $HealthFile -Raw).Trim() }
-    catch { return @{ ready = $false; detail = 'Cannot read the saved Tunnel health address.' } }
     if ($address -cnotmatch '^http://127\.0\.0\.1:([1-9][0-9]{0,4})/?$' -or [int]$Matches[1] -gt 65535) {
         return @{ ready = $false; detail = 'Invalid loopback Tunnel health address. Restart the Tunnel.' }
     }
+    $healthPort = [int]$Matches[1]
+    $before = Get-TunnelListenerIdentity $healthPort $Spec $HealthFile $BridgePort
+    if ($before.state -ne 'match') {
+        $detail = if ($before.state -eq 'mismatch') { 'Loopback listener does not match the pinned Tunnel Runtime.' }
+            else { 'Tunnel readiness unknown: cannot verify the loopback listener and its launch scope.' }
+        return @{ ready = $false; binding = $before.state; detail = $detail }
+    }
     try {
-        $response = Invoke-WebRequest -Uri ($address.TrimEnd('/') + '/readyz') -NoProxy -MaximumRedirection 0 -TimeoutSec 2 -SkipHttpErrorCheck
-        if ($response.StatusCode -eq 200) { return @{ ready = $true; detail = 'Local readiness endpoint returned HTTP 200.' } }
-        return @{ ready = $false; detail = "Local readiness endpoint returned HTTP $($response.StatusCode). Check the Tunnel window." }
-    } catch { return @{ ready = $false; detail = 'Tunnel health endpoint is unreachable. Check the Tunnel window.' } }
+        $response = Invoke-WebRequest -Uri ($address.TrimEnd('/') + '/readyz') -NoProxy -MaximumRedirection 0 -DisableKeepAlive -TimeoutSec 2 -SkipHttpErrorCheck
+        $status = [int]$response.StatusCode
+    } catch {
+        $status = [int]$_.Exception.Response.StatusCode
+        if ($status -lt 100 -or $status -gt 599) {
+            return @{ ready = $false; binding = 'unknown'; detail = 'Tunnel health request did not complete. Check the Tunnel window.' }
+        }
+        return @{ ready = $false; binding = 'unknown'; httpStatus = $status; detail = "Tunnel health request stopped at HTTP $status." }
+    }
+    $after = Get-TunnelListenerIdentity $healthPort $Spec $HealthFile $BridgePort
+    if ($after.state -ne 'match' -or $after.id -ne $before.id -or $after.started -ne $before.started) {
+        return @{ ready = $false; binding = 'unknown'; httpStatus = $status
+            detail = "Tunnel readiness unknown: listener identity changed or could not be reverified after HTTP $status." }
+    }
+    if ($status -eq 200) { return @{ ready = $true; binding = 'match'; httpStatus = $status; detail = 'Verified local Tunnel listener returned HTTP 200.' } }
+    return @{ ready = $false; binding = 'match'; httpStatus = $status; detail = "Verified local Tunnel listener returned HTTP $status. Check the Tunnel window." }
+}
+
+function Show-TunnelRuntimeDiagnostics([string]$Directory, [string]$HealthFile, [int]$BridgePort) {
+    $spec = $null
+    try {
+        $spec = Get-TunnelRuntimeSpec $Directory
+        $identity = Get-TunnelRuntimeIdentity $spec
+        Write-Host "[INFO] Tunnel Runtime cache v$($spec.version) ($($spec.arch)): $identity"
+    } catch {
+        Write-Host '[INFO] Tunnel Runtime cache: unknown'
+    }
+    $readiness = Get-TunnelReadiness $HealthFile $spec $BridgePort
+    Write-Host "[INFO] Tunnel Runtime listener identity: $($readiness.binding ?? 'unknown')"
+    $label = if ($readiness.ready) { 'OK' } else { 'FAIL' }
+    Write-Host "[$label] Tunnel Runtime local readiness: $($readiness.detail)"
+    Write-Host '[INFO] ChatGPT Connector reachability: not checked'
+    return $readiness
 }
 
 function Get-DeploymentProbe([string]$Node, $Config, [switch]$WithChrome) {
-    $options = @{ codexExecutable = $Config.codexExecutable }
+    $options = @{ codexExecutable = $Config.codexExecutable; installed = [bool]$Config.installed }
     if ($WithChrome) {
         $options.chrome = @(
             foreach ($base in @($env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:LOCALAPPDATA)) {
@@ -185,22 +328,23 @@ import { filteredEnvironment } from './src/app-server.mjs';
 import { pinNativeExecutable, resolveCodexExecutable } from './src/codex-executable.mjs';
 import { bridgeVersion, readDeployment } from './src/deployment.mjs';
 
-const { build } = await readDeployment();
+const options = JSON.parse(process.argv[2]);
+const { build } = await readDeployment(undefined, { installed: options.installed });
 let native = null;
 let browser;
+let windowsMcp;
 try {
-  const options = JSON.parse(process.argv[2]);
   const configured = options.codexExecutable || undefined;
   if (configured && !path.isAbsolute(configured)) throw new Error();
   const executable = await resolveCodexExecutable(configured);
   const env = filteredEnvironment();
   native = await pinNativeExecutable(executable, { cwd: process.cwd(), env });
   if (options.chrome) {
-    const { inspectChrome } = await import('./scripts/chrome-doctor.mjs');
-    browser = await inspectChrome(executable, { env, chrome: options.chrome });
+    const { inspectOptionalMcp } = await import('./scripts/chrome-doctor.mjs');
+    ({ browser, windowsMcp } = await inspectOptionalMcp(executable, { env, chrome: options.chrome }));
   }
 } catch { /* The launcher reports local diagnostics without command stderr or paths. */ }
-console.log(JSON.stringify({ bridgeVersion, build, native, browser }));
+console.log(JSON.stringify({ bridgeVersion, build, native, browser, windowsMcp }));
 '@
     $json = $probeScript | & $Node --input-type=module - ($options | ConvertTo-Json -Compress) 2>$null
     if ($LASTEXITCODE -ne 0 -or !$json) { return $null }
@@ -221,7 +365,7 @@ function Show-BridgeDeployment($Running, $Expected) {
     $runningCodex = $Running.codexVersion ?? $Running.version
     $nativeMismatch = ($runningCodex -and $Expected.native.version -and $runningCodex -cne $Expected.native.version) -or
         ($nativeComparable -and $Running.nativeIdentity.sha256 -cne $Expected.native.sha256)
-    if ($localMismatch) { Write-Warning 'Running Bridge deployment differs from the checkout. Arrange a manual restart when safe.' }
+    if ($localMismatch) { Write-Warning 'Running Bridge deployment differs from the expected installation. Arrange a manual restart when safe.' }
     if ($nativeMismatch) { Write-Warning 'Running Codex identity differs from the configured executable. Arrange a manual update when safe.' }
     if ($Running.recovery.failure -in 'native-identity-mismatch', 'native-identity-unavailable') {
         Write-Warning "Native recovery stopped ($($Running.recovery.failure)). Check the intended executable before restarting Bridge manually."
@@ -232,12 +376,17 @@ function Show-BridgeDeployment($Running, $Expected) {
     if ($Running.build.state -in 'dirty', 'mismatch' -or $Expected.build.state -in 'dirty', 'mismatch') {
         Write-Warning 'Deployment source or dependency metadata does not match its recorded baseline.'
     }
-    return ($comparable -and $nativeComparable -and !$localMismatch -and !$nativeMismatch -and
-        $Running.build.state -eq 'clean' -and $Expected.build.state -eq 'clean')
+    $packageMode = $Expected.build.mode -eq 'package'
+    if ($packageMode) { Write-Host '  Package source provenance: unverified' }
+    $sameMode = ($Running.build.mode -eq 'package') -eq $packageMode
+    $requiredState = if ($packageMode) { 'package-match' } else { 'clean' }
+    return ($comparable -and $nativeComparable -and !$localMismatch -and !$nativeMismatch -and $sameMode -and
+        $Running.build.state -eq $requiredState -and $Expected.build.state -eq $requiredState)
 }
 
-function Invoke-BridgeDoctor([string]$Node, [string]$Project, [string]$Directory, $Config) {
+function Invoke-BridgeDoctor([string]$Node, [string]$Directory, $Config) {
     $expected = Get-DeploymentProbe $Node $Config -WithChrome
+    $instanceDirectory = Join-Path $Directory ("instances/" + $Config.instanceId)
     $codexReady = [bool]$expected.native.version
     if ($codexReady) { Write-Host "[OK] Codex: $($expected.native.version)" }
     else { Write-Host '[FAIL] Codex: cannot verify the native CLI identity. Check PATH or codexExecutable.' }
@@ -247,18 +396,20 @@ function Invoke-BridgeDoctor([string]$Node, [string]$Project, [string]$Directory
     $identityReady = $false
     try {
         $token = $env:CODEX_BRIDGE_TOKEN
-        if (!$token) { $token = Get-LoopbackToken $Directory $Project $port -ReadOnly }
+        if (!$token) { $token = Get-LoopbackToken $instanceDirectory -ReadOnly }
         if ($token -cnotmatch '^[A-Za-z0-9_-]{32,128}$') {
             Write-Host '[FAIL] Bridge: no usable loopback credential. Run npm run start.'
         } else {
             $probe = Get-BridgeProbe $endpoint $token
-            $bridgeReady = $probe.status.ready -eq $true
+            $bridgeReady = $probe.status.ready -eq $true -and $probe.status.build.instanceId -ceq $Config.instanceId
             if ($probe.status) { $identityReady = Show-BridgeDeployment $probe.status $expected }
             if ($bridgeReady) {
                 Write-Host "[OK] Bridge: $endpoint"
                 Write-Host "  Sandbox: $($probe.status.sandbox)"
                 Write-Host "  Default model: $($probe.status.defaultModel ?? 'Codex-managed')"
                 Write-Host "  Default reasoning effort: $($probe.status.defaultReasoningEffort ?? 'Codex-managed')"
+            } elseif ($probe.status -and $probe.status.build.instanceId -cne $Config.instanceId) {
+                Write-Host '[FAIL] Bridge: loopback listener belongs to another or unverified instance.'
             } elseif ($probe.status) {
                 Write-Host '[FAIL] Bridge: listener is reachable, but its Codex App Server is not ready.'
             } elseif ($probe.http) {
@@ -269,10 +420,8 @@ function Invoke-BridgeDoctor([string]$Node, [string]$Project, [string]$Directory
         }
     } catch { Write-Host '[FAIL] Bridge: cannot read the saved loopback credential.' }
 
-    $healthFile = Join-Path $Directory ("tunnel-health-" + (Get-LaunchScope $Project $port))
-    $tunnel = Get-TunnelReadiness $healthFile
-    $label = if ($tunnel.ready) { 'OK' } else { 'FAIL' }
-    Write-Host "[$label] Tunnel Runtime: $($tunnel.detail)"
+    $healthFile = Join-Path $instanceDirectory 'health-url'
+    $tunnel = Show-TunnelRuntimeDiagnostics $Directory $healthFile $port
     $browser = $expected.browser
     Write-Host "[OPTIONAL] Chrome MCP inventory: $($browser.inventory ?? 'unavailable'); native discovery and runtime health not checked"
     foreach ($entry in $browser.entries) {
@@ -281,56 +430,79 @@ function Invoke-BridgeDoctor([string]$Node, [string]$Project, [string]$Directory
             Write-Host "    MCP $($entry.version); source=$($entry.source); $($entry.location); Chrome=$($entry.chromeVersion ?? 'unknown'); $($entry.compatibility)"
         }
     }
+    $windows = $expected.windowsMcp
+    Write-Host "[OPTIONAL] Windows MCP: inventory=$($windows.inventory ?? 'unavailable'); configuration=$($windows.configuration ?? 'unknown'); entry=$($windows.entry ?? 'not-checked'); resolution=$($windows.resolution ?? 'not-checked')"
+    Write-Host "  Package version: $($windows.version ?? 'unknown'); source=$($windows.source ?? 'unknown'); native discovery, startup and desktop operation not checked"
     if ($codexReady -and $bridgeReady -and $tunnel.ready -and $identityReady) { return 0 }
     return 1
 }
 
 if ($InitializeFunctionsOnly) { return }
 if ($WebApprovals) {
-    throw 'Usage: --web-approvals is no longer supported. Set approvalPolicy and approvalsReviewer in config.local.json.'
+    throw 'Usage: --web-approvals is no longer supported. Set approvalPolicy and approvalsReviewer in the Bridge configuration.'
 }
 if ($Help) {
-    Write-Output 'Usage: npm run start, npm run start:configure, or npm run doctor'
+    Write-Output 'Usage: npm run start, npm run start:configure, or npm run doctor, with optional -- --config <path>'
     return
 }
 
 $project = Split-Path $PSScriptRoot -Parent
-$stateDirectory = Join-Path $env:LOCALAPPDATA 'CodexBridge'
+$node = (Get-Command node.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+$nodeVersion = & $node --version
+if ($LASTEXITCODE -ne 0 -or $nodeVersion -notmatch '^v(\d+\.\d+\.\d+)' -or [version]$Matches[1] -lt [version]'22.13.0') {
+    throw 'Install Node.js 22.13.0 or later.'
+}
+$configArguments = if ($PSBoundParameters.ContainsKey('ConfigurationPath')) {
+    if (!$ConfigurationPath) { throw 'An explicit configuration path cannot be empty.' }
+    ,@($ConfigurationPath)
+}
+$config = Get-LauncherConfig $node $project $configArguments
+$config.installed = $Installed.IsPresent
+$stateDirectory = $config.dataRoot
+$instanceDirectory = Join-Path $stateDirectory ("instances/" + $config.instanceId)
 $suppliedTunnelId = $env:CONTROL_PLANE_TUNNEL_ID
 $suppliedKey = $env:CONTROL_PLANE_API_KEY
 Remove-Item -LiteralPath Env:CONTROL_PLANE_API_KEY, Env:CONTROL_PLANE_TUNNEL_ID -ErrorAction SilentlyContinue
 Push-Location $project
+$launcherLock = $null
 try {
-    $node = (Get-Command node.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
-    $nodeVersion = & $node --version
-    if ($LASTEXITCODE -ne 0 -or $nodeVersion -notmatch '^v(\d+\.\d+\.\d+)' -or [version]$Matches[1] -lt [version]'22.13.0') {
-        throw 'Install Node.js 22.13.0 or later.'
+    if ($Doctor) { exit (Invoke-BridgeDoctor $node $stateDirectory $config) }
+    if ($Installed) {
+        $build = & $node (Join-Path $project 'src/index.mjs') --package-check
+        if ($LASTEXITCODE -ne 0 -or ($build | ConvertFrom-Json).state -ne 'package-match') {
+            throw 'Cannot verify the installed Bridge package and dependencies. Reinstall the approved package with npm.'
+        }
     }
-    $config = Get-LauncherConfig
-    if ($Doctor) { exit (Invoke-BridgeDoctor $node $project $stateDirectory $config) }
+    New-Item -ItemType Directory -Path $instanceDirectory -Force | Out-Null
+    try {
+        $launcherLock = [IO.File]::Open((Join-Path $instanceDirectory 'launcher.lock'),
+            [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::Write, [IO.FileShare]::None)
+    } catch [IO.IOException] { throw 'Cannot acquire the Bridge instance launcher lock. Check for another launcher.' }
     $port = $config.port
     $endpoint = "http://127.0.0.1:$port/mcp"
     if (!$env:CODEX_BRIDGE_TOKEN) {
-        $env:CODEX_BRIDGE_TOKEN = Get-LoopbackToken $stateDirectory $project $port
+        $env:CODEX_BRIDGE_TOKEN = Get-LoopbackToken $instanceDirectory
     }
     $probe = Get-BridgeProbe $endpoint $env:CODEX_BRIDGE_TOKEN
     $status = $probe.status
     if (!$status -and $probe.http) { throw "Another loopback listener answered HTTP $($probe.http) without an authenticated Bridge status." }
     if (!$status) {
-        $stamp = 'node_modules/.codex-bridge-lock'
-        $lockHash = (Get-FileHash -Algorithm SHA256 -LiteralPath 'package-lock.json').Hash
-        if (!(Test-Path -LiteralPath $stamp -PathType Leaf) -or
-            !(Test-Path -LiteralPath 'node_modules/@modelcontextprotocol/sdk/package.json' -PathType Leaf) -or
-            (Get-Content -LiteralPath $stamp -Raw).Trim() -ne $lockHash) {
-            $npm = (Get-Command npm.cmd -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
-            & $npm ci --ignore-scripts --no-audit --no-fund
-            if ($LASTEXITCODE -ne 0) { throw 'Could not install the locked Bridge dependencies.' }
-            Set-Content -LiteralPath $stamp -Value $lockHash
+        if (!$Installed) {
+            $stamp = 'node_modules/.codex-bridge-lock'
+            $lockHash = (Get-FileHash -Algorithm SHA256 -LiteralPath 'package-lock.json').Hash
+            if (!(Test-Path -LiteralPath $stamp -PathType Leaf) -or
+                !(Test-Path -LiteralPath 'node_modules/@modelcontextprotocol/sdk/package.json' -PathType Leaf) -or
+                (Get-Content -LiteralPath $stamp -Raw).Trim() -ne $lockHash) {
+                $npm = (Get-Command npm.cmd -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+                & $npm ci --ignore-scripts --no-audit --no-fund
+                if ($LASTEXITCODE -ne 0) { throw 'Could not install the locked Bridge dependencies.' }
+                Set-Content -LiteralPath $stamp -Value $lockHash
+            }
         }
 
         # A separate console keeps the Bridge and its local approval prompt alive when the Tunnel stops.
         $shell = (Get-Process -Id $PID).Path
-        $bridgeArgs = '-NoLogo -NoProfile -NoExit -Command node.exe src/index.mjs'
+        $bridgeArgs = '-NoLogo -NoProfile -NoExit -EncodedCommand ' + (Get-BridgeCommand $node $project $config)
         $bridge = Start-Process -FilePath $shell -ArgumentList $bridgeArgs -WorkingDirectory $project -PassThru
         $deadline = [DateTime]::UtcNow.AddSeconds(90)
         do {
@@ -338,16 +510,19 @@ try {
             $status = (Get-BridgeProbe $endpoint $env:CODEX_BRIDGE_TOKEN).status
         } while (!$status -and !$bridge.HasExited -and [DateTime]::UtcNow -lt $deadline)
     }
-    if ($status) { $null = Show-BridgeDeployment $status (Get-DeploymentProbe $node $config) }
+    if ($status) {
+        if ($status.build.instanceId -cne $config.instanceId) { throw 'The loopback listener belongs to another or unverified Bridge instance.' }
+        $deploymentMatches = Show-BridgeDeployment $status (Get-DeploymentProbe $node $config)
+        if ($Installed -and !$deploymentMatches) { throw 'The running Bridge does not match this installation.' }
+    }
     if (!$status.ready) {
         throw 'Bridge did not become ready. Check the other PowerShell window for the Codex startup error, then close it after reading the error.'
     }
     Write-Host 'Bridge ready. The Bridge window stays open when the Tunnel stops.'
-    $credentials = Get-TunnelCredentials $stateDirectory $suppliedTunnelId $suppliedKey -Configure:$Configure
-    $runtime = Install-TunnelRuntime
+    $credentials = Get-TunnelCredentials $instanceDirectory $suppliedTunnelId $suppliedKey -Configure:$Configure
+    $runtime = Install-TunnelRuntime $stateDirectory
 
-    New-Item -ItemType Directory -Path $stateDirectory -Force | Out-Null
-    $healthFile = Join-Path $stateDirectory ("tunnel-health-" + (Get-LaunchScope $project $port))
+    $healthFile = Join-Path $instanceDirectory 'health-url'
     $env:CONTROL_PLANE_API_KEY = $credentials.GetNetworkCredential().Password
     $env:CONTROL_PLANE_TUNNEL_ID = $credentials.UserName
     Write-Host 'Keep this window open and refresh the existing private ChatGPT connector when the Runtime is ready.'
@@ -364,6 +539,7 @@ try {
     & $runtime @runtimeArgs
     if ($LASTEXITCODE -ne 0) { throw "Tunnel Runtime exited with code $LASTEXITCODE." }
 } finally {
+    if ($launcherLock) { $launcherLock.Dispose() }
     if ($null -ne $suppliedKey) { $env:CONTROL_PLANE_API_KEY = $suppliedKey }
     else { Remove-Item Env:CONTROL_PLANE_API_KEY -ErrorAction SilentlyContinue }
     if ($null -ne $suppliedTunnelId) { $env:CONTROL_PLANE_TUNNEL_ID = $suppliedTunnelId }

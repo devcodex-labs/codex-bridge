@@ -1,23 +1,454 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import fs, { access, mkdir, mkdtemp, readFile, realpath, rename, writeFile, rm } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
-import { delimiter, join } from 'node:path';
+import { delimiter, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { createServer } from 'node:net';
 import { spawnAppServer } from '../src/app-server.mjs';
 import { executableDigest, resolveCodexExecutable, verifyNativeExecutable } from '../src/codex-executable.mjs';
-import { inspectChrome } from '../scripts/chrome-doctor.mjs';
+import { inspectChrome, inspectOptionalMcp } from '../scripts/chrome-doctor.mjs';
 import { callMethods, queryMethods } from '../src/boundary.mjs';
+import { loadStartupConfig } from '../src/index.mjs';
+import { createPackageManifest, packageFiles, packageManifestName, readDeployment } from '../src/deployment.mjs';
 
 const entry = fileURLToPath(new URL('../src/index.mjs', import.meta.url));
 const token = randomBytes(32).toString('base64url');
+
+test('N02 Windows config uses only the user default or an explicit caller-relative path', {
+  skip: process.platform !== 'win32'
+}, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'codex-bridge-n02-'));
+  const previous = process.env.LOCALAPPDATA;
+  process.env.LOCALAPPDATA = root;
+  t.after(async () => {
+    if (previous === undefined) delete process.env.LOCALAPPDATA;
+    else process.env.LOCALAPPDATA = previous;
+    await rm(root, { recursive: true, force: true });
+  });
+  const caller = join(root, 'caller A');
+  const other = join(root, 'caller B');
+  const userRoot = join(root, 'CodexBridge');
+  await Promise.all([caller, other, userRoot].map(directory => mkdir(directory)));
+  const legacy = join(caller, 'config.local.json');
+  const defaultFile = join(userRoot, 'config.json');
+  const artifacts = join(root, 'my artifacts');
+  await writeFile(legacy, JSON.stringify({ port: 18766, allowedRoots: [caller, other], tempArtifactsDir: artifacts }));
+  const initial = await loadStartupConfig(undefined, caller);
+  assert.equal(initial.config.port, 8765);
+  assert.equal(initial.config.sandbox, 'read-only');
+  assert.deepEqual(await loadStartupConfig(undefined, other), initial);
+  await writeFile(defaultFile, '{}');
+  assert.equal((await loadStartupConfig(undefined, other)).instanceId, initial.instanceId);
+  assert.equal((await loadStartupConfig(defaultFile, other)).instanceId, initial.instanceId);
+  await writeFile(defaultFile, '{"port":18766}');
+  const relative = await loadStartupConfig('config.local.json', caller);
+  const absolute = await loadStartupConfig(legacy, other);
+  assert.deepEqual(relative, absolute);
+  const configuredDefault = await loadStartupConfig(undefined, other);
+  assert.equal(configuredDefault.config.port, relative.config.port);
+  assert.notEqual(configuredDefault.instanceId, relative.instanceId);
+  assert.deepEqual(absolute.config.allowedRoots, [caller, other]);
+  assert.equal(absolute.config.tempArtifactsDir, artifacts);
+  await assert.rejects(access(artifacts), { code: 'ENOENT' });
+  await assert.rejects(loadStartupConfig('missing.json', caller), /Cannot read/);
+  await assert.rejects(loadStartupConfig('C:relative.json', caller), /caller-relative/);
+  await writeFile(defaultFile, '{');
+  await assert.rejects(loadStartupConfig(undefined, caller), /Cannot read/);
+  await writeFile(defaultFile, '{"tempArtifactsDir":"relative"}');
+  await assert.rejects(loadStartupConfig(undefined, caller), /tempArtifactsDir/);
+  await writeFile(legacy, '{"port":18767}');
+  assert.notEqual((await loadStartupConfig(legacy, other)).instanceId, relative.instanceId);
+});
+
+test('N02 deployment without Git does not claim a verified identity', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'codex-bridge-n02-build-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const deployment = await readDeployment(root);
+  assert.equal(deployment.build.state, 'unknown');
+  assert.equal(deployment.build.commit, null);
+});
+
+test('N02-R01 explicit CLI config values can start with dashes', {
+  skip: process.platform !== 'win32'
+}, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'codex-bridge-n02-cli-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const caller = join(root, 'caller');
+  const install = join(root, 'install');
+  await Promise.all([caller, join(install, 'scripts'), join(install, 'src')].map(directory =>
+    mkdir(directory, { recursive: true })));
+  for (const file of ['package.json', 'scripts/cli.mjs', 'scripts/start.mjs', 'src/index.mjs', 'src/deployment.mjs', 'src/boundary.mjs']) {
+    await fs.copyFile(new URL('../' + file, import.meta.url), join(install, file));
+  }
+  // Exercise the real wrapper, PowerShell binding and Node projection. Exit after
+  // configuration selection, before doctor contacts even a synthetic endpoint.
+  const launcher = await readFile(new URL('../scripts/start-windows.ps1', import.meta.url), 'utf8');
+  const anchor = '$config = Get-LauncherConfig $node $project $configArguments';
+  assert.ok(launcher.includes(anchor));
+  await writeFile(join(install, 'scripts', 'start-windows.ps1'),
+    launcher.replace(anchor, anchor + '\nif ($Configure -and $config.port -eq 18985) { exit 37 }\n' +
+      '[pscustomobject]@{ port = $config.port; installed = [bool]$Installed; configure = [bool]$Configure; ' +
+      'doctor = [bool]$Doctor; path = $config.configPath; instanceId = $config.instanceId } | ConvertTo-Json -Compress\nexit 0'));
+  const unusual = join(caller, '--workspace.json');
+  await writeFile(unusual, '{"port":18983}');
+  await writeFile(join(caller, 'regular.json'), '{"port":18984}');
+  await writeFile(join(caller, 'with spaces.json'), '{"port":18986}');
+  await writeFile(join(caller, 'forward-exit.json'), '{"port":18985}');
+  const options = {
+    cwd: caller, encoding: 'utf8', timeout: 15000, windowsHide: true,
+    env: { ...process.env, LOCALAPPDATA: join(root, 'data'), CODEX_BRIDGE_TOKEN: token,
+      CODEX_BRIDGE_EXPECT_INSTANCE: 'fixture-stop-before-startup' }
+  };
+  const node = (...args) => spawnSync(process.execPath, [entry, ...args], options);
+  const windows = (...args) => spawnSync(process.execPath, [
+    join(install, 'scripts', 'start.mjs'), '--doctor', ...args
+  ], options);
+  const installed = (...args) => spawnSync(process.execPath, [join(install, 'scripts', 'cli.mjs'), ...args], options);
+  const cases = [
+    ['--workspace.json', 18983], ['.\\--workspace.json', 18983],
+    ['regular.json', 18984], [unusual, 18983]
+  ];
+  for (const [file, port] of cases) {
+    const probe = node('--launcher-config', file);
+    assert.equal(probe.status, 0, probe.stderr);
+    assert.equal(JSON.parse(probe.stdout).port, port);
+    const wrapper = windows('--config', file);
+    assert.equal(wrapper.status, 0, wrapper.stderr);
+    assert.equal(JSON.parse(wrapper.stdout).port, port, wrapper.stdout);
+    const packaged = installed('doctor', '--config', file);
+    assert.equal(packaged.status, 0, packaged.stderr);
+    const projection = JSON.parse(packaged.stdout);
+    assert.equal(projection.port, port);
+    assert.equal(projection.installed, true);
+    assert.equal(projection.doctor, true);
+  }
+  const direct = node('--', '--workspace.json');
+  assert.equal(direct.status, 1);
+  assert.match(direct.stderr, /configuration changed before startup/);
+  for (const args of [['--workspace.json'], ['--'], ['--web-approvals'], ['regular.json', 'extra']]) {
+    const result = node(...args);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /Usage:/);
+  }
+  for (const args of [['--unknown'], ['--config'], ['--config', '--doctor'],
+    ['--config', 'regular.json', '--config', 'regular.json'], ['--config', 'regular.json', 'extra']]) {
+    const result = windows(...args);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /^Usage: npm run start, npm run start:configure, or npm run doctor/);
+  }
+  for (const result of [node('--launcher-config', '--missing.json'), windows('--config', '--missing.json')]) {
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /Cannot read the local Bridge JSON configuration/);
+  }
+  const plainStart = installed('start', '--config', '--workspace.json');
+  assert.equal(plainStart.status, 0, plainStart.stderr);
+  const started = JSON.parse(plainStart.stdout);
+  assert.equal(started.port, 18983);
+  assert.equal(started.path, unusual);
+  assert.equal(started.installed, true);
+  assert.equal(started.configure, false);
+  assert.equal(started.doctor, false);
+  for (const [file, port] of [...cases, ['with spaces.json', 18986]]) {
+    const original = installed('start', '--configure', '--config', file);
+    const alias = installed('configure', '--config', file);
+    assert.equal(original.status, 0, original.stderr);
+    assert.equal(alias.status, 0, alias.stderr);
+    const projection = JSON.parse(alias.stdout);
+    assert.deepEqual(projection, JSON.parse(original.stdout));
+    assert.equal(projection.port, port);
+    assert.equal(projection.path, resolve(caller, file));
+    assert.equal(projection.installed, true);
+    assert.equal(projection.configure, true);
+    assert.equal(projection.doctor, false);
+    assert.match(projection.instanceId, /^[a-f0-9]{64}$/);
+  }
+  const help = installed('--help');
+  assert.equal(help.status, 0, help.stderr);
+  assert.match(help.stdout, /^Usage: codex-bridge .*\| configure \| doctor\]/);
+  assert.doesNotMatch(help.stdout, /npm run/);
+  for (const command of [['start'], ['doctor'], ['configure'], ['start', '--configure']]) {
+    for (const args of [['--config'], ['--unknown'], ['--config', 'regular.json', '--config', 'regular.json'],
+      ['--config', 'regular.json', 'extra']]) {
+      const result = installed(...command, ...args);
+      assert.equal(result.status, 1);
+      assert.equal(result.stderr, help.stdout, [...command, ...args].join(' '));
+    }
+  }
+  for (const args of [['start', '--doctor'], ['doctor', '--configure'], ['configure', '--configure'],
+    ['configure', '--config', '--configure'], ['start', '--configure', '--configure']]) {
+    const result = installed(...args);
+    assert.equal(result.status, 1);
+    assert.equal(result.stderr, help.stdout, args.join(' '));
+  }
+  assert.equal(installed('start', '--configure', '--config', 'forward-exit.json').status, 37);
+  assert.equal(installed('configure', '--config', 'forward-exit.json').status, 37);
+});
+
+test('N01 package CLI help, version and unknown command work without user configuration', async () => {
+  const cli = fileURLToPath(new URL('../scripts/cli.mjs', import.meta.url));
+  const run = (...args) => spawnSync(process.execPath, [cli, ...args], { encoding: 'utf8', cwd: tmpdir(), windowsHide: true });
+  const help = run('--help');
+  assert.equal(help.status, 0, help.stderr);
+  const noArgs = run();
+  assert.equal(noArgs.status, 0, noArgs.stderr);
+  assert.match(help.stdout, /^Usage: codex-bridge/);
+  assert.match(help.stdout, /configure is equivalent to start --configure and may start Bridge and Tunnel/);
+  assert.equal(noArgs.stdout, help.stdout);
+  const version = run('--version');
+  assert.equal(version.status, 0, version.stderr);
+  assert.equal(version.stdout.trim(), JSON.parse(await readFile(new URL('../package.json', import.meta.url))).version);
+  for (const args of [['--version', 'extra'], ['--help', 'extra'], ['invalid']]) {
+    const result = run(...args);
+    assert.equal(result.status, 1);
+    assert.equal(result.stderr, help.stdout);
+    assert.doesNotMatch(result.stderr, /npm run/);
+  }
+});
+
+test('N01 staged package identity checks files and resolved dependency versions without Git', async t => {
+  const fixture = await mkdtemp(join(tmpdir(), 'codex-bridge-n01-'));
+  t.after(() => rm(fixture, { recursive: true, force: true }));
+  const prefix = join(fixture, 'node_modules');
+  await mkdir(prefix);
+  const stage = join(prefix, 'codex-bridge');
+  const generator = fileURLToPath(new URL('../scripts/prepare-package.mjs', import.meta.url));
+  const generated = spawnSync(process.execPath, [generator, stage], { encoding: 'utf8', cwd: fixture, windowsHide: true });
+  assert.equal(generated.status, 0, generated.stderr);
+  const approval = join(stage, 'src/approval.html');
+  const original = await readFile(approval);
+  const identity = join(stage, packageManifestName);
+  const manifestBytes = await readFile(identity);
+  const lock = await readFile(new URL('../package-lock.json', import.meta.url));
+  assert.deepEqual(await readFile(join(stage, 'npm-shrinkwrap.json')), lock);
+  assert.deepEqual(Object.keys(JSON.parse(manifestBytes).files), [...packageFiles]);
+  const inspect = async () => (await readDeployment(stage, { installed: true })).build;
+  const packages = JSON.parse(lock).packages;
+  assert.deepEqual(packages[''].bundleDependencies, Object.keys(packages[''].dependencies));
+  const makePackage = async (directory, name, version) => {
+    await mkdir(directory, { recursive: true });
+    await writeFile(join(directory, 'index.cjs'), 'throw new Error("dependency must not execute");');
+    const exports = name === '@modelcontextprotocol/sdk' ? { './server/mcp.js': './index.cjs' } : undefined;
+    await writeFile(join(directory, 'package.json'), JSON.stringify({ name, version, main: 'index.cjs', exports }));
+  };
+  for (const [file, { version }] of Object.entries(packages)) {
+    if (file) await makePackage(join(stage, file), file.split('node_modules/').at(-1), version);
+  }
+  await mkdir(join(stage, 'node_modules/.bin'));
+  await writeFile(join(stage, 'node_modules/.bin/fixture.cmd'), 'echo fixture');
+  await writeFile(join(stage, 'node_modules/.package-lock.json'), '{}');
+  const valid = await inspect();
+  assert.equal(valid.state, 'package-match', JSON.stringify(valid));
+  assert.equal(valid.mode, 'package');
+  assert.equal(valid.source, 'unverified');
+  assert.equal(valid.commit, null);
+  assert.match(valid.sourceBase, /^[a-f0-9]{40}$/);
+  assert.equal((await readDeployment(stage)).build.state, 'unknown');
+  await writeFile(approval, 'tampered');
+  assert.equal((await inspect()).state, 'mismatch');
+  await writeFile(approval, original);
+  await rename(approval, approval + '.absent');
+  assert.equal((await inspect()).state, 'mismatch');
+  await rename(approval + '.absent', approval);
+  await rename(identity, identity + '.absent');
+  assert.equal((await inspect()).state, 'unknown');
+  await writeFile(identity, '{');
+  assert.equal((await inspect()).state, 'unknown');
+  await writeFile(identity, JSON.stringify({ ...JSON.parse(manifestBytes), version: '0.0.0' }));
+  assert.equal((await inspect()).state, 'mismatch');
+  await writeFile(identity, manifestBytes);
+  const jose = join(stage, 'node_modules/jose');
+  const metadata = join(jose, 'package.json');
+  const originalMetadata = await readFile(metadata);
+  await writeFile(metadata, JSON.stringify({ ...JSON.parse(originalMetadata), version: '0.0.0' }));
+  assert.equal((await inspect()).dependencies, 'mismatch');
+  assert.equal((await inspect()).state, 'mismatch');
+  await writeFile(metadata, originalMetadata);
+  await rename(jose, jose + '.absent');
+  await makePackage(join(prefix, 'jose'), 'jose', packages['node_modules/jose'].version);
+  assert.equal((await inspect()).dependencies, 'mismatch');
+  await rename(jose + '.absent', jose);
+
+  const shadow = join(stage, 'node_modules/@modelcontextprotocol/sdk/node_modules/jose');
+  await makePackage(shadow, 'jose', packages['node_modules/jose'].version);
+  assert.equal((await inspect()).dependencies, 'mismatch');
+  await rm(shadow, { recursive: true });
+  assert.equal((await inspect()).state, 'package-match');
+
+  const esm = join(stage, 'node_modules/@modelcontextprotocol/sdk/dist/esm/server');
+  const nested = join(esm, 'node_modules');
+  const resolveZod = () => {
+    const result = spawnSync(process.execPath, ['--input-type=module', '--eval', 'console.log(import.meta.resolve("zod"))'], {
+      cwd: esm, encoding: 'utf8', windowsHide: true
+    });
+    assert.equal(result.status, 0, result.stderr);
+    return fileURLToPath(result.stdout.trim());
+  };
+  await mkdir(esm, { recursive: true });
+  assert.equal(resolveZod(), join(stage, 'node_modules/zod/index.cjs'));
+  await makePackage(join(nested, 'zod'), 'zod', packages['node_modules/zod'].version);
+  assert.equal(resolveZod(), join(nested, 'zod/index.cjs'));
+  const nestedMismatch = await inspect();
+  assert.equal(nestedMismatch.packageFiles, 'match');
+  assert.equal(nestedMismatch.dependencies, 'mismatch');
+  assert.equal(nestedMismatch.state, 'mismatch');
+  await rename(nested, join(fixture, 'inert-nested-modules'));
+  assert.equal(resolveZod(), join(stage, 'node_modules/zod/index.cjs'));
+  assert.equal((await inspect()).state, 'package-match');
+  await fs.symlink(join(fixture, 'inert-nested-modules'), nested, process.platform === 'win32' ? 'junction' : 'dir');
+  assert.equal((await inspect()).dependencies, 'unknown');
+  await fs.unlink(nested);
+
+  const shrinkwrap = join(stage, 'npm-shrinkwrap.json');
+  const conditional = JSON.parse(lock);
+  conditional.packages['node_modules/jose'].os = ['linux'];
+  await writeFile(shrinkwrap, JSON.stringify(conditional));
+  assert.equal((await inspect()).packageFiles, 'mismatch');
+  const updatedManifest = await createPackageManifest(stage, valid.sourceBase);
+  await writeFile(identity, JSON.stringify(updatedManifest));
+  const unknown = await inspect();
+  assert.equal(unknown.packageFiles, 'match');
+  assert.equal(unknown.dependencies, 'unknown');
+  assert.equal(unknown.state, 'unknown');
+});
+
+test('N01 installed start refuses missing dependencies before writing program or user state', {
+  skip: process.platform !== 'win32'
+}, async t => {
+  const fixture = await mkdtemp(join(tmpdir(), 'codex-bridge-n01-start-'));
+  t.after(() => rm(fixture, { recursive: true, force: true }));
+  const stage = join(fixture, 'installed package');
+  const generator = fileURLToPath(new URL('../scripts/prepare-package.mjs', import.meta.url));
+  const generated = spawnSync(process.execPath, [generator, stage], { encoding: 'utf8', cwd: fixture, windowsHide: true });
+  assert.equal(generated.status, 0, generated.stderr);
+  const trap = join(fixture, 'npm.cmd');
+  const marker = join(fixture, 'npm-called.txt');
+  const local = join(fixture, 'isolated-state');
+  await writeFile(trap, '@echo called > "%N01_TRAP%"\r\n@exit /b 121\r\n');
+  const result = spawnSync(process.execPath, [join(stage, 'scripts/cli.mjs'), 'start'], {
+    encoding: 'utf8', cwd: fixture, windowsHide: true, timeout: 15000,
+    env: { ...process.env, PATH: fixture + delimiter + process.env.PATH, N01_TRAP: marker, LOCALAPPDATA: local }
+  });
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /Reinstall the approved package with npm/);
+  for (const file of [marker, join(stage, 'node_modules'), join(local, 'CodexBridge')]) {
+    await assert.rejects(access(file), { code: 'ENOENT' });
+  }
+});
+
+test('N07 Windows MCP inventory is read-only and does not turn PATH or metadata into runtime health', async t => {
+  const f = await chromeDoctorFixture(t);
+  const root = f.root;
+  const install = join(root, 'uv', 'tools', 'windows-mcp');
+  const scripts = join(install, 'Scripts');
+  const dist = join(install, 'Lib', 'site-packages', 'windows_mcp-0.9.0.dist-info');
+  const bin = join(root, '.local', 'bin');
+  const entry = join(scripts, 'windows-mcp.exe');
+  const exported = join(bin, 'windows-mcp.exe');
+  const data = join(dist, 'METADATA');
+  const secret = 'fixture-never-output';
+  await Promise.all([scripts, dist, bin].map(dir => mkdir(dir, { recursive: true })));
+  await Promise.all([writeFile(entry, 'invalid fixture executable'), writeFile(exported, 'invalid fixture executable'),
+    writeFile(data, `Name: windows-mcp\nVersion: 0.9.0\n\n${secret}`)]);
+  const row = (command, overrides = {}) => ({ name: 'windows-mcp', enabled: true,
+    transport: { type: 'stdio', command, args: [secret], env: { SECRET: secret } }, ...overrides });
+  let inventoryCalls = 0;
+  const inspect = async (rows, params = {}) => {
+    const result = await inspectOptionalMcp('verified-codex-fixture', {
+      diagnosticEnv: { PATH: bin, PATHEXT: '.exe;.cmd', APPDATA: root, USERPROFILE: root },
+      run: async (file, args, options) => {
+        inventoryCalls++;
+        assert.equal(file, 'verified-codex-fixture');
+        assert.deepEqual(args, ['mcp', 'list', '--json']);
+        assert.equal(options.timeout, 5000);
+        return { stdout: JSON.stringify(rows) };
+      }, ...params
+    });
+    assert.doesNotMatch(JSON.stringify(result), new RegExp(secret));
+    return result;
+  };
+  assert.equal((await inspect([])).windowsMcp.configuration, 'missing');
+  assert.equal((await inspect([row(exported, { enabled: false })])).windowsMcp.configuration, 'disabled');
+  assert.equal((await inspect([row(exported), row(entry)])).windowsMcp.configuration, 'conflict');
+  assert.equal((await inspect([row(join(root, 'absent', 'windows-mcp.exe'))])).windowsMcp.entry, 'missing-or-unreadable');
+  assert.equal((await inspect([row('unchecked-' + secret)])).windowsMcp.entry, 'unverified');
+  const before = inventoryCalls;
+  const resolved = await inspect([row('windows-mcp'), ...f.rows]);
+  assert.equal(inventoryCalls - before, 1);
+  assert.equal(resolved.browser.inventory, 'ok');
+  assert.equal(resolved.browser.entries.length, 2);
+  assert.deepEqual(resolved.windowsMcp, { inventory: 'ok', configuration: 'enabled', entry: 'present',
+    resolution: 'diagnostic-path', source: 'uv-package-metadata', version: '0.9.0',
+    nativeDiscovery: 'not-checked', startup: 'not-checked', operation: 'not-checked' });
+  assert.equal((await inspect([row(entry)])).windowsMcp.resolution, 'configured-path');
+  await writeFile(exported, 'different fixture executable');
+  assert.equal((await inspect([row('windows-mcp')])).windowsMcp.version, undefined);
+  await writeFile(data, `Name: windows-mcp\nVersion: ${secret}`);
+  assert.equal((await inspect([row(entry)])).windowsMcp.source, 'unknown');
+  await rm(exported);
+  assert.equal((await inspect([row('windows-mcp')])).windowsMcp.entry, 'unresolved');
+  await writeFile(exported, 'invalid fixture executable');
+  await writeFile(join(bin, 'windows-mcp.cmd'), 'never executed');
+  assert.equal((await inspect([row('windows-mcp')], { diagnosticEnv: { PATH: bin, PATHEXT: '.cmd;.exe' } })).windowsMcp.entry, 'unresolved');
+});
+
+test('N07 optional inventory errors retain safe classifications for both MCP families', async () => {
+  const secret = 'private-fixture-inventory';
+  for (const [run, state] of [
+    [async () => ({ stdout: secret }), 'invalid-output'],
+    [async () => ({ stdout: JSON.stringify([{ transport: secret }]) }), 'invalid-output'],
+    [async () => { throw Object.assign(new Error(secret), { killed: true }); }, 'timeout'],
+    [async () => { throw new Error(secret); }, 'failed']
+  ]) {
+    const result = await inspectOptionalMcp('verified-codex-fixture', { run });
+    assert.equal(result.browser.inventory, state);
+    assert.equal(result.windowsMcp.inventory, state);
+    assert.equal(result.windowsMcp.configuration, 'unknown');
+    assert.equal(result.windowsMcp.operation, 'not-checked');
+    assert.ok(!JSON.stringify(result).includes(secret));
+  }
+});
+
+test('N07-R02 ambiguous uv METADATA headers retain entry evidence with an unknown version', async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'bridge-uv-metadata-')));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const install = join(root, 'uv', 'tools', 'windows-mcp');
+  const dist = join(install, 'Lib', 'site-packages', 'windows_mcp-0.9.0.dist-info');
+  const entry = join(install, 'Scripts', 'windows-mcp.exe');
+  await mkdir(dist, { recursive: true });
+  await mkdir(join(install, 'Scripts'), { recursive: true });
+  await writeFile(entry, 'never executed');
+  const inspect = async headers => {
+    await writeFile(join(dist, 'METADATA'), headers);
+    return (await inspectOptionalMcp('fixture', { diagnosticEnv: { APPDATA: root }, run: async () => ({
+      stdout: JSON.stringify([{ name: 'windows-mcp', enabled: true, transport: { type: 'stdio', command: entry } }])
+    }) })).windowsMcp;
+  };
+  assert.equal((await inspect('Name: windows-mcp\nVersion: 0.9.0\n\nVersion: prose')).version, '0.9.0');
+  for (const headers of [
+    'Name: windows-mcp\nName: other\nVersion: 0.9.0',
+    'Name: windows-mcp\nName: windows-mcp\nVersion: 0.9.0',
+    'Name: windows-mcp\nVersion: 0.9.0\nVersion: 9.9.9',
+    'Name: windows-mcp\nVersion: 0.9.0\nversion: 0.9.0',
+    'Name: windows-mcp\nVersion: 0.9.1',
+    'Name: windows-mcp\nVersion: invalid',
+    'Name: windows-mcp',
+    'Version: 0.9.0',
+    'Name: windows-mcp\nVersion: 0.9.0\n continuation',
+    'Name: windows-mcp\nVersion: 0.9.0\n \n'
+  ]) {
+    const result = await inspect(headers);
+    assert.equal(result.entry, 'present');
+    assert.equal(result.version, undefined, 'ambiguous metadata supplied a version');
+    assert.equal(result.source, 'unknown');
+  }
+});
 
 async function chromeDoctorFixture(t) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'bridge-chrome-doctor-')));

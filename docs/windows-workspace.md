@@ -4,7 +4,7 @@
 
 ## 启动与 Tunnel 凭据
 
-Windows 11 上将 Git 加入 PATH，使用 PowerShell 7.2+、带 npm 的 Node.js 22.13+ 和已登录的本机 Codex CLI。需要预先开通并获准使用的私有 Tunnel 与 Connector。启动器固定 Runtime-only v0.0.21，端到端部署尚未完整验收。在[已核验的 Git checkout](../README.zh-CN.md#在-windows-11-启动-bridge) 根目录执行 `npm run start`。首次启动输入一次现有的 ChatGPT Tunnel ID 和 Runtime Key，之后自动复用。凭据保存在当前 Windows 用户的 `%LOCALAPPDATA%\CodexBridge\tunnel.local.json`。ID 为普通文本，Runtime Key 由 Windows DPAPI 加密。
+Windows 11 上将 Git 加入 PATH，使用 PowerShell 7.2+、带 npm 的 Node.js 22.13+ 和已登录的本机 Codex CLI。需要预先开通并获准使用的私有 Tunnel 与 Connector。启动器固定 Runtime-only v0.0.21，端到端部署尚未完整验收。在[已核验的 Git checkout](../README.zh-CN.md#在-windows-11-启动-bridge) 根目录执行 `npm run start`。首次启动输入一次现有的 ChatGPT Tunnel ID 和 Runtime Key，之后自动复用。凭据保存在当前 Windows 用户的 `%LOCALAPPDATA%\CodexBridge\instances\<instance-id>\tunnel.local.json`。ID 为普通文本，Runtime Key 由 Windows DPAPI 加密。
 
 需要更换本机保存的 Tunnel 配置时，执行 `npm run start:configure`。上游 Key 的签发、撤销与轮换由上游和操作者负责；Bridge 不提供在线轮换验证。通过 `CONTROL_PLANE_TUNNEL_ID`、`CONTROL_PLANE_API_KEY` 提供的凭据优先用于本次启动。只提供一个环境变量时，会提示补齐另一个。Bridge 的本机通信令牌由启动器自动生成并加密保存。
 
@@ -24,7 +24,7 @@ Windows 11 上将 Git 加入 PATH，使用 PowerShell 7.2+、带 npm 的 Node.js
 
 原生子进程发出 `exit` 时会立即关闭旧连接的写入口，恢复仍等待 `close` 确认。停止 Bridge 时立即取消恢复，并在 5 秒内等待正在启动的子进程交回及确认关闭。只有收到所有已持有子进程的 `close` 才报告停止成功。超时会报告停机失败并以非零状态退出，Bridge 仅尝试对尚未退出的自有子进程完成清理。
 
-成功发布后，状态的顶层 `epoch` 更新，`recovery.previousEpoch` 保留旧代。恢复期间新的写入不会派发，旧代的 RPC 和审批只可读取原有安全终态。发布后，新的 HTTP 交换拒绝旧 epoch，先前已接收的交换仍绑定原代。原生连接恢复不重放旧写入、不自动接入或中断线程，也不自动批准请求。先用新 epoch 读取原生历史，只有确认线程为空闲或未加载后，才可显式调用 `thread/resume`。旧审批请求随 epoch 失效，新卡使用本机人工配对。
+成功发布后，状态的顶层 `epoch` 更新，`recovery.previousEpoch` 保留旧代。恢复期间新的写入不会派发，旧代的 RPC 和审批只可读取原有安全终态。发布后，新的 HTTP 交换拒绝旧 epoch，先前已接收的交换仍绑定原代。原生连接恢复不重放旧写入、不自动接入或中断线程，也不自动批准请求。先用新 epoch 读取原生历史，只有确认线程为空闲或未加载后，才可显式调用 `thread/resume`。旧审批请求随 epoch 失效。
 
 如果异常通知属于已接入的 Thread，且能按通知类型确认归属，Bridge 会在该 Thread 的事件流写入 `bridge/threadUncertain`。该 Thread 的 `codex_receive` 会携带 `threadFault`，跨过异常位置的游标同时得到 `gap: true`。该 Thread 在当前 epoch 仅可读取授权范围内的历史和已记录事件。尚未发往原生连接的写入会取消，已发出且未收到可靠回执的写入会立即返回 `unknown` 并释放本地等待。其他 Thread 可继续使用同一连接。
 
@@ -32,7 +32,7 @@ Windows 11 上将 Git 加入 PATH，使用 PowerShell 7.2+、带 npm 的 Node.js
 
 未登记的通知方法、归属不明或冲突的异常、异常的全局状态或原生请求结束通知，以及 JSONL 或进程连接错误会关闭原生连接。安装 schema 已登记但 Bridge 不消费的通知可继续通过。发现 Thread 隔离或连接关闭时，保留 epoch 和固定诊断，读取原生历史核实状态。旧游标、未知写入和审批只适用于原 epoch，不可重放。
 
-在 Codex Bridge 仓库根目录创建或编辑 `config.local.json`，就能指定 Codex 可以操作的项目目录。目录授权由 Windows 本机配置。远程对话用 `cwd` 选择已授权的目录。
+编辑 `%LOCALAPPDATA%/CodexBridge/config.json` 或显式指定的配置文件，就能指定 Codex 可以操作的项目目录。目录授权由 Windows 本机配置。远程对话用 `cwd` 选择已授权的目录。
 
 ## 可选 Chrome MCP
 
@@ -68,13 +68,19 @@ codex mcp add --env CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS=1 chrome_headless -- $n
 }
 ```
 
-第一次配置可以把 `config.example.json` 复制为 `config.local.json`，再添加所需的 `allowedRoots` 并填写本机实际目录。已有 `config.local.json` 时，在原文件中加入需要的字段。仓库更新会同步模板，`config.local.json` 通过 Git 忽略以保留本机配置。可按需要配置新 Thread 的模型和推理等级偏好，也可省略以沿用 Codex 的选择。启动器会自动查找 Codex 可执行文件。[配置模板](../config.example.json)
+首次配置可用 `config.example.json` 作为模板，并填写绝对路径 `allowedRoots`。Windows 启动器、doctor 与 Node 入口优先读取显式配置，省略后仅查 `%LOCALAPPDATA%/CodexBridge/config.json`。只有默认文件不存在才使用内建只读默认值。显式路径缺失或文件无效时启动失败。
+
+从原 checkout 运行 `npm run start -- --config ".\\config.local.json"` 可复用旧配置，诊断使用 `npm run doctor -- --config ".\\config.local.json"`。直接 Node 入口仍接收位置参数。相对配置路径以调用目录解析，项目目录和自定义产物路径仍须为绝对路径。
+
+实例按规范化用户数据根、配置文件真实路径（默认实例为保留标识）和端口确定，安装树搬移不换键。同端口的另一个实例不会被接受。实例目录内分别保存 DPAPI 凭据、本机 token 与就绪记录，Tunnel 版本缓存仍在原目录。旧 checkout 范围的 token、全局旧 Tunnel 凭据文件和健康记录留在原处。计划切换时，用同一 `--config` 运行 `npm run start:configure` 并重新输入现有 Tunnel ID 和 Runtime Key，新实例会生成自己的本机 token 并重新验证就绪。无需读取或解密旧文件，现有运行实例应等用户批准的维护窗口再切换。
+
+当前启动器仍是源码入口。有 Git 的部署身份检查继续生效，无 Git 不会显示 clean。全局安装、只读安装目录及安装包身份留 N01/R10。可按需要配置新 Thread 的模型和推理等级偏好，也可省略以沿用 Codex 的选择。启动器会自动查找 Codex 可执行文件。[配置模板](../config.example.json)
 
 监听固定为 `127.0.0.1`。可选 `host` 须使用该地址。`port` 默认 `8765`，接受 1–65535。启动器通常自动查找 CLI，也可在 `codexExecutable` 指定本机可执行文件的绝对路径。
 
 ## 指定任务产物的位置
 
-在现有 `config.local.json` 中一次性设置可选的 `tempArtifactsDir`，使用本机绝对目录。
+在选定的 Bridge 配置中设置可选的 `tempArtifactsDir`，使用本机绝对目录。
 
 ```json
 {
@@ -104,7 +110,7 @@ codex mcp add --env CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS=1 chrome_headless -- $n
 | --- | --- | --- |
 | `read-only` | 查询授权目录对应的 Codex 历史、运行只读任务、验证连接 | 默认模式。可以新建 Thread、启动 Turn 和读取事件，任务中的项目文件写入受沙箱限制。 |
 | `workspace-write` | 在已授权的项目中修改代码并运行测试 | 必须显式列出 `allowedRoots`。当前 Bridge 实例中的项目共用这一模式，任务仍受 Codex 原生沙箱和审批策略约束。 |
-| `danger-full-access` | 从指定工作目录发起任务，访问 Windows 当前用户有权读写的其他目录及工具 | 仅通过 Windows 本机 `config.local.json` 显式启用，仍需列出会话工作目录。仅用于本人控制的私有连接。 |
+| `danger-full-access` | 从指定工作目录发起任务，访问 Windows 当前用户有权读写的其他目录及工具 | 仅通过选定的本机 Bridge 配置显式启用，仍需列出会话工作目录。仅用于本人控制的私有连接。 |
 
 要单独验证一个项目的写入，可以先只授权该项目目录。
 
@@ -132,7 +138,7 @@ codex mcp add --env CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS=1 chrome_headless -- $n
 
 历史发现按原生 `currentAccountOnly` 和精确 cwd 过滤。尚未接入的 Thread 需要在该原生列表中核验 ID。支持按 ID 查找时只查一次，旧 schema 最多查十页、每页一百，原生默认筛选可能省略已归档或非交互历史。`thread/loaded/list` 只返回原生已加载 ID 和 Bridge 已接入 ID 的交集。安装 schema 明确支持 `account/updated.reason=workspaceRoutingReady` 且内部 account/read 快照核对 ChatGPT authMode、匹配的 planType 和非空 userId 时，Bridge 保留当前 epoch 和已接入会话。同一 epoch 已核验过的 userId 必须继续匹配。核验最多等待五秒，关闭主动刷新 token。其他或无法核验的账户更新使旧游标、缓存读取和审批句柄失效，再由自有 App Server 恢复路径建立新 epoch。账户登录、登出及管理仍由本机 Codex 负责。已派发且结果不明的写入须本机核对，避免重放。
 
-公开事件和原生历史均经过作用域与字段裁剪，省略审批详情、文件补丁、MCP 输入输出和部分命令元数据。命令输出和模型文本仍可能出现，脱敏是尽力处理。配对详情仍需检查 epoch、Thread、句柄及 HMAC，配对签名证明持有配对密钥。外部链接是否完成授权由外部服务决定。支持的原生 Plan 问答使用限定作用域的接收与回复工具。无法识别的实验请求走原生连接的失败关闭路径。 [问答回包格式](../README.zh-CN.md#回答原生-plan-问题)
+公开事件和原生历史均经过作用域与字段裁剪，省略审批详情、文件补丁、MCP 输入输出和部分命令元数据。命令输出和模型文本仍可能出现，脱敏是尽力处理。预览按 epoch、Thread、Turn 与句柄限定作用域。允许决定需要在本机 Bridge 窗口独立确认。支持的原生 Plan 问答使用限定作用域的接收与回复工具。无法识别的实验请求走原生连接的失败关闭路径。 [问答回包格式](../README.zh-CN.md#回答原生-plan-问题)
 
 调用方以结果的 `state` 为准。`requestRejected` 表示本机拒绝该请求，`scopeRejected` 表示作用域陈旧或不获授权，`rpcBusy`、`nativeBusy`、`threadCapacity` 表示容量限制。通过作用域核验的原生失败会回传 `category: "nativeError"` 和安全数字码。`stage: "preflight"` 表示 Thread 核验失败，请求的操作尚未派发。无法证明作用域的 Thread 使用统一结果，省略可能透露记录是否存在的数字码。已授权 cwd 的 thread/list 在原生失败时保留安全数字码和 RPC ID，成功的空列表则返回空结果。无法核验的读取回执与意外异常分别使用固定诊断 `nativeResponseInvalid` 和 `bridgeError`。pending 可继续查询同一 RPC，unknown 应先核对，截断按响应内的指引继续。审批 forwarded 只说明回包已写入原生连接，任务是否执行以原生事件或历史为准。
 
@@ -158,7 +164,7 @@ codex mcp add --env CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS=1 chrome_headless -- $n
 }
 ```
 
-已有 `config.local.json` 时，直接修改其中的审批字段。显式填写的 `approvalPolicy` 优先于新版默认值。原生自动审查可能批准或拒绝操作，ChatGPT 对 MCP 写工具的确认独立生效。[Codex 官方自动审查说明](https://learn.chatgpt.com/docs/sandboxing/auto-review)
+直接修改选定的 Bridge 配置中的审批字段。显式填写的 `approvalPolicy` 优先于新版默认值。原生自动审查可能批准或拒绝操作，ChatGPT 对 MCP 写工具的确认独立生效。[Codex 官方自动审查说明](https://learn.chatgpt.com/docs/sandboxing/auto-review)
 
 模型供应商由 Codex 原生配置决定。运行在 `danger-full-access` 下时，配置中省略 `workspaceWrite`。在创建会话的返回结果中查看 `result.model` 和 `result.reasoningEffort`，可确认实际选用的值。
 
@@ -173,20 +179,20 @@ Windows 上使用 `workspace-write` 时，先在 Codex 原生配置中启用[受
 卡片优先使用 MCP Apps 初始化返回的宿主 locale，否则使用浏览器语言，非中文使用英文。可在 English 与简体中文间切换，当前请求、原生内容、表单输入和审批状态保持原样，无须重新加载。
 
 1. 关闭现有的启动器和 Bridge 窗口，在仓库根目录运行 `npm run start`。交互式启动默认提供网页审批，沿用本机配置的沙箱和审批人。`auto_review` 继续自动处理符合条件的请求，剩余的人工请求仍可用网页审批。`approvalPolicy: never` 时关闭网页审批。启动器和手工入口均拒绝已停用的 `--web-approvals` 参数。审批策略由本机配置控制。
-2. Runtime 就绪后，在 ChatGPT 刷新现有的私有连接，让 ChatGPT 发现 `codex_approval_card` 及其界面。用 `bridge/status` 核对 `browserApprovals: true`。
+2. 部署更新后刷新 ChatGPT 私有插件。通过 `bridge/status` 核对 `browserApprovals: true`，确认 `codex_approval_card` 和 `codex_interaction_card` 使用 `ui://codex-bridge/approval-v4.html`，并核对 `codex_approval_read` 已注册。
 3. 启动一项会触发原生审批的任务。ChatGPT 调用 `codex_receive` 获取待审批请求，再用对应的 epoch、Thread ID 和句柄调用 `codex_approval_card`。
-4. 在卡片输入可信本机 Bridge 终端显示的配对码，核对预览后明确选择。签名绑定预览摘要、请求作用域、决定及表单内容。生产未启用自动配对。
+4. 直接在卡片核对预览。点击「批准一次」后，卡片进入等待本机确认状态。在可信本机 Bridge 窗口核对原生详情，按窗口提示输入本次确认。无 TTY、拒绝或超时均不会发出允许回复。
 5. 如果卡片未加载审批详情，检查 ChatGPT 连接后点「重新查询状态」。这一步只读取详情。卡片显示「已过期」或「已处理」时，审批按钮不可用。看到「已批准」「已拒绝」或「已取消」表示对应回复已转发给 Codex，可用 `codex_receive` 或原生历史确认后续执行结果。
 6. 如果卡片显示「提交结果未知」，点「重新查询状态」或回到会话查看原生历史。即使查询时请求仍待处理，卡片也会禁用再次提交。
 
-Bridge 使用已安装 Codex 的非实验 schema 校验原生请求、通知及回包。四类请求复用同一张卡。卡片在 MCP Apps `2026-01-26` 握手完成后才处理请求，绑定宿主父窗口及握手来源。opaque origin 仍校验父窗口及 `"null"` 来源，发送目标使用浏览器支持的通配值。Bridge 重启或 epoch 变化会使旧请求失效。新审批卡需要本机人工配对。
+Bridge 使用已安装 Codex 的非实验 schema 校验原生请求、通知及回包。四类请求复用同一张卡。卡片在 MCP Apps `2026-01-26` 握手完成后才处理请求，绑定宿主父窗口及握手来源。opaque origin 仍校验父窗口及 `"null"` 来源，发送目标使用浏览器支持的通配值。Bridge 重启或 epoch 变化会使旧请求失效。
 
 | 原生请求 | 卡片与回复 |
 | --- | --- |
-| `item/commandExecution/requestApproval` | 展示完整命令和工作目录，网络请求另展示原生主机及协议。按原生可用决定与本机策略提供单次批准、拒绝或取消。网络单次批准要求本机已允许联网。附加权限、不可核验的环境或内容仅提供原生可用的拒绝选项。 |
-| `item/fileChange/requestApproval` | 按同一 epoch、Thread、Turn 和 item 关联原生 `item/started.item.changes` 或 `item/fileChange/patchUpdated.changes`，展示精确的 `path`、`kind`、`diff`。原生新增或删除请求明确包含空字符串 `diff` 时，卡片显示空文件及变更类型。缺少完整补丁、超过预览限制、脱敏、item 已结束或请求含 `grantRoot` 时仅可拒绝或取消。补丁更新后，必须刷新卡片并核对最新版本才能批准。Bridge 在写入原生管道前再检查一次。 |
-| `item/permissions/requestApproval` | 展示原生 `permissions` 细项和 `turn` 范围。V1 禁止额外授予权限，所以当前只提供拒绝，由 Bridge 构造 `{permissions:{},scope:"turn"}`。原生 schema 还定义 `session`。 |
-| `mcpServer/elicitation/request` | 按下表展示服务名、请求消息及表单或授权链接。批准、拒绝或取消通过 `action` 回复。 |
+| `item/commandExecution/requestApproval` | 展示操作位置，网络请求另展示原生主机及协议。按原生可用决定与本机策略提供单次批准、拒绝或取消。网络单次批准要求本机已允许联网。附加权限、不可核验的环境或内容仅提供原生可用的拒绝选项。 |
+| `item/fileChange/requestApproval` | 按同一 epoch、Thread、Turn 和 item 关联原生 `item/started.item.changes` 或 `item/fileChange/patchUpdated.changes`，展示路径及变更类型，完整补丁由本机确认时核对。原生新增或删除请求明确包含空字符串 `diff` 时，卡片显示空文件及变更类型。缺少完整补丁、超过预览限制、脱敏、item 已结束或请求含 `grantRoot` 时仅可拒绝或取消。补丁更新后，必须刷新卡片并核对最新版本才能批准。Bridge 在写入原生管道前再检查一次。 |
+| `item/permissions/requestApproval` | 展示权限请求类别和 `turn` 范围。V1 禁止额外授予权限，所以当前只提供拒绝，由 Bridge 构造 `{permissions:{},scope:"turn"}`。原生 schema 还定义 `session`。 |
+| `mcpServer/elicitation/request` | 按下表展示受支持的非敏感表单或 URL 限制状态。批准、拒绝或取消通过 `action` 回复。 |
 
 `writeStdin` 与 `humanCommand` 分别显示为终端输入审批和人工命令确认。0.169.1 的 `writeStdin` 请求没有可核验的完整输入字段。`terminalInteraction` 的 `stdin` 通知没有可绑定该审批回调的 `approvalId`。`humanCommand` 需要 Bridge 当前未协商的 `requiredHumanApproval`。这两种请求仅提供原生可用的拒绝选项。
 
@@ -194,12 +200,12 @@ Elicitation 模式如下。四类回包均使用 Codex 原始 JSON-RPC ID。
 
 | 模式 | 卡片与回复 |
 | --- | --- |
-| `form`、`openai/form`、`openaiForm` | 支持顶层对象及字符串、数字、整数、布尔、单选枚举和多选枚举。原生 schema 允许为 `null` 的可选字段按缺省处理，保留原始请求和非空约束。批准返回 `{action:"accept",content:{...}}`。空表单仍需人工点击，返回 `content:{}`。超出表单子集时可拒绝或取消。 |
-| `url` | 卡片显示 HTTPS 域名和「打开授权页面」。手动打开链接并完成外部授权后，返回卡片手动批准，返回 `{action:"accept",content:null}`。非 HTTPS 或带用户名、密码的链接只能拒绝或取消。 |
+| `form`、`openai/form`、`openaiForm` | 支持顶层对象及字符串、数字、整数、布尔、单选枚举和多选枚举。原生 schema 允许为 `null` 的可选字段按缺省处理，保留原始请求和非空约束。批准返回 `{action:"accept",content:{...}}`。卡片省略预填默认值。空表单使用 `content:{}`，应用访问授权等表单仍须本机确认。超出表单子集时可拒绝或取消。 |
+| `url` | 仅可拒绝或取消。当前没有可验证的外部授权交接。 |
 
-模型从 `codex_receive` 和 `codex_approval_card` 获取审批摘要。命令、补丁和权限请求细项、授权链接的主机名、路径、查询参数和片段，以及表单字段，通过 `codex_approval_detail` 的 `_meta` 提供。详情和提交工具面向 App，Bridge 同时校验配对签名，签名按工具用途区分。文件事件、轮次总补丁和历史中的结构化审批详情也从模型可见结果移除。URL 请求只有在配对卡片能完整展示安全预览时才可批准，终端路径仅支持拒绝或取消。表单批准在卡片和终端使用相同的安全预览门禁。卡片仅在用户点击链接时导航。
+已认证 MCP 客户端可读卡片的有界摘要。卡片省略完整命令、补丁、权限细项、URL 和表单默认值。完整适用的原生内容在本机确认窗口核对。两种回复入口均执行相同的表单和预览校验。
 
-原生历史无法可靠地将 MCP 工具项与某次 URL 授权关联。模型可见的 MCP 工具项仅包含类型、关联 ID、状态和时间，工具进度仅包含关联 ID。参数、结果、进度正文和原生错误明细均从公开事件、查询及重读结果省略。有效待办的签名详情仍可读取完整授权链接。
+原生历史无法可靠地将 MCP 工具项与某次 URL 授权关联。模型可见的 MCP 工具项仅包含类型、关联 ID、状态和时间，工具进度仅包含关联 ID。参数、结果、进度正文和原生错误明细均从公开事件、查询及重读结果省略。
 
 当原生 schema 声明布尔能力 `mcpServerOpenaiFormElicitation` 并具备 elicitation 请求和回包时，Bridge 通过该 legacy opt-in 声明 `openai/form`，保持 `experimentalApi:false`。两类 MCP 卡片的拒绝和取消均返回 `content:null`。
 
@@ -221,7 +227,7 @@ V1 禁止额外权限、会话级批准和持久策略修改。实验性 `openai
 
 待验收项目如下。
 
-- 在 ChatGPT Web、iOS、Android 分别核对工具发现、宿主握手、本机配对、窄屏及直接 `tools/call` 回包的元数据传递，逐类验证实际原生请求和 `serverRequest/resolved`。权限按 V1 验证拒绝回包。
+- 在 ChatGPT Web、iOS、Android 分别核对工具发现、宿主握手、直接预览、窄屏及本机独立确认的完整流程，逐类验证实际原生请求和 `serverRequest/resolved`。权限按 V1 验证拒绝回包。卡片内独立授权仍未实证。
 - 用真实文件请求验证通知次序、同一 item 的补丁更新、旧卡批准拦截及实际文件结果。用本机已允许联网的环境验证原生网络单次决定。
 - 用实际 HTTPS elicitation 验证链接打开、回到卡片继续批准，以及模型侧摘要隐藏链接信息。用实际原生投递验证标准表单及 OpenAI 表单的两种模式，包括空表单和有字段表单。
 - 若未来允许额外权限、协商 `requiredHumanApproval` 或支持设备验证，需要先确认相应原生安全契约。设备验证必须使用原生设备证明。
@@ -246,3 +252,22 @@ V1 禁止额外权限、会话级批准和持久策略修改。实验性 `openai
 更换版本前，记录当前可用的提交和 Codex CLI 版本，完成或核对待处理的原生操作，并在对应窗口停止 Bridge 和 Tunnel。按 [README 的构建身份说明](../README.zh-CN.md#构建身份和升级)核对目标 Git checkout 和本机 CLI，再执行 `npm run start` 和 `npm run doctor`。回滚时使用指向原提交的 Git checkout 与匹配的 CLI，重复相同检查。新的 Bridge epoch 会使旧游标和审批失效。恢复任务或处理结果未知的写入前，先读取原生历史。
 
 移除前将需保留的 config.local.json 和产物保存到 checkout 之外。停止相关进程后，移除不再使用的 checkout 与依赖目录。%LOCALAPPDATA%\CodexBridge 下的启动器缓存、保存的凭据及默认工作区应分别处理，保留所需任务数据。Codex CLI、本机 Codex 配置及历史和上游私有 Connector 按其各自流程管理。
+
+## N07 外部依赖与健康诊断
+
+Windows 源码版需要 PowerShell 7.2+、Node.js 22.13+、npm、已安装并可用的 Codex CLI。通过私有 ChatGPT Connector 访问还需要授权的 Secure MCP Tunnel。Chrome 浏览器、Chrome DevTools MCP 和 Windows MCP 是可选能力，诊断失败不会改变核心 doctor 的退出判定。
+
+`npm run doctor` 分别显示 Tunnel 固定版本的缓存摘要、本机进程路径证据和本机 `/readyz`。缓存可能缺失、匹配、不匹配或未知；就绪要求 IPv4 回环 TCP 监听者在请求前后保持相同 PID 和启动时间，并核对实际可执行路径、固定缓存摘要及进程启动范围。归属有歧义或证据无从读取时，就绪状态未知。HTTP 200 本身不足以证明就绪。只读 Connector 请求用于单独核对远端连通性。缓存或摘要异常时，先核对已批准的 Runtime 及对应手工处置。doctor 不会下载、修复或重启。
+
+Chrome 检查沿用 N03。临时 npm `_npx` 缓存可能被清理。入口丢失时，从用户已批准的固定版本安装选择持久入口，保留现有条目与 Dedicated 专用 profile。Windows MCP 只读取 native CLI 的配置清单和可识别的本机 uv 包元数据。裸命令的解析只反映诊断进程的 PATH；自定义入口或缺少对应证据时，版本保持未知。优先核对用户原有安装和启动环境，再决定是否手工指定绝对路径。本机可见的版本和缓存元数据不能认证软件供应链，也不能证明实际工具调用可用。
+
+配置、入口、启动、原生发现和操作验收是不同状态。配置缺失或禁用时保留现状，工具不可用时遵循用户明确选择。N04 维持 NO CODE，真实桌面操作及模型选路待验收。R08-B 仍阻塞完整卡片内远程授权，V4-R03 延期。稳定配置目录归 N02，安装 CLI 归 N01。
+
+
+## npm 包候选（先验收 Windows）
+
+获得分发授权后，仅通过 npm 全局安装核准的 tarball 或固定发布版本。`codex-bridge` 无参时与 `--help` 同样显示帮助，`--version` 显示包版本。可从任意工作目录运行 `codex-bridge start` 或 `codex-bridge doctor`，也可传入 `--config <path>`。例如 `codex-bridge doctor --config --workspace.json` 会选择该相对文件。文件名恰好与 CLI 选项相同时可加 `.\\` 前缀。`codex-bridge configure` 与 `codex-bridge start --configure` 等效，沿用启动与 Tunnel 凭据交互，可能启动 Bridge 和 Tunnel。旧凭据仍由用户按原策略重新录入。N02 的 config.json、调用目录相对路径及实例作用域继续生效。
+
+在源码 checkout 运行 `node scripts/prepare-package.mjs <新暂存目录>`，目标须在 checkout 之外，先在新暂存目录针对固定 npm registry tarball 执行 `npm ci --omit=dev --ignore-scripts --no-audit --no-fund`，再执行 `npm pack --offline --ignore-scripts`。npm 将暂存目录中的生产依赖一并打包。应使用全新隔离前缀离线安装复核候选包。准备脚本按允许清单复制文件，由源码锁逐字节生成 npm-shrinkwrap.json，保留所有解析版本，并生成 package-integrity.json，记录格式、版本、构建基线及每个包文件的 SHA-256。基线是复审记录，允许包含未提交工作树内容。相同文件可复现同一份清单。包内匹配与外部来源证明独立，本候选的来源不可验证。正式来源证明和发布等待发行门禁。
+
+安装版核对包内锁定依赖的名称、版本和解析路径。缺失、不一致或布局无法核实会停止启动，由用户通过 npm 修复。检查范围不包括逐个依赖文件的内容鉴定或外部包来源证明。doctor 区分 package-match 和 Git clean，并继续核对运行与预期包身份、原生身份和 Tunnel 实际就绪。用户数据仍使用现有根目录及固定 Tunnel Runtime 缓存/初始化流程。升级或卸载前由用户择机停止对应进程，再使用 npm 标准升级或卸载，保留 %LOCALAPPDATA%/CodexBridge、选定配置和产物。Windows shim、已安装版执行及升级卸载留 R10 实测，其他操作系统暂无本安装启动器支持。

@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { open, realpath } from 'node:fs/promises';
+import { lstat, open, readdir, realpath } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -9,7 +10,7 @@ import pkg from '../package.json' with { type: 'json' };
 export const bridgeVersion = pkg.version;
 const root = fileURLToPath(new URL('..', import.meta.url));
 const files = [
-  'package.json', 'package-lock.json', 'scripts/start.mjs', 'scripts/start-windows.ps1', 'scripts/chrome-doctor.mjs',
+  'package.json', 'package-lock.json', 'scripts/cli.mjs', 'scripts/start.mjs', 'scripts/start-windows.ps1', 'scripts/chrome-doctor.mjs',
   'src/app-server.mjs', 'src/approval.html', 'src/approvals.mjs', 'src/boundary.mjs',
   'src/bridge.mjs', 'src/browser-approval.mjs', 'src/codex-executable.mjs', 'src/deployment.mjs',
   'src/diagnostics.mjs', 'src/elicitation.mjs', 'src/index.mjs', 'src/mcp.mjs',
@@ -88,8 +89,164 @@ async function installedDependencies(directory, lockFile) {
 }
 
 // The identity covers the observed deployment files, not all code mapped by Node or its dependencies.
-export async function readDeployment(directory = root) {
+export const packageManifestName = 'package-integrity.json';
+export const packageFiles = Object.freeze([...new Set(['package.json', 'README.md', 'LICENSE',
+  ...pkg.files.filter(file => file !== packageManifestName)])].sort());
+
+export async function createPackageManifest(directory, sourceBase) {
   directory = await realpath(directory);
+  const entries = await Promise.all(packageFiles.map(async file => [file, sha256(await readSnapshotFile(directory, file))]));
+  return { format: 1, version: bridgeVersion, sourceBase, files: Object.fromEntries(entries) };
+}
+
+// The release lock describes the required, platform-independent bundle produced by npm ci.
+const dependencyPath = /^(?:node_modules\/(?:@[a-z0-9._-]+\/)?[a-z0-9][a-z0-9._-]*\/)*node_modules\/((?:@[a-z0-9._-]+\/)?[a-z0-9][a-z0-9._-]*)$/;
+
+async function bundledPaths(directory, packages) {
+  const pending = [
+    [path.join(directory, 'src'), 'files'],
+    [path.join(directory, 'scripts'), 'files'],
+    [path.join(directory, 'node_modules'), 'modules']
+  ];
+  try {
+    while (pending.length) {
+      const [folder, kind] = pending.pop();
+      if (path.relative(folder, await realpath(folder))) return 'unknown';
+      for (const entry of await readdir(folder, { withFileTypes: true })) {
+        // npm also writes shim and lock metadata that is not a package.
+        if (kind === 'modules' && (entry.name === '.bin' || entry.name === '.package-lock.json')) continue;
+        if (entry.isSymbolicLink()) return 'unknown';
+        if (entry.isFile()) continue;
+        if (!entry.isDirectory()) return 'unknown';
+        const child = path.join(folder, entry.name);
+        if (kind === 'files') {
+          const name = process.platform === 'win32' ? entry.name.toLowerCase() : entry.name;
+          // Importers can be below dist/ or any other package subdirectory.
+          pending.push([child, name === 'node_modules' ? 'modules' : 'files']);
+        } else if (kind === 'modules' && /^@[a-z0-9._-]+$/.test(entry.name)) {
+          pending.push([child, 'scope']);
+        } else {
+          if (!packages.has(child)) return 'mismatch';
+          pending.push([child, 'files']);
+        }
+      }
+    }
+    return 'match';
+  } catch {
+    return 'unknown';
+  }
+}
+
+async function packagedDependencies(directory, lockFile) {
+  try {
+    const lock = JSON.parse(lockFile);
+    const declared = lock.packages?.[''];
+    if (lock.name !== pkg.name || lock.version !== bridgeVersion || lock.lockfileVersion !== 3 ||
+        declared?.name !== pkg.name || declared.version !== bridgeVersion ||
+        JSON.stringify(declared.dependencies) !== JSON.stringify(pkg.dependencies) ||
+        JSON.stringify(declared.bin) !== JSON.stringify(pkg.bin) ||
+        JSON.stringify(declared.bundleDependencies) !== JSON.stringify(pkg.bundleDependencies) ||
+        JSON.stringify(pkg.bundleDependencies) !== JSON.stringify(Object.keys(pkg.dependencies))) return { state: 'mismatch' };
+
+    const packages = new Map();
+    const versions = [];
+    for (const [file, entry] of Object.entries(lock.packages)) {
+      if (!file) continue;
+      const name = dependencyPath.exec(file)?.[1];
+      // A conditional or linked install needs its own verified release layout.
+      if (!name || !entry?.version || entry.link || entry.dev || entry.optional || entry.devOptional ||
+          entry.os || entry.cpu || entry.libc || entry.optionalDependencies) return { state: 'unknown' };
+      const location = path.join(directory, file);
+      const metadata = JSON.parse(await readSnapshotFile(location, 'package.json'));
+      if (metadata.name !== name || metadata.version !== entry.version) return { state: 'mismatch' };
+      if (Object.hasOwn(declared.dependencies, name) && file === 'node_modules/' + name &&
+          entry.version !== declared.dependencies[name]) return { state: 'mismatch' };
+      packages.set(location, entry);
+      versions.push([file, metadata.version]);
+    }
+
+    const layout = await bundledPaths(directory, packages);
+    if (layout !== 'match') return { state: layout };
+
+    const locations = new Map();
+    const exists = async file => {
+      if (!locations.has(file)) locations.set(file, lstat(file).then(() => true, error => {
+        if (error.code === 'ENOENT') return false;
+        throw error;
+      }));
+      return locations.get(file);
+    };
+    for (const [location, entry] of [[path.join(directory, 'src'), declared], ...packages]) {
+      const from = createRequire(path.join(location, 'package.json'));
+      for (const name of new Set([...Object.keys(entry.dependencies ?? {}), ...Object.keys(entry.peerDependencies ?? {})])) {
+        if (!dependencyPath.test('node_modules/' + name)) return { state: 'unknown' };
+        const search = from.resolve.paths(name);
+        if (!search) return { state: 'unknown' };
+        const candidates = search.map(base => path.join(base, name));
+        const expected = candidates.find(candidate => packages.has(candidate));
+        const optionalPeer = !Object.hasOwn(entry.dependencies ?? {}, name) && entry.peerDependenciesMeta?.[name]?.optional === true;
+        if (!expected && !optionalPeer) return { state: 'mismatch' };
+
+        // Reject a nearer, untracked package even if the expected copy still exists.
+        let actual;
+        for (const candidate of candidates) {
+          if (await exists(candidate)) {
+            actual = candidate;
+            break;
+          }
+        }
+        if (actual !== expected) return { state: 'mismatch' };
+
+        if (expected) {
+          const specifier = name === '@modelcontextprotocol/sdk' ? name + '/server/mcp.js' : name;
+          try {
+            const relative = path.relative(expected, await realpath(from.resolve(specifier)));
+            if (!relative || relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) {
+              return { state: 'mismatch' };
+            }
+          } catch (error) {
+            // A package that only exports subpaths or ESM conditions still uses
+            // the package location checked above.
+            if (specifier !== name || error.code !== 'ERR_PACKAGE_PATH_NOT_EXPORTED') throw error;
+          }
+        }
+      }
+    }
+    return { state: 'match', versions };
+  } catch (error) {
+    return { state: error.code === 'ENOENT' || error.code === 'MODULE_NOT_FOUND' ? 'mismatch' : 'unknown' };
+  }
+}
+
+async function readPackage(directory) {
+  const snapshot = new Map(await Promise.all(packageFiles.map(async file =>
+    [file, await readSnapshotFile(directory, file).catch(() => null)])));
+  const manifestBytes = await readSnapshotFile(directory, packageManifestName).catch(() => null);
+  let manifest;
+  try { if (manifestBytes) manifest = JSON.parse(manifestBytes); } catch { /* Malformed manifest. */ }
+  const shape = manifest?.format === 1 && typeof manifest.sourceBase === 'string' &&
+    /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(manifest.sourceBase) &&
+    manifest.files && JSON.stringify(Object.keys(manifest.files).sort()) === JSON.stringify(packageFiles) &&
+    Object.values(manifest.files).every(value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value));
+  const observed = [...snapshot].map(([file, bytes]) => [file, bytes && sha256(bytes)]);
+  const deps = await packagedDependencies(directory, snapshot.get('npm-shrinkwrap.json'));
+  let packageMatches = false;
+  try { packageMatches = JSON.stringify(JSON.parse(snapshot.get('package.json'))) === JSON.stringify(pkg); } catch { /* Invalid package metadata. */ }
+  const filesMatch = shape && packageMatches && manifest.version === bridgeVersion &&
+    observed.every(([file, hash]) => hash === manifest.files[file]);
+  const state = !shape ? 'unknown' : !filesMatch || deps.state === 'mismatch' ? 'mismatch'
+    : deps.state === 'match' ? 'package-match' : 'unknown';
+  const sha = sha256(JSON.stringify([observed, manifestBytes && sha256(manifestBytes), deps.versions]));
+  return { build: Object.freeze({ state, mode: 'package', source: 'unverified', commit: null,
+    sourceBase: shape ? manifest.sourceBase : null, sha256: sha, dependencies: deps.state,
+    packageFiles: !shape ? 'unknown' : filesMatch ? 'match' : 'mismatch' }),
+  approvalHtml: snapshot.get('src/approval.html')?.toString('utf8'),
+  progressHtml: snapshot.get('src/progress.html')?.toString('utf8') };
+}
+
+export async function readDeployment(directory = root, { installed = false } = {}) {
+  directory = await realpath(directory);
+  if (installed) return readPackage(directory);
   const snapshot = new Map(await Promise.all(files.map(async file =>
     [file, await readSnapshotFile(directory, file).catch(() => null)])));
   const deps = await installedDependencies(directory, snapshot.get('package-lock.json'));

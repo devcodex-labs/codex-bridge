@@ -1,31 +1,52 @@
 import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { lstat, mkdir, mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { bridgeVersion, readDeployment } from './deployment.mjs';
-import { createManualBrowserApproval } from './browser-approval.mjs';
-
 export function productionBrowserApproval(interactive, approvalPolicy) {
-  if (!interactive || approvalPolicy === 'never') return { bridgeOptions: {} };
-  const { pairingCode, verify } = createManualBrowserApproval();
-  return { pairingCode, bridgeOptions: { verifyBrowserApproval: verify, manualBrowserApproval: true } };
+  return { bridgeOptions: { browserApprovals: Boolean(interactive) && approvalPolicy !== 'never' } };
 }
 
 const exec = promisify(execFile);
 const configFields = new Set(['host', 'port', 'allowedRoots', 'codexExecutable', 'sandbox', 'approvalPolicy', 'approvalsReviewer', 'workspaceWrite', 'defaultModel', 'defaultReasoningEffort', 'tempArtifactsDir']);
 const tokenPattern = /^[A-Za-z0-9_-]{32,128}$/;
 
-async function readConfig(file, optional, { isSandboxMode, localPath }) {
-  let config;
+function userDataRoot() {
+  const parent = process.platform === 'win32'
+    ? process.env.LOCALAPPDATA || path.join(homedir(), 'AppData', 'Local')
+    : path.join(homedir(), '.local', 'share');
+  return path.join(parent, 'CodexBridge');
+}
+
+async function canonicalDataRoot(directory) {
   try {
-    config = JSON.parse(await readFile(file, 'utf8'));
+    return await realpath(directory);
   } catch (error) {
-    if (!optional || error.code !== 'ENOENT') throw new Error('Cannot read the local Bridge JSON configuration');
+    const parent = path.dirname(directory);
+    if (error.code !== 'ENOENT' || parent === directory) throw new Error('Invalid local Bridge data directory');
+    return path.join(await canonicalDataRoot(parent), path.basename(directory));
+  }
+}
+
+async function readConfig(file, optional) {
+  let config, resolved;
+  try {
+    resolved = await realpath(file);
+    config = JSON.parse(await readFile(resolved, 'utf8'));
+  } catch (error) {
+    if (!optional || resolved || error.code !== 'ENOENT') throw new Error('Cannot read the local Bridge JSON configuration');
+    // An existing dangling link is an invalid configuration, not an absent default.
+    const entry = await lstat(file).catch(error => {
+      if (error.code !== 'ENOENT') throw new Error('Cannot read the local Bridge JSON configuration');
+    });
+    if (entry) throw new Error('Cannot read the local Bridge JSON configuration');
     config = {};
   }
+  const { isSandboxMode, localPath } = await import('./boundary.mjs');
   if (!config || typeof config !== 'object' || Array.isArray(config)) {
     throw new Error('Invalid local Bridge configuration fields');
   }
@@ -81,13 +102,39 @@ async function readConfig(file, optional, { isSandboxMode, localPath }) {
       throw new Error('Invalid local tempArtifactsDir; expected an absolute local directory path');
     }
   }
-  return { port, allowedRoots, codexExecutable, sandbox, approvalPolicy, approvalsReviewer,
+  return { resolved, port, allowedRoots, codexExecutable, sandbox, approvalPolicy, approvalsReviewer,
     networkAccess: workspaceWrite?.networkAccess ?? false, defaultModel, defaultReasoningEffort, tempArtifactsDir: artifactsDirectory };
 }
 
+export async function loadStartupConfig(configArgument, cwd = process.cwd()) {
+  let dataRoot = userDataRoot();
+  const windows = process.platform === 'win32';
+  if (windows) {
+    const { localPath } = await import('./boundary.mjs');
+    try {
+      localPath(dataRoot);
+      dataRoot = localPath(await canonicalDataRoot(dataRoot));
+    } catch {
+      throw new Error('Invalid local Bridge data directory');
+    }
+  }
+  if (configArgument !== undefined && !configArgument) throw new Error('Invalid local Bridge configuration path');
+  if (windows && configArgument && /^(?:[A-Za-z]:(?![\\/])|[\\/](?![\\/]))/.test(configArgument)) {
+    throw new Error('Invalid local Bridge configuration path; use an absolute or caller-relative path');
+  }
+  const configPath = path.resolve(cwd, configArgument ?? (windows ? path.join(dataRoot, 'config.json') : 'config.local.json'));
+  const { resolved, ...config } = await readConfig(configPath, configArgument === undefined);
+  const defaultPath = windows ? path.join(dataRoot, 'config.json') : null;
+  // Keep the default instance stable when its optional file is created or removed.
+  const resolvedDefault = windows && resolved && await realpath(defaultPath).catch(() => null);
+  const instancePath = configArgument === undefined || configPath === defaultPath || (resolved && resolved === resolvedDefault)
+    ? null : resolved;
+  const instanceId = windows ? createHash('sha256').update(JSON.stringify([dataRoot, instancePath, config.port])).digest('hex') : undefined;
+  return { config, configPath: configArgument === undefined ? undefined : configPath, dataRoot, instanceId };
+}
+
 async function defaultWorkspace() {
-  const data = process.platform === 'win32' ? process.env.LOCALAPPDATA || path.join(homedir(), 'AppData', 'Local')
-    : path.join(homedir(), '.local', 'share');
+  const data = path.dirname(userDataRoot());
   const subdirectory = path.join('CodexBridge', 'workspace');
   const directory = path.join(data, subdirectory);
   try {
@@ -123,7 +170,7 @@ async function nativeProtocol(executable, cwd, { filteredEnvironment, pinNativeE
   }
 }
 
-function localConfirmation(sanitize) {
+export function localConfirmation(sanitize) {
   let busy = false;
   return async ({ requestHandle, method, params, result, expiresAt, signal }) => {
     const waitMs = Math.min(20000, expiresAt - Date.now());
@@ -157,30 +204,60 @@ function localConfirmation(sanitize) {
 }
 
 async function main() {
-  if (process.argv[2] === '--web-approvals') {
-    throw new Error('Usage: --web-approvals is no longer supported. Set approvalPolicy and approvalsReviewer in config.local.json.');
+  const args = process.argv.slice(2);
+  if (args.length === 1 && args[0] === '--package-check') {
+    const { build } = await readDeployment(undefined, { installed: true });
+    process.stdout.write(JSON.stringify(build) + '\n');
+    return;
   }
-  if (process.argv.length > 3) throw new Error('Usage: node src/index.mjs [local-configuration.json]');
-  const configArgument = process.argv[2];
-  const configPath = path.resolve(configArgument ?? 'config.local.json');
+  const installed = args[0] === '--installed';
+  if (installed) args.shift();
+  const launcherConfig = args[0] === '--launcher-config';
+  if (launcherConfig) args.shift();
+  if (args[0] === '--web-approvals') {
+    throw new Error('Usage: --web-approvals is no longer supported. Set approvalPolicy and approvalsReviewer in the Bridge configuration.');
+  }
+  // The launcher probe already places its optional filename in a dedicated value slot.
+  const explicitPath = !launcherConfig && args[0] === '--';
+  if (explicitPath) args.shift();
+  if (args.length > 1 || args[0] === '--' || (explicitPath && !args.length) ||
+      (!launcherConfig && !explicitPath && args[0]?.startsWith('--'))) {
+    throw new Error('Usage: node src/index.mjs [[--] local-configuration.json]');
+  }
+  if (launcherConfig) {
+    const { config, configPath, dataRoot, instanceId } = await loadStartupConfig(args[0]);
+    process.stdout.write(JSON.stringify({ port: config.port, codexExecutable: config.codexExecutable, configPath, dataRoot, instanceId }) + '\n');
+    return;
+  }
   const token = process.env.CODEX_BRIDGE_TOKEN;
   if (!tokenPattern.test(token ?? '')) throw new Error('Set CODEX_BRIDGE_TOKEN to an independent random base64url token');
-  const { build, approvalHtml, progressHtml } = await readDeployment();
+  const { config, instanceId } = await loadStartupConfig(args[0]);
+  if (process.env.CODEX_BRIDGE_EXPECT_INSTANCE && process.env.CODEX_BRIDGE_EXPECT_INSTANCE !== instanceId) {
+    throw new Error('Invalid local Bridge instance; configuration changed before startup');
+  }
+  const { build, approvalHtml, progressHtml } = await readDeployment(undefined, { installed });
+  if (installed && build.state !== 'package-match') {
+    throw new Error('Could not verify the installed Bridge package and dependencies. Reinstall the approved package with npm.');
+  }
   const [appServer, boundaryModule, bridgeModule, native, mcp, schema, controllerModule] =
     await Promise.all([
       import('./app-server.mjs'), import('./boundary.mjs'), import('./bridge.mjs'),
       import('./codex-executable.mjs'), import('./mcp.mjs'), import('./protocol.mjs'), import('./native-controller.mjs')
-    ]);
+    ]).catch(error => {
+      if (installed && ['ERR_MODULE_NOT_FOUND', 'MODULE_NOT_FOUND'].includes(error.code)) {
+        throw new Error('Could not load installed Bridge dependencies. Reinstall the approved package with npm.');
+      }
+      throw error;
+    });
   const { filteredEnvironment, idKey, spawnAppServer } = appServer;
   const { createBoundary } = boundaryModule;
   const { Bridge, createSanitizer } = bridgeModule;
   const { NativeIdentityError, resolveCodexExecutable, verifyNativeExecutable } = native;
   const { startMcp } = mcp;
   const { NativeController } = controllerModule;
-  const config = await readConfig(configPath, configArgument === undefined, boundaryModule);
   const interactive = process.stdin.isTTY && process.stderr.isTTY;
   const browserApproval = productionBrowserApproval(interactive, config.approvalPolicy);
-  if (browserApproval.pairingCode && !approvalHtml?.trim()) throw new Error('Cannot read the browser approval resource at startup');
+  if (browserApproval.bridgeOptions.browserApprovals && !approvalHtml?.trim()) throw new Error('Cannot read the browser approval resource at startup');
   if (!progressHtml?.trim()) throw new Error('Cannot read the browser progress resource at startup');
   const executable = await resolveCodexExecutable(config.codexExecutable);
   const allowedRoots = config.allowedRoots ?? [await defaultWorkspace()];
@@ -195,7 +272,7 @@ async function main() {
   const boundary = await createBoundary({
     allowedRoots, nativeFields: protocol.fields, sandbox, approvalPolicy, approvalsReviewer, networkAccess, defaultModel, defaultReasoningEffort, tempArtifactsDir
   });
-  const sanitize = createSanitizer([token, browserApproval.pairingCode, process.env.CONTROL_PLANE_API_KEY, process.env.OPENAI_API_KEY, process.env.OPENAI_ADMIN_KEY]);
+  const sanitize = createSanitizer([token, process.env.CONTROL_PLANE_API_KEY, process.env.OPENAI_API_KEY, process.env.OPENAI_ADMIN_KEY]);
   const confirmLocal = localConfirmation(sanitize);
   const controller = new NativeController({
     spawnConnection: async signal => {
@@ -211,7 +288,7 @@ async function main() {
     },
     verifyIdentity: signal => verifyNativeExecutable(executable, pinned, { signal }),
     makeBridge: connection => new Bridge({ connection, protocol, boundary, idKey, confirmLocal,
-      ...browserApproval.bridgeOptions, sanitize, codexVersion: pinned.version, build, nativeIdentity }),
+      ...browserApproval.bridgeOptions, sanitize, codexVersion: pinned.version, build: { ...build, instanceId }, nativeIdentity }),
     validateInitialization: protocol.initialization,
     reportDisconnect: diagnostic => process.stderr.write(`Native App Server disconnected (${diagnostic.reason}) ${JSON.stringify(diagnostic)}\n`)
   });
@@ -239,7 +316,7 @@ async function main() {
   try {
     await controller.start();
     if (shutdown) { await shutdown; return; }
-    const verified = await readDeployment();
+    const verified = await readDeployment(undefined, { installed });
     if (JSON.stringify(verified.build) !== JSON.stringify(build) || verified.approvalHtml !== approvalHtml ||
         verified.progressHtml !== progressHtml) {
       throw new Error('Could not verify a stable Bridge deployment during startup. Retry after the checkout or install finishes.');
@@ -254,7 +331,6 @@ async function main() {
     });
     process.stdout.write(`Codex Bridge ready at http://127.0.0.1:${config.port}/mcp (Bridge ${bridgeVersion}, ${pinned.version})\n`);
     process.stdout.write(`Authorized directories (${boundary.sandbox}): ${JSON.stringify(boundary.roots)}\n`);
-    if (browserApproval.pairingCode) process.stderr.write('Browser approval pairing code for this Bridge process: ' + browserApproval.pairingCode + '\n');
   } catch (error) {
     await stop();
     throw error;

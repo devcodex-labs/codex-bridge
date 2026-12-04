@@ -32,6 +32,12 @@ export function requestsFormCredential(value) {
   return false;
 }
 
+// Form schema text is returned to ordinary authenticated MCP callers.
+export function safeFormDisplayText(value, limit, sanitize) {
+  return text(value, limit, sanitize) && !requestsFormCredential(value) &&
+    !/https?:\/\/|\b(?:sk|xox[baprs])[-_][\w-]{8,}|\b(?:bearer|basic)\s+[\w+/=-]{8,}|[\w+/=-]{24,}|\p{Cs}/iu.test(value);
+}
+
 const prompt = (value, limit, sanitize, allowEmpty = false) =>
   text(value, limit, sanitize, allowEmpty) && !requestsCredential(value);
 

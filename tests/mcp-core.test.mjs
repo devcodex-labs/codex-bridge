@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createHash, createHmac, randomBytes, webcrypto } from 'node:crypto';
+import { randomBytes, webcrypto } from 'node:crypto';
 import { EventEmitter, once } from 'node:events';
 import { mkdtemp, mkdir, readFile, writeFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -12,7 +12,7 @@ import { startMcp } from '../src/mcp.mjs';
 import { readDeployment } from '../src/deployment.mjs';
 import { progressContinuations, progressFacts, readProgress } from '../src/progress.mjs';
 import { loadProtocol } from '../src/protocol.mjs';
-import { canonicalJson, createBrowserApproval } from '../src/browser-approval.mjs';
+import { canonicalJson } from '../src/browser-approval.mjs';
 import Ajv from 'ajv';
 import pkg from '../package.json' with { type: 'json' };
 
@@ -95,56 +95,13 @@ test('official MCP HTTP discovery, auth, four tools and reconnect', async t => {
   assert.deepEqual(history.map(x => x.method), ['query', 'receive', 'call', 'respond']);
 });
 
-test('MCP Apps approval pairing is app-only and returns its scoped key only in private metadata', async t => {
-  const scope = { epoch: 'fixture', threadId: 'test-thread', requestHandle: 'test-handle' };
-  const pairing = createBrowserApproval();
-  const bridge = {
-    verifyBrowserApproval: pairing.verify,
-    issueBrowserApprovalKey: pairing.issueKey,
-    browserApprovalPair: async args => ({ key: pairing.issueKey(args) }),
-    browserApprovalDetail: async ({ proof, ...args }) =>
-      pairing.verify({ action: 'detail', ...args }, proof)
-        ? { state: 'ready' }
-        : { state: 'error', error: { code: 'invalidProof' } }
-  };
-  const token = randomBytes(32).toString('base64url');
-  const approvalHtml = await readFile(new URL('../src/approval.html', import.meta.url), 'utf8');
-  const http = await startMcp({ bridge, token, port: 0, approvalHtml });
-  const client = new Client({ name: 'approval-pair-integration', version: '1.0.0' });
-  t.after(async () => { await client.close(); await new Promise(resolve => http.close(resolve)); });
-  await client.connect(new StreamableHTTPClientTransport(new URL('http://127.0.0.1:' + http.address().port + '/mcp'), {
-    requestInit: { headers: { 'x-codex-bridge-token': token } }
-  }));
-  const { tools } = await client.listTools();
-  const pair = tools.find(tool => tool.name === 'codex_approval_pair');
-  assert.deepEqual(pair._meta.ui, { visibility: ['app'] });
-  assert.equal(pair.annotations.readOnlyHint, true);
-  const result = await client.callTool({ name: pair.name, arguments: scope });
-  const key = pairing.issueKey(scope);
-  assert.deepEqual(result, { content: [], _meta: { browserApproval: { key } } });
-  assert.equal(result.structuredContent, undefined);
-  const read = async ({ epoch, threadId, requestHandle }) => {
-    const proof = createHmac('sha256', Buffer.from(key, 'hex')).update(canonicalJson([
-      'codex-bridge/browser-approval/v3', 'detail', epoch, threadId, requestHandle
-    ])).digest('hex');
-    return (await client.callTool({ name: 'codex_approval_detail',
-      arguments: { epoch, threadId, requestHandle, proof } }))._meta.approvalCard;
-  };
-  assert.equal((await read(scope)).state, 'ready');
-  for (const otherScope of [{ ...scope, epoch: 'other-epoch' }, { ...scope, threadId: 'other-thread' },
-    { ...scope, requestHandle: 'other-request' }]) {
-    assert.equal((await read(otherScope)).error.code, 'invalidProof');
-  }
-});
-
 test('MCP Apps card resource and UI-only submit tool are available in browser mode', async t => {
   const seen = [];
   const scope = { epoch: 'fixture', threadId: 'test-thread', requestHandle: 'test-handle' };
   const bridge = {
     sanitize: value => value,
-    verifyBrowserApproval: () => false,
+    browserApprovals: true,
     browserApprovalCard: async args => ({ ...args, state: 'ready', kind: 'elicitation', mode: 'form' }),
-    browserApprovalDetail: async args => ({ ...args, state: 'ready', kind: 'elicitation', mode: 'form', fields: [] }),
     browserRespond: async args => { seen.push(args); return { state: 'error' }; }
   };
   const token = randomBytes(32).toString('base64url');
@@ -157,11 +114,11 @@ test('MCP Apps card resource and UI-only submit tool are available in browser mo
   await client.connect(new StreamableHTTPClientTransport(endpoint, { requestInit: { headers: { 'x-codex-bridge-token': token } } }));
   const { tools } = await client.listTools();
   const card = tools.find(tool => tool.name === 'codex_approval_card');
-  const detail = tools.find(tool => tool.name === 'codex_approval_detail');
+  const detail = tools.find(tool => tool.name === 'codex_approval_read');
   const submit = tools.find(tool => tool.name === 'codex_approval_submit');
   assert.equal(card.annotations.readOnlyHint, true);
   assert.equal(submit.annotations.readOnlyHint, false);
-  assert.equal(card._meta.ui.resourceUri, 'ui://codex-bridge/approval.html');
+  assert.equal(card._meta.ui.resourceUri, 'ui://codex-bridge/approval-v4.html');
   assert.deepEqual(detail._meta.ui, { visibility: ['app'] });
   assert.equal(detail.annotations.readOnlyHint, true);
   assert.deepEqual(submit._meta.ui.visibility, ['app']);
@@ -171,21 +128,16 @@ test('MCP Apps card resource and UI-only submit tool are available in browser mo
   const resource = await client.readResource({ uri: card._meta.ui.resourceUri });
   assert.equal(resource.contents[0].mimeType, 'text/html;profile=mcp-app');
   const html = resource.contents[0].text;
-  for (const pattern of [/codex_approval_submit/, /codex_approval_pair/, /codex_approval_detail/, /event\.isTrusted/, /formContent/, /open-url/, /target="_blank" rel="noopener noreferrer"/,
-    /id="decline"/, /id="cancel"/, /browser-approval\/v3/, /previewDigest/, /请求的权限/]) assert.match(html, pattern);
-  assert.doesNotMatch(html, /innerHTML|window\.open|openai\/userVerification/);
-  assert.doesNotMatch(html, /\b(?:indexedDB|localStorage)\b/);
-  assert.equal((await client.callTool({ name: card.name, arguments: scope })).structuredContent.fields, undefined);
-  assert.equal((await client.callTool({ name: detail.name, arguments: scope })).isError, true);
-  const privatePreview = await client.callTool({ name: detail.name, arguments: { ...scope, proof: '0'.repeat(64) } });
-  assert.deepEqual(privatePreview.content, []);
-  assert.equal(privatePreview.structuredContent, undefined);
-  assert.deepEqual(privatePreview._meta.approvalCard.fields, []);
+  for (const pattern of [/codex_approval_submit/, /codex_approval_read/, /event\.isTrusted/, /formContent/,
+    /id="decline"/, /id="cancel"/, /previewDigest/, /waitingLocal/]) assert.match(html, pattern);
+  assert.doesNotMatch(html, /innerHTML|window\.open|indexedDB|localStorage|manual-pairing|approval-code|pair-confirm|codex_approval_pair/);
+  assert.deepEqual(await client.callTool({ name: detail.name, arguments: scope }),
+    await client.callTool({ name: card.name, arguments: scope }));
   // Compile the advertised input schema, then exercise the SDK server's input validator too.
   const schema = { ...submit.inputSchema };
   delete schema.$schema; // These keywords are also compatible with Ajv's default draft.
   const validate = new Ajv({ strict: false }).compile(schema);
-  const args = { ...scope, decision: 'accept', previewDigest: '1'.repeat(64), proof: '0'.repeat(64) };
+  const args = { ...scope, decision: 'accept', previewDigest: '1'.repeat(64) };
   for (const rejected of [scope, { ...args, decision: undefined }, { ...args, decision: 'acceptForSession' },
     { ...args, previewDigest: undefined }, { ...args, content: [] }, { ...args, content: true },
     { ...args, key: 'unexpected' }, { ...args, permissions: {} }]) {
@@ -694,47 +646,28 @@ test('V2 progress separates questions and approvals and does not infer a wait fr
 });
 
 function uiDetailResult(approvalCard) {
-  return { content: [], _meta: { approvalCard } };
+  return { structuredContent: approvalCard };
 }
 
 function uiReadyDetail({ kind = 'elicitation', mode = kind === 'elicitation' ? 'form' : undefined, ...data } = {}) {
   const view = { state: 'ready', kind, ...(mode && { mode, serverName: 'fixture' }),
     ...(mode === 'form' && { fields: [] }), decisions: ['accept', 'decline'], expiresAt: Date.now() + 60000, ...data };
   const previewVersion = '1'.repeat(64);
-  const previewDigest = createHash('sha256').update(canonicalJson([previewVersion, view])).digest('hex');
+  const previewDigest = '2'.repeat(64);
   return uiDetailResult({ ...uiScope, ...view, previewVersion, previewDigest });
-}
-
-function uiPairCall(host) {
-  const { message } = host.sent.at(-1);
-  assert.equal(message.method, 'tools/call');
-  assert.equal(message.params.name, 'codex_approval_pair');
-  assert.equal(canonicalJson(message.params.arguments), canonicalJson(uiScope));
-  return message.id;
-}
-
-function uiPairResult(pairing) {
-  return { content: [], _meta: { browserApproval: { key: pairing.issueKey(uiScope) } } };
 }
 
 async function startUiDetail(t, { language = 'zh-CN' } = {}) {
   const host = await approvalHost(t, 'https://fixture.invalid', { language });
-  const pairing = createBrowserApproval();
   host.receive({ id: host.sent[0].message.id, result: uiInit });
   await uiTick();
-  host.receive(uiSummary);
-  const pairId = uiPairCall(host);
-  assert.equal(host.nodes.get('refresh').hidden, true);
-  assert.deepEqual(uiToolNames(host), ['codex_approval_pair']);
+  host.receive({ ...uiSummary, params: { structuredContent: { ...uiScope, state: 'pending' } } });
   const next = host.next();
-  host.receive({ id: pairId, result: uiPairResult(pairing) });
+  host.click('refresh');
   const { message } = await next;
-  assert.equal(message.method, 'tools/call');
-  assert.equal(message.params.name, 'codex_approval_detail');
-  const { proof, ...scope } = message.params.arguments;
-  assert.equal(canonicalJson(scope), canonicalJson(uiScope));
-  assert.equal(pairing.verify({ action: 'detail', ...scope }, proof), true);
-  return { host, id: message.id, done: host.nextStatus(), pairing };
+  assert.equal(message.params.name, 'codex_approval_read');
+  assert.equal(canonicalJson(message.params.arguments), canonicalJson(uiScope));
+  return { host, id: message.id, done: host.nextStatus() };
 }
 
 const uiToolNames = host => host.sent.filter(({ message }) => message.method === 'tools/call').map(({ message }) => message.params.name);
@@ -750,7 +683,7 @@ async function refreshUiDetail(host, result) {
   const next = host.next();
   const done = host.click('refresh');
   const { message } = await next;
-  assert.equal(message.params.name, 'codex_approval_detail');
+  assert.equal(message.params.name, 'codex_approval_read');
   assert.equal(host.nodes.get('refresh').disabled, true);
   host.receive({ id: message.id, result });
   await done;
@@ -785,90 +718,29 @@ test('approval UI clears detail waiters on teardown and ignores a late preview',
   assertUiActionsDisabled(host);
 });
 
-test('approval UI pairs and loads details automatically on named and opaque origins and requires a trusted submit', { timeout: 5000 }, async t => {
+test('R08 approval UI opens directly and requests local confirmation only on click', async t => {
   for (const origin of ['https://fixture.invalid', 'null']) {
-    const host = await approvalHost(t, origin);
-    const targetOrigin = origin === 'null' ? '*' : origin;
-    const id = host.sent[0].message.id;
-    const pairing = createBrowserApproval();
-    host.receive({ id, result: uiInit }, { source: {} });
+    const host = await approvalHost(t, origin, { language: 'en-US' });
+    host.receive({ id: host.sent[0].message.id, result: uiInit });
     await uiTick();
-    assert.equal(host.sent.length, 1);
-    host.receive({ id, result: uiInit });
-    await uiTick();
-    assert.equal(host.sent[1].message.method, 'ui/notifications/initialized');
-    assert.equal(host.sent[1].target, targetOrigin);
-    host.receive(uiSummary, { from: 'https://different.invalid' });
-    host.receive(uiSummary, { source: {} });
-    await uiTick();
-    assert.deepEqual(uiToolNames(host), []);
-    host.receive(uiSummary);
-    const pairId = uiPairCall(host);
-    assert.equal(host.sent.at(-1).target, targetOrigin);
-    const pairResult = uiPairResult(pairing);
-    host.receive({ method: 'ui/notifications/tool-result', params: pairResult });
-    host.receive({ id: pairId, result: pairResult }, { from: 'https://different.invalid' });
-    host.receive({ id: pairId, result: pairResult }, { source: {} });
-    await uiTick();
-    assert.deepEqual(uiToolNames(host), ['codex_approval_pair']);
-    const detailNext = host.next();
-    host.receive({ id: pairId, result: pairResult });
-    const detail = await detailNext;
-    assert.equal(detail.target, targetOrigin);
-    const { proof, ...scope } = detail.message.params.arguments;
-    assert.equal(detail.message.params.name, 'codex_approval_detail');
-    assert.equal(pairing.verify({ action: 'detail', ...scope }, proof), true);
-    const result = uiReadyDetail();
-    host.receive({ id: detail.message.id, result }, { from: 'https://different.invalid' });
-    await uiTick();
-    assert.equal(host.nodes.get('request').hidden, true);
-    const loaded = host.nextStatus();
-    host.receive({ id: detail.message.id, result });
-    await loaded;
+    const preview = uiReadyDetail({ kind: 'command', commandKind: 'command', cwd: 'D:/fixture' }).structuredContent;
+    host.receive({ ...uiSummary, params: { structuredContent: preview } });
+    assert.equal(host.nodes.get('cwd').textContent, 'D:/fixture');
     assert.equal(host.nodes.get('request').hidden, false);
-    assert.match(host.nodes.get('status').textContent, /等待确认/);
     assert.equal(host.nodes.get('accept').disabled, false);
-    assert.equal(host.nodes.get('decline').disabled, false);
-    for (const decision of ['accept', 'decline', 'cancel']) host.click(decision, false);
-    await uiTick();
-    assert.deepEqual(uiToolNames(host), ['codex_approval_pair', 'codex_approval_detail']);
-    const submitNext = host.next();
-    host.click('accept');
-    const submit = await submitNext;
-    assert.equal(submit.target, targetOrigin);
-    assert.equal(submit.message.params.name, 'codex_approval_submit');
-    const { proof: submitProof, ...decision } = submit.message.params.arguments;
-    assert.equal(decision.decision, 'accept');
-    assert.equal(JSON.stringify(decision.content), '{}');
-    assert.equal(pairing.verify({ action: 'submit', ...decision }, submitProof), true);
-    host.receive({ id: submit.message.id, result: { structuredContent: { state: 'forwarded', decision: 'accept' } } });
-    await uiTick();
-    assert.match(host.nodes.get('status').textContent, /回复已转发给 Codex/);
-    host.receive({ id: 'teardown', method: 'ui/resource-teardown' });
-    assert.equal(host.sent.at(-1).target, targetOrigin);
+    host.click('accept', false);
+    assert.deepEqual(uiToolNames(host), []);
+    const done = host.click('accept');
+    const { message } = host.sent.at(-1);
+    assert.match(host.nodes.get('status').textContent, /Waiting for confirmation in the local Bridge console/);
+    assert.equal(message.params.name, 'codex_approval_submit');
+    assert.equal(message.params.arguments.proof, undefined);
+    host.receive({ id: message.id, result: { structuredContent: { state: 'error', error: { code: 'localConfirmationRequired' } } } });
+    await done;
+    assert.match(host.nodes.get('status').textContent, /Local approval was not confirmed/);
+    assertUiActionsDisabled(host);
   }
 });
-
-for (const [name, result] of [
-  ['tool isError', { ...uiDetailResult({ state: 'unknown' }), isError: true }],
-  ['missing private metadata', { content: [], structuredContent: { state: 'ready' } }],
-  ['empty response', undefined],
-  ['malformed metadata', { content: [], _meta: { approvalCard: [] } }],
-  ['incomplete ready preview', uiDetailResult({ state: 'ready' })]
-]) {
-  test('approval UI reports detail unavailable for ' + name, { timeout: 5000 }, async t => {
-    const { host, id, done } = await startUiDetail(t);
-    host.receive({ id, result });
-    await done;
-    const { nodes } = host;
-    assert.match(nodes.get('status').textContent, /未加载审批详情，本次尚未提交批准或拒绝。检查 ChatGPT 连接后重新查询/);
-    assert.doesNotMatch(nodes.get('status').textContent, /提交结果未知/);
-    assert.equal(nodes.get('request').hidden, true);
-    assert.equal(nodes.get('refresh').hidden, false);
-    assertUiActionsDisabled(host);
-    assert.deepEqual(uiToolNames(host), ['codex_approval_pair', 'codex_approval_detail']);
-  });
-}
 
 test('approval UI times out the detail host call at 25 seconds and a read-only refresh can load it', { timeout: 5000 }, async t => {
   const { host, id, done } = await startUiDetail(t);
@@ -883,56 +755,13 @@ test('approval UI times out the detail host call at 25 seconds and a read-only r
   await uiTick();
   assert.equal(nodes.get('request').hidden, true);
   await refreshUiDetail(host, uiReadyDetail());
-  assert.match(nodes.get('status').textContent, /等待确认/);
+  assert.match(nodes.get('status').textContent, /核对请求内容/);
   assert.equal(nodes.get('request').hidden, false);
   assert.equal(nodes.get('accept').disabled, false);
   assert.equal(nodes.get('decline').disabled, false);
   assert.equal(nodes.get('refresh').disabled, false);
-  assert.deepEqual(uiToolNames(host), ['codex_approval_pair', 'codex_approval_detail', 'codex_approval_detail']);
+  assert.deepEqual(uiToolNames(host), ['codex_approval_read', 'codex_approval_read']);
 });
-
-test('approval UI pairs again once after an invalid detail proof', { timeout: 5000 }, async t => {
-  const { host, id, done } = await startUiDetail(t);
-  const invalid = uiDetailResult({ state: 'error', error: { code: 'invalidProof' } });
-  const pairNext = host.next();
-  host.receive({ id, result: invalid });
-  await pairNext;
-  const pairId = uiPairCall(host);
-  const replacement = createBrowserApproval();
-  const detailNext = host.next();
-  host.receive({ id: pairId, result: uiPairResult(replacement) });
-  const { message } = await detailNext;
-  assert.equal(message.params.name, 'codex_approval_detail');
-  assert.equal(replacement.verify({ action: 'detail', ...uiScope }, message.params.arguments.proof), true);
-  host.receive({ id: message.id, result: invalid });
-  await done;
-  const { nodes } = host;
-  assert.match(nodes.get('status').textContent, /未加载审批详情/);
-  assert.equal(nodes.get('refresh').hidden, false);
-  assert.equal(nodes.get('request').hidden, true);
-  assertUiActionsDisabled(host);
-  assert.deepEqual(uiToolNames(host), ['codex_approval_pair', 'codex_approval_detail',
-    'codex_approval_pair', 'codex_approval_detail']);
-});
-
-for (const [response, status] of [
-  [{ state: 'stale', reason: 'expired' }, /已过期/],
-  [{ state: 'stale' }, /已失效/],
-  [{ state: 'alreadyResponded', decision: 'decline' }, /已处理（已拒绝）/],
-  [{ state: 'forwarded' }, /已处理/]
-]) {
-  test('approval UI displays terminal detail ' + (response.reason ?? response.state), { timeout: 5000 }, async t => {
-    const { host, id, done } = await startUiDetail(t);
-    host.receive({ id, result: uiDetailResult(response) });
-    await done;
-    const { nodes } = host;
-    assert.match(nodes.get('status').textContent, status);
-    assert.equal(nodes.get('refresh').hidden, true);
-    assert.equal(nodes.get('request').hidden, true);
-    assertUiActionsDisabled(host);
-    assert.deepEqual(uiToolNames(host), ['codex_approval_pair', 'codex_approval_detail']);
-  });
-}
 
 test('approval UI keeps explicit Bridge unknown read-only even if a refresh returns active detail', { timeout: 5000 }, async t => {
   const { host, id, done } = await startUiDetail(t);
@@ -943,7 +772,7 @@ test('approval UI keeps explicit Bridge unknown read-only even if a refresh retu
   assert.match(host.nodes.get('status').textContent, /禁止重复提交/);
   assert.equal(host.nodes.get('request').hidden, false);
   assertUiActionsDisabled(host);
-  assert.deepEqual(uiToolNames(host), ['codex_approval_pair', 'codex_approval_detail', 'codex_approval_detail']);
+  assert.deepEqual(uiToolNames(host), ['codex_approval_read', 'codex_approval_read']);
 });
 
 test('approval UI never repeats a timed-out submit and refresh can confirm its history', { timeout: 5000 }, async t => {
@@ -977,8 +806,8 @@ test('approval UI never repeats a timed-out submit and refresh can confirm its h
   assert.match(nodes.get('status').textContent, /已处理（已拒绝）/);
   assert.equal(nodes.get('refresh').hidden, true);
   assertUiActionsDisabled(host);
-  assert.deepEqual(uiToolNames(host), ['codex_approval_pair', 'codex_approval_detail', 'codex_approval_submit',
-    'codex_approval_detail', 'codex_approval_detail', 'codex_approval_detail']);
+  assert.deepEqual(uiToolNames(host), ['codex_approval_read', 'codex_approval_submit',
+    'codex_approval_read', 'codex_approval_read', 'codex_approval_read']);
 });
 
 
@@ -1006,8 +835,8 @@ test('approval UI selects an available host locale, falls back, and honors a man
   }
 });
 
-test('approval UI preserves native form values and proof while switching before and during submission', { timeout: 5000 }, async t => {
-  const { host, id, done, pairing } = await startUiDetail(t, { language: 'en-US' });
+test('approval UI preserves native form values while switching before and during submission', { timeout: 5000 }, async t => {
+  const { host, id, done } = await startUiDetail(t, { language: 'en-US' });
   const title = '原生 title';
   const result = uiReadyDetail({
     serverName: '原生-server',
@@ -1018,9 +847,8 @@ test('approval UI preserves native form values and proof while switching before 
       { name: 'nativeBool', type: 'boolean', required: false, default: true }
     ]
   });
-  assert.equal(pairing.verify({ action: 'detail', ...uiScope }, host.sent.at(-1).message.params.arguments.proof), true);
   host.selectLanguage('zh-CN');
-  assert.deepEqual(uiToolNames(host), ['codex_approval_pair', 'codex_approval_detail']);
+  assert.deepEqual(uiToolNames(host), ['codex_approval_read']);
   host.receive({ id, result });
   await done;
   const { nodes } = host;
@@ -1059,57 +887,36 @@ test('approval UI preserves native form values and proof while switching before 
   const next = host.next();
   host.click('accept');
   const { message } = await next;
-  const { proof, ...payload } = message.params.arguments;
+  const payload = message.params.arguments;
   const expected = {
-    ...uiScope, previewDigest: result._meta.approvalCard.previewDigest, decision: 'accept',
+    ...uiScope, previewDigest: result.structuredContent.previewDigest, decision: 'accept',
     content: { nativeText: '原生 value', nativeChoice: 'unchanged', nativeBool: false }
   };
   assert.equal(canonicalJson(payload), canonicalJson(expected));
-  assert.equal(pairing.verify({ action: 'submit', ...expected }, proof), true);
   host.selectLanguage('en');
-  assert.match(nodes.get('status').textContent, /Submitting the reply/);
+  assert.match(nodes.get('status').textContent, /Waiting for confirmation in the local Bridge console/);
   assertUiActionsDisabled(host);
   host.receive({ id: message.id, result: { structuredContent: { state: 'forwarded', decision: 'accept' } } });
   await uiTick();
   assert.match(nodes.get('status').textContent, /handled \(Approved\)/);
   host.selectLanguage('zh-CN');
   assert.match(nodes.get('status').textContent, /已处理（已批准）/);
-  assert.deepEqual(uiToolNames(host), ['codex_approval_pair', 'codex_approval_detail', 'codex_approval_submit']);
+  assert.deepEqual(uiToolNames(host), ['codex_approval_read', 'codex_approval_submit']);
 });
 
-test('approval UI keeps the native URL and click gate across language changes', { timeout: 5000 }, async t => {
-  const { host, id, done, pairing } = await startUiDetail(t);
-  const url = 'https://authorization.invalid/native?value=%2B#fragment';
-  const result = uiReadyDetail({ mode: 'url', url: { href: url } });
-  host.receive({ id, result });
+test('R08 URL card offers refusal without displaying an unverified link', async t => {
+  const { host, id, done } = await startUiDetail(t);
+  host.receive({ id, result: uiReadyDetail({ mode: 'url', restriction: 'unsafeUrl', decisions: ['decline', 'cancel'] }) });
   await done;
-  const { nodes } = host;
-  assert.equal(nodes.get('open-url').href, url);
-  host.selectLanguage('en');
-  assert.equal(nodes.get('url-host').textContent, 'authorization.invalid');
-  assert.equal(nodes.get('open-url').href, url);
-  assert.equal(nodes.get('accept').disabled, true);
-  host.click('open-url', false);
-  assert.equal(nodes.get('accept').disabled, true);
-  host.click('open-url');
-  assert.equal(nodes.get('accept').disabled, false);
-  host.selectLanguage('zh-CN');
-  assert.equal(nodes.get('accept').disabled, false);
-  assert.equal(nodes.get('open-url').href, url);
-  const next = host.next();
-  host.click('accept');
-  const { message } = await next;
-  const { proof, ...payload } = message.params.arguments;
-  assert.equal(payload.previewDigest, result._meta.approvalCard.previewDigest);
-  assert.equal(payload.content, null);
-  assert.equal(pairing.verify({ action: 'submit', ...payload }, proof), true);
-  host.receive({ id: message.id, result: { structuredContent: { state: 'forwarded', decision: 'accept' } } });
-  await uiTick();
-  assertUiActionsDisabled(host);
-  assert.deepEqual(uiToolNames(host), ['codex_approval_pair', 'codex_approval_detail', 'codex_approval_submit']);
+  for (const lang of ['en', 'zh-CN']) {
+    host.selectLanguage(lang);
+    assert.equal(host.nodes.has('open-url'), false);
+    assert.equal(host.nodes.get('accept').hidden, true);
+    assert.equal(host.nodes.get('cancel').disabled, false);
+  }
 });
 
-test('approval UI shows local and network targets and readable permission categories', async t => {
+test('approval UI shows local and network targets and a readable permission restriction', async t => {
   const hiddenDetails = { source: 'private source', reason: 'private AI reason', command: 'private command' };
   for (const [details, visible] of [
     [{ kind: 'command', commandKind: 'command', cwd: 'D:/fixture' }, 'cwd'],
@@ -1122,13 +929,12 @@ test('approval UI shows local and network targets and readable permission catego
     host.receive({ id, result: uiReadyDetail({ ...hiddenDetails, ...details }) });
     await done;
     const { nodes } = host;
-    for (const target of ['cwd', 'network', 'permissions']) {
+    for (const target of ['cwd', 'network']) {
       assert.equal(nodes.get(target + '-row').hidden, target !== visible);
     }
     const expected = { cwd: 'D:/fixture', network: 'example.invalid:443 · https', permissions: /网络访问\s+写入文件.*private permission path/ }[visible];
     if (typeof expected === 'string') assert.equal(nodes.get(visible).textContent, expected);
     else {
-      assert.match(nodes.get(visible).textContent, expected);
       assert.equal(nodes.get('restriction').hidden, false);
       assert.match(nodes.get('restriction').textContent, /禁止额外授权/);
       assert.equal(nodes.get('accept').hidden, true);
@@ -1142,8 +948,7 @@ test('approval UI shows local and network targets and readable permission catego
       assert.equal(nodes.has(removed), false, removed);
     }
     const rendered = [...nodes.values()].map(node => node.textContent).join(' ');
-    assert.doesNotMatch(rendered, /private source|enabled|fileSystem|private cwd/);
-    if (visible === 'cwd') assert.equal(nodes.get('command-preview').textContent, 'private command');
+    assert.doesNotMatch(rendered, /private source|enabled|fileSystem|private cwd|private command/);
     if (visible === 'network') assert.equal(nodes.get('network').textContent, 'example.invalid:443 · https');
     host.hide();
   }
@@ -1172,12 +977,12 @@ test('approval UI shows only file paths and change labels and keeps the stale-pr
   const { message } = await next;
   host.receive({ id: message.id, result: { structuredContent: { state: 'error', error: { code: 'previewChanged' } } } });
   await uiTick();
-  assert.match(host.nodes.get('status').textContent, /latest file changes/);
+  assert.match(host.nodes.get('status').textContent, /review it/);
   host.selectLanguage('zh-CN');
-  assert.match(host.nodes.get('status').textContent, /最新文件变更/);
+  assert.match(host.nodes.get('status').textContent, /最新预览/);
   assert.equal(host.nodes.get('accept').disabled, true);
   host.click('accept');
-  assert.deepEqual(uiToolNames(host), ['codex_approval_pair', 'codex_approval_detail', 'codex_approval_submit']);
+  assert.deepEqual(uiToolNames(host), ['codex_approval_read', 'codex_approval_submit']);
 });
 
 test('V3 progress shows only a verified live plan and keeps its last successful check on failure', async t => {
@@ -1368,26 +1173,6 @@ test('progress keeps an old plan marked stale after a gap until a new verified p
   assert.equal(host.timerCount(60000), 0);
 });
 
-test('V3 production approval asks for the local code and never calls automatic pairing', async t => {
-  const host = await approvalHost(t, 'https://fixture.invalid');
-  host.receive({ id: host.sent[0].message.id, result: uiInit });
-  await uiTick();
-  host.receive({ ...uiSummary, params: { structuredContent: { ...uiScope, state: 'ready', pairing: 'manual' } } });
-  assert.equal(host.nodes.get('manual-pairing').hidden, false);
-  assert.deepEqual(uiToolNames(host), []);
-  const next = host.next();
-  host.nodes.get('approval-code').value = '1'.repeat(48);
-  const done = host.click('pair-confirm');
-  const { message } = await next;
-  assert.equal(message.params.name, 'codex_approval_detail');
-  assert.equal(host.nodes.get('approval-code').value, '');
-  host.receive({ id: message.id, result: uiReadyDetail({ kind: 'command', command: 'echo fixture', cwd: 'D:/fixture' }) });
-  await done;
-  assert.deepEqual(uiToolNames(host), ['codex_approval_detail']);
-  assert.equal(host.nodes.get('manual-pairing').hidden, true);
-  assert.equal(host.nodes.get('command-preview').textContent, 'echo fixture');
-});
-
 test('V3 native question card maps the selected label to the original request and sends once', async t => {
   const host = await approvalHost(t, 'https://fixture.invalid');
   host.receive({ id: host.sent[0].message.id, result: uiInit });
@@ -1397,7 +1182,6 @@ test('V3 native question card maps the selected label to the original request an
     questions: [{ id: 'mode', header: '检查方式', question: '选择检查方式', options: [{ label: 'Exact native option' }] }] } } });
   assert.equal(host.nodes.get('cancel').hidden, true);
   assert.equal(host.nodes.get('decline').hidden, true);
-  assert.equal(host.nodes.get('manual-pairing').hidden, true);
   const field = host.nodes.get('fields').children[0];
   field.children.at(-1).children[0].selectedIndex = 1;
   host.selectLanguage('en');
@@ -1415,13 +1199,12 @@ test('V3 native question card maps the selected label to the original request an
   assert.match(host.nodes.get('status').textContent, /Submission outcome unknown/);
 });
 
-test('V3 receive routes pending native interactions and keeps the candidate key issuer out of production discovery', async t => {
+test('R08 separates native questions from application authorization and exposes no key issuer', async t => {
   const epoch = 'fixture', threadId = 'thread', turnId = 'turn';
   const pending = (requestHandle, method, params = {}) => ({ requestHandle, method, params: { threadId, turnId, ...params } });
   const bridge = {
     protocol: { supportsUserInput: true }, userInputCard: () => ({}),
-    verifyBrowserApproval: () => false, manualBrowserApproval: true,
-    issueBrowserApprovalKey: () => assert.fail('candidate key issuance must be unavailable in production'),
+    browserApprovals: true,
     receive: async () => ({ pendingRequests: [
       pending('question', 'item/tool/requestUserInput'),
       pending('form', 'mcpServer/elicitation/request', { mode: 'form' }),
@@ -1442,12 +1225,12 @@ test('V3 receive routes pending native interactions and keeps the candidate key 
   assert.equal(tools.some(tool => tool.name === 'codex_approval_pair'), false);
   assert.equal((await client.callTool({ name: 'codex_approval_pair',
     arguments: { epoch, threadId, requestHandle: 'file' } })).isError, true);
-  assert.equal(tools.find(tool => tool.name === 'codex_interaction_card')._meta.ui.resourceUri, 'ui://codex-bridge/approval.html');
+  assert.equal(tools.find(tool => tool.name === 'codex_interaction_card')._meta.ui.resourceUri, 'ui://codex-bridge/approval-v4.html');
   assert.deepEqual(tools.find(tool => tool.name === 'codex_interaction_answer')._meta.ui.visibility, ['app']);
   const result = await client.callTool({ name: 'codex_receive', arguments: { epoch, threadId, waitMs: 0 } });
   const cards = result.structuredContent.cards;
   assert.deepEqual(cards.map(({ kind, view, tool }) => [kind, view, tool]), [
-    ['question', 'interaction', 'codex_interaction_card'], ['form', 'interaction', 'codex_approval_card'],
+    ['question', 'interaction', 'codex_interaction_card'], ['approval', 'approval', 'codex_approval_card'],
     ['url', 'interaction', 'codex_approval_card'], ['approval', 'approval', 'codex_approval_card']
   ]);
   assert.deepEqual(cards[0].scope, { epoch, threadId, turnId, requestHandle: 'question' });

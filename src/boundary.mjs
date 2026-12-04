@@ -147,6 +147,12 @@ export async function createBoundary({ allowedRoots, nativeFields, sandbox = 're
     if (!roots.has(canonical)) fail('Directory not authorized', 'scopeRejected');
     return canonical;
   }
+  function isCurrentDirectory(cwd) {
+    if (!roots.has(cwd)) return false;
+    try {
+      return localPath(realpathSync.native(cwd)) === cwd && statSync(cwd).isDirectory();
+    } catch { return false; }
+  }
   async function scope(thread, expectedId) {
     if (!object(thread) || thread.id !== expectedId || thread.ephemeral === true) fail('Thread not authorized', 'scopeRejected');
     return directory(thread.cwd);
@@ -272,6 +278,6 @@ export async function createBoundary({ allowedRoots, nativeFields, sandbox = 're
     }
     return result;
   }
-  return { directory, scope, prepare, filterResult, roots: Object.freeze([...roots]), sandbox, sandboxType,
+  return { directory, isCurrentDirectory, scope, prepare, filterResult, roots: Object.freeze([...roots]), sandbox, sandboxType,
     approvalPolicy, approvalsReviewer, networkAccess, defaultModel, defaultReasoningEffort, tempArtifactsDir, methods };
 }

@@ -1,6 +1,6 @@
 import Ajv from 'ajv';
 import addFormats from 'ajv-formats';
-import { requestsFormCredential } from './user-input.mjs';
+import { requestsFormCredential, safeFormDisplayText } from './user-input.mjs';
 
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value) && !JSON.isRawJSON(value);
 const keys = (value, allowed) => object(value) && Object.keys(value).every(key => allowed.includes(key));
@@ -140,19 +140,49 @@ export function compileElicitationForm(source) {
   }
 }
 
-export function elicitationUrl(value) {
-  if (!string(value) || !/^https:\/\/[^/@?#]+(?:[/?#]|$)/i.test(value) || /[\s\\\p{Cc}\p{Cf}]/u.test(value)) return undefined;
-  try {
-    const url = new URL(value);
-    if (url.protocol === 'https:' && url.hostname && !url.username && !url.password) {
-      return { href: value, host: url.host };
+export function projectApprovalForm({ fields, serverName, message }, sanitize, optionId) {
+  const safe = (value, limit) => safeFormDisplayText(value, limit, sanitize);
+  const singleLine = (value, limit) => safe(value, limit) && !/[\r\n\t\u2028\u2029]/u.test(value);
+  if (!fields || !singleLine(serverName, 128) || !safe(message, 1024)) return;
+  const publicFields = [];
+  for (const { default: _default, options, ...field } of fields) {
+    if (!singleLine(field.name, 128) ||
+        [field.title, field.description].some(value => value != null && value !== '' && !safe(value, 512))) return;
+    if (!options) {
+      publicFields.push(field);
+      continue;
     }
-  } catch { /* Invalid URL. */ }
+    if (options.some(({ label }) => !singleLine(label, 256)) ||
+        new Set(options.map(({ label }) => label.normalize('NFKC').trim())).size !== options.length) return;
+    publicFields.push({ ...field, options: options.map(({ label }, index) => ({ label, value: optionId(field.name, index) })) });
+  }
+  if (Buffer.byteLength(JSON.stringify(publicFields)) > 8192) return;
+  return { fields: publicFields, serverName, message };
+}
+
+export function decodeApprovalOptions(fields, publicFields, content) {
+  if (content === null) return null;
+  const nativeContent = { ...content };
+  for (const [index, field] of fields.entries()) {
+    if (!field.options || !own(content, field.name)) continue;
+    const supplied = content[field.name];
+    const multiple = field.type === 'array';
+    const selections = multiple ? supplied : [supplied];
+    if (!Array.isArray(selections) || Array.isArray(supplied) !== multiple ||
+        new Set(selections).size !== selections.length) return null;
+    const decoded = selections.map(value => {
+      const optionIndex = publicFields[index].options.findIndex(option => option.value === value);
+      return field.options[optionIndex]?.value;
+    });
+    if (decoded.includes(undefined)) return null;
+    nativeContent[field.name] = multiple ? decoded : decoded[0];
+  }
+  return nativeContent;
 }
 
 export const elicitationFormModes = new Set(['form', 'openai/form', 'openaiForm']);
 
-// Bound and flatten the shape before signing/verifying or passing it to Ajv.
+// Bound and flatten the shape before confirming or passing it to Ajv.
 export function validApprovalContent(content) {
   if (content === null) return true;
   return object(content) && Object.entries(content).every(([key, value]) => key !== '__proto__' &&
@@ -164,7 +194,7 @@ export function nativeCardKind({ method, params }) {
   switch (method) {
     case 'item/tool/requestUserInput': return 'question';
     case 'mcpServer/elicitation/request':
-      if (elicitationFormModes.has(params?.mode)) return 'form';
+      if (elicitationFormModes.has(params?.mode)) return 'approval';
       if (params?.mode === 'url') return 'url';
       return undefined;
     case 'item/commandExecution/requestApproval':

@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { lstatSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
@@ -175,11 +175,94 @@ function inspectEntry(name, rows, { chrome, node, nodeVersion, localAppData }) {
     compatibility, configuration: reusable ? 'configured-unverified' : 'unverified', action: reusable ? 'reuse' : 'preserve' };
 }
 
+function inspectUvWindowsMcp(entry, { APPDATA, USERPROFILE }) {
+  if (!absoluteLocal(APPDATA)) return;
+  const install = path.join(APPDATA, 'uv', 'tools', 'windows-mcp');
+  const root = canonicalDirectory(install);
+  const source = localFile(path.join(install, 'Scripts', 'windows-mcp.exe'));
+  if (!root || !samePath(source, path.join(root, 'Scripts', 'windows-mcp.exe'))) return;
+  if (!samePath(source, entry)) {
+    const exported = absoluteLocal(USERPROFILE) && localFile(path.join(USERPROFILE, '.local', 'bin', 'windows-mcp.exe'));
+    const size = statSync(source).size;
+    if (!samePath(exported, entry) || size > 1024 * 1024 || statSync(entry).size !== size ||
+        !readFileSync(source).equals(readFileSync(entry))) return;
+  }
+  const site = canonicalDirectory(path.join(install, 'Lib', 'site-packages'));
+  if (!samePath(site, path.join(root, 'Lib', 'site-packages'))) return;
+  const matches = readdirSync(site, { withFileTypes: true }).filter(item => item.isDirectory() &&
+    /^windows_mcp-\d{1,4}\.\d{1,4}\.\d{1,4}\.dist-info$/i.test(item.name));
+  if (matches.length !== 1) return;
+  const file = path.join(site, matches[0].name, 'METADATA');
+  if (!samePath(file, localFile(file)) || statSync(file).size > 128 * 1024) return;
+  const headers = readFileSync(file, 'utf8').split(/\r?\n\r?\n/, 1)[0];
+  const identity = new Map();
+  let previous;
+  const lines = headers.split(/\r?\n/);
+  if (lines.at(-1) === '') lines.pop();
+  for (const line of lines) {
+    if (/^[ \t]/.test(line)) {
+      if (!previous || previous === 'name' || previous === 'version') return;
+      continue;
+    }
+    const header = /^([a-z0-9-]+):[ \t]*(.*)$/i.exec(line);
+    if (!header) return;
+    previous = header[1].toLowerCase();
+    if (previous !== 'name' && previous !== 'version') continue;
+    if (identity.has(previous)) return;
+    identity.set(previous, header[2].trim());
+  }
+  const version = identity.get('version');
+  if (/^windows[-_]mcp$/i.test(identity.get('name') ?? '') && /^\d{1,4}\.\d{1,4}\.\d{1,4}$/.test(version ?? '') &&
+      matches[0].name.toLowerCase() === `windows_mcp-${version}.dist-info`) {
+    return { version, source: 'uv-package-metadata' };
+  }
+}
+
+function windowsMcpPathEntry(command, { PATH, PATHEXT }) {
+  // Inspect PATH files only. An earlier wrapper is not evidence for a later EXE.
+  const extensions = command.toLowerCase().endsWith('.exe') ? [''] :
+    [...new Set((PATHEXT || '.COM;.EXE;.BAT;.CMD').split(';').filter(ext => /^\.[a-z0-9]{1,8}$/i.test(ext)))];
+  for (const dir of (PATH || '').split(path.delimiter).filter(Boolean).map(dir => dir.replace(/^"(.*)"$/, '$1'))) {
+    if (!absoluteLocal(dir)) return;
+    for (const extension of extensions) {
+      const candidate = path.join(dir, command + extension);
+      try { lstatSync(candidate); } catch (error) {
+        if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') continue;
+        throw error;
+      }
+      return /\.exe$/i.test(candidate) ? localFile(candidate) : undefined;
+    }
+  }
+}
+
+function inspectWindowsMcp({ inventory, rows }, diagnosticEnv) {
+  const facts = { inventory, configuration: 'unknown', entry: 'not-checked', resolution: 'not-checked',
+    source: 'unknown', nativeDiscovery: 'not-checked', startup: 'not-checked', operation: 'not-checked' };
+  if (!rows) return facts;
+  const matches = rows.filter(row => row.name.toLowerCase() === 'windows-mcp');
+  if (!matches.length) return { ...facts, configuration: 'missing' };
+  if (matches.length !== 1 || matches[0].name !== 'windows-mcp' || typeof matches[0].enabled !== 'boolean') {
+    return { ...facts, configuration: 'conflict' };
+  }
+  if (!matches[0].enabled) return { ...facts, configuration: 'disabled' };
+  facts.configuration = 'enabled';
+  const { type, command } = matches[0].transport ?? {};
+  if (type !== 'stdio' || typeof command !== 'string') return { ...facts, entry: 'unverified' };
+  try {
+    const absolute = absoluteLocal(command) && /^windows-mcp\.exe$/i.test(path.basename(command));
+    const bare = /^windows-mcp(?:\.exe)?$/i.test(command);
+    if (!(absolute || bare)) return { ...facts, entry: 'unverified' };
+    facts.resolution = absolute ? 'configured-path' : 'diagnostic-path';
+    const entry = absolute ? localFile(command) : windowsMcpPathEntry(command, diagnosticEnv);
+    if (!entry) return { ...facts, entry: absolute ? 'missing-or-unreadable' : 'unresolved' };
+    facts.entry = 'present';
+    return { ...facts, ...inspectUvWindowsMcp(entry, diagnosticEnv) };
+  } catch { return { ...facts, entry: facts.entry === 'present' ? 'present' : 'unverified' }; }
+}
+
 // Invoke only the caller's verified native CLI, using its read-only inventory command.
-export async function inspectChrome(codex, {
-  env, chrome = [], node = process.execPath, nodeVersion = process.versions.node, localAppData = process.env.LOCALAPPDATA, run = exec
-} = {}) {
-  const unavailable = inventory => ({ inventory, runtime: 'not-checked' });
+async function readMcpInventory(codex, { env, run = exec }) {
+  const unavailable = inventory => ({ inventory });
   let stdout;
   try {
     ({ stdout } = await run(codex, ['mcp', 'list', '--json'], { env, encoding: 'utf8', windowsHide: true, timeout: 5000, maxBuffer: 512 * 1024 }));
@@ -190,6 +273,25 @@ export async function inspectChrome(codex, {
   let rows;
   try { rows = JSON.parse(stdout); } catch { return unavailable('invalid-output'); }
   if (!Array.isArray(rows) || rows.some(row => !object(row) || typeof row.name !== 'string')) return unavailable('invalid-output');
-  return { inventory: 'ok', runtime: 'not-checked', entries: names.map(name => inspectEntry(name,
+  return { inventory: 'ok', rows };
+}
+
+function chromeInventory({ inventory, rows }, {
+  chrome = [], node = process.execPath, nodeVersion = process.versions.node, localAppData = process.env.LOCALAPPDATA
+}) {
+  if (!rows) return { inventory, runtime: 'not-checked' };
+  return { inventory, runtime: 'not-checked', entries: names.map(name => inspectEntry(name,
     rows.filter(row => row.name.toLowerCase() === name), { chrome, node: localFile(node), nodeVersion, localAppData })) };
+}
+
+export async function inspectChrome(codex, options = {}) {
+  return chromeInventory(await readMcpInventory(codex, options), options);
+}
+
+export async function inspectOptionalMcp(codex, options = {}) {
+  const inventory = await readMcpInventory(codex, options);
+  return {
+    browser: chromeInventory(inventory, options),
+    windowsMcp: inspectWindowsMcp(inventory, options.diagnosticEnv ?? process.env)
+  };
 }

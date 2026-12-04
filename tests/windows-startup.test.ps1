@@ -40,33 +40,98 @@ try {
         throw 'Configure did not refresh the saved credentials.'
     }
 
-    $token = Get-LoopbackToken $root $PSScriptRoot 8765
-    if ($token -cnotmatch '^[A-Za-z0-9_-]{43}$' -or (Get-LoopbackToken $root $PSScriptRoot 8765) -cne $token -or
-        (Get-LoopbackToken $root $PSScriptRoot 8766) -ceq $token) {
+    $token = Get-LoopbackToken $root
+    if ($token -cnotmatch '^[A-Za-z0-9_-]{43}$' -or (Get-LoopbackToken $root) -cne $token -or
+        (Get-LoopbackToken (Join-Path $root 'other-instance')) -ceq $token) {
         throw 'Loopback token reuse or port isolation failed.'
     }
-    foreach ($file in (Get-ChildItem -LiteralPath $root -Filter 'bridge-token-*')) {
+    foreach ($file in (Get-ChildItem -LiteralPath $root -Filter 'bridge-token')) {
         if ((Get-Content -LiteralPath $file.FullName -Raw).Contains($token)) { throw 'Loopback token was stored unencrypted.' }
     }
     Write-Output 'Windows launcher credential persistence, rotation and loopback identity passed.'
 
     $unused = Join-Path $root 'unused'
-    if ((Get-LoopbackToken $unused $PSScriptRoot 8765 -ReadOnly) -or (Test-Path -LiteralPath $unused)) {
+    if ((Get-LoopbackToken $unused -ReadOnly) -or (Test-Path -LiteralPath $unused)) {
         throw 'A diagnostic probe must not generate a loopback token.'
     }
-    if ((Get-LoopbackToken $root $PSScriptRoot 8765 -ReadOnly) -cne $token) {
+    if ((Get-LoopbackToken $root -ReadOnly) -cne $token) {
         throw 'A diagnostic probe must use the saved loopback token.'
+    }
+
+    & {
+        $node = (Get-Command node.exe -CommandType Application | Select-Object -First 1).Source
+        $repo = Split-Path -Parent $PSScriptRoot
+        $previous = $env:LOCALAPPDATA
+        $env:LOCALAPPDATA = Join-Path $root 'N02 user data'
+        $caller = Join-Path $root "N02 caller's directory"
+        $null = New-Item -ItemType Directory -Path $caller
+        $legacy = Join-Path $caller 'config.local.json'
+        [IO.File]::WriteAllText($legacy, '{"port":18766}')
+        Push-Location $caller
+        try {
+            $default = Get-LauncherConfig $node $repo
+            if ($default.port -ne 8765 -or (Test-Path -LiteralPath $default.dataRoot)) {
+                throw 'N02 missing default used the caller config or created state.'
+            }
+            $relative = Get-LauncherConfig $node $repo @('config.local.json')
+            $direct = (& $node (Join-Path $repo 'src/index.mjs') --launcher-config $legacy) | ConvertFrom-Json
+            if ($relative.port -ne 18766 -or $relative.instanceId -cne $direct.instanceId -or $relative.configPath -cne $legacy) {
+                throw 'N02 launcher and direct Node selected different instances.'
+            }
+            $command = [Text.Encoding]::Unicode.GetString([Convert]::FromBase64String((Get-BridgeCommand $node $repo $relative)))
+            $tokens = $null
+            $errors = $null
+            $null = [Management.Automation.Language.Parser]::ParseInput($command, [ref]$tokens, [ref]$errors)
+            if ($errors -or !$command.Contains($legacy.Replace("'", "''"))) { throw 'N02 child configuration path did not round trip.' }
+            $copy = Join-Path $root 'moved code'
+            $null = New-Item -ItemType Directory -Path $copy
+            foreach ($item in @('scripts','src')) {
+                Copy-Item -LiteralPath (Join-Path $repo $item) -Destination (Join-Path $copy $item) -Recurse -Force
+            }
+            Copy-Item -LiteralPath (Join-Path $repo 'package.json') -Destination $copy
+            if ((Get-LauncherConfig $node $copy @($legacy)).instanceId -cne $relative.instanceId) {
+                throw 'N02 moving installed code changed the instance key.'
+            }
+            $null = New-Item -ItemType Directory -Path $default.dataRoot
+            $defaultFile = Join-Path $default.dataRoot 'config.json'
+            [IO.File]::WriteAllText($defaultFile, '{"port":18766}')
+            $selectedDefault = Get-LauncherConfig $node $repo
+            if ($selectedDefault.port -ne 18766 -or $selectedDefault.instanceId -ceq $relative.instanceId) {
+                throw 'N02 distinct configs on the same port shared state.'
+            }
+            [IO.File]::WriteAllText($defaultFile, '{')
+            foreach ($arguments in @(@(), @('missing.json'))) {
+                $rejected = $false
+                try { $null = Get-LauncherConfig $node $repo $arguments 2>$null } catch { $rejected = $true }
+                if (!$rejected) { throw 'N02 an invalid selection fell back to a different configuration.' }
+            }
+            $legacyBytes = [IO.File]::ReadAllBytes($path)
+            $instance = Join-Path $root ('instances/' + $relative.instanceId)
+            $before = $script:prompts
+            $null = Get-TunnelCredentials $instance -Configure
+            if ($script:prompts -ne ($before + 2) -or
+                [Convert]::ToBase64String([IO.File]::ReadAllBytes($path)) -cne [Convert]::ToBase64String($legacyBytes) -or
+                (Get-Content -LiteralPath (Join-Path $instance 'tunnel.local.json') -Raw).Contains($script:fixtureKey) -or
+                (Test-Path -LiteralPath (Join-Path $instance 'health-url'))) {
+                throw 'N02 explicit reconfiguration changed the legacy store, exposed its key or inherited health.'
+            }
+            Write-Output 'N02 Windows paths, relocation, isolation and explicit DPAPI reconfiguration passed.'
+        } finally {
+            Pop-Location
+            $env:LOCALAPPDATA = $previous
+        }
     }
 
     $healthFile = Join-Path $root 'health-url'
     if ((Get-TunnelReadiness $healthFile).ready) { throw 'There should be no readiness signal before startup.' }
     $script:probeCount = 0
     $script:healthCode = 503
-    function Invoke-WebRequest([string]$Uri, [switch]$NoProxy, [int]$MaximumRedirection, [int]$TimeoutSec, [switch]$SkipHttpErrorCheck) {
+    function Invoke-WebRequest([string]$Uri, [switch]$NoProxy, [int]$MaximumRedirection, [int]$TimeoutSec, [switch]$SkipHttpErrorCheck, [switch]$DisableKeepAlive) {
         $script:probeCount++
-        if ($Uri -cne 'http://127.0.0.1:8123/readyz' -or !$NoProxy -or $MaximumRedirection -ne 0) {
+        if ($Uri -cne 'http://127.0.0.1:8123/readyz' -or !$NoProxy -or $MaximumRedirection -ne 0 -or !$DisableKeepAlive) {
             throw 'Doctor must probe the exact local endpoint without proxy or redirects.'
         }
+        if ($script:healthCode -eq 0) { throw 'Fixture timeout' }
         return @{ StatusCode = $script:healthCode }
     }
     foreach ($invalid in @('https://127.0.0.1:8123', 'http://example.com:8123', 'http://127.0.0.1:8123/other', 'http://127.0.0.1:65536')) {
@@ -76,13 +141,120 @@ try {
         }
     }
     Set-Content -LiteralPath $healthFile -Value 'http://127.0.0.1:8123/'
-    $unready = Get-TunnelReadiness $healthFile
-    if ($unready.ready -or $unready.detail -notmatch 'HTTP 503') { throw 'HTTP 503 must remain unready.' }
-    $script:healthCode = 200
-    if (!(Get-TunnelReadiness $healthFile).ready -or $script:probeCount -ne 2) {
-        throw 'HTTP 200 must report local Tunnel readiness.'
+    & {
+        $spec = Get-TunnelRuntimeSpec (Join-Path $root 'listener-fixture')
+        New-Item -ItemType Directory -Path $spec.directory | Out-Null
+        Set-Content -LiteralPath $spec.path -Value 'fixture Runtime'
+        $spec.exeHash = (Get-FileHash -LiteralPath $spec.path -Algorithm SHA256).Hash
+        $started = [datetime]::UtcNow
+        $script:ownership = @(@{ LocalAddress = '127.0.0.1'; OwningProcess = 730 })
+        $script:ownerPath = $spec.path
+        $script:scopeMatch = $true
+        $script:probeCount = 0
+        $script:ownershipReads = 0
+        $script:ownershipChange = $false
+        $script:restartSamePid = $false
+        function Get-NetTCPConnection($LocalPort, $State, $ErrorAction) {
+            if ($LocalPort -ne 8123 -or $State -ne 'Listen') { throw 'Unexpected endpoint lookup' }
+            $script:ownershipReads++
+            if ($script:ownershipChange -and $script:ownershipReads -eq 2) {
+                return @{ LocalAddress = '127.0.0.1'; OwningProcess = 731 }
+            }
+            return $script:ownership
+        }
+        function Get-Process($Id, $ErrorAction) {
+            $birth = if ($script:restartSamePid -and $script:ownershipReads -eq 2) { $started.AddSeconds(1) } else { $started }
+            return @{ Id = $Id; Path = $script:ownerPath; StartTime = $birth }
+        }
+        function Get-CimInstance($ClassName, $Filter, $Property, $OperationTimeoutSec, $ErrorAction) {
+            if ($ClassName -ne 'Win32_Process' -or ($Property -join ',') -cne 'ProcessId,CommandLine' -or
+                $OperationTimeoutSec -ne 2 -or $Filter -cnotmatch '^ProcessId = (730|731)$') {
+                throw 'Scope lookup must request only the verified PID and its command line.'
+            }
+            if ($script:scopeMatch) {
+                return @{ ProcessId = [int]$Matches[1]
+                    CommandLine = '"' + $spec.path + '" run --mcp.server-url=channel=main,url=http://127.0.0.1:8765/mcp "--health.url-file=' + $healthFile + '"' }
+            }
+        }
+        $script:healthCode = 503
+        $unready = Get-TunnelReadiness $healthFile $spec 8765
+        if ($unready.ready -or $unready.httpStatus -ne 503) { throw 'Verified owner must retain raw HTTP 503 and remain unready.' }
+        $script:healthCode = 0
+        if ((Get-TunnelReadiness $healthFile $spec 8765).ready) { throw 'Timeout enabled readiness.' }
+        $script:healthCode = 302
+        if ((Get-TunnelReadiness $healthFile $spec 8765).ready) { throw 'Redirect enabled readiness.' }
+        $script:healthCode = 200
+        if (!(Get-TunnelReadiness $healthFile $spec 8765).ready) { throw 'Verified stable listener did not become ready.' }
+        $before = $script:probeCount
+        $script:ownerPath = "$($spec.path)-other"
+        if ((Get-TunnelReadiness $healthFile $spec 8765).binding -ne 'mismatch') { throw 'Wrong process not rejected.' }
+        $script:ownerPath = $null
+        if ((Get-TunnelReadiness $healthFile $spec 8765).binding -ne 'unknown') { throw 'Unreadable process was not unknown.' }
+        $script:ownerPath = $spec.path
+        $script:scopeMatch = $false
+        if ((Get-TunnelReadiness $healthFile $spec 8765).binding -ne 'unknown') { throw 'Unverified launch scope was accepted.' }
+        $script:scopeMatch = $true
+        $script:ownership += @{ LocalAddress = '::'; OwningProcess = 731 }
+        if ((Get-TunnelReadiness $healthFile $spec 8765).binding -ne 'unknown') { throw 'Dual stack ambiguity was not rejected.' }
+        $script:ownership = @(@{ LocalAddress = '0.0.0.0'; OwningProcess = 730 })
+        if ((Get-TunnelReadiness $healthFile $spec 8765).binding -ne 'unknown' -or $script:probeCount -ne $before) {
+            throw 'Unverified or wildcard listener reached HTTP.'
+        }
+        $script:ownership = @(@{ LocalAddress = '127.0.0.1'; OwningProcess = 730 }, @{ LocalAddress = '::1'; OwningProcess = 731 })
+        foreach ($change in @('different-pid', 'same-pid-reused')) {
+            $script:ownershipReads = 0
+            $script:ownershipChange = $change -eq 'different-pid'
+            $script:restartSamePid = $change -eq 'same-pid-reused'
+            $changed = Get-TunnelReadiness $healthFile $spec 8765
+            if ($changed.ready -or $changed.httpStatus -ne 200 -or $changed.binding -ne 'unknown') {
+                throw 'Changed listener allowed after an HTTP 200.'
+            }
+        }
+        Remove-Item -LiteralPath $spec.path
     }
-    Write-Output 'Windows doctor read-only state and Tunnel readiness probes passed.'
+    Write-Output 'N07-R01 scoped listener, HTTP failures and before/after ownership checks passed.'
+
+    & {
+        $spec = Get-TunnelRuntimeSpec $root
+        if ((Get-TunnelRuntimeIdentity $spec) -cne 'missing' -or (Test-Path -LiteralPath $spec.directory)) {
+            throw 'N07 must report a missing cache without creating it.'
+        }
+        New-Item -ItemType Directory -Path $spec.directory | Out-Null
+        New-Item -ItemType Directory -Path $spec.path | Out-Null
+        if ((Get-TunnelRuntimeIdentity $spec) -cne 'unknown') { throw 'A directory cannot establish runtime identity.' }
+        Remove-Item -LiteralPath $spec.path
+        Set-Content -LiteralPath $spec.path -Value 'fixture runtime bytes'
+        if ((Get-TunnelRuntimeIdentity $spec) -cne 'mismatch') { throw 'A modified fixed binary must be reported as a mismatch.' }
+        $spec.exeHash = (Get-FileHash -LiteralPath $spec.path -Algorithm SHA256).Hash
+        if ((Get-TunnelRuntimeIdentity $spec) -cne 'match') { throw 'A matching digest must establish disk identity.' }
+        Set-Content -LiteralPath $healthFile -Value ('a' * 65)
+        $before = $script:probeCount
+        if ((Get-TunnelReadiness $healthFile).ready -or $script:probeCount -ne $before) { throw 'Oversized readiness record must not be probed.' }
+        Set-Content -LiteralPath $healthFile -Value 'http://127.0.0.1:8123/'
+        $env:CODEX_BRIDGE_TOKEN = 'b' * 43
+        $script:fixtureRuntimeSpec = $spec
+        function Get-TunnelRuntimeSpec { $script:fixtureRuntimeSpec }
+        function Get-TunnelListenerIdentity { @{ state = 'match'; id = 730; started = $birth } }
+        $birth = [datetime]::UtcNow
+        function Get-DeploymentProbe {
+            @{ native = @{ version = 'fixture' }; browser = @{ inventory = 'timeout' }; windowsMcp = @{ inventory = 'invalid-output' } }
+        }
+        function Get-BridgeProbe { @{ status = @{ ready = $true; build = @{ instanceId = 'fixture' } } } }
+        function Show-BridgeDeployment { $true }
+        $script:healthCode = 200
+        $recordPath = Join-Path $root 'instances/fixture/health-url'
+        New-Item -ItemType Directory -Path (Split-Path $recordPath -Parent) -Force | Out-Null
+        Set-Content -LiteralPath $recordPath -Value 'http://127.0.0.1:8123/'
+        if ((Invoke-BridgeDoctor 'unused' $root @{ port = 8765; instanceId = 'fixture' }) -ne 0) { throw 'Optional diagnostic failures changed core success.' }
+        function Get-BridgeProbe { @{ status = @{ ready = $true; build = @{ instanceId = 'other-instance' } } } }
+        if ((Invoke-BridgeDoctor 'unused' $root @{ port = 8765; instanceId = 'fixture' }) -ne 1) {
+            throw 'N02 a different instance on the same port appeared ready.'
+        }
+        function Get-BridgeProbe { @{ status = @{ ready = $true; build = @{ instanceId = 'fixture' } } } }
+        $script:healthCode = 503
+        if ((Invoke-BridgeDoctor 'unused' $root @{ port = 8765; instanceId = 'fixture' }) -ne 1) { throw 'Core readiness failure no longer fails doctor.' }
+    }
+    Write-Output 'N07 Tunnel identity, process, readiness and optional doctor exit probes passed.'
 
     Remove-Item Function:\Invoke-WebRequest
     @'
@@ -116,8 +288,97 @@ server.listen(0, '127.0.0.1', () => {
     $denied = Get-BridgeProbe "$address/mcp" ('c' * 43)
     if ($denied.http -ne 401 -or $denied.status) { throw 'Bridge HTTP probe did not retain the authentication failure.' }
     Set-Content -LiteralPath $healthFile -Value $address
-    if (!(Get-TunnelReadiness $healthFile).ready) { throw 'The loopback HTTP readiness probe failed.' }
+    & {
+        $spec = Get-TunnelRuntimeSpec $root
+        Set-Content -LiteralPath $spec.path -Value 'owned synthetic cache'
+        $spec.exeHash = (Get-FileHash -LiteralPath $spec.path -Algorithm SHA256).Hash
+        $script:fixtureRuntimeSpec = $spec
+        function Get-TunnelRuntimeSpec { $script:fixtureRuntimeSpec }
+        function Get-Process($Name, $Id) {
+            if ($Name) { return @{ Id = $listener.Id + 1; Path = $spec.path } }
+            Microsoft.PowerShell.Management\Get-Process -Id $Id
+        }
+        function Get-DeploymentProbe { @{ native = @{ version = 'fixture' } } }
+        function Get-BridgeProbe { @{ status = @{ ready = $true; build = @{ instanceId = 'fixture' } } } }
+        function Show-BridgeDeployment { $true }
+        $ready = Get-TunnelReadiness $healthFile $spec 8765
+        if ($ready.ready -or $ready.binding -ne 'mismatch') { throw 'Real unrelated Node listener was not rejected.' }
+        $record = Join-Path $root 'instances/fixture/health-url'
+        Set-Content -LiteralPath $record -Value $address
+        if ((Invoke-BridgeDoctor 'unused' $root @{ port = 8765; instanceId = 'fixture' }) -ne 1) {
+            throw 'N07-R01: unrelated real Node listener must not make core doctor succeed.'
+        }
+    }
     Write-Output 'Windows doctor authenticated Bridge and local readiness HTTP probes passed.'
+
+    & {
+        # The fixture uses a real listener, Get-NetTCPConnection, Get-Process and Windows CIM.
+        # Only the pinned image and Bridge status are synthetic.
+        $nodeImage = (Get-Item -LiteralPath $node).FullName
+        $script:argvRuntimeSpec = @{ path = $nodeImage; version = 'fixture'; arch = 'fixture'
+            exeHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $nodeImage).Hash }
+        function Get-TunnelRuntimeSpec { $script:argvRuntimeSpec }
+        function Get-DeploymentProbe { @{ native = @{ version = 'fixture' } } }
+        function Get-BridgeProbe { @{ status = @{ ready = $true; build = @{ instanceId = 'fixture' } } } }
+        function Show-BridgeDeployment { $true }
+        $bridgePort = 18123
+        $stateDir = Join-Path $root 'argv scope with spaces'
+        $null = New-Item -ItemType Directory -Path $stateDir
+        $record = Join-Path $stateDir 'instances/fixture/health-url'
+        New-Item -ItemType Directory -Path (Split-Path $record -Parent) -Force | Out-Null
+        $good = "--mcp.server-url=channel=main,url=http://127.0.0.1:$bridgePort/mcp"
+        $wrong = '--mcp.server-url=channel=main,url=http://127.0.0.1:18124/mcp'
+        $healthArg = "--health.url-file=$record"
+        $healthOther = "--health.url-file=$record-other"
+        $fixtureScript = Join-Path $root 'http-fixture.cjs'
+        $cases = @(
+            @{ name = 'launcher-format'; want = 0; flags = @($good, '--control-plane.api-key=env:FIXTURE_UNUSED',
+                '--mcp.extra-headers=X-Fixture: env:FIXTURE_UNUSED',
+                '--health.listen-addr=127.0.0.1:0', $healthArg) }
+            @{ name = 'wrong-endpoint'; want = 1; flags = @($wrong, $healthArg) }
+            @{ name = 'embedded-endpoint'; want = 1; flags = @($wrong, "--fixture=before $good after", $healthArg) }
+            @{ name = 'missing-endpoint'; want = 1; flags = @($healthArg) }
+            @{ name = 'same-endpoint-twice'; want = 1; flags = @($good, $good, $healthArg) }
+            @{ name = 'conflicting-endpoints'; want = 1; flags = @($good, $wrong, $healthArg) }
+            @{ name = 'endpoint-prefixed'; want = 1; flags = @("prefix$good", $healthArg) }
+            @{ name = 'endpoint-suffixed'; want = 1; flags = @("$good/other", $healthArg) }
+            @{ name = 'unsupported-separate-endpoint'; want = 1; flags = @($good, '--mcp.server-url', $healthArg) }
+            @{ name = 'single-dash-duplicate'; want = 1; flags = @($good, $good.Substring(1), $healthArg) }
+            @{ name = 'missing-health'; want = 1; flags = @($good) }
+            @{ name = 'health-prefixed'; want = 1; flags = @($good, "prefix$healthArg") }
+            @{ name = 'wrong-health'; want = 1; flags = @($good, $healthOther) }
+            @{ name = 'same-health-twice'; want = 1; flags = @($good, $healthArg, $healthArg) }
+            @{ name = 'conflicting-health'; want = 1; flags = @($good, $healthOther, $healthArg) }
+            @{ name = 'options-ended'; want = 1; flags = @('--', $good, $healthArg) }
+            @{ name = 'unterminated-quote'; want = 1; raw = '"' + $fixtureScript + '" run ' + $good + ' "' + $healthArg + '" --fixture="open' }
+        )
+        foreach ($case in $cases) {
+            $caseDir = Join-Path $stateDir $case.name
+            $null = New-Item -ItemType Directory -Path $caseDir
+            $start = [Diagnostics.ProcessStartInfo]::new($nodeImage)
+            $start.UseShellExecute = $false
+            $start.CreateNoWindow = $true
+            $start.WorkingDirectory = $caseDir
+            if ($case.raw) { $start.Arguments = $case.raw }
+            else { foreach ($value in (@($fixtureScript, 'run') + $case.flags)) { $start.ArgumentList.Add($value) } }
+            $child = [Diagnostics.Process]::Start($start)
+            try {
+                $childPort = Join-Path $caseDir 'port'
+                for ($i = 0; $i -lt 100 -and !(Test-Path -LiteralPath $childPort); $i++) {
+                    if ($child.HasExited) { throw 'Owned argv fixture exited before listening.' }
+                    Start-Sleep -Milliseconds 30
+                }
+                $address = 'http://127.0.0.1:' + (Get-Content -LiteralPath $childPort -Raw)
+                Set-Content -LiteralPath $record -Value $address
+                $exitCode = Invoke-BridgeDoctor 'unused' $stateDir @{ port = $bridgePort; instanceId = 'fixture' }
+                Write-Output "N07-R01 real CIM argv: $($case.name) exit=$exitCode expected=$($case.want)"
+                if ($exitCode -ne $case.want) { throw "N07-R01 argv case $($case.name) returned $exitCode." }
+            } finally {
+                if (!$child.HasExited) { $child.Kill(); $null = $child.WaitForExit(5000) }
+                $child.Dispose()
+            }
+        }
+    }
     $expected = @{ bridgeVersion = '0.0.0'; build = @{ state = 'clean'; commit = ('a' * 40); sha256 = ('c' * 64) }
         native = @{ version = 'codex-cli 0.169.1'; sha256 = ('d' * 64) } }
     $running = @{ bridgeVersion = '0.0.0'; codexVersion = 'codex-cli 0.169.1'; build = $expected.build

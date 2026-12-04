@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { createHmac, randomBytes } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
 import { request } from 'node:http';
@@ -11,7 +11,6 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { NativeConnection, idKey } from '../src/app-server.mjs';
 import { createBoundary } from '../src/boundary.mjs';
 import { Bridge } from '../src/bridge.mjs';
-import { canonicalJson, createBrowserApproval } from '../src/browser-approval.mjs';
 import { startMcp } from '../src/mcp.mjs';
 import { NativeIdentityError } from '../src/codex-executable.mjs';
 import pkg from '../package.json' with { type: 'json' };
@@ -114,14 +113,13 @@ async function setup(t, { plans = [], timing = {}, dieDuringValidation = false, 
   const children = [];
   const history = new Map([['saved', { id: 'saved', cwd, ephemeral: false, status: { type: 'notLoaded' }, turns: [] }]]);
   const boundary = await createBoundary({ allowedRoots: [cwd], nativeFields: fields });
-  const pairing = createBrowserApproval();
   const controller = new NativeController({
     spawnConnection: async signal => {
       signal.throwIfAborted();
       if (holdSpawn) await holdSpawn(children.length);
       return nativeFixture(children, history, plans[children.length]);
     },
-    makeBridge: connection => new Bridge({ connection, protocol: nativeProtocol, boundary, idKey, waitMs: rpcWaitMs, verifyBrowserApproval: pairing.verify }),
+    makeBridge: connection => new Bridge({ connection, protocol: nativeProtocol, boundary, idKey, waitMs: rpcWaitMs, browserApprovals: true }),
     validateInitialization: result => {
       if (dieDuringValidation && result?.userAgent === 'die') children.at(-1).eof();
       return typeof result?.userAgent === 'string';
@@ -137,7 +135,7 @@ async function setup(t, { plans = [], timing = {}, dieDuringValidation = false, 
   });
   if (autoStart) await controller.start();
   const status = () => controller.capture().queryStatus({ method: 'bridge/status' });
-  return { controller, children, cwd, status, pairing };
+  return { controller, children, cwd, status };
 }
 
 async function until(read, matches) {
@@ -348,7 +346,7 @@ async function rpcResult(location, initial, receive, expectedState = 'ok') {
 }
 
 test('same MCP listener pins exchanges to their original native generation through recovery', { timeout: 15000 }, async t => {
-  const { controller, children, cwd, pairing } = await setup(t, { plans: [{}, { handshake: 'hold' }],
+  const { controller, children, cwd } = await setup(t, { plans: [{}, { handshake: 'hold' }],
     timing: { closeMs: 2000, initializeMs: 3000 } });
   const token = randomBytes(32).toString('base64url');
   let observeCapture;
@@ -480,17 +478,9 @@ test('same MCP listener pins exchanges to their original native generation throu
   assert.equal((await receive({ epoch: next, rpcId: pending.rpcId, waitMs: 0 })).state, 'error');
   assert.deepEqual(replacement.frames.map(frame => frame.method), ['initialize', 'initialized']);
 
-  const detail = async keyEpoch => {
-    const scope = { epoch: next, threadId, requestHandle };
-    const key = pairing.issueKey({ ...scope, epoch: keyEpoch });
-    const proof = createHmac('sha256', Buffer.from(key, 'hex')).update(canonicalJson([
-      'codex-bridge/browser-approval/v3', 'detail', scope.epoch, scope.threadId, scope.requestHandle
-    ])).digest('hex');
-    return (await post('tools/call', { name: 'codex_approval_detail',
-      arguments: { ...scope, proof } }))._meta.approvalCard;
-  };
-  assert.equal((await detail(epoch)).error.code, 'invalidProof');
-  assert.equal((await detail(next)).state, 'stale');
+  const approval = await post('tools/call', { name: 'codex_approval_read',
+    arguments: { epoch: next, threadId, requestHandle } });
+  assert.equal(approval.structuredContent.state, 'stale');
   await rpcResult('retired thread/resume', call(next, 'thread/resume', { threadId }), receive, 'error');
   assert.ok(replacement.frames.every(frame => frame.method !== 'thread/resume'));
   const saved = await rpcResult('saved thread/read',

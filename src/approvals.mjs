@@ -1,7 +1,7 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { BridgeRequestError, localPath } from './boundary.mjs';
 import { canonicalJson } from './browser-approval.mjs';
-import { compileElicitationForm, elicitationFormModes, elicitationUrl, sensitiveElicitationForm, validApprovalContent } from './elicitation.mjs';
+import { compileElicitationForm, decodeApprovalOptions, elicitationFormModes, projectApprovalForm, sensitiveElicitationForm, validApprovalContent } from './elicitation.mjs';
 import { userInputRequest, userQuestions, userInputReply } from './user-input.mjs';
 
 const commandApproval = 'item/commandExecution/requestApproval';
@@ -19,6 +19,39 @@ const id = v => typeof v === 'string' && v.length > 0 && v.length <= 512;
 const singleLine = v => typeof v === 'string' && !!v.trim() && !/[\p{Cc}\p{Cf}\u2028\u2029]/u.test(v);
 const exactText = v => typeof v === 'string' && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\p{Cf}\u2028\u2029]|\r(?!\n)/u.test(v);
 const sameJson = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+// This projection is readable by an authenticated MCP client outside the UI.
+function publicApprovalPreview(card, projectForm) {
+  const { state, kind, method, expiresAt, restriction, decisions, previewVersion, previewDigest } = card;
+  const base = { state, kind, method, expiresAt, restriction, decisions, previewVersion, previewDigest };
+  const line = value => singleLine(value) && value.length <= 1024 ? value : undefined;
+  if (kind === 'command') {
+    const commandKind = ['command', 'writeStdin', 'humanCommand'].includes(card.commandKind) ? card.commandKind : 'unknown';
+    const network = card.network;
+    const host = network && line(network.host);
+    const target = host && /^[a-z0-9.:[\]-]+$/i.test(host) && ['http', 'https', 'socks5Tcp', 'socks5Udp'].includes(network.protocol)
+      ? { host, protocol: network.protocol } : undefined;
+    const cwd = line(card.cwd);
+    if ((network && !target) || (card.cwd && !cwd)) {
+      return { ...base, commandKind, restriction: restriction ?? 'unsafeCommand',
+        decisions: decisions.filter(value => value !== 'accept') };
+    }
+    return { ...base, commandKind, cwd, network: target };
+  }
+  if (kind === 'fileChange') {
+    const changes = card.changes?.map(({ path, kind }) => ({ path: line(path),
+      kind: { type: kind.type, ...(kind.move_path != null && { move_path: line(kind.move_path) }) } }));
+    if (changes && changes.every(({ path, kind }, index) => path && (card.changes[index].kind.move_path == null || kind.move_path)) &&
+        bytes(changes) <= 8192) return { ...base, changes };
+    return changes ? { ...base, restriction: 'missingPatch', decisions: decisions.filter(value => value !== 'accept') } : base;
+  }
+  if (kind === 'permissions') return { ...base, scope: 'turn' };
+  if (card.mode === 'url') return { ...base, mode: 'url' };
+  const form = projectForm(card);
+  return form
+    ? { ...base, mode: 'form', ...form }
+    : { ...base, mode: 'form', fields: null, decisions: decisions.filter(value => value !== 'accept') };
+}
+
 const maxPatchBytes = 64 * 1024;
 
 function displayableChange(change) {
@@ -62,6 +95,7 @@ export function approvalReply(method, response) {
 
 // Only a bounded native request correlation table. No remote authorization flags.
 export class PendingRequests {
+  #previewKey = randomBytes(32);
   #active = new Map(); #history = new Map(); #byId = new Map(); #closed = false;
   #settledIds = new Set();
   #fileTurns = new Map();
@@ -180,7 +214,6 @@ export class PendingRequests {
         r.sensitiveForm = sensitiveElicitationForm(params);
         if (!r.sensitiveForm) r.form = compileElicitationForm(params.requestedSchema);
       }
-      if (params.mode === 'url') r.url = elicitationUrl(params.url);
     }
     this.#active.set(handle, r);
     if (expiresAt !== null) {
@@ -245,10 +278,6 @@ export class PendingRequests {
     if (r.method !== elicitation) return scope;
     return { ...scope, mode: r.safeParams.mode };
   }
-  #cardUrl(r) {
-    if (r.params.serverName === r.safeParams.serverName && r.params.message === r.safeParams.message &&
-        r.params.url === r.safeParams.url) return r.url;
-  }
   async browserPreview(threadId, requestHandle) {
     const r = this.#active.get(requestHandle);
     if (!this.admitted(threadId)) return { state: 'stale' };
@@ -258,12 +287,18 @@ export class PendingRequests {
     if (r.expiresAt <= this.now()) return { state: 'stale', reason: 'expired' };
     if (r.responding) return { state: 'pending' };
     const environment = this.#commandEnvironment(r);
-    if (!environment) return this.#preview(r);
+    if (!environment) return this.#publicPreview(this.#preview(r));
     const proof = await environment;
     if (this.#active.get(requestHandle) !== r || !this.canRespond(threadId, r.turnId) || this.isolated(threadId)) return { state: 'stale' };
     if (!this.#live(r)) return { state: 'stale', reason: 'expired' };
     if (r.responding) return { state: 'pending' };
-    return this.#preview(r, proof);
+    return this.#publicPreview(this.#preview(r, proof));
+  }
+  #publicPreview(card) {
+    return publicApprovalPreview(card, value => projectApprovalForm(value, this.sanitize, (name, index) =>
+      createHmac('sha256', this.#previewKey)
+        .update(canonicalJson(['approval-option-v1', value.previewDigest, 'accept', name, index]))
+        .digest('base64url')));
   }
   #past(threadId, requestHandle, approvalOnly = false) {
     const history = this.#history.get(requestHandle);
@@ -286,10 +321,10 @@ export class PendingRequests {
     const commandCwd = environment?.current() ? environment.cwd : undefined;
     const card = JSON.parse(JSON.stringify(this.#browserCard(r, snapshot, commandCwd)));
     const previewVersion = createHash('sha256').update(JSON.stringify([
-      this.epoch, r.threadId, r.turnId, r.params.itemId ?? null, r.key, snapshot?.revision ?? null,
+      this.epoch, r.threadId, r.turnId, r.params.itemId ?? null, r.handle, snapshot?.revision ?? null,
       ...(commandCwd !== undefined ? [commandCwd] : [])
     ])).digest('hex');
-    const previewDigest = createHash('sha256').update(canonicalJson([previewVersion, card])).digest('hex');
+    const previewDigest = createHmac('sha256', this.#previewKey).update(canonicalJson([previewVersion, card])).digest('hex');
     return { ...card, previewVersion, previewDigest };
   }
   #browserCard(r, snapshot, commandCwd) {
@@ -307,8 +342,7 @@ export class PendingRequests {
           decisions: supported ? decisions : refusals };
       }
       if (mode === 'url') {
-        const url = this.#cardUrl(r);
-        return { ...summary, mode, message, url: url ?? null, decisions: url ? decisions : refusals };
+        return { ...summary, mode, restriction: 'unsafeUrl', decisions: refusals };
       }
     }
     const { reason } = r.safeParams;
@@ -397,7 +431,7 @@ export class PendingRequests {
       else void this.#deny(r).catch(() => this.onFailure?.('native-approval-reply-failed', r.method));
     }
   }
-  async respond({ epoch, threadId, requestHandle, ...response }, { browser = false } = {}) {
+  async respond({ epoch, threadId, requestHandle, ...response }, { browser = false, recheckScope } = {}) {
     if (epoch !== this.epoch || !this.admitted(threadId)) return { state: 'stale' };
     const r = this.#active.get(requestHandle);
     if (!r) return this.#past(threadId, requestHandle, browser);
@@ -407,7 +441,7 @@ export class PendingRequests {
     if (!this.#live(r)) { await this.#expire(r); return { state: 'stale', reason: 'expired' }; }
     if (r.responding) return { state: 'pending' };
     const current = () => this.#active.get(r.handle) === r && this.#open(r) && !this.isolated(threadId) &&
-      this.#live(r) && this.canRespond(threadId, r.turnId, r.method);
+      this.#live(r) && this.canRespond(threadId, r.turnId, r.method) && (!recheckScope || recheckScope());
     const verifyEnvironment = (browser ? response.decision : response.result?.decision) === 'accept' && this.#commandEnvironment(r);
     let environment = verifyEnvironment ? await verifyEnvironment : undefined;
     if (!current()) return { state: 'stale' };
@@ -417,12 +451,16 @@ export class PendingRequests {
       const { decision, content, previewDigest } = response;
       card = this.#preview(r, environment);
       if (decision === 'accept' && previewDigest !== card.previewDigest) return approvalError('previewChanged', 'Approval preview changed. Reload the card.');
-      if (!card.decisions.includes(decision)) return approvalError('invalidDecision', 'This request does not allow that decision');
+      const publicCard = this.#publicPreview(card);
+      if (!publicCard.decisions.includes(decision)) return approvalError('invalidDecision', 'This request does not allow that decision');
       if (content !== null && (r.method !== elicitation || decision !== 'accept')) {
         return approvalError('invalidContent', 'This decision requires null content');
       }
       if (r.method === permissions) response = { result: { permissions: {}, scope: 'turn' } };
-      else response = { result: r.method === elicitation ? { action: decision, content } : { decision } };
+      else response = { result: r.method === elicitation ? {
+        action: decision,
+        content: decision === 'accept' ? decodeApprovalOptions(card.fields, publicCard.fields, content) : content
+      } : { decision } };
     }
     const { payload, confirm } = isUserInput && Object.hasOwn(response, 'result') ?
       userInputReply(r.questions, response, this.sanitize) : approvalReply(r.method, response);
@@ -437,22 +475,21 @@ export class PendingRequests {
     const acceptsFile = result?.decision === 'accept' && r.method === fileApproval;
     if (r.method === elicitation && result?.action === 'accept') {
       const isUrl = r.params.mode === 'url';
-      if (!browser && isUrl) {
-        return approvalError('invalidDecision', 'URL approval requires a paired browser card; decline or cancel instead');
-      }
-      const valid = isUrl ? !!r.url && result.content === null
-        : !!r.form && result.content !== null && r.form.validate(result.content);
+      if (isUrl) return approvalError('invalidDecision', 'No verified external authorization handoff is available');
+      const valid = !!r.form && result.content !== null && r.form.validate(result.content);
       if (!valid) return approvalError('invalidContent', 'Content does not match the original elicitation request');
     }
     if (!browser && confirm) {
       card = this.#preview(r, environment);
-      if (!card.decisions.includes('accept')) return approvalError('invalidDecision', 'This request cannot be approved under the local policy or with the available preview');
+      if (!(r.method === elicitation ? this.#publicPreview(card) : card).decisions.includes('accept')) return approvalError('invalidDecision', 'This request cannot be approved under the local policy or with the available preview');
     }
     const decision = isUserInput ? (result ? 'answered' : 'cancel') :
       result?.decision ?? result?.action ?? (r.method === permissions && result ? 'decline' : undefined);
+    const confirmedResult = confirm ? canonicalJson(result) : undefined;
     r.responding = true;
     try {
-      if (confirm && !browser) {
+      if (confirm) {
+        if (!current()) return { state: 'stale' };
         // The Bridge supplies a trusted confirmation mechanism outside the tool payload.
         r.confirmation = new AbortController();
         const params = acceptsFile ? { ...r.params, changes: card.changes } : r.params;
@@ -461,11 +498,11 @@ export class PendingRequests {
         });
         if (r.confirmation.signal.aborted) return { state: 'stale' };
         r.confirmation = undefined;
-        if (!allowed) return { state: 'error', error: { message: 'Local human confirmation required; decline or cancel instead' } };
+        if (allowed !== true) return approvalError('localConfirmationRequired', 'Local human confirmation required; decline or cancel instead');
         if (environment) environment = await this.#commandEnvironment(r);
       }
-      const changed = () => (acceptsFile || verifyEnvironment) &&
-        this.#preview(r, environment).previewDigest !== card.previewDigest;
+      const changed = () => confirm && (canonicalJson(result) !== confirmedResult ||
+        this.#preview(r, environment).previewDigest !== card.previewDigest);
       if (!current()) return { state: 'stale' };
       if (changed()) return approvalError('previewChanged', 'Approval preview changed. Reload the card.');
       const interrupted = Promise.withResolvers();
