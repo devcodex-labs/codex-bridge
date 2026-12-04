@@ -181,6 +181,11 @@
     scopeChanged: ['The response could not be matched to this task. Check the conversation.', '无法确认刷新结果属于此任务。请核对会话记录。'],
     disconnected: ['Native connection is unavailable.', '原生连接不可用。'],
     readFailed: ['Refresh returned no verified snapshot. Any displayed details are from earlier reads.', '刷新未取得已核实的快照。已显示内容来自此前读取。'],
+    invalidResponse: ['The refresh response has an invalid format or conflicting contents.', '刷新响应格式或内容无效。'],
+    toolRejected: ['The progress tool could not complete the refresh.', '进度工具无法完成刷新。'],
+    rpcUnavailable: ['This host does not support this progress refresh request.', '当前宿主不支持进度刷新请求。'],
+    rpcParameters: ['The host rejected the refresh parameters.', '宿主拒绝了刷新参数。'],
+    rpcFailed: ['The host could not perform the refresh request.', '宿主无法执行刷新请求。'],
     timedOut: ['The read timed out. Refresh manually to try again.', '读取超时。可手动刷新重试。']
   };
   const terminal = new Set(['completed', 'failed', 'interrupted']);
@@ -206,8 +211,16 @@
   const id = value => typeof value === 'string' && value.length > 0 && value.length <= 512;
   const validScope = value => record(value) && Object.keys(value).length === scopeKeys.length && scopeKeys.every(key => id(value[key]));
   const sameScope = value => validScope(value) && scopeKeys.every(key => value[key] === scope[key]);
+  const validContinuation = data => (data.cursor === undefined && data.continuation === undefined) ||
+    (id(data.cursor) && typeof data.continuation === 'string' && data.continuation.length <= 16 * 1024 &&
+      /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{43}$/.test(data.continuation));
   const snapshot = data => validScope(data?.scope) &&
-    (data.state === 'ready' && statuses.has(data.status) || data.state === 'unverified' && data.status === 'unknown');
+    (data.state === 'ready' && statuses.has(data.status) || data.state === 'unverified' && data.status === 'unknown') &&
+    !Object.hasOwn(data, 'error') && validContinuation(data) &&
+    (data.notices === undefined || Array.isArray(data.notices) && data.notices.every(notice => typeof notice === 'string')) &&
+    (data.terminalUnconfirmed === undefined || typeof data.terminalUnconfirmed === 'boolean') &&
+    (data.provisionalTerminal === undefined ||
+      data.terminalUnconfirmed === true && data.status === 'unknown' && terminal.has(data.provisionalTerminal));
   const number = value => Number.isSafeInteger(value) && value >= 0;
   const label = key => strings[key][language === 'zh-CN' ? 1 : 0];
   function locale(value) {
@@ -353,9 +366,7 @@
   }
 
   function apply(data) {
-    continuation = id(data.cursor) && typeof data.continuation === 'string' && data.continuation.length <= 16 * 1024 &&
-      /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{43}$/.test(data.continuation) ? data.continuation : undefined;
-    cursor = continuation ? data.cursor : undefined;
+    ({ cursor, continuation } = data);
     const facts = Array.isArray(data.notices) ? data.notices.filter(n => caution.has(n)) : [];
     const notices = new Set([...(view?.notices ?? []).filter(n => n === 'conflictingStatus'), ...facts]);
     const priorTerminal = view?.observedTerminal;
@@ -383,25 +394,61 @@
     issues = [];
   }
 
-  function readFailure(result) {
-    const data = result?.structuredContent;
-    const message = data?.error?.message;
-    let key = 'readFailed';
-    if (['Invalid cursor', 'Cursor scope mismatch', 'Cursor beyond event window'].includes(message)) key = 'cursorInvalid';
-    else if (message === 'Stale epoch') key = 'stale';
-    else if (message === 'Progress continuation expired') key = 'continuationExpired';
-    else if (data?.error?.code === 'scopeRejected') key = 'scopeChanged';
-    else if (message === 'Native connection not ready') key = 'disconnected';
+  function equalJson(left, right, depth = 0) {
+    if (left === right) return true;
+    if (depth >= 16 || !left || !right || typeof left !== 'object' || typeof right !== 'object' ||
+        Object.prototype.toString.call(left) !== Object.prototype.toString.call(right) ||
+        (Array.isArray(left) && left.length !== right.length)) return false;
+    const keys = Object.keys(left);
+    return keys.length === Object.keys(right).length &&
+      keys.every(key => Object.hasOwn(right, key) && equalJson(left[key], right[key], depth + 1));
+  }
+  function decodeResult(result) {
+    if (!record(result) || (result.isError !== undefined && typeof result.isError !== 'boolean')) throw new Error('invalidResponse');
+    const { structuredContent, content, isError } = result;
+    if (structuredContent !== undefined && !record(structuredContent)) throw new Error('invalidResponse');
+    let textData;
+    if (content !== undefined) {
+      if (!Array.isArray(content)) throw new Error('invalidResponse');
+      if (content.length) {
+        const [item] = content;
+        if (content.length !== 1 || item?.type !== 'text' || typeof item.text !== 'string' ||
+            item.text.length > 64 * 1024) throw new Error('invalidResponse');
+        try { textData = JSON.parse(item.text); }
+        catch { throw new Error(isError && structuredContent === undefined ? 'toolRejected' : 'invalidResponse'); }
+        if (!record(textData) || (structuredContent !== undefined && !equalJson(structuredContent, textData))) {
+          throw new Error('invalidResponse');
+        }
+      }
+    }
+    const data = structuredContent ?? textData;
+    if (isError) {
+      if (data && (data.state !== 'error' || !record(data.error) || Object.hasOwn(data, 'scope'))) {
+        throw new Error('invalidResponse');
+      }
+      const { code, message } = data?.error ?? {};
+      if ((code === 'scopeRejected' || code === 'requestRejected') &&
+          ['Invalid cursor', 'Cursor scope mismatch', 'Cursor beyond event window'].includes(message)) throw new Error('cursorInvalid');
+      if (code === 'scopeRejected') {
+        if (message === 'Stale epoch') throw new Error('stale');
+        if (message === 'Progress continuation expired') throw new Error('continuationExpired');
+        throw new Error('scopeChanged');
+      }
+      throw new Error(message === 'Native connection not ready' ? 'disconnected' : 'toolRejected');
+    }
+    if (data?.state === 'unavailable') throw new Error('readFailed');
+    if (!snapshot(data)) throw new Error('invalidResponse');
+    return data;
+  }
+  function readFailure(key) {
     blocked = ['cursorInvalid', 'stale', 'scopeChanged', 'continuationExpired'].includes(key);
-    issues = [key];
+    issues = [Object.hasOwn(strings, key) ? key : 'readFailed'];
   }
   function open(result) {
     if (scope) return;
-    const data = result?.structuredContent;
-    if (result?.isError || !snapshot(data) || (data.components !== undefined && !validLayout(data.components))) {
-      screen = 'unavailable';
-      readFailure(result);
-    } else {
+    try {
+      const data = decodeResult(result);
+      if (data.components !== undefined && !validLayout(data.components)) throw new Error('invalidResponse');
       scope = Object.freeze({ ...data.scope });
       if (data.components !== undefined) layout = Object.freeze([...data.components]);
       // Keep the status live region available for failure feedback even when it was omitted.
@@ -411,6 +458,9 @@
       apply(data);
       nextRefresh = Date.now() + refreshInterval;
       scheduleRefresh();
+    } catch (error) {
+      screen = 'unavailable';
+      readFailure(error.message);
     }
     render();
   }
@@ -429,22 +479,22 @@
     busy = true;
     render();
     try {
-      const read = () => ask('tools/call', { name: 'codex_progress_read',
-        arguments: { ...scope, ...(continuation && { cursor, continuation }) } });
-      let result = await read();
-      if (!closed && continuation && !view?.observedTerminal && !view?.notices.includes('conflictingStatus') &&
-          result?.structuredContent?.error?.message === 'Progress continuation expired') {
+      const read = async () => decodeResult(await ask('tools/call', { name: 'codex_progress_read',
+        arguments: { ...scope, ...(continuation && { cursor, continuation }) } }));
+      let data;
+      try { data = await read(); }
+      catch (error) {
+        if (closed || error.message !== 'continuationExpired' || !continuation ||
+            view?.observedTerminal || view?.notices.includes('conflictingStatus')) throw error;
         cursor = undefined;
         continuation = undefined;
-        result = await read();
+        data = await read();
       }
       if (closed) return;
-      const data = result?.structuredContent;
-      if (result?.isError || !snapshot(data)) readFailure(result);
-      else if (!sameScope(data.scope)) { blocked = true; issues = ['scopeChanged']; }
+      if (!sameScope(data.scope)) readFailure('scopeChanged');
       else apply(data);
     } catch (error) {
-      if (!closed) issues = [error.message === 'timedOut' ? 'timedOut' : 'readFailed'];
+      if (!closed) readFailure(error.message);
     } finally {
       busy = false;
       if (!closed) {
@@ -462,10 +512,15 @@
     if (closed || parent === window || event.source !== parent || !record(data) || data.jsonrpc !== '2.0' ||
         (hostOrigin !== undefined && event.origin !== hostOrigin)) return;
     if (data.method === undefined && request && data.id === request.id) {
-      if (Object.hasOwn(data, 'result') === Object.hasOwn(data, 'error')) return;
       const pending = settle();
-      if (Object.hasOwn(data, 'error') || (pending.method === 'ui/initialize' &&
-          (!validInitialization(data.result) || !validOrigin(event.origin)))) {
+      if (Object.hasOwn(data, 'result') === Object.hasOwn(data, 'error')) {
+        pending.reject(new Error('invalidResponse'));
+      } else if (Object.hasOwn(data, 'error')) {
+        const code = data.error?.code;
+        pending.reject(new Error(pending.method === 'ui/initialize' ? 'hostUnavailable' :
+          code === -32601 ? 'rpcUnavailable' : code === -32602 ? 'rpcParameters' : 'rpcFailed'));
+      } else if (pending.method === 'ui/initialize' &&
+          (!validInitialization(data.result) || !validOrigin(event.origin))) {
         pending.reject(new Error('hostUnavailable'));
       } else {
         if (pending.method === 'ui/initialize') hostOrigin = event.origin;
