@@ -4,7 +4,7 @@
 
 ## Startup and Tunnel credentials
 
-On Windows 11, use Git on PATH, PowerShell 7.2+, Node.js 22.13+ with npm, and a signed-in local Codex CLI. You need an existing authorized private Tunnel and ChatGPT connector. The launcher pins the Runtime-only v0.0.21 binary. The pinned runtime was exercised with an existing authorized private connection. Fresh binding remains unverified. From a [verified Git checkout](../../README.md#start-the-bridge-on-windows-11), run:
+On Windows 11, use PowerShell 7.2+, Node.js 22.13+ with npm, and a signed-in local Codex CLI. You need an existing authorized private Tunnel and ChatGPT connector. The launcher pins the Runtime-only v0.0.21 binary. The pinned runtime was exercised with an existing authorized private connection. Fresh binding remains unverified. With an installed tarball run `codex-bridge start`. For [source installation](../../README.md#from-a-release-tag), put Git on PATH and run from the checkout:
 
 ```powershell
 npm run start
@@ -16,7 +16,7 @@ Use `npm run start:configure` to enter replacement credentials. If verification 
 
 ## Startup diagnostics
 
-In a second terminal from the checkout, run npm run doctor. It checks the installed native CLI version, the authenticated local Bridge and App Server state, and the local Tunnel Runtime /readyz endpoint. A running Bridge shows its loaded sandbox, model and reasoning effort. All checks passing returns 0. A failed check or deployment identity warning returns 1.
+In a second terminal, run `codex-bridge doctor` for a tarball installation or `npm run doctor` from the source checkout. It checks the installed native CLI version, the authenticated local Bridge and App Server state, and the local Tunnel Runtime /readyz endpoint. A running Bridge shows its loaded sandbox, model and reasoning effort. All checks passing returns 0. A failed check or deployment identity warning returns 1.
 
 Older launchers might not have recorded the Runtime health address. Start the current launcher to record it. If local checks pass while the connector fails, call `bridge/status` from ChatGPT to verify the end-to-end path. Doctor uses local version and health probes with the existing setup.
 
@@ -132,7 +132,7 @@ One trusted local operator owns the Bridge and shared private connector. Thread 
 
 Native history discovery uses currentAccountOnly plus exact cwd. Unadmitted IDs are checked by ID when supported, otherwise across at most ten pages of 100. Native defaults can omit archived or non-interactive history. `thread/loaded/list` intersects native loaded IDs with Bridge admissions. With an installed schema supporting account/updated.reason=workspaceRoutingReady, Bridge keeps its `epoch` only if internal account/read corroborates the ChatGPT authMode, matching planType and a nonempty userId matching any previously verified identity in the epoch. Token refresh is disabled and verification has a five-second budget. Other or unverifiable account updates invalidate old cursors, cached reads and approvals and let the owned App Server recover into a new epoch. Reconcile dispatched writes locally. Codex owns login, logout and account management.
 
-Scoped public events and history omit approval details, patches, MCP inputs and outputs, and some command metadata. Command output and model text can still appear; secret filtering is best effort. Approval previews are scoped by epoch, Thread, Turn and request handle. Allow requires separate confirmation in the local Bridge console. Supported native Plan questions use the scoped receive and respond tools. Unknown experimental requests follow native fail-closed rules. [Question reply format](../../README.md#answer-native-plan-questions)
+Scoped public events and history omit approval details, patches, MCP inputs and outputs, and some command metadata. Command output and model text can still appear; secret filtering is best effort. Approval previews are scoped by epoch, Thread, Turn and request handle. Allow requires separate confirmation in the local Bridge console. Supported native Plan questions use the scoped receive and respond tools. Unknown experimental requests follow native fail-closed rules. [Question reply format](../architecture.md#answer-native-plan-questions)
 
 Use the response state. `requestRejected` is a local rejection and `scopeRejected` denotes stale or unauthorized scope. `rpcBusy`, `nativeBusy` and `threadCapacity` denote limits. Verified scope can return category: "`nativeError`" and a safe numeric code. stage: "preflight" denotes a Thread lookup failure before dispatch. Unverified lookups share one response without a code that could disclose existence. An authorized `thread/list` keeps its native code and RPC ID on native failure; a successful empty list remains an empty result. `nativeResponseInvalid` and `bridgeError` denote unverifiable reads and unexpected Bridge exceptions. Poll pending results, reconcile unknown results, and follow the result's recovery hints for truncated reads. An approval marked forwarded was written to Codex; use native events or history to determine the outcome.
 
@@ -162,7 +162,7 @@ An explicit local approval policy takes precedence over defaults. Native automat
 
 ### Choose settings for a task in ChatGPT
 
-Use `model/list` to select a model and a supported reasoning effort. Send `model` and `effort` with `turn/start`. They apply to the current Turn and become defaults for later Turns in the same Thread. `turn/steer` does not change them. Use `bridge/status.methods` to check for `collaborationMode/list` before selecting Plan. The local model preferences above still apply to new Threads. [Request example and mode behavior](../../README.md#choose-a-model-reasoning-effort-and-mode)
+Use `model/list` to select a model and a supported reasoning effort. Send `model` and `effort` with `turn/start`. They apply to the current Turn and become defaults for later Turns in the same Thread. `turn/steer` does not change them. Use `bridge/status.methods` to check for `collaborationMode/list` before selecting Plan. The local model preferences above still apply to new Threads. [Request example and mode behavior](../architecture.md#choose-a-model-reasoning-effort-and-mode)
 
 ## Handle approvals in ChatGPT
 
@@ -230,7 +230,7 @@ The harmless H05 command produced no human approval request. Positive local TTY 
 
 ## Upgrade and remove
 
-Before changing versions, record the working commit and Codex CLI version. Finish or reconcile pending native operations and stop both Bridge and Tunnel in their terminals. Verify the target Git checkout and CLI against the [deployment identity guidance](../../README.md#build-identity-and-upgrades), then run `npm run start` and `npm run doctor`. To roll back, use a Git checkout at the recorded commit with its matching CLI and repeat the checks. A new Bridge epoch invalidates old cursors and approvals. Read native history before resuming work or deciding how to handle an unknown write.
+Before changing versions, record the working commit and Codex CLI version. Finish or reconcile pending native operations and stop both Bridge and Tunnel in their terminals. Verify the target Git checkout and CLI against the [deployment identity guidance](../architecture.md#build-identity-and-upgrades), then run `npm run start` and `npm run doctor`. To roll back, use a Git checkout at the recorded commit with its matching CLI and repeat the checks. A new Bridge epoch invalidates old cursors and approvals. Read native history before resuming work or deciding how to handle an unknown write.
 
 Before uninstalling, keep the selected private `config.json` (or legacy `config.local.json`) and artifacts you need outside the checkout. Stop the processes and remove the unneeded checkout and its dependency directory. Treat the launcher cache, saved credentials and default workspace under %LOCALAPPDATA%\CodexBridge separately so you can keep needed data. Installed Codex, its own configuration and history, and the upstream private connector have their own lifecycle.
 
@@ -247,9 +247,9 @@ Configuration, entry resolution, startup, native discovery and actual operation 
 
 ## npm package candidate (Windows first)
 
-Use an officially approved local tarball with a verified version and SHA-256, or the approved fixed Git checkout. The npm package stays private. See [offline installation](../../README.md#install-an-approved-offline-package-windows).
+Use the matching local tarball and verify its SHA-256 against the GitHub release page, or use the source checkout at the matching release tag. The package is distributed outside the npm registry. See [offline installation](../../README.md#from-github-releases-recommended).
 
-After distribution is approved, install the approved local tarball using the linked offline instructions. `codex-bridge` (no arguments) and `--help` show help. `--version` shows the package version. From any working directory use `codex-bridge start` or `codex-bridge doctor` with optional `--config <path>`; for example, `codex-bridge doctor --config --workspace.json` selects the named relative file. `codex-bridge configure` is equivalent to `codex-bridge start --configure`. Both reuse the interactive Tunnel credential setup and may start Bridge and Tunnel. It does not import old credentials. A configuration path that exactly matches a CLI option can be prefixed with `.\\`. These commands preserve N02's default config.json, caller-relative paths and instance rules.
+Install the release tarball using the linked offline instructions. `codex-bridge` (no arguments) and `--help` show help. `--version` shows the package version. From any working directory use `codex-bridge start` or `codex-bridge doctor` with optional `--config <path>`; for example, `codex-bridge doctor --config --workspace.json` selects the named relative file. `codex-bridge configure` is equivalent to `codex-bridge start --configure`. Both reuse the interactive Tunnel credential setup and may start Bridge and Tunnel. It does not import old credentials. A configuration path that exactly matches a CLI option can be prefixed with `.\\`. These commands preserve N02's default config.json, caller-relative paths and instance rules.
 
 Pack a candidate from a source checkout by running `node scripts/prepare-package.mjs <new-staging-directory>` outside the checkout as the target. In the new staging directory, run `npm ci --omit=dev --ignore-scripts --no-audit --no-fund` against the pinned npm registry tarballs, then `npm pack --offline --ignore-scripts`. npm bundles the production dependencies from that clean staging tree. Verify the candidate with a fresh offline install. This copies the explicit package files, converts the source lock into a byte-identical npm-shrinkwrap.json with all resolved dependency versions, and emits a package-integrity.json with a format identifier, version, Git base commit label and SHA-256 for each allowlisted file. The base is recorded for review. Changes may be uncommitted. The file list and hashes are reproducible from the same staged bytes. They provide internal consistency checks, while package identity always reports source provenance as unverified in this candidate. Real release provenance and publication await the release gates.
 

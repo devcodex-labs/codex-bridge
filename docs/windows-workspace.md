@@ -4,7 +4,7 @@
 
 ## 启动与 Tunnel 凭据
 
-Windows 11 上将 Git 加入 PATH，使用 PowerShell 7.2+、带 npm 的 Node.js 22.13+ 和已登录的本机 Codex CLI。需要预先开通并获准使用的私有 Tunnel 与 Connector。启动器固定 Runtime-only v0.0.21，已用现有授权私有连接实测，全新绑定仍待验收。在[已核验的 Git checkout](../README.zh-CN.md#在-windows-11-启动-bridge) 根目录执行 `npm run start`。首次启动输入现有的 ChatGPT Tunnel ID 和 Runtime Key。启动器最多等待 90 秒，只有确认本次启动的 Runtime 在 `/health/control-plane` 报告成功 poll，且监听和健康地址记录仍归属该进程，才会持久化凭据供后续复用。凭据保存在当前 Windows 用户的 `%LOCALAPPDATA%\CodexBridge\instances\<instance-id>\tunnel.local.json`。ID 为普通文本，Runtime Key 由 Windows DPAPI 加密。
+Windows 11 上使用 PowerShell 7.2+、带 npm 的 Node.js 22.13+ 和已登录的本机 Codex CLI。需要预先开通并获准使用的私有 Tunnel 与 Connector。启动器固定 Runtime-only v0.0.21，已用现有授权私有连接实测，全新绑定仍待验收。tarball 安装后运行 `codex-bridge start`。[从源码安装](../README.zh-CN.md#从发布标签安装源码)时将 Git 加入 PATH，再从 checkout 根目录运行 `npm run start`。首次启动输入现有的 ChatGPT Tunnel ID 和 Runtime Key。启动器最多等待 90 秒，只有确认本次启动的 Runtime 在 `/health/control-plane` 报告成功 poll，且监听和健康地址记录仍归属该进程，才会持久化凭据供后续复用。凭据保存在当前 Windows 用户的 `%LOCALAPPDATA%\CodexBridge\instances\<instance-id>\tunnel.local.json`。ID 为普通文本，Runtime Key 由 Windows DPAPI 加密。
 
 需要更换本机保存的 Tunnel 配置时，执行 `npm run start:configure`。遇到验证失败或在确认成功 poll 前退出，原有凭据会保留。`/readyz` 仅报告启动就绪。Key 的签发、撤销和轮换由上游及操作者负责。普通启动时，通过 `CONTROL_PLANE_TUNNEL_ID`、`CONTROL_PLANE_API_KEY` 提供的凭据优先且仅用于本次启动。只提供一个环境变量时，会提示补齐另一个。Bridge 的本机通信令牌由启动器自动生成并加密保存。
 
@@ -57,7 +57,7 @@ codex mcp add --env CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS=1 chrome_headless -- $n
 
 ## 选择工作目录
 
-首次使用 [Windows 启动脚本](../README.zh-CN.md#在-windows-11-启动-bridge)时，可以省略配置文件。Bridge 会创建 `%LOCALAPPDATA%\CodexBridge\workspace` 作为测试目录，并以 `read-only` 启动。Bridge 窗口的 `Authorized directories (read-only)` 一行会显示实际路径。
+首次使用 [Windows 启动脚本](../README.zh-CN.md#从发布标签安装源码)时，可以省略配置文件。Bridge 会创建 `%LOCALAPPDATA%\CodexBridge\workspace` 作为测试目录，并以 `read-only` 启动。Bridge 窗口的 `Authorized directories (read-only)` 一行会显示实际路径。
 
 使用真实项目时，把 `allowedRoots` 设为 1 到 32 个已存在的绝对目录。`workspace-write` 和 `danger-full-access` 都要求显式列出目录。调用 `thread/start` 或 `thread/list` 时，通过 `params.cwd` 传入列表中解析后的精确目录。例如只授权 `D:/Worker` 时，Thread 的 `cwd` 应使用 `D:/Worker`。要把 `D:/Worker/codex-bridge` 用作独立的 `cwd`，须单独授权。这份列表只限制会话工作目录的选择。`danger-full-access` 下，Codex 可使用当前 Windows 用户的文件和网络权限，包括访问列表之外的目录。
 
@@ -140,7 +140,7 @@ codex mcp add --env CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS=1 chrome_headless -- $n
 
 历史发现按原生 `currentAccountOnly` 和精确 cwd 过滤。尚未接入的 Thread 需要在该原生列表中核验 ID。支持按 ID 查找时只查一次，旧 schema 最多查十页、每页一百，原生默认筛选可能省略已归档或非交互历史。`thread/loaded/list` 只返回原生已加载 ID 和 Bridge 已接入 ID 的交集。安装 schema 明确支持 `account/updated.reason=workspaceRoutingReady` 且内部 account/read 快照核对 ChatGPT authMode、匹配的 planType 和非空 userId 时，Bridge 保留当前 epoch 和已接入会话。同一 epoch 已核验过的 userId 必须继续匹配。核验最多等待五秒，关闭主动刷新 token。其他或无法核验的账户更新使旧游标、缓存读取和审批句柄失效，再由自有 App Server 恢复路径建立新 epoch。账户登录、登出及管理仍由本机 Codex 负责。已派发且结果不明的写入须本机核对，避免重放。
 
-公开事件和原生历史均经过作用域与字段裁剪，省略审批详情、文件补丁、MCP 输入输出和部分命令元数据。命令输出和模型文本仍可能出现，脱敏是尽力处理。预览按 epoch、Thread、Turn 与句柄限定作用域。允许决定需要在本机 Bridge 窗口独立确认。支持的原生 Plan 问答使用限定作用域的接收与回复工具。无法识别的实验请求走原生连接的失败关闭路径。 [问答回包格式](../README.zh-CN.md#回答原生-plan-问题)
+公开事件和原生历史均经过作用域与字段裁剪，省略审批详情、文件补丁、MCP 输入输出和部分命令元数据。命令输出和模型文本仍可能出现，脱敏是尽力处理。预览按 epoch、Thread、Turn 与句柄限定作用域。允许决定需要在本机 Bridge 窗口独立确认。支持的原生 Plan 问答使用限定作用域的接收与回复工具。无法识别的实验请求走原生连接的失败关闭路径。 [问答回包格式](architecture.zh-CN.md#回答原生-plan-问题)
 
 调用方以结果的 `state` 为准。`requestRejected` 表示本机拒绝该请求，`scopeRejected` 表示作用域陈旧或不获授权，`rpcBusy`、`nativeBusy`、`threadCapacity` 表示容量限制。通过作用域核验的原生失败会回传 `category: "nativeError"` 和安全数字码。`stage: "preflight"` 表示 Thread 核验失败，请求的操作尚未派发。无法证明作用域的 Thread 使用统一结果，省略可能透露记录是否存在的数字码。已授权 cwd 的 thread/list 在原生失败时保留安全数字码和 RPC ID，成功的空列表则返回空结果。无法核验的读取回执与意外异常分别使用固定诊断 `nativeResponseInvalid` 和 `bridgeError`。pending 可继续查询同一 RPC，unknown 应先核对，截断按响应内的指引继续。审批 forwarded 只说明回包已写入原生连接，任务是否执行以原生事件或历史为准。
 
@@ -174,7 +174,7 @@ Windows 上使用 `workspace-write` 时，先在 Codex 原生配置中启用[受
 
 ### 在 ChatGPT 中为任务选择设置
 
-通过 `model/list` 选择模型及支持的推理强度。用 `turn/start` 发送 `model` 与 `effort`，设置用于当前 Turn 并成为同一 Thread 后续 Turn 的默认值。`turn/steer` 不修改它们。选择 Plan 前，先在 `bridge/status.methods` 中检查是否有 `collaborationMode/list`。上述本机模型偏好仍用于新建 Thread。[请求示例和模式行为](../README.zh-CN.md#选择模型推理强度与协作模式)
+通过 `model/list` 选择模型及支持的推理强度。用 `turn/start` 发送 `model` 与 `effort`，设置用于当前 Turn 并成为同一 Thread 后续 Turn 的默认值。`turn/steer` 不修改它们。选择 Plan 前，先在 `bridge/status.methods` 中检查是否有 `collaborationMode/list`。上述本机模型偏好仍用于新建 Thread。[请求示例和模式行为](architecture.zh-CN.md#选择模型推理强度与协作模式)
 
 ## 在 ChatGPT 会话里处理审批
 
@@ -246,7 +246,7 @@ H05 无副作用命令未产生人工审批，H07 本机 TTY 正向验收并入 
 
 ## 升级和移除
 
-更换版本前，记录当前可用的提交和 Codex CLI 版本，完成或核对待处理的原生操作，并在对应窗口停止 Bridge 和 Tunnel。按 [README 的构建身份说明](../README.zh-CN.md#构建身份和升级)核对目标 Git checkout 和本机 CLI，再执行 `npm run start` 和 `npm run doctor`。回滚时使用指向原提交的 Git checkout 与匹配的 CLI，重复相同检查。新的 Bridge epoch 会使旧游标和审批失效。恢复任务或处理结果未知的写入前，先读取原生历史。
+更换版本前，记录当前可用的提交和 Codex CLI 版本，完成或核对待处理的原生操作，并在对应窗口停止 Bridge 和 Tunnel。按[构建身份说明](architecture.zh-CN.md#构建身份和升级)核对目标 Git checkout 和本机 CLI，再执行 `npm run start` 和 `npm run doctor`。回滚时使用指向原提交的 Git checkout 与匹配的 CLI，重复相同检查。新的 Bridge epoch 会使旧游标和审批失效。恢复任务或处理结果未知的写入前，先读取原生历史。
 
 移除前将需保留的私有 `config.json`（或旧 `config.local.json`）和产物保存到 checkout 之外。停止相关进程后，移除不再使用的 checkout 与依赖目录。%LOCALAPPDATA%\CodexBridge 下的启动器缓存、保存的凭据及默认工作区应分别处理，保留所需任务数据。Codex CLI、本机 Codex 配置及历史和上游私有 Connector 按其各自流程管理。
 
@@ -263,9 +263,9 @@ Chrome 检查沿用 N03。临时 npm `_npx` 缓存可能被清理。入口丢失
 
 ## npm 包候选（先验收 Windows）
 
-使用正式批准且已核对版本和 SHA-256 的本地 tarball，或使用获准的固定 Git checkout。npm 包仍为私有。见[离线安装](../README.zh-CN.md#在-windows-安装获准的离线包)。
+使用 GitHub 发布页对应的本地 tarball 并核对 SHA-256，或使用对应发布标签的源码 checkout。包不通过 npm Registry 分发。见[离线安装](../README.zh-CN.md#从-github-releases-安装推荐)。
 
-获准分发后，按上述链接使用 npm 离线安装核准的本地 tarball。`codex-bridge` 无参时与 `--help` 同样显示帮助，`--version` 显示包版本。可从任意工作目录运行 `codex-bridge start` 或 `codex-bridge doctor`，也可传入 `--config <path>`。例如 `codex-bridge doctor --config --workspace.json` 会选择该相对文件。文件名恰好与 CLI 选项相同时可加 `.\\` 前缀。`codex-bridge configure` 与 `codex-bridge start --configure` 等效，沿用启动与 Tunnel 凭据交互，可能启动 Bridge 和 Tunnel。旧凭据仍由用户按原策略重新录入。N02 的 config.json、调用目录相对路径及实例作用域继续生效。
+按上述链接使用 npm 离线安装发布页对应的本地 tarball。`codex-bridge` 无参时与 `--help` 同样显示帮助，`--version` 显示包版本。可从任意工作目录运行 `codex-bridge start` 或 `codex-bridge doctor`，也可传入 `--config <path>`。例如 `codex-bridge doctor --config --workspace.json` 会选择该相对文件。文件名恰好与 CLI 选项相同时可加 `.\\` 前缀。`codex-bridge configure` 与 `codex-bridge start --configure` 等效，沿用启动与 Tunnel 凭据交互，可能启动 Bridge 和 Tunnel。旧凭据仍由用户按原策略重新录入。N02 的 config.json、调用目录相对路径及实例作用域继续生效。
 
 在源码 checkout 运行 `node scripts/prepare-package.mjs <新暂存目录>`，目标须在 checkout 之外，先在新暂存目录针对固定 npm registry tarball 执行 `npm ci --omit=dev --ignore-scripts --no-audit --no-fund`，再执行 `npm pack --offline --ignore-scripts`。npm 将暂存目录中的生产依赖一并打包。应使用全新隔离前缀离线安装复核候选包。准备脚本按允许清单复制文件，由源码锁逐字节生成 npm-shrinkwrap.json，保留所有解析版本，并生成 package-integrity.json，记录格式、版本、构建基线及每个包文件的 SHA-256。基线是复审记录，允许包含未提交工作树内容。相同文件可复现同一份清单。包内匹配与外部来源证明独立，本候选的来源不可验证。正式来源证明和发布等待发行门禁。
 
