@@ -512,13 +512,13 @@ test('F01-R01 progress UI follows the actual unverified cursor from open or an e
     assert.equal(initial.state, 'unverified');
     const host = await openProgress(t, undefined, alreadyBound
       ? progressResult({ cursor: 'C0', continuation: codec.seal(progressScope, 'C0', { eventCursor: 'C0' }) })
-      : { structuredContent: initial });
+      : { structuredContent: progressFacts(initial) });
     const refresh = async () => {
       const done = host.click('refresh');
       const { message } = host.sent.at(-1);
       assert.equal(message.params.name, 'codex_progress_read');
       const data = await read(message.params.arguments);
-      host.receive({ id: message.id, result: { structuredContent: data } });
+      host.receive({ id: message.id, result: { structuredContent: progressFacts(data) } });
       await done;
       const { cursor, continuation } = message.params.arguments;
       return codec.open(continuation, progressScope, cursor).eventCursor;
@@ -648,6 +648,42 @@ test('H03 rejects inconsistent, malformed and out-of-scope refresh responses wit
   host.receive({ id: host.sent.at(-1).message.id, result: { structuredContent: completed, ...progressText(reordered) } });
   await done;
   assert.equal(host.nodes.get('status').textContent, '已完成');
+});
+
+test('H03-R01 enforces the same size and structure budget before applying progress', async t => {
+  const complete = progressResult({ status: 'completed', padding: '' }).structuredContent;
+  const atSize = length => ({ ...complete, padding: 'x'.repeat(length - JSON.stringify(complete).length) });
+  const wire = [
+    data => ({ structuredContent: data }),
+    progressText,
+    data => ({ structuredContent: data, ...progressText(data) })
+  ];
+  const deeplyNested = Array.from({ length: 16 }).reduce(value => ({ value }), {});
+  for (const encode of wire) {
+    const host = await openProgress(t);
+    const updated = host.nodes.get('lastRead').textContent;
+    host.advanceTime(86_122);
+    async function reply(result) {
+      const done = host.click('refresh');
+      host.receive({ id: host.sent.at(-1).message.id, result });
+      await done;
+    }
+    for (const data of [atSize(66803), atSize(65537), { ...complete, padding: deeplyNested },
+      { ...complete, padding: ['"'.repeat(20000), '\\'.repeat(20000)] }]) {
+      await reply(encode(data));
+      assert.match(host.nodes.get('alerts').textContent, /响应格式或内容无效/);
+      assert.equal(host.nodes.get('lastRead').textContent, updated);
+    }
+    await reply({ structuredContent: { ...complete, padding: new Date() } });
+    assert.match(host.nodes.get('alerts').textContent, /响应格式或内容无效/);
+    assert.equal(host.nodes.get('lastRead').textContent, updated);
+    await reply({ structuredContent: atSize(65536), ...progressText(atSize(65535)) });
+    assert.match(host.nodes.get('alerts').textContent, /响应格式或内容无效/);
+    assert.equal(host.nodes.get('lastRead').textContent, updated);
+    await reply(encode(atSize(65536)));
+    assert.equal(host.nodes.get('status').textContent, '已完成');
+    assert.notEqual(host.nodes.get('lastRead').textContent, updated);
+  }
 });
 
 test('progress UI clears waiters on timeout and teardown, and rejects cross-scope or stale replies', async t => {
@@ -1228,6 +1264,42 @@ test('V4-R01 progress UI resumes a nonterminal expired read once using only its 
   assert.equal(host.nodes.get('status').textContent, '执行中');
   assert.equal(host.timerCount(60000), 1);
   assert.equal(host.sent.filter(({ message }) => message.method === 'tools/call').length, 2);
+});
+
+test('H03-R02 defers automatic expiry recovery while hidden, but preserves manual reads', async t => {
+  const expired = { isError: true, ...progressText({
+    state: 'error', error: { code: 'scopeRejected', message: 'Progress continuation expired' }
+  }) };
+  for (const mode of ['resume', 'resume-rejected', 'close', 'manual']) {
+    const host = await openProgress(t);
+    const reads = () => host.sent.map(({ message }) => message).filter(message => message.method === 'tools/call');
+    host.advanceTime(300001);
+    const manual = mode === 'manual' ? host.click('refresh') : undefined;
+    if (!manual) host.expireTimer(60000);
+    assert.equal(reads().length, 1);
+    host.setVisibility('hidden');
+    host.receive({ id: reads()[0].id, result: expired });
+    await uiTick();
+    if (!manual) {
+      assert.equal(reads().length, 1);
+      host.advanceTime(120000);
+      if (mode === 'close') host.hide();
+      host.setVisibility('visible');
+      if (mode === 'close') {
+        assert.equal(reads().length, 1);
+        assert.equal(host.waiterCount, 0);
+        continue;
+      }
+      await host.click('refresh');
+    }
+    assert.equal(reads().length, 2);
+    assert.deepEqual(JSON.parse(JSON.stringify(reads()[1].params.arguments)), progressScope);
+    host.receive({ id: reads()[1].id, result: mode === 'resume' ? progressResult({ status: 'completed' }) : expired });
+    await (manual ?? uiTick());
+    assert.equal(reads().length, 2);
+    assert.equal(host.nodes.get('status').textContent, mode === 'resume' ? '已完成' : '卡片已失效');
+    assert.equal(host.waiterCount, 0);
+  }
 });
 
 test('H03 expiry recovery is bounded and rejects a conflicting or cross-scope result', async t => {

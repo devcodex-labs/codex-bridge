@@ -394,9 +394,36 @@
     issues = [];
   }
 
+  const resultLimit = 64 * 1024;
+  const resultDepth = 16;
+  function withinJsonBudget(data) {
+    let remaining = resultLimit;
+    function visit(value, depth) {
+      if (value === null || typeof value === 'boolean' || typeof value === 'string' || Number.isFinite(value)) {
+        if (typeof value === 'string' && value.length > remaining) return false;
+        remaining -= JSON.stringify(value).length;
+        return remaining >= 0;
+      }
+      if (depth >= resultDepth || !value || typeof value !== 'object') return false;
+      const array = Array.isArray(value);
+      if (!array && Object.prototype.toString.call(value) !== '[object Object]') return false;
+      const keys = Object.keys(value);
+      remaining -= 2 + Math.max(0, keys.length - 1); // Brackets and commas.
+      if (remaining < 0) return false;
+      if (array) {
+        return keys.length === value.length &&
+          keys.every((key, index) => key === String(index) && visit(value[index], depth + 1));
+      }
+      return keys.every(key => {
+        remaining -= 1; // Colon.
+        return visit(key, depth + 1) && visit(value[key], depth + 1);
+      });
+    }
+    return visit(data, 0);
+  }
   function equalJson(left, right, depth = 0) {
     if (left === right) return true;
-    if (depth >= 16 || !left || !right || typeof left !== 'object' || typeof right !== 'object' ||
+    if (depth >= resultDepth || !left || !right || typeof left !== 'object' || typeof right !== 'object' ||
         Object.prototype.toString.call(left) !== Object.prototype.toString.call(right) ||
         (Array.isArray(left) && left.length !== right.length)) return false;
     const keys = Object.keys(left);
@@ -406,17 +433,20 @@
   function decodeResult(result) {
     if (!record(result) || (result.isError !== undefined && typeof result.isError !== 'boolean')) throw new Error('invalidResponse');
     const { structuredContent, content, isError } = result;
-    if (structuredContent !== undefined && !record(structuredContent)) throw new Error('invalidResponse');
+    if (structuredContent !== undefined && (!record(structuredContent) || !withinJsonBudget(structuredContent))) {
+      throw new Error('invalidResponse');
+    }
     let textData;
     if (content !== undefined) {
       if (!Array.isArray(content)) throw new Error('invalidResponse');
       if (content.length) {
         const [item] = content;
         if (content.length !== 1 || item?.type !== 'text' || typeof item.text !== 'string' ||
-            item.text.length > 64 * 1024) throw new Error('invalidResponse');
+            item.text.length > resultLimit) throw new Error('invalidResponse');
         try { textData = JSON.parse(item.text); }
         catch { throw new Error(isError && structuredContent === undefined ? 'toolRejected' : 'invalidResponse'); }
-        if (!record(textData) || (structuredContent !== undefined && !equalJson(structuredContent, textData))) {
+        if (!record(textData) || !withinJsonBudget(textData) ||
+            (structuredContent !== undefined && !equalJson(structuredContent, textData))) {
           throw new Error('invalidResponse');
         }
       }
@@ -470,13 +500,14 @@
   function scheduleRefresh() {
     clearTimeout(refreshTimer);
     if (!canRefreshAutomatically() || busy) return;
-    if (Date.now() >= nextRefresh) void refresh();
-    else refreshTimer = setTimeout(() => { if (canRefreshAutomatically()) void refresh(); }, nextRefresh - Date.now());
+    if (Date.now() >= nextRefresh) void refresh(true);
+    else refreshTimer = setTimeout(() => { if (canRefreshAutomatically()) void refresh(true); }, nextRefresh - Date.now());
   }
-  async function refresh() {
+  async function refresh(automatic = false) {
     if (!initialized || !scope || busy || blocked || closed) return;
     clearTimeout(refreshTimer);
     busy = true;
+    let deferred = false;
     render();
     try {
       const read = async () => decodeResult(await ask('tools/call', { name: 'codex_progress_read',
@@ -488,6 +519,10 @@
             view?.observedTerminal || view?.notices.includes('conflictingStatus')) throw error;
         cursor = undefined;
         continuation = undefined;
+        if (automatic && document.visibilityState === 'hidden') {
+          deferred = true;
+          return;
+        }
         data = await read();
       }
       if (closed) return;
@@ -498,7 +533,7 @@
     } finally {
       busy = false;
       if (!closed) {
-        nextRefresh = Date.now() + refreshInterval;
+        nextRefresh = Date.now() + (deferred ? 0 : refreshInterval);
         render();
         scheduleRefresh();
       }
