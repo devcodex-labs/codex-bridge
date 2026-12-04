@@ -102,7 +102,8 @@ test('N02 deployment without Git does not claim a verified identity', async t =>
 test('N02-R01 explicit CLI config values can start with dashes', {
   skip: process.platform !== 'win32'
 }, async t => {
-  const root = await mkdtemp(join(tmpdir(), 'codex-bridge-n02-cli-'));
+  // The runner may expose TEMP through a Windows 8.3 alias.
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'codex-bridge-n02-cli-')));
   t.after(() => rm(root, { recursive: true, force: true }));
   const caller = join(root, 'caller');
   const install = join(root, 'install');
@@ -243,7 +244,7 @@ test('N01 package CLI help, version and unknown command work without user config
 test('config edit creates a Windows template once and opens existing files without replacing them', {
   skip: process.platform !== 'win32'
 }, async t => {
-  const root = await mkdtemp(join(tmpdir(), 'bridge-config-edit-'));
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'bridge-config-edit-')));
   t.after(() => rm(root, { recursive: true, force: true }));
   const warnings = [];
   const launches = [];
@@ -325,7 +326,7 @@ test('config edit creates a Windows template once and opens existing files witho
 test('config edit rejects NTFS credential hard links and unverifiable link counts', {
   skip: process.platform !== 'win32'
 }, async t => {
-  const root = await mkdtemp(join(tmpdir(), 'bridge-config-links-'));
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'bridge-config-links-')));
   t.after(() => rm(root, { recursive: true, force: true }));
   const systemRoot = join(root, 'Windows');
   await mkdir(join(systemRoot, 'System32'), { recursive: true });
@@ -355,7 +356,7 @@ test('config edit rejects NTFS credential hard links and unverifiable link count
 test('config edit rejects a relative LOCALAPPDATA for the default and preserves explicit local paths', {
   skip: process.platform !== 'win32'
 }, async t => {
-  const root = await mkdtemp(join(tmpdir(), 'bridge-config-root-'));
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'bridge-config-root-')));
   const previous = process.env.LOCALAPPDATA;
   t.after(async () => {
     if (previous === undefined) delete process.env.LOCALAPPDATA;
@@ -964,11 +965,19 @@ if (args[1] === 'generate-json-schema') {
   fs.mkdirSync(path.join(root, 'v2'));
   fs.mkdirSync(path.join(root, 'v1'));
   function put(name, data) { fs.writeFileSync(path.join(root, name), JSON.stringify(data)); }
-  put('ClientRequest.json', { oneOf: [{ properties: { method: { const: 'thread/read' }, params: { type: 'object', properties: { threadId: {type: 'string'}, includeTurns: {type: 'boolean'} } } } }] });
+  put('ClientRequest.json', { oneOf: [
+    { properties: { method: { const: 'thread/read' }, params: { type: 'object', properties: {
+      threadId: { type: 'string' }, includeTurns: { type: 'boolean' }
+    } } } },
+    { properties: { method: { const: 'thread/start' }, params: { type: 'object', properties: {
+      config: { type: 'object', properties: { model_reasoning_effort: { type: 'string' } } }
+    } } } }
+  ] });
   put('ServerRequest.json', { oneOf: [] });
   put('ServerNotification.json', { oneOf: [] });
   put('v1/InitializeResponse.json', { type: 'object', required: ['userAgent'], properties: { userAgent: { type: 'string' } } });
   put('v2/ThreadReadResponse.json', object);
+  put('v2/ThreadStartResponse.json', object);
   process.exit(0);
 }
 fs.appendFileSync(path.join(process.cwd(), 'fixture-starts'), process.pid + '\\n');
@@ -1015,6 +1024,7 @@ reader.on('line', line => {
     assert.equal(r.structuredContent.result.approvalPolicy, 'on-request');
     assert.equal(r.structuredContent.result.approvalsReviewer, 'user');
     assert.equal(r.structuredContent.result.tempArtifactsDir, tempArtifactsDir);
+    assert.equal(r.structuredContent.result.defaultReasoningEffort, 'high');
     assert.equal(r.structuredContent.result.methods.includes('collaborationMode/list'), false);
     epochs.push(r.structuredContent.epoch);
     await client.close();
