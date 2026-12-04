@@ -1,5 +1,7 @@
 # Codex Bridge V1.0 R2 最终设计与验收方案
 
+> **历史设计记录。** 本文保留 R2 当时的设计与验收计划，仅供历史参考。现行使用说明与验收范围见 [中文支持矩阵](support-matrix.zh-CN.md)、[English support matrix](support-matrix.md)、[Windows 中文指南](windows-workspace.md)与 [Windows guide in English](en/windows-workspace.md)。
+
 - 文档版本：V1.0 R2（最终架构与开发验收基线，实际能力待实证）
 - 日期：2026-11-29
 - 建议仓库：`codex-bridge`（独立项目，不绑定 FlowKit）
@@ -175,7 +177,7 @@ App Server 发出的服务端主动 Request 以普通 MCP 工具结果返回，�
 
 本机操作者可以选择 Codex 原生 `auto_review`，由 App Server 在内部处理符合条件的审批。发给 Bridge 的人工审批请求仍走上述流程。远端工具无权选择审批人。
 
-> 生产仍使用下述本机人工配对边界。自动配对为待验证候选。当前步骤见 [Windows 审批流程](windows-workspace.md#在-chatgpt-会话里处理审批)。
+> **历史审批方案。** 下文记录 R2 当时设计的本机人工配对流程及作为待验证候选的自动配对。现行流程无需配对码，允许决定仍需在本机 Bridge 窗口独立确认。实际步骤见 [Windows 审批流程](windows-workspace.md#在-chatgpt-会话里处理审批)。
 
 本机交互式启动时默认提供网页命令审批，保持本机配置的审批策略和审批人。`approvalPolicy: never` 时关闭网页审批。配对码只在本机 Bridge 终端显示，由操作者输入会话内卡片。浏览器用配对码为当前 epoch、Thread、请求句柄和选定的决定计算签名。Bridge 验证签名、作用域、请求类型和有效期后，沿用原有 `codex_respond` 的原生回复和去重逻辑。网页卡片覆盖能完整展示命令及工作目录、无需额外授权范围的请求，并支持原生允许的拒绝或取消。终端仍支持其他人工批准。配对码和签名的有效性限于本次 Bridge 进程。
 
