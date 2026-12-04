@@ -1208,6 +1208,90 @@ test('H03-P projects running elapsed only from matching native Turn timing and k
   assert.equal(terminal.elapsedMsAtRead, undefined);
 });
 
+test('H03-P-R01 prefers native duration over timestamp fallback within a page and signed continuation', async () => {
+  const codec = progressContinuations();
+  const end = (turn, sequence = 1) => ({ sequence, message: { method: 'turn/completed', params: {
+    threadId: progressScope.threadId, turn: { id: progressScope.turnId, status: 'completed', ...turn }
+  } } });
+  const read = async (messages, previous) => progressFacts(await readProgress(progressScope, previous?.cursor, {
+    receive: () => ({ messages, pendingRequests: [], nextCursor: 'event-tail' }),
+    active: () => false,
+    supports: () => false,
+    seal: (cursor, data) => codec.seal(progressScope, cursor, data)
+  }, previous && codec.open(previous.continuation, progressScope, previous.cursor)));
+  const native = end({ durationMs: 4550 });
+  const fallback = end({ startedAt: 100, completedAt: 112 }, 2);
+  const first = await read([native]);
+  assert.equal(first.durationMs, 4550);
+  assert.equal(first.durationSource, 'native');
+  assert.deepEqual({
+    continued: (await read([fallback], first)).durationMs,
+    samePage: (await read([native, fallback])).durationMs
+  }, { continued: 4550, samePage: 4550 });
+  const empty = await read([end({ durationMs: null })]);
+  assert.equal(empty.durationMs, undefined);
+  const estimated = await read([fallback], empty);
+  assert.equal(estimated.durationMs, 12000);
+  assert.equal(estimated.durationSource, 'timestamps');
+  assert.equal((await read([], estimated)).durationSource, 'timestamps');
+  const invalid = end({ durationMs: -1, startedAt: 112, completedAt: 100 }, 3);
+  const cross = end({ id: 'other-turn', durationMs: 10 }, 4);
+  assert.equal((await read([invalid, cross], estimated)).durationMs, 12000);
+  assert.equal((await read([native], estimated)).durationSource, 'native');
+  assert.equal((await read([native], estimated)).durationMs, 4550);
+
+  const differing = end({ durationMs: 5000 }, 5);
+  for (const conflict of [await read([differing], first), await read([native, differing])]) {
+    assert.equal(conflict.status, 'completed');
+    assert.equal(conflict.durationMs, undefined);
+    assert.equal(conflict.durationSource, undefined);
+    assert.ok(conflict.notices.includes('conflictingDuration'));
+    const next = await read([fallback, native], conflict);
+    assert.equal(next.durationMs, undefined);
+    assert.ok(next.notices.includes('conflictingDuration'));
+  }
+  const wrongTerminal = await read([end({ status: 'failed', durationMs: 6000 }, 6)], first);
+  assert.equal(wrongTerminal.status, 'unknown');
+  assert.equal(wrongTerminal.durationMs, undefined);
+  assert.ok(wrongTerminal.notices.includes('conflictingStatus'));
+  assert.ok(!wrongTerminal.notices.includes('conflictingDuration'));
+});
+
+test('H03-P-R01 terminal card keeps actual duration on a fallback refresh', async t => {
+  const host = await openProgress(t, undefined, progressResult({ status: 'completed' }));
+  const elapsed = () => host.nodes.get('elapsed').textContent;
+  const refresh = async data => {
+    const done = host.click('refresh');
+    host.receive({ id: host.sent.at(-1).message.id, result: progressResult({ status: 'completed', ...data }) });
+    await done;
+  };
+  assert.equal(host.nodes.get('elapsedRow').hidden, true);
+  await refresh({ durationMs: 12000, durationSource: 'timestamps' });
+  assert.equal(elapsed(), '约 12 秒');
+  await refresh({ durationMs: 4550, durationSource: 'native' });
+  assert.equal(host.nodes.get('elapsed').textContent, '4.55 秒');
+  for (const data of [
+    { durationMs: 12000, durationSource: 'timestamps' },
+    { durationMs: 10000 },
+    { durationMs: -1, durationSource: 'native' },
+    { durationMs: 9, durationSource: 'invalid' },
+    { status: 'unknown', state: 'unverified', durationMs: 9, durationSource: 'native' },
+    { durationMs: 4550, durationSource: 'native' }
+  ]) {
+    await refresh(data);
+    assert.equal(elapsed(), '4.55 秒');
+  }
+  await refresh({ durationMs: 5000, durationSource: 'native' });
+  assert.equal(host.nodes.get('elapsedRow').hidden, true);
+  assert.equal(host.nodes.get('status').textContent, '已完成');
+  assert.match(host.nodes.get('alerts').textContent, /原生耗时记录不一致/);
+  await refresh({ durationMs: 4550, durationSource: 'native' });
+  assert.equal(host.nodes.get('elapsedRow').hidden, true);
+  await refresh({ scope: { ...progressScope, turnId: 'other-turn' }, durationMs: 1, durationSource: 'native' });
+  assert.equal(host.nodes.get('status').textContent, '卡片已失效');
+  assert.equal(host.nodes.get('metrics').hidden, true);
+});
+
 test('V3 progress shows only a verified live plan and keeps its last successful check on failure', async t => {
   const host = await openProgress(t, undefined, progressResult({ plan: [{ step: 'Fixture step', status: 'inProgress' }] }));
   assert.equal(host.nodes.get('planSection').hidden, false);

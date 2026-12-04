@@ -18,7 +18,7 @@ export const progressComponents = Object.freeze([
 // Keep internal history and diagnostics out of the model-facing progress payload.
 export function progressFacts(view) {
   const facts = {};
-  for (const key of ['state', 'scope', 'status', 'durationMs', 'pendingApprovals', 'waiting', 'plan',
+  for (const key of ['state', 'scope', 'status', 'pendingApprovals', 'waiting', 'plan',
     'planStale', 'planPartial', 'verification', 'cursor', 'continuation', 'nativeError', 'terminalUnconfirmed']) {
     if (own(view, key)) facts[key] = view[key];
   }
@@ -27,7 +27,13 @@ export function progressFacts(view) {
     facts.status = 'unknown';
   }
   if (Array.isArray(view.notices)) facts.notices = view.notices.filter(code =>
-    ['gap', 'eventTruncated', 'eventMore', 'threadFault', 'conflictingStatus', 'nativeError'].includes(code));
+    ['gap', 'eventTruncated', 'eventMore', 'threadFault', 'conflictingStatus', 'conflictingDuration', 'nativeError'].includes(code));
+  if (facts.state === 'ready' && terminal.has(facts.status) && time(view.durationMs) &&
+      (view.durationSource === 'native' || view.durationSource === 'timestamps') &&
+      !facts.notices?.includes('conflictingDuration')) {
+    facts.durationMs = view.durationMs;
+    facts.durationSource = view.durationSource;
+  }
   if (facts.state === 'ready' && facts.status === 'inProgress' && !facts.nativeError &&
       !facts.notices?.includes('threadFault') && time(view.startedAt) && view.startedAt > 0) {
     const age = Date.now() - view.startedAt * 1000;
@@ -64,13 +70,28 @@ export function progressContinuations() {
   };
 }
 
-function elapsed(turn) {
-  if (time(turn.durationMs)) return turn.durationMs;
+function observeDuration(turn, view, notices) {
+  if (notices.has('conflictingDuration')) return;
+  if (time(turn.durationMs)) {
+    if (view.durationSource === 'native' && view.durationMs !== turn.durationMs) {
+      notices.add('conflictingDuration');
+      delete view.durationMs;
+      delete view.durationSource;
+      return;
+    }
+    view.durationMs = turn.durationMs;
+    view.durationSource = 'native';
+    return;
+  }
+  if (time(view.durationMs)) return;
   // The native Turn timestamps are Unix seconds. Item timestamps are separate fields.
   const { startedAt, completedAt } = turn;
-  if (!time(startedAt) || !time(completedAt)) return undefined;
+  if (!time(startedAt) || !time(completedAt)) return;
   const milliseconds = (completedAt - startedAt) * 1000;
-  return time(milliseconds) ? milliseconds : undefined;
+  if (time(milliseconds)) {
+    view.durationMs = milliseconds;
+    view.durationSource = 'timestamps';
+  }
 }
 
 function observeStart(view, startedAt) {
@@ -91,9 +112,10 @@ function turnEvidence(turn, view, notices) {
     if (terminal.has(view.status) && view.status !== turn.status) {
       notices.add('conflictingStatus');
       view.status = 'unknown';
-    } else if (!notices.has('conflictingStatus')) view.status = turn.status;
-    const duration = elapsed(turn);
-    if (duration !== undefined) view.durationMs = duration;
+    } else if (!notices.has('conflictingStatus')) {
+      view.status = turn.status;
+      observeDuration(turn, view, notices);
+    }
     view.nativeError ||= turn.status === 'failed' || !!turn.error;
     if (Array.isArray(turn.items)) {
       view.result ??= finalMessage(turn.items.findLast(item => finalMessage(item)));
@@ -214,7 +236,15 @@ export async function readProgress(scope, cursor, reads, resume) {
   if (resume?.startedAt !== undefined) view.startedAt = resume.startedAt;
   const notices = new Set();
   if (resume?.conflict) notices.add('conflictingStatus');
-  if (resume?.terminal) turnEvidence(resume.terminal, view, notices);
+  if (resume?.durationConflict) notices.add('conflictingDuration');
+  if (resume?.terminal) {
+    const { status, error, durationMs, durationSource } = resume.terminal;
+    turnEvidence({ status, error }, view, notices);
+    if (terminal.has(view.status) && !notices.has('conflictingDuration') && time(durationMs) &&
+        (durationSource === 'native' || durationSource === 'timestamps')) {
+      Object.assign(view, { durationMs, durationSource });
+    }
+  }
   if (resume?.plan) {
     view.plan = resume.plan;
     view.planPartial = resume.planPartial === true;
@@ -279,7 +309,8 @@ export async function readProgress(scope, cursor, reads, resume) {
     const checkpoint = { eventCursor: view.cursor, ...pending };
     if (view.startedAt !== undefined && !terminal.has(view.status)) checkpoint.startedAt = view.startedAt;
     if (terminal.has(view.status)) checkpoint.terminal = { status: view.status, durationMs: view.durationMs,
-      error: view.nativeError === true };
+      durationSource: view.durationSource, error: view.nativeError === true };
+    if (notices.has('conflictingDuration')) checkpoint.durationConflict = true;
     if (view.plan) Object.assign(checkpoint, { plan: view.plan, planPartial: view.planPartial, planUncertain });
     if (provisional || conflict) Object.assign(checkpoint, { provisional, conflict, terminalGap });
     // Every exposed cursor is inseparable from its signed, Turn-bound checkpoint.

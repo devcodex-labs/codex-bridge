@@ -186,6 +186,7 @@
     historyUnavailable: ['A history read could not be verified.', '有一项历史读取无法核实。'],
     threadFault: ['Bridge could not verify the task state. Check the conversation.', 'Bridge 无法确认任务状态。请核对会话记录。'],
     conflictingStatus: ['Native terminal states disagree. Reconcile history.', '原生终态不一致。请核对历史。'],
+    conflictingDuration: ['Native durations disagree. Elapsed time is unavailable.', '原生耗时记录不一致，无法显示耗时。'],
     unverifiedTurn: ['This task has yet to be verified.', '尚无法核实此任务。'],
     stale: ['This card has expired. Check the task in the conversation before opening a new card.', '此卡片已失效。请核对会话中的任务后再打开新卡片。'],
     continuationExpired: ['The history read expired. Check the task before opening a new card.', '历史读取已过期。请核对任务后再打开新卡片。'],
@@ -202,7 +203,7 @@
   };
   const terminal = new Set(['completed', 'failed', 'interrupted']);
   const statuses = new Set(['unknown', 'inProgress', ...terminal]);
-  const caution = new Set(['threadFault', 'conflictingStatus', 'nativeError']);
+  const caution = new Set(['threadFault', 'conflictingStatus', 'conflictingDuration', 'nativeError']);
   const refreshInterval = 60_000;
   let refreshTimer, nextRefresh, clockTimer, shownOutdated = false;
   const tones = {
@@ -264,7 +265,7 @@
     elements.elapsedRow.hidden = !number(duration);
     const seconds = number(duration) ? new Intl.NumberFormat(language, { maximumFractionDigits: 3 }).format(duration / 1000) : '';
     elements.elapsed.textContent = seconds
-      ? (estimate ? label('approx') + ' ' : '') + seconds + (language === 'zh-CN' ? ' 秒' : ' s')
+      ? (estimate || view?.durationSource === 'timestamps' ? label('approx') + ' ' : '') + seconds + (language === 'zh-CN' ? ' 秒' : ' s')
       : label('notAvailable');
     elements.lastRead.hidden = !layout.includes('updated') || lastRead === undefined || closed;
     if (!elements.lastRead.hidden) {
@@ -356,7 +357,7 @@
     elements.acceptance.hidden = !proof;
     elements.acceptance.textContent = label('acceptance');
     const alerts = [...new Set([...issues, ...(view?.notices ?? []).filter(n => caution.has(n)), ...(view?.nativeError ? ['nativeError'] : [])])];
-    const warnReplay = display === 'unknown' || alerts.some(k => k !== 'nativeError' && k !== 'historyPending');
+    const warnReplay = display === 'unknown' || alerts.some(k => !['nativeError', 'historyPending', 'conflictingDuration'].includes(k));
     elements.warning.hidden = !alerts.length && !warnReplay;
     elements.warning.setAttribute('data-tone', view?.nativeError ? 'danger' : '');
     elements.alerts.replaceChildren(...alerts.map(k => row(label(k))));
@@ -421,7 +422,7 @@
   function apply(data) {
     ({ cursor, continuation } = data);
     const facts = Array.isArray(data.notices) ? data.notices.filter(n => caution.has(n)) : [];
-    const notices = new Set([...(view?.notices ?? []).filter(n => n === 'conflictingStatus'), ...facts]);
+    const notices = new Set([...(view?.notices ?? []).filter(n => n === 'conflictingStatus' || n === 'conflictingDuration'), ...facts]);
     const priorTerminal = view?.observedTerminal;
     const newTerminal = terminal.has(data.status) ? data.status :
       data.terminalUnconfirmed === true && terminal.has(data.provisionalTerminal) ? data.provisionalTerminal : undefined;
@@ -444,9 +445,18 @@
     const verification = Number.isSafeInteger(data.verification?.exitCode)
       ? { exitCode: data.verification.exitCode, prior: data.verification.prior === true }
       : view?.verification && { ...view.verification, prior: true };
+    let { durationMs, durationSource } = view ?? {};
+    if (data.state === 'ready' && terminal.has(status) && status === data.status && number(data.durationMs) &&
+        (data.durationSource === undefined || data.durationSource === 'native' || data.durationSource === 'timestamps')) {
+      if (durationSource === 'native' && data.durationSource === 'native' && durationMs !== data.durationMs) {
+        notices.add('conflictingDuration');
+      } else if (!number(durationMs) || (durationSource !== 'native' && data.durationSource === 'native')) {
+        ({ durationMs, durationSource } = data);
+      }
+    }
+    if (notices.has('conflictingStatus') || notices.has('conflictingDuration')) durationMs = durationSource = undefined;
     view = { status, observedTerminal, plan, planStale, planPartial, verification, unverified: data.state === 'unverified' || provisional, notices: [...notices],
-      durationMs: terminal.has(status) && data.status === status && number(data.durationMs) ? data.durationMs :
-        status === view?.status ? view?.durationMs : undefined,
+      durationMs, durationSource,
       pendingApprovals: data.pendingApprovals,
       elapsedBase: confirmed && status === 'inProgress' && !data.nativeError && number(data.elapsedMsAtRead)
         ? data.elapsedMsAtRead : undefined,
