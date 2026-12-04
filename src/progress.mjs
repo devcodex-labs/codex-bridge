@@ -28,6 +28,11 @@ export function progressFacts(view) {
   }
   if (Array.isArray(view.notices)) facts.notices = view.notices.filter(code =>
     ['gap', 'eventTruncated', 'eventMore', 'threadFault', 'conflictingStatus', 'nativeError'].includes(code));
+  if (facts.state === 'ready' && facts.status === 'inProgress' && !facts.nativeError &&
+      !facts.notices?.includes('threadFault') && time(view.startedAt) && view.startedAt > 0) {
+    const age = Date.now() - view.startedAt * 1000;
+    if (time(age)) facts.elapsedMsAtRead = age;
+  }
   if (facts.status === 'unknown' || facts.state !== 'ready' || facts.notices?.includes('threadFault')) {
     if (facts.plan) facts.planStale = true;
     if (facts.verification) facts.verification = { ...facts.verification, prior: true };
@@ -68,6 +73,12 @@ function elapsed(turn) {
   return time(milliseconds) ? milliseconds : undefined;
 }
 
+function observeStart(view, startedAt) {
+  if (!time(startedAt) || startedAt === 0 || !time(startedAt * 1000)) return;
+  // Conflicting native timestamps cannot anchor an elapsed estimate.
+  view.startedAt = view.startedAt === undefined || view.startedAt === startedAt ? startedAt : null;
+}
+
 function finalMessage(item) {
   if (item?.type !== 'agentMessage' || item.phase !== 'final_answer' ||
       typeof item.text !== 'string' || !item.text.trim()) return undefined;
@@ -89,6 +100,7 @@ function turnEvidence(turn, view, notices) {
     }
   } else if (turn.status === 'inProgress' && !terminal.has(view.status) && !notices.has('conflictingStatus')) {
     view.status = 'inProgress';
+    observeStart(view, turn.startedAt);
   }
 }
 
@@ -105,6 +117,7 @@ function eventEvidence(page, scope, view, notices) {
     if (lifecycle) {
       // Only the native completion notification can supply terminal status here.
       if (method === 'turn/completed') turnEvidence(params.turn, view, notices);
+      else if (params.turn.status === 'inProgress') observeStart(view, params.turn.startedAt);
       event = { kind: method === 'turn/started' ? 'turnStarted' : 'turnCompleted' };
     } else if (method === 'turn/plan/updated' && Array.isArray(params.plan)) {
       const steps = params.plan.slice(0, 8).filter(step => typeof step?.step === 'string' && planStatuses.has(step.status));
@@ -198,6 +211,7 @@ export async function readProgress(scope, cursor, reads, resume) {
   const eventCursor = resume?.eventCursor ?? cursor;
   let page = await readWindow(eventCursor);
   const view = { state: 'ready', scope, status: 'unknown', events: [], cursor: page.nextCursor };
+  if (resume?.startedAt !== undefined) view.startedAt = resume.startedAt;
   const notices = new Set();
   if (resume?.conflict) notices.add('conflictingStatus');
   if (resume?.terminal) turnEvidence(resume.terminal, view, notices);
@@ -263,6 +277,7 @@ export async function readProgress(scope, cursor, reads, resume) {
   }
   if (reads.seal && typeof view.cursor === 'string') {
     const checkpoint = { eventCursor: view.cursor, ...pending };
+    if (view.startedAt !== undefined && !terminal.has(view.status)) checkpoint.startedAt = view.startedAt;
     if (terminal.has(view.status)) checkpoint.terminal = { status: view.status, durationMs: view.durationMs,
       error: view.nativeError === true };
     if (view.plan) Object.assign(checkpoint, { plan: view.plan, planPartial: view.planPartial, planUncertain });

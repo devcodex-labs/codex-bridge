@@ -77,8 +77,11 @@
   .metrics dt .icon { flex: none; }
   .metrics dt span { min-width: 0; }
   .metrics dd { font-variant-numeric: tabular-nums; }
-  #waitHint, #noReplay, #lastRead, #autoRefresh { margin-top: 5px; font-size: 13px; line-height: 1.6; }
+  #waitHint, #noReplay, #lastRead, #readAgeWarning, #autoRefresh { margin-top: 5px; font-size: 13px; line-height: 1.6; }
   #waitHint, #lastRead, #autoRefresh { color: var(--muted); }
+  #readAgeWarning { padding: 5px 8px; border-radius: 6px; background: var(--warn-bg); }
+  #planCount { color: var(--muted); }
+  #planProgress { width: 100%; height: 8px; accent-color: var(--blue); }
   #plan { margin: 6px 0 0; padding-inline-start: 20px; font-size: 13px; }
   #plan li + li { margin-top: 3px; }
   .components > * + * { margin-top: 8px; }
@@ -119,26 +122,32 @@
   </div>
   <p id="waitHint" hidden></p>
   <p id="lastRead" hidden></p>
-  <section id="planSection" class="rule" hidden aria-labelledby="planLabel"><h2 id="planLabel">Current plan</h2><ol id="plan"></ol></section>
+  <section id="planSection" class="rule" hidden aria-labelledby="planLabel">
+    <h2 id="planLabel">Current plan</h2>
+    <p id="planCount" hidden></p>
+    <progress id="planProgress" aria-labelledby="planCount" hidden></progress>
+    <ol id="plan"></ol>
+  </section>
   <section id="stageSection" hidden><h2 id="stageLabel"></h2><p id="stage"></p></section>
   <section id="completedSection" hidden><h2 id="completedLabel"></h2><ul id="completedSteps"></ul></section>
   <section id="nextSection" hidden><h2 id="nextLabel"></h2><ul id="nextSteps"></ul></section>
   <section id="verificationSection" hidden><h2 id="verificationLabel"></h2><p id="verification"></p><p id="acceptance"></p></section>
   </div>
+  <p id="readAgeWarning" hidden></p>
   <p id="autoRefresh" hidden></p>
   <div id="warning" class="notice" hidden><ul id="alerts"></ul><p id="noReplay"></p></div>
 </main>
 <script type="module">
   const elements = Object.fromEntries(['title', 'status', 'language', 'refresh', 'elapsedLabel', 'elapsed',
     'pendingLabel', 'pending', 'metrics', 'elapsedRow', 'pendingRow', 'waitHint', 'warning', 'alerts', 'noReplay',
-    'lastRead', 'autoRefresh', 'planSection', 'planLabel', 'plan', 'components', 'statusRow',
+    'lastRead', 'readAgeWarning', 'autoRefresh', 'planSection', 'planLabel', 'plan', 'planCount', 'planProgress', 'components', 'statusRow',
     'stageSection', 'stageLabel', 'stage', 'completedSection', 'completedLabel', 'completedSteps',
     'nextSection', 'nextLabel', 'nextSteps', 'verificationSection', 'verificationLabel', 'verification', 'acceptance']
     .map(id => [id, document.getElementById(id)]));
   const strings = {
     title: ['Task progress', '任务进度'],
     language: ['Language', '语言'], refresh: ['Refresh', '刷新'],
-    elapsedLabel: ['Elapsed', '耗时'], pendingLabel: ['Pending approvals', '待审批'],
+    elapsedLabel: ['Elapsed', '耗时'], approx: ['About', '约'], pendingLabel: ['Pending approvals', '待审批'],
     connecting: ['Connecting to Chat…', '正在连接 Chat…'], waiting: ['Waiting for task status…', '正在等待任务状态…'],
     unavailable: ['Task status unavailable', '无法读取任务状态'], hostUnavailable: ['Chat card connection unavailable', '无法连接 Chat 卡片'],
     notAvailable: ['Unavailable', '不可用'],
@@ -156,14 +165,17 @@
     stageLabel: ['Current stage', '当前阶段'], completedLabel: ['Completed plan steps', '已完成计划项'],
     nextLabel: ['Pending plan steps', '待处理计划项'], planOutdated: ['May be outdated', '可能已过时'],
     planPartial: ['Partial list', '部分列表'],
+    planCount: ['Plan steps completed', '计划步骤已完成'],
     verificationLabel: ['Verification evidence', '验证证据'],
     exitCode: ['Observed command exit code', '观察到的命令退出码'],
     priorExitCode: ['Earlier observed command exit code', '此前观察到的命令退出码'],
     noVerification: ['No verified execution evidence available.', '暂无可核实的执行证据。'],
     acceptance: ['Task acceptance is unconfirmed.', '任务验收尚未确认。'],
     lastRead: ['Last successful check', '最近成功查询'],
+    readAgeWarning: ['No successful check for over two minutes. The displayed progress may be outdated.',
+      '超过 2 分钟未成功查询，显示的进度可能已过时。'],
     autoRefresh: ['Refreshes every 60 seconds while visible', '可见时每 60 秒自动刷新'],
-    priorPlan: ['Last verified plan (may be outdated)', '上次核实的计划（可能已过时）'],
+    priorPlan: ['Last verified plan', '上次核实的计划'],
     inputHint: ['Return to this conversation to answer the native question.', '请回到当前会话回答原生问题。'],
     approvalHint: ['Return to this conversation to review the pending request.', '请回到当前会话核对待审批请求。'],
     noReplay: ['Status could not be confirmed. Do not dispatch the task again. Refresh and try again.', '状态无法确认，请勿重复派发；刷新后再试。'],
@@ -192,7 +204,7 @@
   const statuses = new Set(['unknown', 'inProgress', ...terminal]);
   const caution = new Set(['threadFault', 'conflictingStatus', 'nativeError']);
   const refreshInterval = 60_000;
-  let refreshTimer, nextRefresh;
+  let refreshTimer, nextRefresh, clockTimer, shownOutdated = false;
   const tones = {
     inProgress: 'active', completed: 'complete', failed: 'danger',
     waitingForInput: 'waiting', waitingForApproval: 'waiting', waitingForForm: 'waiting', waitingForAuthorization: 'waiting'
@@ -233,7 +245,7 @@
   const protocolVersion = '2026-01-26';
   let hostOrigin, initialized = false, closed = false, blocked = false, busy = false;
   let sequence = 0, request, observer, scope, cursor, continuation;
-  let screen = 'connecting', view, issues = [], lastRead;
+  let screen = 'connecting', view, issues = [], lastRead, lastReadTick;
   const waitLabels = { userInput: ['waitingForInput', 'inputHint'], approval: ['waitingForApproval', 'approvalHint'],
     form: ['waitingForForm', 'formHint'], url: ['waitingForAuthorization', 'urlHint'] };
 
@@ -241,6 +253,39 @@
     const item = document.createElement('li');
     item.textContent = text;
     return item;
+  }
+  const since = tick => Math.max(0, performance.now() - tick);
+  const readIsOld = () => !blocked && !closed && view?.status === 'inProgress' &&
+    lastReadTick !== undefined && since(lastReadTick) > 120_000;
+  function renderClock() {
+    const estimate = view?.status === 'inProgress' && number(view.elapsedBase) && !shownOutdated;
+    const duration = estimate ? Math.floor((view.elapsedBase + since(lastReadTick)) / 1000) * 1000 :
+      terminal.has(view?.status) ? view.durationMs : undefined;
+    elements.elapsedRow.hidden = !number(duration);
+    const seconds = number(duration) ? new Intl.NumberFormat(language, { maximumFractionDigits: 3 }).format(duration / 1000) : '';
+    elements.elapsed.textContent = seconds
+      ? (estimate ? label('approx') + ' ' : '') + seconds + (language === 'zh-CN' ? ' 秒' : ' s')
+      : label('notAvailable');
+    elements.lastRead.hidden = !layout.includes('updated') || lastRead === undefined || closed;
+    if (!elements.lastRead.hidden) {
+      const age = since(lastReadTick);
+      const unit = age >= 3_600_000 ? 'hour' : age >= 60_000 ? 'minute' : 'second';
+      const divisor = unit === 'hour' ? 3_600_000 : unit === 'minute' ? 60_000 : 1000;
+      const relative = new Intl.RelativeTimeFormat(language, { numeric: 'auto' }).format(-Math.floor(age / divisor), unit);
+      elements.lastRead.textContent = label('lastRead') + ' · ' + new Date(lastRead).toLocaleString(language) + ' · ' + relative;
+    }
+    elements.readAgeWarning.hidden = !shownOutdated;
+    elements.readAgeWarning.textContent = label('readAgeWarning');
+  }
+  function scheduleClock() {
+    clearTimeout(clockTimer);
+    if (closed || blocked || document.visibilityState === 'hidden' || lastReadTick === undefined ||
+        (elements.lastRead.hidden && (view?.status !== 'inProgress' || shownOutdated))) return;
+    // Local display updates share one timer and never request a snapshot.
+    clockTimer = setTimeout(() => {
+      if (readIsOld() !== shownOutdated) render();
+      else { renderClock(); scheduleClock(); }
+    }, 1000);
   }
   function render() {
     document.documentElement.lang = language;
@@ -263,26 +308,31 @@
     if (!elements.waitHint.hidden) elements.waitHint.textContent =
       (elements.statusRow.hidden ? label(wait[0]) + ' · ' : '') + label(wait[1]);
     elements.refresh.disabled = !scope || blocked || busy || closed;
-    elements.metrics.hidden = !view || view.unverified || issues.length > 0 || closed;
+    elements.metrics.hidden = !view || view.unverified || blocked || closed || (issues.length > 0 && !terminal.has(view.status));
     if (view) {
-      elements.elapsed.textContent = number(view.durationMs)
-        ? new Intl.NumberFormat(language, { maximumFractionDigits: 3 }).format(view.durationMs / 1000) + (language === 'zh-CN' ? ' 秒' : ' s')
-        : label('notAvailable');
-      elements.elapsedRow.hidden = !number(view.durationMs);
       elements.pending.textContent = number(view.pendingApprovals) ? String(view.pendingApprovals) : label('notAvailable');
       elements.pendingRow.hidden = !activeView || !number(view.pendingApprovals) || view.pendingApprovals === 0;
     }
-    elements.lastRead.hidden = !layout.includes('updated') || lastRead === undefined;
-    if (!elements.lastRead.hidden) elements.lastRead.textContent = label('lastRead') + ' · ' + new Date(lastRead).toLocaleString(language);
+    shownOutdated = readIsOld();
+    renderClock();
     elements.autoRefresh.hidden = !activeView || !canRefreshAutomatically();
     elements.autoRefresh.textContent = label('autoRefresh');
     const current = !blocked && !closed && !view?.unverified && !issues.length && view?.status !== 'unknown';
-    const stalePlan = !current || view?.planStale;
+    const stalePlan = !current || view?.planStale || shownOutdated || view?.notices.includes('threadFault');
     const plan = !blocked && !closed ? view?.plan : undefined;
     const partial = view?.planPartial ? ' · ' + label('planPartial') : '';
-    elements.planLabel.textContent = label(stalePlan || terminal.has(view?.status) ? 'priorPlan' : 'planLabel') + partial;
-    elements.planSection.hidden = !layout.includes('plan') || !plan?.length || terminal.has(view?.status);
+    elements.planLabel.textContent = label(stalePlan || terminal.has(view?.status) ? 'priorPlan' : 'planLabel') +
+      (stalePlan ? ' · ' + label('planOutdated') : '') + partial;
+    elements.planSection.hidden = !layout.includes('plan') || !plan?.length;
     const shownPlan = elements.planSection.hidden ? [] : plan;
+    const showCount = shownPlan.length > 0 && !stalePlan && !view.planPartial;
+    elements.planCount.hidden = elements.planProgress.hidden = !showCount;
+    if (showCount) {
+      const done = shownPlan.filter(step => step.status === 'completed').length;
+      elements.planCount.textContent = label('planCount') + ' · ' + done + ' / ' + shownPlan.length;
+      elements.planProgress.max = shownPlan.length;
+      elements.planProgress.value = done;
+    }
     elements.plan.replaceChildren(...shownPlan.map(({ step, status }) =>
       row(step + ' · ' + label(status === 'pending' ? 'planned' : status))));
     const activeSteps = plan?.filter(step => step.status === 'inProgress');
@@ -292,7 +342,8 @@
     elements.stage.textContent = elements.stageSection.hidden ? '' : activeSteps[0].step;
     for (const [key, status] of [['completed', 'completed'], ['next', 'pending']]) {
       const steps = plan?.filter(step => step.status === status) ?? [];
-      elements[key + 'Section'].hidden = !layout.includes(key) || !steps.length || (key === 'next' && terminal.has(view?.status));
+      elements[key + 'Section'].hidden = !layout.includes(key) || shownPlan.length > 0 || !steps.length ||
+        (key === 'next' && terminal.has(view?.status));
       elements[key + 'Label'].textContent = label(key + 'Label') +
         (stalePlan || terminal.has(view?.status) ? ' · ' + label('planOutdated') : '') + partial;
       elements[key + 'Steps'].replaceChildren(...(elements[key + 'Section'].hidden ? [] : steps.map(({ step }) => row(step))));
@@ -311,6 +362,7 @@
     elements.alerts.replaceChildren(...alerts.map(k => row(label(k))));
     elements.alerts.hidden = !alerts.length;
     elements.noReplay.hidden = !warnReplay;
+    scheduleClock();
   }
   elements.language.addEventListener('change', () => {
     language = locale(elements.language.value) ?? 'en';
@@ -347,7 +399,8 @@
     if (closed) return;
     closed = true;
     clearTimeout(refreshTimer);
-    document.removeEventListener?.('visibilitychange', scheduleRefresh);
+    clearTimeout(clockTimer);
+    document.removeEventListener?.('visibilitychange', onVisibility);
     continuation = undefined;
     settle()?.reject(new Error('closed'));
     observer?.disconnect();
@@ -379,15 +432,24 @@
       terminal.has(view?.status) ? view.status : data.status;
     const plan = Array.isArray(data.plan) ? data.plan.slice(0, 8).filter(item => typeof item?.step === 'string' &&
       ['pending', 'inProgress', 'completed'].includes(item.status)).map(item => ({ step: item.step.slice(0, 180), status: item.status })) : view?.plan;
-    if (data.state === 'ready' && data.status !== 'unknown' && status !== 'unknown') lastRead = Date.now();
-    const planStale = data.planStale === true || (data.plan === undefined && view?.planStale === true) ||
+    const confirmed = data.state === 'ready' && data.status === status && status !== 'unknown' && !notices.has('threadFault');
+    if (confirmed) {
+      lastRead = Date.now();
+      lastReadTick = performance.now();
+    }
+    const planStale = data.planStale === true || (data.plan === undefined && !!view?.plan) ||
       data.notices?.includes?.('eventTruncated') || (data.plan === undefined && data.notices?.includes?.('gap'));
-    const planPartial = Array.isArray(data.plan) ? data.planPartial === true : view?.planPartial;
+    const planPartial = Array.isArray(data.plan) ? data.planPartial === true || plan.length !== data.plan.length ||
+      data.plan.some(item => typeof item?.step === 'string' && item.step.length > 180) : view?.planPartial;
     const verification = Number.isSafeInteger(data.verification?.exitCode)
       ? { exitCode: data.verification.exitCode, prior: data.verification.prior === true }
       : view?.verification && { ...view.verification, prior: true };
     view = { status, observedTerminal, plan, planStale, planPartial, verification, unverified: data.state === 'unverified' || provisional, notices: [...notices],
-      durationMs: number(data.durationMs) ? data.durationMs : view?.durationMs, pendingApprovals: data.pendingApprovals,
+      durationMs: terminal.has(status) && data.status === status && number(data.durationMs) ? data.durationMs :
+        status === view?.status ? view?.durationMs : undefined,
+      pendingApprovals: data.pendingApprovals,
+      elapsedBase: confirmed && status === 'inProgress' && !data.nativeError && number(data.elapsedMsAtRead)
+        ? data.elapsedMsAtRead : undefined,
       nativeError: view?.nativeError || data.nativeError === true,
       waiting: ['userInput', 'form', 'url'].includes(data.waiting) ||
         (data.waiting === 'approval' && number(data.pendingApprovals) && data.pendingApprovals > 0) ? data.waiting : undefined };
@@ -540,7 +602,11 @@
     }
   }
   elements.refresh.addEventListener('click', event => { if (event.isTrusted) return refresh(); });
-  document.addEventListener?.('visibilitychange', scheduleRefresh);
+  function onVisibility() {
+    render();
+    scheduleRefresh();
+  }
+  document.addEventListener?.('visibilitychange', onVisibility);
 
   function onMessage(event) {
     const data = event.data;

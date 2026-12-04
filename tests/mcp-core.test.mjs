@@ -281,6 +281,7 @@ async function approvalHost(t, origin, { language = 'zh-CN', resource = 'approva
   document.addEventListener = (type, handler) => documentListeners.set(type, handler);
   document.removeEventListener = type => documentListeners.delete(type);
   let fixtureNow = Date.now();
+  let monotonicNow = 0;
   class FixtureDate extends Date { static now() { return fixtureNow; } }
   const window = { parent, crypto: webcrypto, addEventListener(type, handler) {
     listeners.set(type, handler);
@@ -290,7 +291,7 @@ async function approvalHost(t, origin, { language = 'zh-CN', resource = 'approva
   const timers = new Map();
   t.after(() => { for (const timer of timers.keys()) clearTimeout(timer); });
   runInNewContext(script, {
-    window, crypto: webcrypto, TextEncoder, URL, document, Date: FixtureDate, navigator: { language },
+    window, crypto: webcrypto, TextEncoder, URL, document, Date: FixtureDate, performance: { now: () => monotonicNow }, navigator: { language },
     setTimeout(handler, ms) {
       const timer = setTimeout(() => { timers.delete(timer); handler(); }, ms);
       timers.set(timer, { handler, ms });
@@ -304,7 +305,8 @@ async function approvalHost(t, origin, { language = 'zh-CN', resource = 'approva
     get waiterCount() { return timers.size; },
     hide() { listeners.get('pagehide')?.(); },
     setVisibility(value) { document.visibilityState = value; documentListeners.get('visibilitychange')?.(); },
-    advanceTime(ms) { fixtureNow += ms; },
+    advanceTime(ms) { fixtureNow += ms; monotonicNow += ms; },
+    adjustWallTime(ms) { fixtureNow += ms; },
     timerCount(ms) { return [...timers.values()].filter(pending => pending.ms === ms).length; },
     expireTimer(ms) {
       const matching = [...timers].filter(([, pending]) => pending.ms === ms);
@@ -339,6 +341,7 @@ const fixtureContinuation = 'fixture.' + 'x'.repeat(43);
 const progressResult = (overrides = {}) => ({ structuredContent: { state: 'ready', scope: progressScope, status: 'inProgress',
   pendingApprovals: 1, cursor: 'first-cursor', continuation: fixtureContinuation, events: [], notices: [], ...overrides } });
 const progressNotification = result => ({ method: 'ui/notifications/tool-result', params: result });
+const successfulTime = host => host.nodes.get('lastRead').textContent.split(' · ')[1];
 const progressIntentLayouts = [
   ['status', 'stage', 'completed', 'next', 'updated'],
   ['waiting', 'status'],
@@ -397,11 +400,12 @@ test('V4 progress lays out the same native facts for progress, waiting, evidence
   for (const components of progressIntentLayouts) {
     const host = await openProgress(t, undefined, progressResult({ ...facts, components }));
     const children = () => host.nodes.get('components').children.filter(node => !node.hidden);
-    const assertOrder = () => assert.deepEqual(children(), components.map(name => host.nodes.get(nodeIds[name])));
+    const visible = components.filter(name => !components.includes('plan') || !['completed', 'next'].includes(name));
+    const assertOrder = () => assert.deepEqual(children(), visible.map(name => host.nodes.get(nodeIds[name])));
     assertOrder();
     if (components.includes('stage')) assert.equal(host.nodes.get('stage').textContent, progressIntentPlan[1].step);
     if (components.includes('completed')) assert.equal(host.nodes.get('completedSteps').textContent, progressIntentPlan[0].step);
-    if (components.includes('next')) assert.equal(host.nodes.get('nextSteps').textContent, progressIntentPlan[2].step);
+    if (visible.includes('next')) assert.equal(host.nodes.get('nextSteps').textContent, progressIntentPlan[2].step);
     if (components.includes('waiting')) assert.match(host.nodes.get('waitHint').textContent, /回答原生问题/);
     if (components.includes('verification')) {
       assert.match(host.nodes.get('verification').textContent, /命令退出码 0/);
@@ -564,8 +568,9 @@ test('progress UI binds once, refreshes with its own cursor, and renders bilingu
       'result', 'resultSection', 'raw', 'rawEvents', 'events', 'binding', 'scope', 'epoch', 'threadId', 'turnId', 'summary']) {
       assert.equal(host.nodes.has(id), false, id);
     }
-    assert.equal(host.nodes.get('planSection').hidden, true);
-    assert.doesNotMatch([...host.nodes.values()].map(node => node.textContent).join(' '), /onerror|<b>Plan|private command/);
+    assert.equal(host.nodes.get('planSection').hidden, false);
+    assert.match(host.nodes.get('plan').children[0].textContent, /<b>Plan<\/b>/);
+    assert.doesNotMatch([...host.nodes.values()].map(node => node.textContent).join(' '), /onerror|private command/);
     assert.match(host.nodes.get('alerts').textContent, /无法确认任务状态/);
     assert.doesNotMatch(host.nodes.get('alerts').textContent, /缺口/);
     assert.match(host.nodes.get('noReplay').textContent, /请勿重复派发/);
@@ -604,13 +609,13 @@ test('H03 opens and refreshes from the MCP JSON text representation', async t =>
 test('H03 rejects inconsistent, malformed and out-of-scope refresh responses without consuming them', async t => {
   const completed = progressResult({ status: 'completed', verification: { exitCode: 0 } }).structuredContent;
   const host = await openProgress(t);
-  const updated = host.nodes.get('lastRead').textContent;
+  const updated = successfulTime(host);
   host.advanceTime(86_122);
   const reply = async response => {
     const done = host.click('refresh');
     host.receive({ id: host.sent.at(-1).message.id, ...response });
     await done;
-    assert.equal(host.nodes.get('lastRead').textContent, updated);
+    assert.equal(successfulTime(host), updated);
     assert.doesNotMatch(host.nodes.get('alerts').textContent, /private-detail/);
   };
   for (const result of [
@@ -661,7 +666,7 @@ test('H03-R01 enforces the same size and structure budget before applying progre
   const deeplyNested = Array.from({ length: 16 }).reduce(value => ({ value }), {});
   for (const encode of wire) {
     const host = await openProgress(t);
-    const updated = host.nodes.get('lastRead').textContent;
+    const updated = successfulTime(host);
     host.advanceTime(86_122);
     async function reply(result) {
       const done = host.click('refresh');
@@ -672,17 +677,17 @@ test('H03-R01 enforces the same size and structure budget before applying progre
       { ...complete, padding: ['"'.repeat(20000), '\\'.repeat(20000)] }]) {
       await reply(encode(data));
       assert.match(host.nodes.get('alerts').textContent, /响应格式或内容无效/);
-      assert.equal(host.nodes.get('lastRead').textContent, updated);
+      assert.equal(successfulTime(host), updated);
     }
     await reply({ structuredContent: { ...complete, padding: new Date() } });
     assert.match(host.nodes.get('alerts').textContent, /响应格式或内容无效/);
-    assert.equal(host.nodes.get('lastRead').textContent, updated);
+    assert.equal(successfulTime(host), updated);
     await reply({ structuredContent: atSize(65536), ...progressText(atSize(65535)) });
     assert.match(host.nodes.get('alerts').textContent, /响应格式或内容无效/);
-    assert.equal(host.nodes.get('lastRead').textContent, updated);
+    assert.equal(successfulTime(host), updated);
     await reply(encode(atSize(65536)));
     assert.equal(host.nodes.get('status').textContent, '已完成');
-    assert.notEqual(host.nodes.get('lastRead').textContent, updated);
+    assert.notEqual(successfulTime(host), updated);
   }
 });
 
@@ -1095,6 +1100,114 @@ test('approval UI shows only file paths and change labels and keeps the stale-pr
   assert.deepEqual(uiToolNames(host), ['codex_approval_read', 'codex_approval_submit']);
 });
 
+test('H03-P retains native plan steps after any terminal outcome and only counts trustworthy complete lists', async t => {
+  for (const [status, flags, showCount] of [
+    ['completed', {}, true], ['failed', { nativeError: true }, true], ['interrupted', {}, true],
+    ['completed', { planPartial: true }, false], ['completed', { planStale: true }, false],
+    ['unknown', { notices: ['conflictingStatus'] }, false]
+  ]) {
+    const host = await openProgress(t, undefined, progressResult({ status, plan: progressIntentPlan, ...flags,
+      components: ['plan', 'stage', 'completed', 'next', 'updated'] }));
+    const nodes = host.nodes;
+    assert.equal(nodes.get('planSection').hidden, false);
+    assert.equal(nodes.get('plan').children.length, 3);
+    assert.match(nodes.get('plan').children[1].textContent, /执行中/);
+    assert.match(nodes.get('plan').children[2].textContent, /待处理/);
+    assert.equal(nodes.get('stageSection').hidden, true);
+    assert.equal(nodes.get('completedSection').hidden, true);
+    assert.equal(nodes.get('nextSection').hidden, true);
+    assert.equal(nodes.get('planProgress').hidden, !showCount);
+    if (showCount) {
+      assert.equal(nodes.get('planProgress').value, 1);
+      assert.equal(nodes.get('planProgress').max, 3);
+      assert.match(nodes.get('planCount').textContent, /1 \/ 3/);
+    }
+    if (flags.planPartial) assert.match(nodes.get('planLabel').textContent, /部分列表/);
+    if (flags.planStale || status === 'unknown') assert.match(nodes.get('planLabel').textContent, /可能已过时/);
+  }
+  const host = await openProgress(t, undefined, progressResult({ status: 'completed' }));
+  assert.equal(host.nodes.get('planSection').hidden, true);
+  assert.equal(host.nodes.get('planProgress').hidden, true);
+});
+
+test('H03-P local clocks keep a successful absolute time, age active facts and freeze native terminal duration', async t => {
+  const host = await openProgress(t, undefined, progressResult({ elapsedMsAtRead: 7000, plan: progressIntentPlan }));
+  const n = host.nodes;
+  const first = successfulTime(host);
+  const readCount = () => host.sent.filter(({ message }) => message.method === 'tools/call').length;
+  assert.match(n.get('elapsed').textContent, /约 7 秒/);
+  assert.equal(host.timerCount(1000), 1);
+
+  host.advanceTime(1000);
+  host.adjustWallTime(-60000);
+  host.expireTimer(1000);
+  assert.match(n.get('elapsed').textContent, /约 8 秒/);
+  assert.equal(successfulTime(host), first);
+  assert.equal(readCount(), 0);
+
+  const failed = host.click('refresh');
+  host.receive({ id: host.sent.at(-1).message.id, result: { isError: true } });
+  await failed;
+  host.advanceTime(119000);
+  host.expireTimer(1000);
+  assert.equal(n.get('readAgeWarning').hidden, true);
+  host.advanceTime(1000);
+  host.expireTimer(1000);
+  assert.equal(n.get('readAgeWarning').hidden, false);
+  assert.match(n.get('lastRead').textContent, /2\s*分钟/);
+  assert.equal(successfulTime(host), first);
+  assert.equal(n.get('planProgress').hidden, true);
+  assert.equal(readCount(), 1);
+
+  host.setVisibility('hidden');
+  assert.equal(host.timerCount(1000), 0);
+  assert.equal(host.timerCount(60000), 0);
+  host.adjustWallTime(60000);
+  host.setVisibility('visible');
+  assert.equal(readCount(), 2);
+  assert.equal(host.timerCount(1000), 1);
+  host.receive({ id: host.sent.at(-1).message.id, result: progressResult({ status: 'completed', durationMs: 4550 }) });
+  await uiTick();
+  const terminalRead = successfulTime(host);
+  assert.notEqual(terminalRead, first);
+  host.advanceTime(180000);
+  host.expireTimer(1000);
+  assert.equal(n.get('elapsed').textContent, '4.55 秒');
+  assert.equal(successfulTime(host), terminalRead);
+  assert.match(n.get('lastRead').textContent, /3\s*分钟/);
+  assert.equal(n.get('readAgeWarning').hidden, true);
+  assert.equal(readCount(), 2);
+  assert.equal(host.timerCount(60000), 0);
+  host.hide();
+  assert.equal(host.waiterCount, 0);
+});
+
+test('H03-P projects running elapsed only from matching native Turn timing and keeps terminal duration authoritative', async t => {
+  let now = 1_800_000_010_000;
+  t.mock.method(Date, 'now', () => now);
+  const codec = progressContinuations();
+  const startedAt = 1_800_000_000;
+  const event = (method, turn) => ({ sequence: 1, message: { method, params: { threadId: progressScope.threadId, turn } } });
+  const start = turn => event('turn/started', { id: progressScope.turnId, status: 'inProgress', ...turn });
+  const read = async (messages, previous, active = true) => progressFacts(await readProgress(progressScope, previous?.cursor, {
+    receive: () => ({ messages, pendingRequests: [], nextCursor: 'event-tail' }), active: () => active, supports: () => false,
+    seal: (cursor, data) => codec.seal(progressScope, cursor, data)
+  }, previous && codec.open(previous.continuation, progressScope, previous.cursor)));
+  for (const events of [[], [start({ startedAt: null })], [start({ startedAt, id: 'other-turn' })], [start({ startedAt: now })]]) {
+    assert.equal((await read(events)).elapsedMsAtRead, undefined);
+  }
+  const initial = await read([start({ startedAt })]);
+  assert.equal(initial.elapsedMsAtRead, 10000);
+  now += 2000;
+  assert.equal((await read([], initial)).elapsedMsAtRead, 12000);
+  assert.equal((await read([start({ startedAt: startedAt - 1 })], initial)).elapsedMsAtRead, undefined);
+  assert.equal((await read([start({ startedAt: startedAt + 60 })])).elapsedMsAtRead, undefined);
+  const terminal = await read([event('turn/completed', { id: progressScope.turnId, status: 'completed',
+    startedAt, completedAt: startedAt + 12, durationMs: 4550 })], initial, false);
+  assert.equal(terminal.durationMs, 4550);
+  assert.equal(terminal.elapsedMsAtRead, undefined);
+});
+
 test('V3 progress shows only a verified live plan and keeps its last successful check on failure', async t => {
   const host = await openProgress(t, undefined, progressResult({ plan: [{ step: 'Fixture step', status: 'inProgress' }] }));
   assert.equal(host.nodes.get('planSection').hidden, false);
@@ -1298,7 +1411,7 @@ test('H03-R02 defers automatic expiry recovery while hidden, but preserves manua
     await (manual ?? uiTick());
     assert.equal(reads().length, 2);
     assert.equal(host.nodes.get('status').textContent, mode === 'resume' ? '已完成' : '卡片已失效');
-    assert.equal(host.waiterCount, 0);
+    assert.equal(host.waiterCount, mode === 'resume' ? 1 : 0);
   }
 });
 
