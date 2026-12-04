@@ -70,11 +70,13 @@ codex mcp add --env CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS=1 chrome_headless -- $n
 
 `config.example.json` 是高级模板，启用 `danger-full-access`，配置符合条件的请求自动审查，以及新会话的模型和推理等级。使用前，必须把 `allowedRoots` 中的 `C:/path/to/your/workspace` 替换为已存在的绝对工作目录。将 `tempArtifactsDir` 改成本机绝对路径，或删除该字段。省略 `codexExecutable` 时，启动器会自动查找。将填写后的模板复制到 `%LOCALAPPDATA%\CodexBridge\config.json`，或显式选择该文件。
 
+安装 npm 包后，在 Windows 上运行 `codex-bridge config edit`，即可用记事本打开 `%LOCALAPPDATA%\CodexBridge\config.json`。用 `--config <path>` 可编辑其他文件，相对路径以调用目录解析。选中的文件不存在时，命令会复制安装包中的高级模板，并提示在启动 Bridge 前替换工作目录占位符。已有文件保留原内容，JSON 语法无效时会提示并允许在记事本中修复。记事本编辑仅支持 Windows。Tunnel 凭据仍通过 `codex-bridge configure` 设置。
+
 在仓库根使用 `npm run start -- --config .\config.json` 和 `npm run doctor -- --config .\config.json`，显式选用仓库根的个人配置。旧 `config.local.json` 也可用 `--config` 选用。省略该参数时只查 `%LOCALAPPDATA%\CodexBridge\config.json`，该文件不存在时使用内建只读默认值。显式路径缺失或选中的文件无效时启动失败。直接运行 Node 入口时使用位置参数。相对配置路径以调用目录解析，项目目录和自定义产物路径仍须为绝对路径。
 
 实例按规范化用户数据根、配置文件真实路径（默认实例为保留标识）和端口确定，安装树搬移不换键。同端口的另一个实例不会被接受。实例目录内分别保存 DPAPI 凭据、本机 token 与就绪记录，Tunnel 版本缓存仍在原目录。旧 checkout 范围的 token、全局旧 Tunnel 凭据文件和健康记录留在原处。计划切换时，用同一 `--config` 运行 `npm run start:configure` 并重新输入现有 Tunnel ID 和 Runtime Key，新实例会生成自己的本机 token 并重新验证就绪。无需读取或解密旧文件，现有运行实例应等用户批准的维护窗口再切换。
 
-当前启动器仍是源码入口。有 Git 的部署身份检查继续生效，无 Git 不会显示 clean。全局安装、只读安装目录及安装包身份留 N01/R10。可按需要配置新 Thread 的模型和推理等级偏好，也可省略以沿用 Codex 的选择。启动器会自动查找 Codex 可执行文件。[配置模板](../config.example.json)
+当前启动器仍是源码入口。有 Git 的部署身份检查继续生效，无 Git 不会显示 clean。全局安装、只读安装目录及安装包身份留 N01/R10。省略 `defaultModel` 时由 Codex 选择模型，省略 `defaultReasoningEffort` 时 Bridge 使用 `high`。启动器会自动查找 Codex 可执行文件。[配置模板](../config.example.json)
 
 监听固定为 `127.0.0.1`。可选 `host` 须使用该地址。`port` 默认 `8765`，接受 1–65535。启动器通常自动查找 CLI，也可在 `codexExecutable` 指定本机可执行文件的绝对路径。
 
@@ -150,7 +152,7 @@ codex mcp add --env CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS=1 chrome_headless -- $n
 | `approvalsReviewer` | 默认 `user`，由本机操作者确认。设为 `auto_review` 后，符合条件的请求由 Codex 原生审查代理处理，要求 `approvalPolicy` 为 `on-request`。 |
 | `workspaceWrite` | 可选对象，仅用于 `workspace-write`。其中 `networkAccess` 是布尔值，默认 `false`。需要按原生策略联网时显式设为 `true`。 |
 | `defaultModel` | 可选，只用于新建会话。使用 `model/list` 返回的 `model` 值。省略时由原生 Codex 选择。 |
-| `defaultReasoningEffort` | 可选，只用于新建会话。选择对应模型在 `model/list` 中的 `supportedReasoningEfforts[].reasoningEffort`。省略时由 Codex 选择。 |
+| `defaultReasoningEffort` | 可选，只用于新建会话，省略时为 `high`。显式设置时，选择对应模型在 `model/list` 中的 `supportedReasoningEfforts[].reasoningEffort`。 |
 
 以下示例启用原生自动审查并允许工作区任务联网。请替换占位目录。模型和推理等级仍由 Codex 选择。
 

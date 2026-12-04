@@ -15,7 +15,7 @@ const exec = promisify(execFile);
 const configFields = new Set(['host', 'port', 'allowedRoots', 'codexExecutable', 'sandbox', 'approvalPolicy', 'approvalsReviewer', 'workspaceWrite', 'defaultModel', 'defaultReasoningEffort', 'tempArtifactsDir']);
 const tokenPattern = /^[A-Za-z0-9_-]{32,128}$/;
 
-function userDataRoot() {
+export function userDataRoot() {
   const parent = process.platform === 'win32'
     ? process.env.LOCALAPPDATA || path.join(homedir(), 'AppData', 'Local')
     : path.join(homedir(), '.local', 'share');
@@ -53,7 +53,7 @@ async function readConfig(file, optional) {
   const unknownField = Object.keys(config).find(key => !configFields.has(key));
   if (unknownField !== undefined) throw new Error(`Invalid local Bridge configuration field: ${JSON.stringify(unknownField)}`);
   const { host = '127.0.0.1', port = 8765, allowedRoots, codexExecutable, sandbox = 'read-only',
-    approvalPolicy, approvalsReviewer, workspaceWrite, defaultModel, defaultReasoningEffort, tempArtifactsDir } = config;
+    approvalPolicy, approvalsReviewer, workspaceWrite, defaultModel, defaultReasoningEffort = 'high', tempArtifactsDir } = config;
   if (host !== '127.0.0.1' || !Number.isInteger(port) || port < 1 || port > 65535) {
     throw new Error('Bridge requires the IPv4 loopback address and a valid port');
   }
@@ -89,8 +89,7 @@ async function readConfig(file, optional) {
       defaultModel.length > 256 || /[\s\u0000-\u001f\u007f]/u.test(defaultModel))) {
     throw new Error('Invalid local defaultModel; expected a model identifier');
   }
-  if (defaultReasoningEffort !== undefined && (typeof defaultReasoningEffort !== 'string' ||
-      !/^[a-z][a-z0-9_-]{0,63}$/.test(defaultReasoningEffort))) {
+  if (typeof defaultReasoningEffort !== 'string' || !/^[a-z][a-z0-9_-]{0,63}$/.test(defaultReasoningEffort)) {
     throw new Error('Invalid local defaultReasoningEffort; use a reasoning effort advertised by model/list');
   }
   let artifactsDirectory;

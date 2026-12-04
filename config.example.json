@@ -6,6 +6,6 @@
   "approvalPolicy": "on-request",
   "approvalsReviewer": "auto_review",
   "defaultModel": "gpt-6.2-sol",
-  "defaultReasoningEffort": "xhigh",
+  "defaultReasoningEffort": "high",
   "tempArtifactsDir": "C:/CodexBridge/temp-artifacts"
 }

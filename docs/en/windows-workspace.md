@@ -59,6 +59,8 @@ Without local configuration, Bridge prepares `%LOCALAPPDATA%\CodexBridge\workspa
 
 `config.example.json` is an advanced template for `danger-full-access`, automatic review of eligible requests, and model and reasoning preferences for new Threads. Replace `C:/path/to/your/workspace` in `allowedRoots` with an existing absolute working directory before use. Replace `tempArtifactsDir` with an absolute local path or remove the field. Omit `codexExecutable` to let the launcher find it automatically. Copy the edited template to `%LOCALAPPDATA%\CodexBridge\config.json` or select the file explicitly. [Configuration template](../../config.example.json)
 
+After installing the npm package, run `codex-bridge config edit` on Windows to open `%LOCALAPPDATA%\CodexBridge\config.json` in Notepad. Add `--config <path>` to edit another file, with relative paths resolved from the caller’s working directory. If the selected file is missing, the command creates it from the packaged advanced template and prompts you to replace its workspace placeholder before starting Bridge. Existing files keep their contents. An invalid JSON file opens with a warning so you can repair it. Notepad editing is Windows-only. Use `codex-bridge configure` for Tunnel credentials.
+
 From the checkout, select a personal repository-root `config.json` with `npm run start -- --config .\config.json` and `npm run doctor -- --config .\config.json`. The same option selects a legacy `config.local.json`. With the option omitted, both commands look only for `%LOCALAPPDATA%\CodexBridge\config.json`. When that file is absent, the built-in read-only defaults apply. A missing explicit file or an invalid selected file fails. Direct Node invocation takes a positional path. Relative configuration paths use the caller's working directory. Project and artifact paths stay absolute.
 
 The data root, canonical configuration file (or the reserved default instance) and port identify the instance across code relocations. An authenticated listener with a different instance ID still fails the check. Credentials, the local token and the health record stay in the instance directory. The pinned Tunnel cache keeps its existing location. The launcher leaves the legacy files in place. At an approved cutover, run `npm run start:configure` with the same configuration selection and re-enter the existing Tunnel ID and Runtime Key. The new instance generates its own local token and proves readiness independently.
@@ -142,9 +144,9 @@ Use the response state. `requestRejected` is a local rejection and `scopeRejecte
 | `approvalsReviewer` | user by default. Codex `auto_review` requires `on-request` and can handle eligible requests. |
 | `workspaceWrite` | Optional object for `workspace-write` only. Its `networkAccess` boolean defaults to `false`. Set it to `true` to request network access under native policy. |
 | `defaultModel` | Optional for new Threads only. Use a model identifier from `model/list`. Codex chooses when omitted. |
-| `defaultReasoningEffort` | Optional for new Threads only. Use `supportedReasoningEfforts[].reasoningEffort` from `model/list` for the selected model. Codex chooses when omitted. |
+| `defaultReasoningEffort` | Optional for new Threads only. Defaults to `high`. Use `supportedReasoningEfforts[].reasoningEffort` from `model/list` for the selected model when setting an explicit value. |
 
-The following example uses automatic review and requests workspace network access. Replace the example directory. The native configuration selects the provider, model and effort unless you set new-Thread preferences.
+The following example uses automatic review and requests workspace network access. Replace the example directory. The native configuration selects the provider and model when you omit `defaultModel`. Bridge applies `high` when you omit `defaultReasoningEffort`.
 
 ```json
 {

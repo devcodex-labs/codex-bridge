@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { once } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import fs, { access, mkdir, mkdtemp, readFile, realpath, rename, writeFile, rm } from 'node:fs/promises';
@@ -14,6 +14,7 @@ import { createServer } from 'node:net';
 import { spawnAppServer } from '../src/app-server.mjs';
 import { executableDigest, resolveCodexExecutable, verifyNativeExecutable } from '../src/codex-executable.mjs';
 import { inspectChrome, inspectOptionalMcp } from '../scripts/chrome-doctor.mjs';
+import { editConfig } from '../scripts/start.mjs';
 import { callMethods, queryMethods } from '../src/boundary.mjs';
 import { loadStartupConfig } from '../src/index.mjs';
 import { createPackageManifest, packageFiles, packageManifestName, readDeployment } from '../src/deployment.mjs';
@@ -33,7 +34,7 @@ test('Windows example opts into full access with explicit project and artifact p
     approvalPolicy: 'on-request',
     approvalsReviewer: 'auto_review',
     defaultModel: 'gpt-6.2-sol',
-    defaultReasoningEffort: 'xhigh',
+    defaultReasoningEffort: 'high',
     tempArtifactsDir: 'C:/CodexBridge/temp-artifacts'
   });
   const { config } = await loadStartupConfig(fileURLToPath(exampleURL));
@@ -63,16 +64,19 @@ test('N02 Windows config uses only the user default or an explicit caller-relati
   const initial = await loadStartupConfig(undefined, caller);
   assert.equal(initial.config.port, 8765);
   assert.equal(initial.config.sandbox, 'read-only');
+  assert.equal(initial.config.defaultReasoningEffort, 'high');
   assert.deepEqual(await loadStartupConfig(undefined, other), initial);
   await writeFile(defaultFile, '{}');
   assert.equal((await loadStartupConfig(undefined, other)).instanceId, initial.instanceId);
   assert.equal((await loadStartupConfig(defaultFile, other)).instanceId, initial.instanceId);
-  await writeFile(defaultFile, '{"port":18766}');
+  await writeFile(defaultFile, '{"port":18766,"defaultReasoningEffort":"xhigh"}');
   const relative = await loadStartupConfig('config.local.json', caller);
   const absolute = await loadStartupConfig(legacy, other);
   assert.deepEqual(relative, absolute);
   const configuredDefault = await loadStartupConfig(undefined, other);
   assert.equal(configuredDefault.config.port, relative.config.port);
+  assert.equal(configuredDefault.config.defaultReasoningEffort, 'xhigh');
+  assert.equal(relative.config.defaultReasoningEffort, 'high');
   assert.notEqual(configuredDefault.instanceId, relative.instanceId);
   assert.deepEqual(absolute.config.allowedRoots, [caller, other]);
   assert.equal(absolute.config.tempArtifactsDir, artifacts);
@@ -219,6 +223,7 @@ test('N01 package CLI help, version and unknown command work without user config
   const noArgs = run();
   assert.equal(noArgs.status, 0, noArgs.stderr);
   assert.match(help.stdout, /^Usage: codex-bridge/);
+  assert.match(help.stdout, /codex-bridge config edit \[--config <path>\]/);
   assert.match(help.stdout, /configure is equivalent to start --configure and may start Bridge and Tunnel/);
   assert.equal(noArgs.stdout, help.stdout);
   const version = run('--version');
@@ -230,6 +235,80 @@ test('N01 package CLI help, version and unknown command work without user config
     assert.equal(result.stderr, help.stdout);
     assert.doesNotMatch(result.stderr, /npm run/);
   }
+  const badEdit = run('config', 'edit', '--config');
+  assert.equal(badEdit.status, 1);
+  assert.match(badEdit.stderr, process.platform === 'win32' ? /Usage: codex-bridge config edit/ : /only available on Windows/);
+});
+
+test('config edit creates a Windows template once and opens existing files without replacing them', {
+  skip: process.platform !== 'win32'
+}, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'bridge-config-edit-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const warnings = [];
+  const launches = [];
+  const spawnEditor = (...args) => {
+    launches.push(args);
+    const child = new EventEmitter();
+    child.unref = () => {};
+    queueMicrotask(() => child.emit('spawn'));
+    return child;
+  };
+  const options = { dataRoot: join(root, 'user data', 'CodexBridge'), cwd: root, spawnEditor, warn: text => warnings.push(text) };
+  const file = join(options.dataRoot, 'config.json');
+  await Promise.all([editConfig([], options), editConfig([], options)]);
+  assert.deepEqual(await readFile(file), await readFile(new URL('../config.example.json', import.meta.url)));
+  assert.equal(warnings.filter(warning => warning.includes('Created an advanced configuration template')).length, 1);
+  assert.match(warnings.join('\n'), /allowedRoots.*existing absolute.*danger-full-access.*file and network/);
+  const notepadOptions = { shell: false, detached: true, stdio: 'ignore' };
+  const expectedLaunch = ['notepad.exe', [await realpath(file)], notepadOptions];
+  assert.deepEqual(launches, [expectedLaunch, expectedLaunch]);
+
+  const personal = '{"defaultReasoningEffort":"xhigh"}\n';
+  await writeFile(file, personal);
+  warnings.length = 0;
+  await editConfig([], options);
+  assert.equal(await readFile(file, 'utf8'), personal);
+  assert.deepEqual(warnings, []);
+  assert.deepEqual(launches.at(-1), expectedLaunch);
+
+  const custom = join('custom dir', 'with spaces & punctuation.json');
+  const customFile = join(root, custom);
+  await editConfig(['--config', custom], options);
+  assert.deepEqual(await readFile(customFile), await readFile(new URL('../config.example.json', import.meta.url)));
+  assert.deepEqual(launches.at(-1), ['notepad.exe', [await realpath(customFile)], notepadOptions]);
+
+  await writeFile(customFile, '{bad json');
+  warnings.length = 0;
+  await editConfig(['--config', customFile], options);
+  assert.deepEqual(warnings, ['The Bridge configuration contains invalid JSON. You can fix it in Notepad.']);
+  assert.equal(await readFile(customFile, 'utf8'), '{bad json');
+  assert.deepEqual(launches.at(-1), ['notepad.exe', [await realpath(customFile)], notepadOptions]);
+
+  for (const args of [['--config'], ['--config', ''], ['--config', ' '], ['--config', '--help'], ['--unknown', file],
+    ['--config', file, 'extra']]) {
+    await assert.rejects(editConfig(args, options), /Usage: codex-bridge config edit/);
+  }
+  for (const argument of ['C:relative.json', '/rooted.json', '//./pipe/editor', 'config.json:stream', 'NUL.json', 'invalid\0.json']) {
+    await assert.rejects(editConfig(['--config', argument], options), /Invalid configuration path/);
+  }
+  await assert.rejects(editConfig(['--config', 'tunnel.local.json'], options), /Credential files cannot be opened/);
+  assert.equal(launches.length, 5);
+
+  const failedEditor = () => {
+    const child = new EventEmitter();
+    queueMicrotask(() => child.emit('error', new Error('fixture spawn failure')));
+    return child;
+  };
+  await assert.rejects(editConfig([], { ...options, spawnEditor: failedEditor }), /Could not start Notepad/);
+  assert.equal(await readFile(file, 'utf8'), personal);
+});
+
+test('config edit declines on non-Windows before spawning an editor', async () => {
+  await assert.rejects(editConfig([], {
+    platform: 'linux',
+    spawnEditor: () => assert.fail('config edit started an editor on a non-Windows system')
+  }), /only available on Windows/);
 });
 
 test('N01 staged package identity checks files and resolved dependency versions without Git', async t => {
@@ -939,7 +1018,7 @@ for (const { sandbox, networkAccess, approvalPolicy, approvalsReviewer, defaultM
     assert.equal(status.result.approvalPolicy, approvalPolicy ?? 'on-request');
     assert.equal(status.result.approvalsReviewer, approvalsReviewer ?? 'user');
     assert.equal(status.result.defaultModel, defaultModel ?? null);
-    assert.equal(status.result.defaultReasoningEffort, defaultReasoningEffort ?? null);
+    assert.equal(status.result.defaultReasoningEffort, defaultReasoningEffort ?? 'high');
     assert.equal(status.result.tempArtifactsDir, tempArtifactsDir ?? null);
     assert.deepEqual(status.result.workspaceWrite, workspaceWrite);
     t.diagnostic(status.result.version);

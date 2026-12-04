@@ -211,4 +211,6 @@ Codex Bridge 自身源代码采用 [MIT 许可证](LICENSE)。
 
 经批准分发后，用 npm 安装指定发布版本或核准的 tarball，例如 `npm install --global ./codex-bridge-1.0.0.tgz`。运行 `codex-bridge` 查看帮助，`codex-bridge --version` 查看包版本。支持 `codex-bridge start`、`codex-bridge doctor`、`codex-bridge configure`，均可指定 `--config <path>`。`codex-bridge configure` 与 `codex-bridge start --configure` 等效，沿用现有交互流程，常规检查后可能启动 Bridge 和 Tunnel。源码 npm 命令继续可用。包仍为私有候选，npm 名称可用性、发布权限和真实全局安装均待验收。
 
+在 Windows 上，`codex-bridge config edit` 会用记事本打开 `%LOCALAPPDATA%\CodexBridge\config.json`。用 `--config <path>` 可打开其他文件，相对路径以调用目录解析。选中的文件不存在时，命令会复制安装包中的高级模板，已有文件会保留原内容。JSON 语法无效时会提示，并允许在记事本中修复。Tunnel 凭据仍通过 `codex-bridge configure` 设置。省略 `defaultReasoningEffort` 时，新 Thread 使用 `high`，显式设置的 `xhigh` 等值仍生效。[Windows 配置](docs/windows-workspace.md)
+
 安装版运行时不调用 npm、不写安装目录。npm 负责包依赖。Windows 配置、凭据、Tunnel 缓存和产物延续现有用户目录规则。包内文件与直接依赖元数据的匹配独立于来源证明。 [Windows 配置与升级](docs/windows-workspace.md#npm-包候选先验收-windows)
