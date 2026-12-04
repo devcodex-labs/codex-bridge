@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Document the approved fixed-source and offline Windows installation paths. The npm candidate remains private.
+- Add the Windows launcher and installed CLI configuration workflow, including the advanced-template editor, bundled lock and package identity checks.
+- Check the pinned Tunnel Runtime identity and local health before reusing its readiness or saving credentials.
+- Keep native terminal durations stable, retain verified plan steps, and refresh scoped progress without resubmitting work. Document the measured H03 and H04 host results separately from deferred acceptance.
+- Show bounded approval previews and require independent local confirmation before forwarding supported accept decisions.
+
 - Prepare the `1.0.0` candidate metadata and document installation from a verified Git checkout.
 
 - Add an optional read-only Chat progress card for a verified Codex Turn, with manual refresh, scoped native events and plans, and terminal state.

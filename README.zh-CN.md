@@ -10,16 +10,16 @@ Codex Bridge 是连接 ChatGPT Chat 与本机 Codex 的协作开发桥梁。Chat
 
 ## Windows 11 快速开始
 
-| 安装方式 | 命令 |
-| --- | --- |
-| 源码 checkout | `npm run start`、`npm run start:configure`、`npm run doctor` |
-| 私有 npm 候选（未发布） | 用 `npm install --global ./codex-bridge-1.0.0.tgz` 安装已获准的 tarball。使用 `codex-bridge start`、`codex-bridge configure`、`codex-bridge doctor`、`codex-bridge config edit`。 |
+1. **安装获准构建。** 使用 PowerShell 7.2+、带 npm 的 Node.js 22.13+ 以及已安装并登录的本机 Codex CLI。选择[固定 Git checkout](#在-windows-11-启动-bridge)（Git 须在 PATH 中）或[经批准的离线包](#在-windows-安装获准的离线包)。npm 包仍为私有，尚未公开发布。
+2. **选择配置。** 不指定文件且默认用户配置不存在时，Bridge 使用 `%LOCALAPPDATA%\CodexBridge\workspace`，配置为 `read-only`、`on-request`、审批人 `user`，新 Thread 推理强度为 `high`。高级模板 [config.example.json](config.example.json) 使用 `danger-full-access`、`on-request`、审批人 `auto_review` 和 `high`，允许 Codex 使用当前用户的文件与网络权限。将已存在的绝对目录填入 `allowedRoots`，Bridge 校验 Thread 的精确规范 `cwd`。仅在受支持时显式覆盖为 `xhigh`。安装版 `config edit` 在缺文件时创建高级模板，保留已有文件。启动前请核对并保存所选策略。
+3. **在本机启动。** 使用下表对应命令。显式选用配置时，编辑、启动、配置凭据和诊断均使用同一个 `--config` 路径。仅在本机提示中输入已有的 Tunnel ID 和 Runtime Key。配置凭据的命令可能启动 Bridge 和 Tunnel。
+4. **通过已有且获授权的私有 ChatGPT Connector 连接。** 需要预先开通对应的私有 Tunnel，Bridge 不负责开通两者。运行对应的 doctor，再请 ChatGPT 调用 `bridge/status`，确认 `ready: true`。安装、包身份核验和真实宿主连通是不同检查。
+5. **运行第一个只读任务。** 请 ChatGPT 在 Bridge 显示的精确已授权工作目录中新建 Codex 任务，运行 `Write-Output 'BRIDGE-HELLO'`，核对 Turn 已完成并返回该标记。
 
-1. 准备 PowerShell 7.2+、带 npm 的 Node.js 22.13+、已登录的本机 Codex CLI，以及已有且经授权的私有 ChatGPT Tunnel 和 Connector。Bridge 不负责开通后两项。源码方式还需要 Git。
-2. 用对应的 start 命令启动，首次在本机提示中输入已有的 Tunnel ID 和 Runtime Key。需要更换凭据时使用对应的 configure 命令，它可能启动 Bridge 和 Tunnel。
-3. 没有配置文件时，Bridge 使用 `read-only`，工作区为 `%LOCALAPPDATA%\CodexBridge\workspace`。只有任务需要不同权限时，再显式配置。
-4. 用 `--config <path>` 显式选配置，或使用默认用户配置路径。安装版 `config edit` 用记事本打开 JSON，仅在文件缺失时创建高级模板，不覆盖已有文件。生成或复制的 `config.example.json` 模板会启用 `danger-full-access`，使用当前 Windows 用户的文件和网络权限。启动前请设定所需策略，并在 `allowedRoots` 中填写允许的精确 Thread 工作目录。
-5. 运行对应的 doctor，再通过私有 Connector 调用 `bridge/status`。tarball 安装成功、包身份校验通过和真实宿主连接验证是三项独立检查。
+| 安装方式 | 启动与诊断 | 配置 |
+| --- | --- | --- |
+| 固定源码 checkout | `npm run start`、`npm run doctor` | 在本机编辑所选 JSON 文件。Tunnel 凭据使用 `npm run start:configure`。 |
+| 获准的离线包 | `codex-bridge start`、`codex-bridge doctor` | JSON 使用 `codex-bridge config edit`，Tunnel 凭据使用 `codex-bridge configure`。 |
 
 ## 在 Windows 11 启动 Bridge
 
@@ -46,7 +46,7 @@ npm run start
 - **首次连接**输入已有的 ChatGPT Tunnel ID 和 Runtime Key。启动器遮蔽 Key，确认本次启动的 Runtime 完成一次 control-plane poll 后，使用 Windows DPAPI 把 Key 保存到 `%LOCALAPPDATA%\CodexBridge\instances\<instance-id>\tunnel.local.json`，供后续启动复用。`npm run start:configure` 可输入替换凭据。验证失败时保留原有文件。环境变量提供的凭据仅作用于本次启动。
 - **默认配置**使用 `%LOCALAPPDATA%\CodexBridge\workspace`、`read-only` 与 127.0.0.1:8765。默认启动无需配置文件。
 - **项目配置** `config.example.json` 是高级模板。将 `allowedRoots` 中的占位符替换为已存在的绝对目录。将 `tempArtifactsDir` 改为本机绝对路径，或删除该字段。模板启用 `danger-full-access`，Codex 可使用当前 Windows 用户的文件和网络权限。`allowedRoots` 限定会话的精确 `cwd`。将填写后的模板复制到 `%LOCALAPPDATA%\CodexBridge\config.json`，或在仓库根保留个人 `config.json`，用 `npm run start -- --config .\config.json` 显式选用。旧 `config.local.json` 也可用 `--config` 选用。省略显式配置且默认路径无文件时，Bridge 使用 `%LOCALAPPDATA%\CodexBridge\workspace` 并以 `read-only` 启动。[配置模板](config.example.json) · [Windows 配置](docs/windows-workspace.md)
-- **临时产物**可配置 `tempArtifactsDir`，例如 C:/path/to/artifacts。`thread/start`、`thread/read` 和 `thread/resume` 的成功回执可在 result 同级返回该 Thread 稳定的 `artifactDirectory`。[产物路径](docs/windows-workspace.md#指定任务产物的位置)
+- **临时产物**可设置仅用于建议路径的 `tempArtifactsDir`，例如 C:/path/to/artifacts。`thread/start`、`thread/read` 和 `thread/resume` 的成功回执可在 result 同级返回该 Thread 稳定的 `artifactDirectory`。[产物路径](docs/windows-workspace.md#指定任务产物的位置)
 - **重启 Tunnel**在启动器窗口按 Ctrl+C，再在同一终端运行启动命令。启动器会尝试复用仍运行的 Bridge 和其令牌。停止 Bridge 需在 Bridge 自己的窗口按 Ctrl+C。
 - **审批**默认 `approvalPolicy`: "`on-request`" 与 `approvalsReviewer`: "user"。由选定的 Bridge 配置文件控制，入口均拒绝旧的 --web-approvals。原生自动审查用 `on-request` + `auto_review`，只覆盖符合条件的请求。[Windows 配置](docs/windows-workspace.md#配置审批联网和新会话模型)
 - **网页审批**直接展示有界预览，支持 English 和简体中文。卡片展示操作位置、符合策略的网络目标、文件路径及变更类型和受支持的非敏感表单字段。允许请求需要在本机 Bridge 窗口独立确认。权限追加和 URL 授权仅提供拒绝路径。[审批配置与验收](docs/windows-workspace.md#在-chatgpt-会话里处理审批)
@@ -59,7 +59,14 @@ Bridge 用环境变量白名单启动 Codex，包括路径、home、临时目录
 
 审批句柄最长有效 120 秒，届时若请求仍待处理，Bridge 尝试拒绝。Codex 可以先结束请求。终端确认等候最多 20 秒，且不超过句柄剩余时间。网页每次宿主工具调用等候最多 25 秒。发送决定后超时表示结果未知，先查询请求或原生状态。这些窗口约束审批和界面调用，Turn 按原生行为运行。
 
-在另一个 Windows 终端运行 `npm run doctor` 检查 CLI、Bridge 和本机 Tunnel Runtime。结果包括已加载的默认模型与推理等级。所有检查通过返回 0；检查失败或部署身份告警返回 1。用 ChatGPT 中的 `bridge/status` 检查端到端连接。
+在另一个 Windows 终端按安装方式运行 `npm run doctor` 或 `codex-bridge doctor` 检查 CLI、Bridge 和本机 Tunnel Runtime。结果包括已加载的默认模型与推理等级。所有检查通过返回 0；检查失败或部署身份告警返回 1。用 ChatGPT 中的 `bridge/status` 检查端到端连接。
+
+如显式使用仓库中的个人配置，从同一目录执行：
+
+```powershell
+npm run start -- --config .\config.json
+npm run doctor -- --config .\config.json
+```
 
 ## 高级集成参考
 
@@ -72,7 +79,7 @@ Bridge 用环境变量白名单启动 Codex，包括路径、home、临时目录
 5. `turn/steer` 需要 `expectedTurnId`，`turn/interrupt` 需要显式 `turnId`。`codex_respond` 需要该 Thread 待处理的句柄和原生决定。回复后检查原生事件或 Turn 状态。
 6. 隔离验收中，受控的原生断连应暂时显示 ready: false，恢复成功后在同一监听地址提供新 `epoch`。查询原生历史后再显式恢复空闲 Thread。验收记录原代、新代、关闭确认与恢复状态。
 
-Bridge 使用一个原生进程承载多个 Thread，通信记录容量有限。[历史验收记录](docs/evidence/R2-verification.md)
+Bridge 使用一个原生进程承载多个 Thread，通信记录容量有限。[历史验收记录](https://github.com/devcodex-labs/codex-bridge/blob/main/docs/evidence/R2-verification.md)
 
 ### 选择模型、推理强度与协作模式
 
@@ -107,6 +114,8 @@ MCP 初始化响应提供给宿主的建议，说明如何选择能力，以及�
 
 ### 回答原生 Plan 问题
 
+H04 在本次 ChatGPT 宿主回答了原生问题，同一 Turn 正常完成。实测结果与客户端范围见[支持矩阵](docs/support-matrix.zh-CN.md)。
+
 `bridge/status.result.userInput` 为 `true` 时，`codex_receive` 可在 `pendingRequests` 中返回已核实 Turn 的 `item/tool/requestUserInput`。向用户展示原生问题与可选项，等用户明确回答每个问题。不要猜测答案、自动选择推荐项或索取凭据。需要授权时，走独立的原生审批流程。
 
 用同一 `epoch`、`threadId` 和 `requestHandle` 调用 `codex_respond`。例如问题 ID 为 `path`，用户选择标签 `Tests`，则发送 `result: {"answers":{"path":{"answers":["Tests"]}}}`。问题 ID 与选项标签须原样填写。可用第二个字符串 `"user_note: <文本>"` 追加说明。`isOther` 为真时可填 Codex 的额外选项 `"None of the above"`，可附说明；无选项时仅填一条 `"user_note: <文本>"`。Bridge 拒绝秘密问题、可识别凭据和无法原样传递的文本。不要在答案中填写凭据。
@@ -127,7 +136,7 @@ MCP 初始化响应提供给宿主的建议，说明如何选择能力，以及�
 
 任务完成、失败或中断后，卡片保留上次核实的原生计划，并保留每一步的原始状态。只有完整且可信的计划才显示已完成步骤数、总数及按步骤计算的进度条。部分列表与可能过时的计划会注明。完整计划组件优先于重复的已完成和待处理列表。
 
-卡片同时展示最近成功查询的绝对时间和距今时间。运行中的卡片超过 120 秒未成功查询时提示快照可能过时。终态仍显示距上次查询时间。本地计时不会增加 MCP 调用。运行中可选字段 `elapsedMsAtRead` 以 Bridge 时钟和原生 Turn 的 Unix 秒级开始时间估算。证据仍有效时，卡片用本地单调时钟推进耗时。缺少开始时间、开始时间有冲突或晚于 Bridge 当前时钟时不显示运行耗时。已知的终态 `durationMs` 保持固定。可见且未结束的卡片每 60 秒只读刷新，也支持手动刷新。等待原因须有核实证据，未收敛或冲突的终态仍为未知。本次计划与计时变更待真实宿主验收。[架构](docs/architecture.zh-CN.md#chat-只读进度)
+卡片同时展示最近成功查询的绝对时间和距今时间。运行中的卡片超过 120 秒未成功查询时提示快照可能过时。终态仍显示距上次查询时间。本地计时不会增加 MCP 调用。运行中可选字段 `elapsedMsAtRead` 以 Bridge 时钟和原生 Turn 的 Unix 秒级开始时间估算。证据仍有效时，卡片用本地单调时钟推进耗时。缺少开始时间、开始时间有冲突或晚于 Bridge 当前时钟时不显示运行耗时。已知的终态 `durationMs` 保持固定。可见且未结束的卡片每 60 秒只读刷新，也支持手动刷新。等待原因须有核实证据，未收敛或冲突的终态仍为未知。固定构建的真实 ChatGPT 进度与计时结果已验收。原生计划事件和各客户端计时覆盖仍有限，详见[支持矩阵](docs/support-matrix.zh-CN.md)。[架构](docs/architecture.zh-CN.md#chat-只读进度)
 
 ### 工具和状态
 
@@ -211,11 +220,11 @@ npm test
 
 `npm test` 一次运行全部正式 Node 测试，包括 G01 marker 和 MCP。`npm run test:core`、`npm run test:integration`、`npm run test:mcp` 仍用于定向验证。默认运行不启用真实原生 App Server 检查；Windows CI 另跑 PowerShell 启动器与固定 CLI 的原生 smoke。
 
-Windows 还需运行 [CONTRIBUTING](CONTRIBUTING.md) 的启动器检查。GitHub CI 覆盖 Windows 和 Ubuntu，实际原生验证范围见[支持矩阵](docs/support-matrix.zh-CN.md)。漏洞私下报告流程见 [SECURITY](SECURITY.md)，未发布变更见 [CHANGELOG](CHANGELOG.md)。
+Windows 还需运行 [CONTRIBUTING](https://github.com/devcodex-labs/codex-bridge/blob/main/CONTRIBUTING.md) 的启动器检查。GitHub CI 覆盖 Windows 和 Ubuntu，实际原生验证范围见[支持矩阵](docs/support-matrix.zh-CN.md)。漏洞私下报告流程见 [SECURITY](https://github.com/devcodex-labs/codex-bridge/blob/main/SECURITY.md)，未发布变更见 [CHANGELOG](https://github.com/devcodex-labs/codex-bridge/blob/main/CHANGELOG.md)。
 
 ## 仅供维护者的 G01 POC
 
-[G01 marker 探针](docs/maintainers/g01-poc.md)是独立的历史可行性验证流程，不代表真实 ChatGPT 宿主或 Runtime-only 部署已通过验收。
+[G01 marker 探针](https://github.com/devcodex-labs/codex-bridge/blob/main/docs/maintainers/g01-poc.md)是独立的历史可行性验证流程，不代表真实 ChatGPT 宿主或 Runtime-only 部署已通过验收。
 
 ## 许可证
 
@@ -224,10 +233,24 @@ Codex Bridge 自身源代码采用 [MIT 许可证](LICENSE)。
 官方 [Tunnel Runtime-only 二进制文件](https://github.com/openai/tunnel-client/releases/tag/v0.0.21) 从上游单独下载，继续适用其 [Apache-2.0 许可证](https://www.apache.org/licenses/LICENSE-2.0)。
 
 
-## 计划中的 npm 全局安装（先验收 Windows）
+## 在 Windows 安装获准的离线包
 
-经批准分发后，用 npm 安装指定发布版本或核准的 tarball，例如 `npm install --global ./codex-bridge-1.0.0.tgz`。运行 `codex-bridge` 查看帮助，`codex-bridge --version` 查看包版本。支持 `codex-bridge start`、`codex-bridge doctor`、`codex-bridge configure`，均可指定 `--config <path>`。`codex-bridge configure` 与 `codex-bridge start --configure` 等效，沿用现有交互流程，常规检查后可能启动 Bridge 和 Tunnel。源码 npm 命令继续可用。包仍为私有候选，npm 名称可用性、发布权限和真实全局安装均待验收。
+从项目正式批准的分发记录取得 tarball、版本和预期 SHA-256。没有获准产物时，使用经批准的固定源码 checkout。安装前先核对摘要，安装后核对版本。下方命令假定已取得该本地文件。
 
-在 Windows 上，`codex-bridge config edit` 会用记事本打开 `%LOCALAPPDATA%\CodexBridge\config.json`。用 `--config <path>` 可打开其他文件，相对路径以调用目录解析。选中的文件不存在时，命令会复制安装包中的高级模板，已有文件会保留原内容。JSON 语法无效时会提示，并允许在记事本中修复。Tunnel 凭据仍通过 `codex-bridge configure` 设置。省略 `defaultReasoningEffort` 时，新 Thread 使用 `high`，显式设置的 `xhigh` 等值仍生效。[Windows 配置](docs/windows-workspace.md)
+```powershell
+Get-FileHash -Algorithm SHA256 .\codex-bridge-1.0.0.tgz
+# 摘要与批准记录一致后再继续。
+npm install --global --offline --ignore-scripts .\codex-bridge-1.0.0.tgz
+codex-bridge --version
+```
 
-安装版运行时不调用 npm、不写安装目录。npm 负责包依赖。Windows 配置、凭据、Tunnel 缓存和产物延续现有用户目录规则。包内文件与直接依赖元数据的匹配独立于来源证明。 [Windows 配置与升级](docs/windows-workspace.md#npm-包候选先验收-windows)
+显式选择配置时，全程使用同一个文件，例如：
+
+```powershell
+codex-bridge config edit --config .\bridge-config.json
+codex-bridge start --config .\bridge-config.json
+# 在第二个 PowerShell 中从同一目录运行：
+codex-bridge doctor --config .\bridge-config.json
+```
+
+`config edit` 用记事本打开配置，不覆盖已存在的文件。省略 `--config` 时选用 `%LOCALAPPDATA%\CodexBridge\config.json`。新建文件采用高级模板，使用前请核对。`codex-bridge configure` 等同于 `codex-bridge start --configure`，可能启动两个进程。[包身份与升级说明](docs/windows-workspace.md#npm-包候选先验收-windows)

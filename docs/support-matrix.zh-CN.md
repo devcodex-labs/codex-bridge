@@ -8,18 +8,22 @@
 | --- | --- | --- |
 | Windows 11、Node.js 22.13.0、Codex CLI 0.169.1 | 原生实测 | 已安装 App Server 与生成 schema、作用域内 Thread 操作和隔离 smoke。历史私有 Connector 结果只适用于当时部署；真实 ChatGPT 宿主中的人工批准尚未验收。 |
 | Windows、Codex CLI 0.172.0 | 原生 smoke | 隔离启动与策略、Thread RPC 验证。Windows CI 固定该可执行文件运行四项 smoke，不启动模型 Turn。 |
-| Windows、Node.js 24.22.2、Codex CLI 0.173.0 | R10 隔离本机验收 | 干净 Git 安装、带认证的回环 MCP、一个作用域内的只读 Thread，以及使用回环合成模型的原生 Turn。远程 Connector 首次配置和真实托管模型 Turn 仍未验收。 |
-| 任务设置与 Plan/Default 预设查询 | 生成 schema、fixture 和原生只读 smoke | 核对 0.169.1 稳定和实验 schema，实际通过 stdio 查询预设。固定 0.172.0 的 CI smoke 也经 Bridge 检查预设查询。真实模型 Turn 和 ChatGPT 宿主端到端使用尚未验收。 |
-| 通过 MCP 处理原生 Plan 问答 | 已安装 schema、作用域 fixture 和隔离原生问答 | 0.169.1 与 0.172.0 的 schema 生成器无需实验参数即可包含 `item/tool/requestUserInput`，上游仍将其标为实验性。两版 Windows 原生程序使用回环模拟模型完成了阻塞式 Plan 和非阻塞式 Default 往返。模拟时钟验证了超过审批期限仍可回答。ChatGPT 宿主展示与回复尚未验收。 |
+| Windows、Node.js 24.22.2、Codex CLI 0.173.0（R10） | 隔离本机验收 | 较早的 Windows 候选通过离线全局安装及两种 shim。解包候选从只读安装树使用合成回环模型运行。隔离 npm 卸载移除了包和 shim，保留合成用户数据。上述试次不证明最新包全局运行、真实旧版本升级、跨机器支持或全新 Connector 绑定。 |
+| 任务设置与 Plan/Default 预设查询 | 生成 schema、fixture 和原生 smoke | 原生预设查询已验证。固定 0.172.0 的 CI smoke 不启动模型 Turn。原生协作模式与 Plan 问答独立于智能体的 `update_plan`。 |
+| 原生 Plan 问答（H04） | ChatGPT 宿主实测往返 | 在原生 `item/tool/requestUserInput` 问答选择标记 A，收到 `serverRequest/resolved`，同一 Turn 返回 `H04-ANSWER-A` 后完成。只覆盖本次宿主及场景。iOS、Android 和其他模式仍未验证。 |
 | Windows 与 Ubuntu GitHub Runner、Node.js 22.16.0 | CI 已验证 | `npm test` 一次运行全部八个 Node 套件，包含 G01 marker 和 MCP。Windows 另跑启动器和固定原生版本的 smoke。Ubuntu CI 不代表 Linux 原生端到端已验证。 |
 | 其他发行版、macOS、ARM64 端到端、其他 CLI 版本 | 未验证 | 运行环境的安装 schema 决定可用方法。新环境待实测。 |
-| 官方 Tunnel Runtime-only v0.0.21 | 启动器固定；完整部署未验证 | Windows 启动器选择并校验该二进制。启动器本机检查与独立 marker POC 不证明 Runtime-only 完整部署或当前宿主验收。需要已有且获授权的私有 Connector。 |
-| ChatGPT Web、iOS 和 Android 审批验收 | 未验证 | 有模拟 MCP Apps 及原生拒绝记录。人工单次批准、实际补丁和 elicitation、各宿主表现需独立验收。 |
-| Chat 进度卡 V0.1 | SDK 与浏览器宿主 fixture | 只读绑定、原生格式事件与历史、刷新、关闭均有 fixture 覆盖。真实 ChatGPT 宿主渲染及真实 Turn 端到端链路尚未验收。 |
+| 官方 Tunnel Runtime-only v0.0.21 | 固定 Runtime 与现有私有连接已验证 | 启动器完整性和就绪门禁已实测，本次 ChatGPT 流程使用已有授权连接。全新 Connector 绑定与仅 Tunnel 中断后的待审批续接延期。 |
+| Chat 进度（H03/H03-P） | 固定构建 `cdcbe3919b7c3a6febc7cdeff2776b6d86099339` 已验收 | 真实 ChatGPT 卡片显示完成，多次查询的原生耗时稳定为 `158498 ms`。本次没有覆盖所有自动计时路径或客户端。真实 `update_plan` 事件仍未验证，独立探针在初始化阶段结束，执行了零个 Turn。V4-R03 延期。 |
+| Windows MCP 0.9.0（N04） | 一次原生启动及模型选路实测通过 | 模型选择原生 `App` 的 `launch_executable` 启动合成 WinForms 应用，已验证窗口归属。应用在 8.898 秒自行退出，退出码 0。窗口内操作和通用自动选路延期。 |
+| 原生审批与本机 TTY（H05/H07） | 正向人工批准延期 | 在 `danger-full-access` / `on-request` / `auto_review` 下，无副作用命令退出 0，未生成任何人工审批请求。实际请求及独立本机 TTY 的正向用例合并待验。远程卡内独立批准（R08-B）仍阻塞。 |
+| Dedicated 浏览器登录接力（H06/N06） | 延期 | 固定端口 9222 所附着的运行配置文件归属未证实。核对的 33 个工具均无动态端点覆盖参数。同一配置文件中的真实登录及续接未执行。 |
 | Windows 沙箱参数，Bridge 契约（R20-B1） | 已验证的原生版本通过 | Bridge 固定本机 start/resume 策略并验证回执。工作区网络字段经安装 schema 传递；可写会话回执不一致则拒绝接入。 |
 | Windows 沙箱实际执行（R20-B2） | 平台依赖；部分原生证据 | Windows unelevated 隔离探针中，网络开关两种值均可访问受控回环。外部 HTTPS、DNS、TCP 和 elevated 后端未验证。回环或代理观测不保证外网隔离。 |
 | 密钥签发、撤销及轮换（R20-C） | 外部运维职责 | Windows 启动器可替换本机保存的凭据。在线轮换契约和隔离上游身份轮换均未实测。 |
 
 包要求带 npm 的 Node.js 22.13.0 或以上。[已核验的 Windows 安装路径](../README.zh-CN.md#在-windows-11-启动-bridge)要求 Git 加入 PATH、PowerShell 7.2+ 及已安装的本机 Codex CLI。超过本文实测范围的版本，需核对安装 schema 并做回归。
 
-证据见 [CI 工作流](../.github/workflows/verify.yml)、[原生 smoke 测试](../tests/startup.test.mjs)、[历史 Windows 验收](evidence/R2-verification.md) 和 [Windows 审批验证](windows-workspace.md#本机验证与真实客户端验收)。
+证据见 [CI 工作流](https://github.com/devcodex-labs/codex-bridge/blob/main/.github/workflows/verify.yml)、[原生 smoke 测试](https://github.com/devcodex-labs/codex-bridge/blob/main/tests/startup.test.mjs)、[历史 Windows 验收](https://github.com/devcodex-labs/codex-bridge/blob/main/docs/evidence/R2-verification.md) 和 [Windows 审批验证](windows-workspace.md#本机验证与真实客户端验收)。
+
+首发支持获准的固定源码和离线包，npm 包仍为私有。延期项保留其验收状态。正式发布仍需完成最终 A0 安全预检，并单独获准。

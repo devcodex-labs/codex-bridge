@@ -1,5 +1,7 @@
 # R2 implementation and acceptance evidence
 
+Historical snapshot. See the [current support matrix](../support-matrix.md) for present behavior and acceptance scope.
+
 Public copy: native correlations and host paths use semantic placeholders. Dates, commit references, checksums, conditions and outcomes identify the historical checks.
 
 Date: 2026-11-29 (UTC+08:00). Development baseline: `1dc273e3def5cfd36a4a733d1c8f83b0e0771b29`, [draft PR #1](https://github.com/devcodex-labs/codex-bridge/pull/1). The [R2 design](../Codex-Bridge-V1.0-R2-Final.md) defines acceptance. The project owner reassigned development to the current session after the baseline. Earlier role and test notes in PR #1 describe the work at their respective commits.

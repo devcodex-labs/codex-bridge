@@ -10,16 +10,16 @@ One trusted local operator and a shared private ChatGPT connector define the tru
 
 ## Quick Start on Windows 11
 
-| Install method | Commands |
-| --- | --- |
-| Source checkout | `npm run start`, `npm run start:configure`, `npm run doctor` |
-| Private npm candidate (unpublished) | Install an approved tarball with `npm install --global ./codex-bridge-1.0.0.tgz`. Use `codex-bridge start`, `codex-bridge configure`, `codex-bridge doctor`, and `codex-bridge config edit`. |
+1. **Install an approved build.** Use PowerShell 7.2+, Node.js 22.13+ with npm, and a locally installed and signed-in Codex CLI. Choose a [pinned Git checkout](#start-the-bridge-on-windows-11) (requires Git on PATH) or an [approved offline tarball](#install-an-approved-offline-package-windows). The npm package remains private and unpublished.
+2. **Choose your configuration.** With no explicit file and no user config, Bridge uses `%LOCALAPPDATA%\CodexBridge\workspace` with `read-only`, `on-request`, reviewer `user`, and reasoning effort `high` for new Threads. The advanced [config.example.json](config.example.json) instead uses `danger-full-access`, `on-request`, reviewer `auto_review`, and `high`. It gives Codex the local user's filesystem and network permissions. Set existing absolute directories in `allowedRoots`, which checks the exact canonical Thread `cwd`. Use `xhigh` only as an explicit override where supported. Installed `config edit` creates the advanced template if missing and preserves existing files. Review and save the chosen policy before starting.
+3. **Start locally.** Use the matching command below. If you selected a file explicitly, keep the same `--config` path for editing, starting, configuring and diagnosing. Enter your existing Tunnel ID and Runtime Key only at the local prompt. Configure can start Bridge and Tunnel.
+4. **Connect through the existing authorized private ChatGPT Connector.** You need its private Tunnel already provisioned. Bridge cannot provision either. Run the matching doctor command, then ask ChatGPT to call `bridge/status` and check `ready: true`. Installation, package identity, and live host connectivity are separate checks.
+5. **Try a read-only task.** Ask ChatGPT to start a Codex task in the exact authorized workspace shown by Bridge and run `Write-Output 'BRIDGE-HELLO'`. Check that the Turn completes and returns the marker.
 
-1. Have PowerShell 7.2+, Node.js 22.13+ with npm, a signed-in local Codex CLI, and an existing authorized private ChatGPT Tunnel and Connector. The Bridge does not provision them. Git is required for the source checkout.
-2. Launch using the matching start command. At the first local prompt, enter the existing Tunnel ID and Runtime Key. To replace credentials, use the matching configure command, which may start Bridge and Tunnel.
-3. With no configuration file, Bridge uses `read-only` and `%LOCALAPPDATA%\CodexBridge\workspace`. Keep this default unless your task requires a different policy.
-4. For explicit configuration, use `--config <path>` or the default user config path. The packaged `config edit` opens JSON in Notepad, creates the advanced template only if missing, and preserves existing files. Both generated and copied `config.example.json` templates enable `danger-full-access`, which uses your Windows user's file and network permissions. Set the intended policy and exact Thread working directories in `allowedRoots` before launching.
-5. Run the matching doctor command, then call `bridge/status` through the private Connector. Installing the tarball, passing package identity checks, and verifying an actual host connection are separate checks.
+| Install method | Start and diagnose | Configure |
+| --- | --- | --- |
+| Fixed source checkout | `npm run start`, `npm run doctor` | Edit the chosen JSON file locally. Use `npm run start:configure` for Tunnel credentials. |
+| Approved offline package | `codex-bridge start`, `codex-bridge doctor` | `codex-bridge config edit` for JSON, `codex-bridge configure` for Tunnel credentials. |
 
 ## Start the Bridge on Windows 11
 
@@ -41,12 +41,12 @@ After checkout succeeds, confirm that the reported commit matches the approved b
 npm run start
 ```
 
-The launcher installs the locked npm dependencies when needed, verifies and caches the pinned official Tunnel Runtime-only v0.0.21 binary, generates a private loopback token, and opens a separate console for the Bridge. Runtime-only end-to-end deployment remains unverified. The Bridge finds the installed native Codex from PATH or the Windows npm installation, generates schemas from the same executable, and starts its own stdio App Server.
+The launcher installs the locked npm dependencies when needed, verifies and caches the pinned official Tunnel Runtime-only v0.0.21 binary, generates a private loopback token, and opens a separate console for the Bridge. An existing private connection was exercised. Fresh binding remains unverified. The Bridge finds the installed native Codex from PATH or the Windows npm installation, generates schemas from the same executable, and starts its own stdio App Server.
 
 - **Connect once:** enter the existing **ChatGPT Tunnel ID** and **Tunnel Runtime Key**. The launcher masks the key and saves it with Windows DPAPI in `%LOCALAPPDATA%\CodexBridge\instances\<instance-id>\tunnel.local.json` after the launched Runtime completes a verified control-plane poll. Later launches reuse it. Use `npm run start:configure` to enter a replacement. Failed verification preserves the saved credentials. Environment-supplied credentials apply to the current launch.
 - **Default workspace** uses `%LOCALAPPDATA%\CodexBridge\workspace` in `read-only` mode and listens on `127.0.0.1:8765`. No configuration file is needed.
 - **Your own repositories:** `config.example.json` is an advanced template. Replace the `allowedRoots` placeholder with an existing absolute directory. Set `tempArtifactsDir` to an absolute local path or remove it. The template enables `danger-full-access`, which lets Codex use your Windows account's filesystem and network permissions. `allowedRoots` limits the exact session `cwd`. Copy the edited template to `%LOCALAPPDATA%\CodexBridge\config.json`, or keep a personal `config.json` in the checkout and select it with `npm run start -- --config .\config.json`. A legacy `config.local.json` can also be selected with `--config`. With no explicit selection and no file at the default path, Bridge uses `%LOCALAPPDATA%\CodexBridge\workspace` in `read-only` mode. [Configuration template](config.example.json) · [Windows configuration](docs/en/windows-workspace.md)
-- **Temporary deliverables** can share a default root. Set `tempArtifactsDir` once in the selected Bridge configuration, for example to `C:/path/to/artifacts`. Successful `thread/start`, `thread/read`, and `thread/resume` RPC envelopes expose the Thread's stable path as `artifactDirectory`, alongside the native `result`. [Windows artifact paths](docs/en/windows-workspace.md#choose-an-artifact-destination)
+- **Temporary deliverables** can share a suggested destination. Set `tempArtifactsDir` once in the selected Bridge configuration, for example to `C:/path/to/artifacts`. Successful `thread/start`, `thread/read`, and `thread/resume` RPC envelopes expose the Thread's stable path as `artifactDirectory`, alongside the native `result`. [Windows artifact paths](docs/en/windows-workspace.md#choose-an-artifact-destination)
 - **Tunnel restart** uses Ctrl+C in the launcher window, then the same command in that PowerShell session. The launcher can reuse the live Bridge and its loopback token. To stop the Bridge itself, press Ctrl+C in its separate window.
 - **Approvals** default to `approvalPolicy: "on-request"` and `approvalsReviewer: "user"`. Both the Windows launcher and the manual entry point reject the retired `--web-approvals` option. Set policy in the selected Bridge configuration. Codex native automatic review of eligible requests uses `approvalsReviewer: "auto_review"` with `approvalPolicy: "on-request"`. [Windows configuration guide](docs/en/windows-workspace.md#configure-approvals-network-access-and-new-thread-models)
 - **Browser approvals** directly display a bounded preview in English or Simplified Chinese. The card shows operation locations, eligible network targets, file paths and change types, and supported non-sensitive form fields. Allowing a request requires independent confirmation in the local Bridge console. Additional permissions and URL authorization offer refusal only. [Setup and acceptance](docs/en/windows-workspace.md#handle-approvals-in-chatgpt)
@@ -59,7 +59,14 @@ Bridge starts Codex with an allowlist of environment variables for paths, home a
 
 A Bridge approval handle is available for up to 120 seconds. If the request is still open when the handle expires, Bridge attempts to refuse it. Codex can resolve the request earlier. Terminal confirmation waits for up to 20 seconds or the remaining handle lifetime, whichever is shorter. The browser card waits up to 25 seconds for each host tool call. If the browser times out after sending a decision, the submission outcome is unknown. Query the request or native state before taking further action. These waits apply to approvals and UI calls, leaving the Turn to run according to native Codex behavior.
 
-Run `npm run doctor` in a second Windows terminal to check the installed Codex CLI, the running Bridge, and local Tunnel Runtime readiness. The Bridge check shows the loaded default model and reasoning effort. Doctor exits with 0 when all checks pass and 1 for a failed check or a deployment identity warning. The end-to-end connection is verified by calling `bridge/status` from ChatGPT.
+Run `npm run doctor` for source or `codex-bridge doctor` for the offline package in a second Windows terminal to check the installed Codex CLI, the running Bridge, and local Tunnel Runtime readiness. The Bridge check shows the loaded default model and reasoning effort. Doctor exits with 0 when all checks pass and 1 for a failed check or a deployment identity warning. The end-to-end connection is verified by calling `bridge/status` from ChatGPT.
+
+For a local config in the checkout, keep the same explicit path:
+
+```powershell
+npm run start -- --config .\config.json
+npm run doctor -- --config .\config.json
+```
 
 ## Advanced reference
 
@@ -72,7 +79,7 @@ Run `npm run doctor` in a second Windows terminal to check the installed Codex C
 5. For an active Turn, `turn/steer` requires its expected ID and `turn/interrupt` requires its explicit ID. `codex_respond` takes a pending Thread-bound handle and a native decision. Check the native event or final Turn state after the reply.
 6. In an isolated acceptance run, confirm that an owned native disconnect temporarily reports `ready: false` and then publishes a fresh epoch on the same listener. Query native history before explicitly resuming an idle Thread. Record the old and new epochs, close confirmation, and recovery status.
 
-The Bridge uses one native process across multiple Threads and retains bounded communication records. See the [acceptance record](docs/evidence/R2-verification.md) for the Windows, concurrency, approval, and restart evidence.
+The Bridge uses one native process across multiple Threads and retains bounded communication records. See the [acceptance record](https://github.com/devcodex-labs/codex-bridge/blob/main/docs/evidence/R2-verification.md) for the Windows, concurrency, approval, and restart evidence.
 
 ### Choose a model, reasoning effort and mode
 
@@ -107,6 +114,8 @@ When `bridge/status` lists `thread/goal/get`, use `codex_query` with the current
 
 ### Answer native Plan questions
 
+The H04 ChatGPT test answered a native question and completed in the same Turn. See the [support matrix](docs/support-matrix.md) for the measured result and client limits.
+
 When `bridge/status.result.userInput` is `true`, `codex_receive` can return an `item/tool/requestUserInput` entry in `pendingRequests` for a verified Turn. Present its questions and options to the person. Wait for an explicit answer to every question. Never guess their choice, select a recommendation automatically, or ask for credentials. Use the separate native approval flow when authorization is required.
 
 Use the same `epoch`, `threadId` and `requestHandle` in `codex_respond`. For a question with ID `path` and a selected option labeled `Tests`, send `result: {"answers":{"path":{"answers":["Tests"]}}}`. Keep every question ID and option label exact. Optional notes use a second string `"user_note: <text>"`. When `isOther` is true, Codex's extra choice is `"None of the above"`, with an optional note. A question without options takes one `"user_note: <text>"` entry. Bridge refuses secret questions, recognizable credentials, and text it cannot send unchanged. Never enter credentials in these answers.
@@ -127,7 +136,7 @@ For follow-up reads, pass the `cursor` and signed `continuation` from the same `
 
 The card retains the last verified native plan after completion, failure or interruption and keeps each step's reported status. Only a complete, trustworthy plan shows completed steps out of the total and a bar based on step count. Partial or outdated lists are labeled. The full plan component takes precedence over duplicate completed and pending lists.
 
-The card shows the absolute and relative time of the last successful check. After more than 120 seconds without a successful check, an active card warns that its snapshot may be outdated. Terminal cards continue to show the age of the last check. Local display time adds no MCP calls. For an active Turn, `elapsedMsAtRead` is an optional Bridge-clock estimate from the native Turn start in Unix seconds. The card advances it with its local monotonic clock while evidence is current. If the start is missing, contradictory or ahead of the Bridge clock, the running estimate is unavailable. A known terminal `durationMs` stays fixed. Visible, nonterminal cards refresh every 60 seconds and support manual refresh. Waiting reasons require verified evidence, and unresolved or conflicting terminal states remain uncertain. Live host verification for these plan and timing changes is pending. [Architecture](docs/architecture.md#read-only-chat-progress)
+The card shows the absolute and relative time of the last successful check. After more than 120 seconds without a successful check, an active card warns that its snapshot may be outdated. Terminal cards continue to show the age of the last check. Local display time adds no MCP calls. For an active Turn, `elapsedMsAtRead` is an optional Bridge-clock estimate from the native Turn start in Unix seconds. The card advances it with its local monotonic clock while evidence is current. If the start is missing, contradictory or ahead of the Bridge clock, the running estimate is unavailable. A known terminal `durationMs` stays fixed. Visible, nonterminal cards refresh every 60 seconds and support manual refresh. Waiting reasons require verified evidence, and unresolved or conflicting terminal states remain uncertain. The measured ChatGPT progress and timing result was accepted on the fixed build. See the [support matrix](docs/support-matrix.md) for the native-plan and client timing limits. [Architecture](docs/architecture.md#read-only-chat-progress)
 
 ### Tools and status
 
@@ -195,7 +204,7 @@ Bridge checks this deployment around runtime loading and pins the approval HTML 
 
 ## Troubleshooting
 
-Run `npm run doctor` on Windows, then call `bridge/status` from the private connector. Recheck the native executable and local policy if the process reports a mismatch, the native schema lacks a capability, or a writable session is refused. Keep the old request key for reconciliation when an outcome is unknown. For a new epoch, read history under the new scope before explicitly resuming eligible work. [Windows diagnostics](docs/en/windows-workspace.md#startup-diagnostics)
+Run `npm run doctor` for source or `codex-bridge doctor` for the offline package on Windows, then call `bridge/status` from the private connector. Recheck the native executable and local policy if the process reports a mismatch, the native schema lacks a capability, or a writable session is refused. Keep the old request key for reconciliation when an outcome is unknown. For a new epoch, read history under the new scope before explicitly resuming eligible work. [Windows diagnostics](docs/en/windows-workspace.md#startup-diagnostics)
 
 ## Stop and uninstall
 
@@ -212,11 +221,11 @@ npm test
 
 `npm test` runs all maintained Node suites once, including G01 marker and MCP. Use `npm run test:core`, `npm run test:integration` and `npm run test:mcp` for focused checks. Real native App Server checks are opt-in. Windows CI runs the PowerShell launcher checks and pinned native smoke separately.
 
-On Windows, also run the launcher checks described in [CONTRIBUTING](CONTRIBUTING.md). GitHub CI covers Windows and Ubuntu. Scope and native test evidence are in the [support matrix](docs/support-matrix.md). Follow [SECURITY](SECURITY.md) for private vulnerability disclosure and [CHANGELOG](CHANGELOG.md) for unreleased changes.
+On Windows, also run the launcher checks described in [CONTRIBUTING](https://github.com/devcodex-labs/codex-bridge/blob/main/CONTRIBUTING.md). GitHub CI covers Windows and Ubuntu. Scope and native test evidence are in the [support matrix](docs/support-matrix.md). Follow [SECURITY](https://github.com/devcodex-labs/codex-bridge/blob/main/SECURITY.md) for private vulnerability disclosure and [CHANGELOG](https://github.com/devcodex-labs/codex-bridge/blob/main/CHANGELOG.md) for unreleased changes.
 
 ## Maintainer-only G01 POC
 
-The [G01 marker probe](docs/maintainers/g01-poc.md) is a historical feasibility procedure. The probe is separate from Bridge and does not establish real ChatGPT host or Runtime-only deployment acceptance.
+The [G01 marker probe](https://github.com/devcodex-labs/codex-bridge/blob/main/docs/maintainers/g01-poc.md) is a historical feasibility procedure. The probe is separate from Bridge and does not establish real ChatGPT host or Runtime-only deployment acceptance.
 
 ## License
 
@@ -225,10 +234,24 @@ Codex Bridge source code is licensed under the [MIT License](LICENSE).
 The official [Tunnel Runtime-only binary](https://github.com/openai/tunnel-client/releases/tag/v0.0.21) is a separate upstream download and retains its [Apache-2.0 license](https://www.apache.org/licenses/LICENSE-2.0).
 
 
-## Planned global npm installation (Windows first)
+## Install an approved offline package (Windows)
 
-When the package is approved for distribution, use npm to install the approved tarball or exact release, for example `npm install --global ./codex-bridge-1.0.0.tgz`. Run `codex-bridge` for help and `codex-bridge --version` for the package version. Use `codex-bridge start`, `codex-bridge doctor` or `codex-bridge configure` with optional `--config <path>`. `codex-bridge configure` is equivalent to `codex-bridge start --configure` and may start Bridge and Tunnel after the normal checks. Source checkout npm scripts remain available. The global package is currently private. Registry availability, publish permissions and true global installation remain unverified.
+Obtain the tarball, version and expected SHA-256 from the official owner-approved distribution record. Use an approved fixed source checkout if no such artifact is available. Check the checksum before installing and compare the reported version with that record. The filename below assumes you already have the approved local file.
 
-On Windows, `codex-bridge config edit` opens `%LOCALAPPDATA%\CodexBridge\config.json` in Notepad. Pass `--config <path>` to open a different file. Relative paths use the caller’s working directory. The command copies the packaged advanced template when the selected file is missing and preserves the contents of existing files. It warns about invalid JSON so you can repair it in Notepad. Use `codex-bridge configure` for Tunnel credentials. Bridge uses `high` for new Threads when `defaultReasoningEffort` is omitted and honors explicit settings such as `xhigh`. [Windows configuration](docs/en/windows-workspace.md)
+```powershell
+Get-FileHash -Algorithm SHA256 .\codex-bridge-1.0.0.tgz
+# Proceed only after comparing the hash with the approved record.
+npm install --global --offline --ignore-scripts .\codex-bridge-1.0.0.tgz
+codex-bridge --version
+```
 
-The installed launcher never runs npm or writes to its installation directory. npm handles package dependencies. Windows configuration, credentials, Tunnel cache and artifacts follow the existing user-scope rules. Package identity reports internal file and direct dependency metadata matching separately from source provenance. [Windows setup and upgrade](docs/en/windows-workspace.md#npm-package-candidate-windows-first)
+For an explicit config, use the same file throughout, for example:
+
+```powershell
+codex-bridge config edit --config .\bridge-config.json
+codex-bridge start --config .\bridge-config.json
+# In a second PowerShell, from the same directory:
+codex-bridge doctor --config .\bridge-config.json
+```
+
+`config edit` opens Notepad without overwriting an existing file. Without `--config`, it targets `%LOCALAPPDATA%\CodexBridge\config.json`. Review the advanced template before using a newly created file. `codex-bridge configure` is equivalent to `codex-bridge start --configure` and can start both processes. [Package identity and upgrade guidance](docs/en/windows-workspace.md#npm-package-candidate-windows-first)
