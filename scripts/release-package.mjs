@@ -60,11 +60,11 @@ export function checkRegistry(status, packument, version) {
   assert(isNewer(version, packument['dist-tags']?.latest), 'Release must advance the npm latest version');
 }
 
-export async function checkReleaseInventory(version, token, request = fetch) {
-  parts(version);
+export async function readReleaseInventory(token, request = fetch) {
   assert(typeof token === 'string' && token.trim(), 'Missing workflow GitHub credential');
   const api = 'https://api.github.com/repos/' + repository;
   const options = {
+    method: 'GET',
     headers: { authorization: 'Bearer ' + token, accept: 'application/vnd.github+json',
       'x-github-api-version': '2022-11-28' },
     redirect: 'error'
@@ -75,13 +75,17 @@ export async function checkReleaseInventory(version, token, request = fetch) {
     return response;
   };
   const repo = await (await get(api)).json();
-  // The list endpoint is readable without push access, but hides drafts from those callers.
   assert(repo?.full_name === repository && Number.isSafeInteger(repo.id) &&
-    repo.visibility === 'public' && repo.permissions?.push === true,
-    'Cannot establish draft visibility for the workflow GitHub credential; npm publish is blocked');
-  const seen = new Set();
-  const tag = 'v' + version;
-  let draftCount = 0;
+    repo.visibility === 'public', 'Cannot verify the public release repository');
+  // The workflow grants this job contents: write. Repository GET does not reliably
+  // project collaborator permissions for an installation token.
+  const accessResponse = await get('https://api.github.com/installation/repositories?per_page=100');
+  const access = await accessResponse.json();
+  assert(access?.total_count === 1 && Array.isArray(access.repositories) &&
+    access.repositories.length === 1 && access.repositories[0]?.id === repo.id &&
+    access.repositories[0]?.full_name === repository && accessResponse.headers.get('link') === null,
+  'Cannot verify the repository-scoped GitHub installation credential; npm publish is blocked');
+  const seen = new Map();
   for (let page = 1; page <= 100; page++) {
     const response = await get(api + '/releases?per_page=100&page=' + page);
     const releases = await response.json();
@@ -92,10 +96,8 @@ export async function checkReleaseInventory(version, token, request = fetch) {
         (release.name === null || typeof release.name === 'string') &&
         typeof release.draft === 'boolean' && typeof release.prerelease === 'boolean',
       'Invalid or overlapping GitHub release page');
-      seen.add(release.id);
-      if (release.draft) draftCount++;
-      assert(release.tag_name !== tag && !['Codex Bridge ' + tag, tag].includes(release.name),
-        'Conflicting GitHub release or draft');
+      seen.set(release.id, { id: release.id, tag_name: release.tag_name, name: release.name,
+        draft: release.draft, assetCount: Array.isArray(release.assets) ? release.assets.length : null });
     }
     const link = response.headers.get('link');
     assert(link === null || /^<[^<>]+>; rel="(?:first|prev|next|last)"(?:,\s*<[^<>]+>; rel="(?:first|prev|next|last)")*$/.test(link),
@@ -114,10 +116,22 @@ export async function checkReleaseInventory(version, token, request = fetch) {
     assert(releases.length > 0 || !hasNext, 'Empty GitHub release page has a next link');
     // Construct the next canonical request ourselves. Never send the credential to a Link URL.
     if (!hasNext && releases.length < 100) {
-      return { pushAccess: true, pages: page, releases: seen.size, drafts: draftCount };
+      return { pages: page, releases: [...seen.values()] };
     }
   }
   throw new Error('GitHub release inventory exceeds pagination budget');
+}
+
+export function assertNoReleaseConflict(records, tag, title = 'Codex Bridge ' + tag) {
+  assert(!records.some(record => record.tag_name === tag || record.name === tag || record.name === title),
+    'Conflicting GitHub release or draft');
+}
+
+export async function checkReleaseInventory(version, token, request = fetch) {
+  parts(version);
+  const { pages, releases } = await readReleaseInventory(token, request);
+  assertNoReleaseConflict(releases, 'v' + version);
+  return { installationScoped: true, pages, releases: releases.length, drafts: releases.filter(r => r.draft).length };
 }
 
 export function inventoryProof({ GITHUB_RUN_ID: run, GITHUB_RUN_ATTEMPT: attempt, GITHUB_REF: ref,
@@ -133,6 +147,9 @@ export function inventoryProof({ GITHUB_RUN_ID: run, GITHUB_RUN_ATTEMPT: attempt
 
 async function proveInventory(env) {
   const proof = inventoryProof(env);
+  assert(env.GITHUB_ACTIONS === 'true' && env.RUNNER_ENVIRONMENT === 'github-hosted' &&
+    env.GITHUB_WORKFLOW_REF === repository + '/.github/workflows/publish.yml@' + env.GITHUB_REF,
+  'Expected the canonical GitHub-hosted publishing workflow');
   assert.equal(run('git', ['rev-parse', 'HEAD'], process.cwd()), env.COMMIT, 'Unexpected inventory checkout');
   const inventory = await checkReleaseInventory(env.VERSION, env.GH_TOKEN);
   console.log(JSON.stringify(inventory));
@@ -294,9 +311,7 @@ async function pack(stage, output, expectedVersion) {
 if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
   const [mode, ...args] = process.argv.slice(2);
   if (mode === 'guard' && args.length === 0) await guard();
-  else if (mode === 'check-releases' && args.length === 1) {
-    console.log(JSON.stringify(await checkReleaseInventory(args[0], process.env.GH_TOKEN)));
-  } else if (mode === 'prove-inventory' && args.length === 0) await proveInventory(process.env);
+  else if (mode === 'prove-inventory' && args.length === 0) await proveInventory(process.env);
   else if (mode === 'pack' && args.length === 3) await pack(...args);
-  else throw new Error('Expected guard, check-releases <version>, prove-inventory, or pack <stage> <output> <version>');
+  else throw new Error('Expected guard, prove-inventory, or pack <stage> <output> <version>');
 }

@@ -40,37 +40,42 @@ test('registry gate distinguishes bootstrap, existing version, HTTP errors and a
   assert.throws(() => checkRegistry(200, { ...packument, 'dist-tags': { latest: '1.0.3' } }, release));
 });
 
-test('authenticated release inventory fails closed on missing draft visibility and paginates canonical URLs', async () => {
+test('authenticated release inventory checks installation scope and paginates canonical URLs', async () => {
   const api = 'https://api.github.com/repos/devcodex-labs/codex-bridge';
-  const repo = { id: 15, full_name: 'devcodex-labs/codex-bridge', visibility: 'public', permissions: { push: true } };
+  const installationApi = 'https://api.github.com/installation/repositories?per_page=100';
+  const repo = { id: 15, full_name: 'devcodex-labs/codex-bridge', visibility: 'public' };
+  const installation = { total_count: 1, repositories: [repo] };
   const old = { id: 1, tag_name: 'v1.0.0', name: 'Codex Bridge v1.0.0', draft: false, prerelease: false };
   const next = '<https://api.github.com/repositories/15/releases?per_page=100&page=2>; rel="next"';
-  async function run(results) {
+  async function run(results, repository = repo, installed = [installation]) {
+    const responses = [[repository], installed, ...results];
     const seen = [];
     await checkReleaseInventory(release, 'fixture', async (url, options) => {
-      assert(url === api || url.startsWith(api + '/releases?per_page=100&page='));
+      assert(url === api || url === installationApi || url.startsWith(api + '/releases?per_page=100&page='));
       assert.equal(options.headers.authorization, 'Bearer fixture');
       assert.equal(options.redirect, 'error');
+      assert.equal(options.method, 'GET');
       seen.push(url);
-      const [body, status = 200, link] = results.shift() ?? [];
+      const [body, status = 200, link] = responses.shift() ?? [];
       return Response.json(body, { status, headers: link ? { link } : {} });
     });
     return seen;
   }
-  assert.deepEqual(await run([[repo], [[old], 200, next], [[]]]),
-    [api, api + '/releases?per_page=100&page=1', api + '/releases?per_page=100&page=2']);
-  await assert.rejects(run([[{ ...repo, permissions: { pull: true, push: false } }]]), /draft visibility/);
-  await assert.rejects(run([[repo], [[old], 200, next],
+  assert.deepEqual(await run([[[old], 200, next], [[]]]),
+    [api, installationApi, api + '/releases?per_page=100&page=1', api + '/releases?per_page=100&page=2']);
+  await assert.doesNotReject(run([[[]]], { ...repo, permissions: { push: false } }));
+  await assert.rejects(run([], { ...repo, full_name: 'other/codex-bridge' }), /public release repository/);
+  await assert.rejects(run([], repo, [null, 403]), /inventory query failed/);
+  await assert.rejects(run([], repo, [{ ...installation, total_count: 2 }]), /installation credential/);
+  await assert.rejects(run([], repo, [{ total_count: 1, repositories: [{ ...repo, id: 9 }] }]), /installation credential/);
+  await assert.rejects(run([[[old], 200, next],
     [[{ ...old, id: 2, tag_name: 'v' + release, draft: true }]]]), /Conflicting/);
-  await assert.rejects(run([[repo], [[{ ...old, name: 'Codex Bridge v' + release, draft: true }]]]), /Conflicting/);
-  await assert.rejects(run([[repo], [[old], 200, next], [[old]]]), /overlapping/);
-  await assert.rejects(run([[repo], [[old], 200, next.replace('api.github.com', 'example.invalid')]]), /pagination target/);
-  await assert.rejects(run([[repo], [[old], 200, next], [null, 403]]), /inventory query failed/);
-  await assert.rejects(run([[repo], [[{ ...old, name: 'Codex Bridge v' + release, draft: true }]]]), /Conflicting/);
-  await assert.rejects(run([[repo], [[old], 200, next], [[old]]]), /overlapping/);
-  await assert.rejects(run([[repo], [[old], 200, next.replace('page=2', 'page=3')]]), /pagination target/);
-  await assert.rejects(run([[repo], [[old], 200, next], [{}, 403]]), /inventory query failed/);
-  await assert.rejects(run([[repo], [{ releases: [old] }]]), /Invalid GitHub release page/);
+  await assert.rejects(run([[[{ ...old, name: 'Codex Bridge v' + release, draft: true }]]]), /Conflicting/);
+  await assert.rejects(run([[[old], 200, next], [[old]]]), /overlapping/);
+  await assert.rejects(run([[[old], 200, next.replace('api.github.com', 'example.invalid')]]), /pagination target/);
+  await assert.rejects(run([[[old], 200, next.replace('page=2', 'page=3')]]), /pagination target/);
+  await assert.rejects(run([[[old], 200, next], [null, 403]]), /inventory query failed/);
+  await assert.rejects(run([[{ releases: [old] }]]), /Invalid GitHub release page/);
 });
 
 test('archive and installed artifact checks fail closed on altered metadata, paths or bytes', () => {

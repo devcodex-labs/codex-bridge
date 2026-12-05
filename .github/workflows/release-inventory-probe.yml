@@ -24,7 +24,22 @@ jobs:
         with:
           node-version: '24.22.2'
           package-manager-cache: false
-      - name: Read repository permission and release inventory
+      - name: Observe the single authorized draft and test the conflict gate
         env:
           GH_TOKEN: ${{ github.token }}
-        run: node scripts/release-package.mjs check-releases 1.0.1
+        run: |
+          node --input-type=module - <<'NODE'
+          import assert from 'node:assert/strict';
+          import { assertNoReleaseConflict, readReleaseInventory } from './scripts/release-package.mjs';
+          assert.equal(process.env.RUNNER_ENVIRONMENT, 'github-hosted');
+          const tag = 'inventory-probe-npm01r03-bd6d979c';
+          const title = 'Temporary release inventory verification bd6d979c';
+          const { pages, releases } = await readReleaseInventory(process.env.GH_TOKEN);
+          const hit = releases.find(release => release.id === 470102253);
+          assert(hit && hit.tag_name === tag && hit.name === title && hit.draft && hit.assetCount === 0,
+            'The authorized draft was not observed');
+          assert.throws(() => assertNoReleaseConflict(releases, tag, title), /Conflicting GitHub release or draft/);
+          assert.doesNotThrow(() => assertNoReleaseConflict(releases, tag + '-absent'));
+          console.log(JSON.stringify({ expectedDraftId: hit.id, tag, observedDraft: true, assets: hit.assetCount, pages,
+            conflictBlocked: true, nonConflictPassed: true, externalWrites: 0 }));
+          NODE
