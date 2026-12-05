@@ -62,7 +62,7 @@ export function checkRegistry(status, packument, version) {
 
 export async function checkReleaseInventory(version, token, request = fetch) {
   parts(version);
-  assert(typeof token === 'string' && token.trim(), 'Missing read-only GitHub credential');
+  assert(typeof token === 'string' && token.trim(), 'Missing workflow GitHub credential');
   const api = 'https://api.github.com/repos/' + repository;
   const options = {
     headers: { authorization: 'Bearer ' + token, accept: 'application/vnd.github+json',
@@ -78,9 +78,10 @@ export async function checkReleaseInventory(version, token, request = fetch) {
   // The list endpoint is readable without push access, but hides drafts from those callers.
   assert(repo?.full_name === repository && Number.isSafeInteger(repo.id) &&
     repo.visibility === 'public' && repo.permissions?.push === true,
-    'Cannot establish draft visibility for the read-only GitHub credential; npm publish is blocked');
+    'Cannot establish draft visibility for the workflow GitHub credential; npm publish is blocked');
   const seen = new Set();
   const tag = 'v' + version;
+  let draftCount = 0;
   for (let page = 1; page <= 100; page++) {
     const response = await get(api + '/releases?per_page=100&page=' + page);
     const releases = await response.json();
@@ -92,6 +93,7 @@ export async function checkReleaseInventory(version, token, request = fetch) {
         typeof release.draft === 'boolean' && typeof release.prerelease === 'boolean',
       'Invalid or overlapping GitHub release page');
       seen.add(release.id);
+      if (release.draft) draftCount++;
       assert(release.tag_name !== tag && !['Codex Bridge ' + tag, tag].includes(release.name),
         'Conflicting GitHub release or draft');
     }
@@ -111,9 +113,30 @@ export async function checkReleaseInventory(version, token, request = fetch) {
     }
     assert(releases.length > 0 || !hasNext, 'Empty GitHub release page has a next link');
     // Construct the next canonical request ourselves. Never send the credential to a Link URL.
-    if (!hasNext && releases.length < 100) return;
+    if (!hasNext && releases.length < 100) {
+      return { pushAccess: true, pages: page, releases: seen.size, drafts: draftCount };
+    }
   }
   throw new Error('GitHub release inventory exceeds pagination budget');
+}
+
+export function inventoryProof({ GITHUB_RUN_ID: run, GITHUB_RUN_ATTEMPT: attempt, GITHUB_REF: ref,
+  GITHUB_REPOSITORY: repo, COMMIT: commit, TAG_OBJECT: tagObject, VERSION: version, FREEZE_DIGEST: digest }) {
+  parts(version);
+  assert(repo === repository && ref === 'refs/tags/v' + version, 'Unexpected release proof scope');
+  const fields = [run, attempt, commit, tagObject, digest];
+  const formats = [/^[1-9][0-9]*$/, /^[1-9][0-9]*$/, hex, hex, /^[a-f0-9]{64}$/];
+  assert(fields.every((field, i) => typeof field === 'string' && field.match(formats[i])?.[0] === field),
+    'Incomplete release attempt or artifact scope');
+  return [run, attempt, commit, tagObject, version, digest].join(':');
+}
+
+async function proveInventory(env) {
+  const proof = inventoryProof(env);
+  assert.equal(run('git', ['rev-parse', 'HEAD'], process.cwd()), env.COMMIT, 'Unexpected inventory checkout');
+  const inventory = await checkReleaseInventory(env.VERSION, env.GH_TOKEN);
+  console.log(JSON.stringify(inventory));
+  await appendFile(env.GITHUB_OUTPUT, 'proof=' + proof + '\n');
 }
 
 export function checkPackFiles(pack, version) {
@@ -271,7 +294,9 @@ async function pack(stage, output, expectedVersion) {
 if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
   const [mode, ...args] = process.argv.slice(2);
   if (mode === 'guard' && args.length === 0) await guard();
-  else if (mode === 'check-releases' && args.length === 1) await checkReleaseInventory(args[0], process.env.GH_TOKEN);
+  else if (mode === 'check-releases' && args.length === 1) {
+    console.log(JSON.stringify(await checkReleaseInventory(args[0], process.env.GH_TOKEN)));
+  } else if (mode === 'prove-inventory' && args.length === 0) await proveInventory(process.env);
   else if (mode === 'pack' && args.length === 3) await pack(...args);
-  else throw new Error('Expected guard, check-releases <version>, or pack <stage> <output> <version>');
+  else throw new Error('Expected guard, check-releases <version>, prove-inventory, or pack <stage> <output> <version>');
 }

@@ -102,7 +102,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
-      contents: read
+      # GitHub requires push access to list draft releases. This job only performs GETs.
+      contents: write
+    outputs:
+      proof: ${{ steps.inventory.outputs.proof }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -113,10 +116,14 @@ jobs:
           node-version: '24.22.2'
           package-manager-cache: false
       - name: Verify draft visibility and absence of a conflicting release
+        id: inventory
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.guard.outputs.version }}
-        run: node scripts/release-package.mjs check-releases "$VERSION"
+          COMMIT: ${{ needs.guard.outputs.commit }}
+          TAG_OBJECT: ${{ needs.guard.outputs.tag_object }}
+          FREEZE_DIGEST: ${{ needs.build.outputs.digest }}
+        run: node scripts/release-package.mjs prove-inventory
 
   npm:
     needs: [guard, build, release-inventory]
@@ -143,6 +150,7 @@ jobs:
           COMMIT: ${{ needs.guard.outputs.commit }}
           TAG_OBJECT: ${{ needs.guard.outputs.tag_object }}
           FREEZE_DIGEST: ${{ needs.build.outputs.digest }}
+          INVENTORY_PROOF: ${{ needs.release-inventory.outputs.proof }}
         run: |
           set -euo pipefail
           [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
@@ -160,6 +168,10 @@ jobs:
           status=$(curl -q --silent --show-error --proto '=https' --max-time 20 --output /dev/null --write-out '%{http_code}' "$registry/codex-bridge/$VERSION")
           [[ "$status" == 404 ]] || { echo "Target version is not confirmed absent (HTTP $status)"; exit 1; }
           node -e 'const v=process.argv[1]; if (!/^\d+\.\d+\.\d+$/.test(v)) process.exit(1); const [a,b,c]=v.split(".").map(Number); if (a<11 || (a===11 && (b<5 || (b===5 && c<1)))) process.exit(1)' "$(npm --version)"
+          expected_proof="$GITHUB_RUN_ID:$GITHUB_RUN_ATTEMPT:$COMMIT:$TAG_OBJECT:$VERSION:$FREEZE_DIGEST"
+          [[ "$GITHUB_REPOSITORY" == devcodex-labs/codex-bridge && "$GITHUB_REF" == "$ref" &&
+             -n "${INVENTORY_PROOF:-}" && "$INVENTORY_PROOF" == "$expected_proof" ]] ||
+            { echo "Release inventory is missing or stale; rerun the entire workflow"; exit 1; }
           npm publish "./codex-bridge-$VERSION.tgz" --ignore-scripts --access public --registry "$registry/" --provenance
 
   release:

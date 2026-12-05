@@ -1,9 +1,11 @@
 import { createHash } from 'node:crypto';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
+import path from 'node:path';
 import test from 'node:test';
 import { packageFiles } from '../src/deployment.mjs';
-import { checkInstalledIdentity, checkPackBytes, checkPackFiles, checkRegistry, checkReleaseInventory, releaseVersion } from '../scripts/release-package.mjs';
+import { checkInstalledIdentity, checkPackBytes, checkPackFiles, checkRegistry, checkReleaseInventory, inventoryProof, releaseVersion } from '../scripts/release-package.mjs';
 
 const readJson = name => JSON.parse(readFileSync(new URL('../' + name, import.meta.url)));
 const release = '1.0.2';
@@ -98,11 +100,52 @@ test('release workflow is tag-only and grants write privileges in separate jobs'
   const releaseJob = yaml.slice(yaml.indexOf('\n  release:\n'));
   assert.match(npm, /environment: npm-release\n    permissions:\n      contents: read\n      id-token: write/);
   assert.match(npm, /needs: \[guard, build, release-inventory\]/);
-  assert.match(yaml, /release-inventory:[\s\S]+contents: read[\s\S]+check-releases "\$VERSION"/);
+  const inventory = yaml.slice(yaml.indexOf('\n  release-inventory:\n'), yaml.indexOf('\n  npm:\n'));
+  assert.match(inventory, /permissions:\n      .*\n      contents: write/);
+  assert.match(inventory, /proof: \$\{\{ steps.inventory.outputs.proof \}\}[\s\S]+prove-inventory/);
+  assert.doesNotMatch(inventory, /id-token:|npm publish|gh release/);
+  assert.doesNotMatch(npm, /contents: write|GH_TOKEN/);
   assert.match(npm, /npm publish "\.\/codex-bridge-\$VERSION\.tgz" --ignore-scripts/);
   assert.match(releaseJob, /needs: \[guard, build, npm\][\s\S]+permissions:\n      contents: write/);
   assert.equal((yaml.match(/id-token: write/g) ?? []).length, 1);
-  assert.equal((yaml.match(/contents: write/g) ?? []).length, 1);
+  assert.equal((yaml.match(/contents: write/g) ?? []).length, 2);
   assert.doesNotMatch(npm + releaseJob, /actions\/checkout|--clobber|NPM_TOKEN|NODE_AUTH_TOKEN/);
   for (const job of [npm, releaseJob]) assert.match(job, /sha256sum --check --strict verified\.sha256/);
+});
+
+test('actual npm workflow gate only reaches the publish stub with fresh, scoped inventory proof', () => {
+  const yaml = readFileSync(new URL('../.github/workflows/publish.yml', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
+  const gate = yaml.match(/^ {10}expected_proof=[\s\S]+?^ {10}npm publish [^\n]+/m)?.[0];
+  assert(gate, 'Missing shell proof check and npm command');
+  const script = 'set -euo pipefail\nregistry=https://registry.npmjs.org\nref="refs/tags/v$VERSION"\nnpm() { printf "%s\\n" "$1"; }\n' +
+    gate.replace(/^ {10}/gm, '');
+  const scope = {
+    GITHUB_REPOSITORY: push.repo, GITHUB_REF: push.ref, GITHUB_RUN_ID: '87364', GITHUB_RUN_ATTEMPT: '4',
+    COMMIT: 'a'.repeat(40), TAG_OBJECT: 'b'.repeat(40), VERSION: release, FREEZE_DIGEST: 'c'.repeat(64)
+  };
+  const fresh = inventoryProof(scope);
+  assert.throws(() => inventoryProof({ ...scope, GITHUB_RUN_ATTEMPT: undefined }));
+  assert.throws(() => inventoryProof({ ...scope, GITHUB_REF: 'refs/tags/v1.0.3' }));
+  const gitPath = process.platform === 'win32' ? execFileSync('git', ['--exec-path'], { encoding: 'utf8' }).trim() : null;
+  const bash = gitPath ? path.resolve(gitPath, '../../../bin/bash.exe') : 'bash';
+  const platform = Object.fromEntries(Object.keys(process.env)
+    .filter(key => /^(path|pathext|systemroot|windir|systemdrive|comspec|temp|tmp)$/i.test(key))
+    .map(key => [key, process.env[key]]));
+  for (const [label, proof, current] of [
+    ['fresh', fresh, scope],
+    ['missing', undefined, scope],
+    ['previous attempt', fresh, { ...scope, GITHUB_RUN_ATTEMPT: '5' }],
+    ['another run', fresh, { ...scope, GITHUB_RUN_ID: '87365' }],
+    ['other commit', fresh, { ...scope, COMMIT: 'd'.repeat(40) }],
+    ['other tag', fresh, { ...scope, TAG_OBJECT: 'e'.repeat(40) }],
+    ['other version', fresh, { ...scope, VERSION: '1.0.3', GITHUB_REF: 'refs/tags/v1.0.3' }],
+    ['other ref', fresh, { ...scope, GITHUB_REF: 'refs/tags/v1.0.3' }],
+    ['other artifact', fresh, { ...scope, FREEZE_DIGEST: 'f'.repeat(64) }]
+  ]) {
+    const env = proof === undefined ? { ...platform, ...current } : { ...platform, ...current, INVENTORY_PROOF: proof };
+    const result = spawnSync(bash, ['--noprofile', '--norc', '-c', script], { env, encoding: 'utf8', timeout: 10_000 });
+    assert.ifError(result.error);
+    assert.equal(result.status, label === 'fresh' ? 0 : 1, label + ': ' + result.stderr);
+    assert.equal(result.stdout.split(/\r?\n/).includes('publish'), label === 'fresh', label);
+  }
 });
