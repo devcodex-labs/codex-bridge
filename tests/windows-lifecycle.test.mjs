@@ -95,14 +95,15 @@ if (mode === '--launcher-config') {
     usesWindowHelper: !!process.env.CODEX_BRIDGE_LOCAL_APPROVAL_PWSH
   }));
   console.log('synthetic Bridge startup');
-  const confirm = windowConfirmation(x => x, process.env.CODEX_BRIDGE_LOCAL_APPROVAL_PWSH, (file, args, options, callback) => {
+  const helper = readFileSync(new URL(${JSON.stringify(new URL('../scripts/local-approval.ps1', import.meta.url).href)})).toString('base64');
+  const confirm = windowConfirmation(x => x, process.env.CODEX_BRIDGE_LOCAL_APPROVAL_PWSH, helper, (file, args, options, callback) => {
     const child = execFile(file, args, options, (error, stdout, stderr) => {
       if (stderr) writeFileSync(${JSON.stringify(windowFailure)}, stderr);
       callback(error, stdout, stderr);
     });
     const end = child.stdin.end.bind(child.stdin);
     child.stdin.end = (input, ...rest) => {
-      const title = 'Codex Bridge | Local approval ' + JSON.parse(input).nonce.slice(0, 8);
+      const title = 'Codex Bridge | Local approval ' + JSON.parse(input.slice(input.indexOf('\\n') + 1)).nonce.slice(0, 8);
       writeFileSync(${JSON.stringify(join(root, 'fixture-window.json'))}, JSON.stringify({ pid: child.pid, title }));
       return end(input, ...rest);
     };

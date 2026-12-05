@@ -99,6 +99,28 @@ test('N02 deployment without Git does not claim a verified identity', async t =>
   assert.equal(deployment.build.commit, null);
 });
 
+test('source deployment snapshot releases only approval helper bytes matching the Git blob', async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'codex-bridge-approval-source-')));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const git = (...args) => {
+    const result = spawnSync('git', ['-c', 'core.autocrlf=false', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=.git/no-hooks',
+      '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', ...args],
+    { cwd: root, encoding: 'utf8', windowsHide: true });
+    assert.equal(result.status, 0, result.stderr);
+  };
+  git('init', '-q');
+  await mkdir(join(root, 'scripts'));
+  const file = join(root, 'scripts', 'local-approval.ps1');
+  const source = 'exit 1\n';
+  await writeFile(file, source);
+  git('add', 'scripts/local-approval.ps1');
+  git('commit', '-qm', 'Isolated approval fixture');
+  await writeFile(file, 'exit 1\r\n');
+  assert.equal((await readDeployment(root)).approvalHelper, Buffer.from(source).toString('base64'));
+  await writeFile(file, 'exit 0\n');
+  assert.equal((await readDeployment(root)).approvalHelper, undefined);
+});
+
 test('N02-R01 explicit CLI config values can start with dashes', {
   skip: process.platform !== 'win32'
 }, async t => {
@@ -242,10 +264,16 @@ test('managed Bridge rejects an unbound local approval helper before starting', 
 
 test('managed confirmation only accepts a fresh reply from the current helper invocation', async () => {
   const replies = [];
-  const confirm = windowConfirmation(() => ({ safe: true }), 'fixture', (_file, _args, options, complete) => ({
+  const helper = Buffer.from('# fixed helper').toString('base64');
+  const confirm = windowConfirmation(() => ({ safe: true }), 'fixture', helper, (_file, args, options, complete) => ({
     stdin: {
       on() {},
-      end(payload) { replies.push({ request: JSON.parse(payload), complete, options }); }
+      end(payload) {
+        assert.equal(args.at(-2), '-EncodedCommand');
+        assert.ok(!args.join(' ').includes(helper));
+        assert.ok(payload.startsWith(helper + '\n'));
+        replies.push({ request: JSON.parse(payload.slice(helper.length + 1)), complete, options });
+      }
     }
   }));
   const request = (controller = new AbortController(), expiresAt = Date.now() + 10000) => ({
@@ -489,6 +517,48 @@ test('N01 staged package identity checks files and resolved dependency versions 
   assert.equal(valid.commit, null);
   assert.match(valid.sourceBase, /^[a-f0-9]{40}$/);
   assert.equal((await readDeployment(stage)).build.state, 'unknown');
+  await t.test('executes only the Windows approval helper snapshot verified at startup', {
+    skip: process.platform !== 'win32'
+  }, async () => {
+    const shell = spawnSync('pwsh.exe', ['-NoProfile', '-Command', '(Get-Process -Id $PID).Path'], { encoding: 'utf8', windowsHide: true });
+    assert.equal(shell.status, 0, shell.stderr);
+    const helper = join(stage, 'scripts', 'local-approval.ps1');
+    const originalHelper = await readFile(helper);
+    const marker = (name, value) => "[IO.File]::WriteAllText('" + join(fixture, name).replaceAll("'", "''") + "', '" + value + "'); exit 1";
+    const approvedFixture = Buffer.from(marker('fixed-marker', 'verified fixture'));
+    try {
+      await writeFile(helper, approvedFixture);
+      // This manifest describes only the isolated fixture. Its script never approves.
+      await writeFile(identity, JSON.stringify(await createPackageManifest(stage, valid.sourceBase)));
+      const startup = await readDeployment(stage, { installed: true });
+      assert.equal(startup.build.state, 'package-match');
+      assert.deepEqual(Buffer.from(startup.approvalHelper, 'base64'), approvedFixture);
+      const confirm = windowConfirmation(x => x, shell.stdout.trim(), startup.approvalHelper);
+      await writeFile(helper, marker('replacement-marker', 'must not execute'));
+      const tampered = await readDeployment(stage, { installed: true });
+      assert.equal(tampered.build.state, 'mismatch');
+      assert.equal(tampered.approvalHelper, undefined);
+      const config = join(fixture, 'config.json');
+      await writeFile(config, '{}');
+      const refused = spawnSync(process.execPath, [join(stage, 'src', 'index.mjs'), '--installed', config], {
+        encoding: 'utf8', windowsHide: true, timeout: 10000, cwd: fixture,
+        env: { ...process.env, LOCALAPPDATA: fixture, CODEX_BRIDGE_TOKEN: token, CODEX_BRIDGE_EXPECT_INSTANCE: '' }
+      });
+      assert.equal(refused.status, 1, refused.stderr);
+      assert.match(refused.stderr, /Could not verify the installed Bridge package/);
+      assert.equal(await confirm({
+        method: 'isolated synthetic request', params: marker('request-marker', 'must stay data'),
+        expiresAt: Date.now() + 10000, signal: new AbortController().signal
+      }), false);
+      assert.equal(await readFile(join(fixture, 'fixed-marker'), 'utf8'), 'verified fixture');
+      for (const name of ['replacement-marker', 'request-marker']) {
+        await assert.rejects(access(join(fixture, name)), { code: 'ENOENT' });
+      }
+    } finally {
+      await writeFile(helper, originalHelper);
+      await writeFile(identity, manifestBytes);
+    }
+  });
   await writeFile(approval, 'tampered');
   assert.equal((await inspect()).state, 'mismatch');
   await writeFile(approval, original);

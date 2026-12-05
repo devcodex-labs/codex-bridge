@@ -4,7 +4,7 @@ import { lstat, mkdir, mkdtemp, readFile, realpath, rm } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { bridgeVersion, readDeployment } from './deployment.mjs';
 export function productionBrowserApproval(interactive, approvalPolicy) {
@@ -174,9 +174,17 @@ function confirmationDetails(sanitize, { method, params, result }, indent) {
     '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
 }
 
-export function windowConfirmation(sanitize, shell, execute = execFile) {
+// The command line contains only this fixed loader. The first pipe line is the
+// verified startup snapshot. The script reads the remaining JSON as data.
+const approvalLoader = Buffer.from([
+  "$ErrorActionPreference = 'Stop'",
+  '[Console]::InputEncoding = [Text.UTF8Encoding]::new($false)',
+  '$source = [Text.UTF8Encoding]::new($false, $true).GetString([Convert]::FromBase64String([Console]::In.ReadLine()))',
+  '& ([ScriptBlock]::Create($source))'
+].join('\n'), 'utf16le').toString('base64');
+
+export function windowConfirmation(sanitize, shell, helper, execute = execFile) {
   let busy = false;
-  const helper = fileURLToPath(new URL('../scripts/local-approval.ps1', import.meta.url));
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
     /^(?:SystemRoot|windir|TEMP|TMP|USERPROFILE)$/i.test(key)));
   return async request => {
@@ -192,13 +200,13 @@ export function windowConfirmation(sanitize, shell, execute = execFile) {
       const nonce = randomBytes(16).toString('hex');
       const input = JSON.stringify({ details, nonce, expiresAt: deadline });
       return await new Promise(resolve => {
-        const child = execute(shell, ['-NoLogo', '-NoProfile', '-NonInteractive', '-STA', '-File', helper], {
+        const child = execute(shell, ['-NoLogo', '-NoProfile', '-NonInteractive', '-STA', '-EncodedCommand', approvalLoader], {
           env, windowsHide: true, timeout: Math.max(1, deadline - Date.now()), maxBuffer: 1024, signal
         }, (error, stdout) => {
           resolve(!error && !signal.aborted && Date.now() < deadline && stdout === nonce);
         });
         child.stdin.on('error', () => {});
-        child.stdin.end(input, 'utf8');
+        child.stdin.end(helper + '\n' + input, 'utf8');
       });
     } catch { return false; }
     finally { busy = false; }
@@ -275,10 +283,11 @@ async function main() {
       !path.isAbsolute(approvalShell) || path.basename(approvalShell).toLowerCase() !== 'pwsh.exe')) {
     throw new Error('Invalid local Windows approval helper.');
   }
-  const { build, approvalHtml, progressHtml } = await readDeployment(undefined, { installed });
+  const { build, approvalHtml, progressHtml, approvalHelper } = await readDeployment(undefined, { installed });
   if (installed && build.state !== 'package-match') {
     throw new Error('Could not verify the installed Bridge package and dependencies. Reinstall the approved package with npm.');
   }
+  if (approvalShell && !approvalHelper) throw new Error('Could not verify the local Windows approval helper at startup.');
   const [appServer, boundaryModule, bridgeModule, native, mcp, schema, controllerModule] =
     await Promise.all([
       import('./app-server.mjs'), import('./boundary.mjs'), import('./bridge.mjs'),
@@ -312,7 +321,7 @@ async function main() {
     allowedRoots, nativeFields: protocol.fields, sandbox, approvalPolicy, approvalsReviewer, networkAccess, defaultModel, defaultReasoningEffort, tempArtifactsDir
   });
   const sanitize = createSanitizer([token, process.env.CONTROL_PLANE_API_KEY, process.env.OPENAI_API_KEY, process.env.OPENAI_ADMIN_KEY]);
-  const confirmLocal = approvalShell ? windowConfirmation(sanitize, approvalShell) : localConfirmation(sanitize);
+  const confirmLocal = approvalShell ? windowConfirmation(sanitize, approvalShell, approvalHelper) : localConfirmation(sanitize);
   const controller = new NativeController({
     spawnConnection: async signal => {
       const selected = await resolveCodexExecutable(config.codexExecutable).catch(() => {

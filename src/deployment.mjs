@@ -9,9 +9,10 @@ import pkg from '../package.json' with { type: 'json' };
 
 export const bridgeVersion = pkg.version;
 const root = fileURLToPath(new URL('..', import.meta.url));
+const approvalHelperFile = 'scripts/local-approval.ps1';
 const files = [
   'package.json', 'package-lock.json', 'scripts/cli.mjs', 'scripts/start.mjs', 'scripts/start-windows.ps1', 'scripts/chrome-doctor.mjs',
-  'scripts/windows-lifecycle.ps1', 'scripts/local-approval.ps1',
+  'scripts/windows-lifecycle.ps1', approvalHelperFile,
   'src/app-server.mjs', 'src/approval.html', 'src/approvals.mjs', 'src/boundary.mjs',
   'src/bridge.mjs', 'src/browser-approval.mjs', 'src/codex-executable.mjs', 'src/deployment.mjs',
   'src/diagnostics.mjs', 'src/elicitation.mjs', 'src/index.mjs', 'src/mcp.mjs',
@@ -56,15 +57,18 @@ async function gitState(directory, snapshot) {
       return [file, id];
     }));
     const algorithm = commit.length === 40 ? 'sha1' : 'sha256';
-    const differs = files.some(file => {
+    const verifiedBytes = file => {
       const data = snapshot.get(file);
       const expected = blobs.get(file);
-      return !data || (blobId(data, algorithm) !== expected &&
-        blobId(Buffer.from(data.toString('utf8').replaceAll('\r\n', '\n')), algorithm) !== expected);
-    });
+      if (!data) return;
+      if (blobId(data, algorithm) === expected) return data;
+      const normalized = Buffer.from(data.toString('utf8').replaceAll('\r\n', '\n'));
+      if (blobId(normalized, algorithm) === expected) return normalized;
+    };
+    const differs = files.some(file => !verifiedBytes(file));
     const staged = await git('diff', '--cached', '--name-only', commit, '--', ...files);
     if (await git('rev-parse', '--verify', 'HEAD^{commit}') !== commit) return null;
-    return { commit, dirty: differs || !!staged };
+    return { commit, dirty: differs || !!staged, approvalHelper: verifiedBytes(approvalHelperFile)?.toString('base64') };
   } catch {
     return null;
   }
@@ -242,7 +246,8 @@ async function readPackage(directory) {
     sourceBase: shape ? manifest.sourceBase : null, sha256: sha, dependencies: deps.state,
     packageFiles: !shape ? 'unknown' : filesMatch ? 'match' : 'mismatch' }),
   approvalHtml: snapshot.get('src/approval.html')?.toString('utf8'),
-  progressHtml: snapshot.get('src/progress.html')?.toString('utf8') };
+  progressHtml: snapshot.get('src/progress.html')?.toString('utf8'),
+  approvalHelper: state === 'package-match' ? snapshot.get(approvalHelperFile)?.toString('base64') : undefined };
 }
 
 export async function readDeployment(directory = root, { installed = false } = {}) {
@@ -261,5 +266,6 @@ export async function readDeployment(directory = root, { installed = false } = {
     : !complete || !git ? 'unknown' : git.dirty ? 'dirty' : 'clean';
   return { build: Object.freeze({ state, commit: git?.commit ?? null, sha256: sha, dependencies: deps.state }),
     approvalHtml: snapshot.get('src/approval.html')?.toString('utf8'),
-    progressHtml: snapshot.get('src/progress.html')?.toString('utf8') };
+    progressHtml: snapshot.get('src/progress.html')?.toString('utf8'),
+    approvalHelper: git?.approvalHelper };
 }

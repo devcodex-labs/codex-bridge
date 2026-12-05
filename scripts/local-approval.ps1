@@ -2,7 +2,6 @@
 $ErrorActionPreference = 'Stop'
 if (!$IsWindows -or ![Environment]::UserInteractive) { exit 1 }
 
-[Console]::InputEncoding = [Text.UTF8Encoding]::new($false)
 $request = [Console]::In.ReadToEnd() | ConvertFrom-Json -AsHashtable
 if ($request.nonce -cnotmatch '^[0-9a-f]{32}$' -or $request.details -isnot [string] -or
     $request.details.Length -gt 65536 -or $request.expiresAt -isnot [long]) { exit 1 }
