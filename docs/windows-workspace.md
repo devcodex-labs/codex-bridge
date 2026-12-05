@@ -4,7 +4,30 @@
 
 ## 启动与 Tunnel 凭据
 
-Windows 11 上使用 PowerShell 7.2+、带 npm 的 Node.js 22.13+ 和已登录的本机 Codex CLI。需要预先开通并获准使用的私有 Tunnel 与 Connector。启动器固定 Runtime-only v0.0.21，已用现有授权私有连接实测，全新绑定仍待验收。npm 安装后用 `codex-bridge start` 启动。维护者从源码运行时将 Git 加入 PATH，再从 checkout 根目录运行 `npm run start`。首次使用先运行 `codex-bridge configure` 或 `npm run start:configure`，输入已有的 Tunnel ID 和 Runtime Key。启动器最多等待 90 秒，只有确认本次启动的 Runtime 在 `/health/control-plane` 报告成功 poll，且监听和健康地址记录仍归属该进程，才会持久化凭据供后续复用。凭据保存在当前 Windows 用户的 `%LOCALAPPDATA%\CodexBridge\instances\<instance-id>\tunnel.local.json`。ID 为普通文本，Runtime Key 由 Windows DPAPI 加密。
+Windows 11 上使用 PowerShell 7.2+、带 npm 的 Node.js 22.13+ 和已登录的本机 Codex CLI。启动器固定使用 Tunnel Runtime-only v0.0.21。项目已用该版本实测已有的授权私有连接。以下步骤依据官方文档编写，项目尚未验收全新绑定。
+
+### 首次连接
+
+1. **核对访问权限。** 选定拥有或管理 Tunnel 的 OpenAI Platform 组织，以及将使用它的 ChatGPT 工作区。创建或编辑 Tunnel 需要 Platform 组织所有者或 RBAC 管理员授予 **Tunnels Read + Manage**。运行 Runtime 或在 ChatGPT 选择 Tunnel 需要 **Tunnels Read + Use**。添加和使用自定义 MCP 服务器另受 ChatGPT 工作区权限约束。功能是否可用取决于账号开放情况、权限和工作区安全设置。 [Secure MCP Tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels) · [Platform 权限](https://developers.openai.com/api/docs/guides/rbac)
+2. **获取 Tunnel ID 和 Runtime API Key。** 在 [Platform Tunnels](https://platform.openai.com/settings/organization/tunnels) 创建或复用已获授权的 Tunnel。关联拥有或管理它的 Platform 组织和目标 ChatGPT 工作区，然后复制 `tunnel_id`。在对应组织的 [API keys](https://platform.openai.com/settings/organization/api-keys) 创建 **Restricted** 运行密钥，授予 **Tunnels Read + Use**。密钥对应的主体也需要对目标 Tunnel 有这些权限。Runtime 配置中不要使用 Admin API Key、**Manage** 或不受限的 **All** 权限。 [官方首次设置指南](https://github.com/openai/tunnel-client/blob/master/docs/onboarding.md) · [Tunnel 角色和密钥](https://github.com/openai/tunnel-client/blob/master/docs/permissions.md#creating-keys)
+3. **在本机配置、启动并检查。** 在本机 PowerShell 按下表顺序操作。左列仅适用于 npm 发布后的安装版。源码方式需将 Git 加入 PATH，并在 checkout 根目录运行右列命令。
+
+   | 步骤 | npm 安装版 | 源码 checkout |
+   | --- | --- | --- |
+   | 前台配置 | `codex-bridge configure` | `npm run start:configure` |
+   | 托管启动 | `codex-bridge start` | `npm run start` |
+   | 本机检查 | `codex-bridge doctor` | `npm run doctor` |
+
+   在本机配置提示中输入 ID 和密钥。启动器会掩蔽密钥，最多等待 90 秒，核实本次启动的 Runtime 在 `/health/control-plane` 成功 poll 且进程归属正确后保存。看到 **Saved Tunnel credentials for this Windows user.** 后，分别在两个前台控制台按 Ctrl+C，停止 Tunnel 和 Bridge，再运行 `start`，随后运行 `doctor`。工具发现和调用期间保持托管实例运行。使用 `--config` 时，请全程选择同一文件。
+4. **添加私有插件并验证连接。** 在 ChatGPT 网页版切换至目标工作区，打开 [Plugins](https://chatgpt.com/plugins)，选择 **+**、**Add custom MCP server**，再在 **Connection** 下选择 **Tunnel**。选择目标 Tunnel，或在表单允许时粘贴 `tunnel_id`。使用本项目启动器时，插件表单中的认证选择 **No authentication**。在这条链路上 ChatGPT 无需提供额外的 MCP OAuth 凭据，由本机 Runtime 为工具发现和调用附加 `X-Codex-Bridge-Token`，Bridge 会校验该请求头。阅读风险提示并确认接受后，选择 **Create as a plugin**。在同一工作区安装或启用私有插件，在会话中选用它，并请它用 `codex_query` 调用 `{"method":"bridge/status"}`。返回 `ready: true` 才确认 ChatGPT 到 Bridge 的链路就绪。 [添加自定义 MCP 服务器](https://developers.openai.com/api/docs/guides/custom-mcp-server)
+
+**区分两个凭据。** Runtime API Key 作为 `CONTROL_PLANE_API_KEY`，用于 Runtime 向 OpenAI 认证。启动器将 ID 以普通文本保存，并用 Windows DPAPI 保护密钥，存放在当前用户的 `%LOCALAPPDATA%\CodexBridge\instances\<instance-id>\tunnel.local.json`。除非显式提供，启动器会自动生成并加密保存本机 `CODEX_BRIDGE_TOKEN`，供 Runtime 向本机 Bridge 认证。两个秘密都只留在本机受保护的配置流程中，不要放入 ChatGPT、插件表单、命令行、截图或日志。Bridge 保持回环监听。
+
+#### 首次连接排错
+
+- **设置入口缺失或权限不足：** 请 Platform 组织所有者或 RBAC 管理员核对组织与对应权限。Runtime poll 返回 403 时，核对受限密钥的 **Read + Use** 和密钥主体对该 Tunnel 的访问。ChatGPT 自定义 MCP 权限或安全限制请向工作区管理员核实。
+- **ChatGPT 中找不到 Tunnel：** 确认已切换至目标工作区，Platform Tunnels 已列出该工作区关联，且创建插件的操作者有 **Read + Use**。只有 Platform 组织关联时，工作区列表可能为空。如果企业组织与工作区无法通过现有设置完成关联，请联系 OpenAI 客户团队，询问经审核的关联方式。 [Secure MCP Tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels#associate-tunnels-with-the-right-organizations-and-workspaces)
+- **连接或工具发现失败：** 凭据未保存时，检查 Tunnel ID、Runtime 密钥权限，以及默认控制平面是否可出站访问 `api.openai.com:443`。若 `doctor` 失败，先看本机组件和 Runtime 的诊断结果。若它通过但 `bridge/status` 失败，确认托管实例仍在运行，私有插件在目标工作区已启用，Tunnel ID 和认证选项与上述步骤一致。恢复连接后刷新插件工具。`doctor` 通过只说明本机检查通过。
 
 更换凭据时使用同一命令。遇到验证失败或在确认成功 poll 前退出，原有凭据会保留。`/readyz` 报告本机就绪。Key 的签发、撤销和轮换由上游及操作者负责。通过 `CONTROL_PLANE_TUNNEL_ID`、`CONTROL_PLANE_API_KEY` 提供的凭据优先且仅用于本次启动。托管启动要求两个变量齐备。前台启动可以提示补齐缺少的值。Bridge 的本机通信令牌由启动器自动生成并加密保存。切换托管模式前，分别停止前台 Tunnel 和 Bridge。
 
@@ -18,7 +41,7 @@ Windows 11 上使用 PowerShell 7.2+、带 npm 的 Node.js 22.13+ 和已登录�
 
 ## 启动诊断
 
-在仓库根目录的另一个 Windows 终端运行 `npm run doctor`。它依次检查原生 Codex CLI 版本、Bridge 的本机认证和 App Server 状态，以及 Tunnel Runtime 本机 `/readyz`。运行中的 Bridge 会显示已加载的沙箱、默认模型和推理等级。所有检查通过时退出码为 `0`，检查失败或出现部署身份告警时为 `1`。
+在另一个 Windows 终端运行 `codex-bridge doctor`（npm 安装版）或在源码仓库根目录运行 `npm run doctor`。它依次检查原生 Codex CLI 版本、Bridge 的本机认证和 App Server 状态，以及 Tunnel Runtime 本机 `/readyz`。运行中的 Bridge 会显示已加载的沙箱、默认模型和推理等级。所有检查通过时退出码为 `0`，检查失败或出现部署身份告警时为 `1`。
 
 旧启动器可能尚未记录 Tunnel 的本机健康地址。用新版 `npm run start` 启动 Tunnel 后可查看此项。若本机检查通过但 ChatGPT 工具调用失败，用 ChatGPT 的 `bridge/status` 验证连接。诊断命令只执行本机版本查询和健康探测，无需输入凭据。
 

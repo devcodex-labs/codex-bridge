@@ -4,7 +4,7 @@
 
 Codex Bridge 是采用 MIT 许可证的开源协作开发工具。你可以用 ChatGPT 讨论需求、规划和审查，让本机 Codex 读取真实仓库、运行命令、修改代码并执行测试。
 
-**安装前请确认：** 你已有获授权的私有 ChatGPT Connector 和对应 Tunnel。Bridge 无法开通这两项服务。缺少任一访问权限便无法完成 ChatGPT 连接。
+**安装前请确认：** 你的 OpenAI Platform 组织和 ChatGPT 工作区具备使用私有 Secure MCP Tunnel 的权限。若从零开始，请按[首次连接指南](docs/windows-workspace.md#首次连接)获取 Tunnel ID 和受限 Runtime API Key，并配置私有插件。
 
 **连接方式：** ChatGPT ↔ 私有 Connector 和 Tunnel ↔ Bridge ↔ 本机 Codex App Server。共享连接由一位可信操作者管理。Codex 和操作系统负责执行、原生审批和沙箱。Bridge 转发限定作用域的请求和结果，不另设智能体循环、执行引擎或 OS 沙箱。
 
@@ -12,11 +12,11 @@ Codex Bridge 是采用 MIT 许可证的开源协作开发工具。你可以用 C
 
 - Windows 11、PowerShell 7.2 或以上、Node.js 22.13 或以上及 npm。
 - 已安装并登录本机 Codex CLI。
-- 已配置私有 Connector 和 Tunnel，并持有可在本机输入的 Tunnel ID 和 Runtime Key。
+- 可以访问 Secure MCP Tunnel，并有权在目标 ChatGPT 工作区添加和使用私有自定义 MCP 服务器。
 
 ## 安装
 
-npm 安装从 1.0.1 开始，待该版本发布后即可使用下方命令。[v1.0.0](https://github.com/devcodex-labs/codex-bridge/releases/tag/v1.0.0) 是此前通过 GitHub 发布的版本。
+请在 1.0.1 发布到 npm 后再运行下方命令。[v1.0.0](https://github.com/devcodex-labs/codex-bridge/releases/tag/v1.0.0) 是此前通过 GitHub 发布的版本。
 
 ```powershell
 npm install -g codex-bridge
@@ -28,8 +28,8 @@ codex-bridge --version
 ## 快速开始
 
 1. **启动前核对配置。** 未传入 `--config` 时，若 `%LOCALAPPDATA%\CodexBridge\config.json` 存在，Bridge 会读取它。使用前先核对其沙箱和 `allowedRoots`。文件不存在且未传入 `--config` 时，才使用内建 `read-only` 沙箱和 `%LOCALAPPDATA%\CodexBridge\workspace`。
-2. **启动 Bridge。** 若此实例已有保存的凭据，运行 `codex-bridge start`。首次使用请在本机 PowerShell 运行 `codex-bridge configure`，输入已有的 Tunnel ID 和 Runtime Key，请勿在 ChatGPT 中输入。验证成功后，启动器会在当前 Windows 用户目录保存凭据，密钥由 DPAPI 保护。从 configure 切换到托管模式时，先停止两个前台控制台中的进程，再运行 `codex-bridge start`。两个本机服务就绪后命令退出，可以关闭原终端。
-3. **连接并检查。** 在 ChatGPT 中启用已有私有 Connector。在另一个 PowerShell 运行 `codex-bridge doctor`。再请 ChatGPT「检查我的 Codex Bridge 是否就绪」。前者检查本机组件，后者确认已有 Connector 能访问 Bridge。工具不可见或就绪检查失败时，参阅 [Windows 启动诊断](docs/windows-workspace.md#启动诊断)。
+2. **启动 Bridge。** 首次使用时，在本机 PowerShell 运行 `codex-bridge configure`，输入 Tunnel ID 和 Runtime API Key。启动器确认凭据已保存后，停止两个前台进程，再运行 `codex-bridge start`。该实例已保存凭据时，可直接运行 `start`。
+3. **连接并检查。** 运行 `codex-bridge doctor`，然后在 ChatGPT 添加或选择私有插件。请它用 `codex_query` 调用 `bridge/status`，核对是否返回 `ready: true`。设置和排错详见[首次连接指南](docs/windows-workspace.md#首次连接)。
 4. **试运行第一个任务。** 从配置的 `allowedRoots` 中选一个路径。使用内置默认配置时，选 `%LOCALAPPDATA%\CodexBridge\workspace`。请 ChatGPT「用本机 Codex 在 `<已授权路径>` 中运行 `Write-Output 'BRIDGE-HELLO'`，并报告任务是否完成」。
 
 ## 在 ChatGPT 中使用
