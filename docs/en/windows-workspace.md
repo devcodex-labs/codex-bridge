@@ -10,9 +10,17 @@ On Windows 11, use PowerShell 7.2+, Node.js 22.13+ with npm, and a signed-in loc
 npm run start
 ```
 
-At first launch, enter the existing ChatGPT Tunnel ID and Runtime Key. The launcher masks the key and waits up to 90 seconds for the launched Runtime’s `/health/control-plane` to report a successful poll. It checks ownership of the loopback listener and health record before saving. The ID is stored as plain text and the key is encrypted with Windows DPAPI for the current user in `%LOCALAPPDATA%\CodexBridge\instances\<instance-id>\tunnel.local.json`. The launcher separately generates and protects the local Bridge transport token.
+For first use, run `codex-bridge configure` or `npm run start:configure` and enter the existing ChatGPT Tunnel ID and Runtime Key. The launcher masks the key and waits up to 90 seconds for the launched Runtime’s `/health/control-plane` to report a successful poll. It checks ownership of the loopback listener and health record before saving. The ID is stored as plain text and the key is encrypted with Windows DPAPI for the current user in `%LOCALAPPDATA%\CodexBridge\instances\<instance-id>\tunnel.local.json`. The launcher separately generates and protects the local Bridge transport token.
 
-Use `npm run start:configure` to enter replacement credentials. If verification fails or the Runtime stops before a successful poll is verified, any existing credentials stay in place. `/readyz` reports startup readiness only. Key issuance, revocation and rotation belong to the upstream control plane and its operator. `CONTROL_PLANE_TUNNEL_ID` and `CONTROL_PLANE_API_KEY` take precedence for a regular launch and apply to that launch only. If only one is supplied, the launcher prompts for the other. When migrating a legacy setup, stop its Tunnel and Bridge in their own windows before starting the npm launcher.
+Use the same command to replace credentials. If verification fails or the Runtime stops before a successful poll is verified, any existing credentials stay in place. `/readyz` reports local readiness. Key issuance, revocation and rotation belong to the upstream control plane and its operator. `CONTROL_PLANE_TUNNEL_ID` and `CONTROL_PLANE_API_KEY` take precedence for one launch. Managed mode requires both when using environment credentials. The foreground launcher can prompt for a missing value. When switching from foreground mode, stop Tunnel and Bridge in their own windows first.
+
+### Manage a running instance
+
+Ordinary `start` runs Bridge and Tunnel in one independently managed Windows console. The invoking command waits for local readiness and exits. Keep the independent console open in the same interactive Windows logon session so that you can confirm approvals. Managed startup requires a local TTY. Use `start --foreground` to keep the legacy two-console behavior. Configure always uses the foreground launcher.
+
+Use `codex-bridge status`, `logs`, `stop` or `restart`, or the corresponding `npm run status`, `npm run logs`, `npm run stop` and `npm run restart` from the checkout. Select the same configuration for every command (for example, `npm run status -- --config .\config.json`). Status is nonzero when the managed instance is missing or local readiness cannot be verified. Use the same `CODEX_BRIDGE_TOKEN` override for health checks if you supplied one.
+
+Stop or restart interrupts the managed process group. Check tasks and approvals first. Managed mode cannot adopt an existing Bridge listener. On child exit it cleans up its own process group and can be started again after cleanup. The per-instance lifecycle record keeps at most 16 timestamps and event names for the most recent launch. See the independent console for detailed output and use `doctor` for component checks. These commands do not manage startup at Windows sign-in.
 
 ## Startup diagnostics
 
@@ -168,7 +176,7 @@ Use `model/list` to select a model and a supported reasoning effort. Send `model
 
 The card uses the host locale from MCP Apps initialization when available, otherwise the browser language. Non-Chinese locales use English. The language picker switches between English and Simplified Chinese without reloading the request or changing native content, form input or approval state.
 
-1. With no outstanding work to preserve, stop your old launcher and Bridge windows and run `npm run start` from the checkout. Interactive starts offer browser approvals by default and keep the local sandbox and reviewer settings. `auto_review` can settle eligible requests. `approvalPolicy: "never"` disables browser approvals. The Windows and manual entry points reject the retired --web-approvals flag.
+1. With no outstanding work to preserve, stop the old instance and run `npm run start` from the checkout. The local Bridge console supports independent confirmation and keeps the sandbox and reviewer settings. `auto_review` can settle eligible requests. `approvalPolicy: "never"` disables browser approvals. The Windows and manual entry points reject the retired --web-approvals flag.
 2. After deploying the update, refresh the private ChatGPT plugin. Verify `browserApprovals: true` in `bridge/status` and check that `codex_approval_card` and `codex_interaction_card` reference `ui://codex-bridge/approval-v4.html`. Verify that `codex_approval_read` is registered.
 3. Start an authorized task that can produce a native approval. Call `codex_receive` for the pending request and open the card with its `epoch`, Thread ID and handle.
 4. Review the preview directly in the card. Choose Approve once to request independent confirmation in the local Bridge console, then review the native details there. The console shows the exact confirmation to type. A missing terminal, denial or timeout prevents acceptance.
@@ -215,7 +223,7 @@ The harmless H05 command produced no human approval request. Positive local TTY 
 
 ## Apply and verify
 
-1. Save the local configuration. Stop both the launcher and Bridge in their own windows and run `npm run start` again. Stopping only Tunnel can leave the old Bridge running.
+1. Stop the old instance with its current configuration. Use `npm run stop` for managed mode or stop both the launcher and Bridge in their own foreground consoles. Save the new configuration and run `npm run start` again.
 2. Verify Authorized directories and its sandbox label in the Bridge terminal.
 3. From ChatGPT, query `bridge/status` for ready: true and the new epoch. `tempArtifactsDir` shows the configured root or null, and `workspace-write` also reports workspaceWrite.networkAccess.
 4. Run a scoped `thread/list` query for the authorized exact directory. An empty result.data means no matching visible records.
@@ -230,7 +238,7 @@ The harmless H05 command produced no human approval request. Positive local TTY 
 
 ## Upgrade and remove
 
-Before changing versions, record the working Bridge and Codex CLI versions. Finish or reconcile pending native operations and stop both Bridge and Tunnel in their terminals. Upgrade with `npm install -g codex-bridge@latest`, then run `codex-bridge start` and `codex-bridge doctor` with the same configuration. Maintainers running from source can return to the recorded checkout and matching CLI. See the [deployment identity guidance](../architecture.md#build-identity-and-upgrades). A new Bridge epoch invalidates old cursors and approvals. Read native history before resuming work or deciding how to handle an unknown write.
+Before changing versions, record the working Bridge and Codex CLI versions. Finish or reconcile pending native operations and run `codex-bridge stop` with the current configuration. For foreground mode, stop both processes in their own terminals. Upgrade with `npm install -g codex-bridge@latest`, then run `codex-bridge start` and `codex-bridge doctor` with the same configuration. Maintainers running from source can return to the recorded checkout and matching CLI. See the [deployment identity guidance](../architecture.md#build-identity-and-upgrades). A new Bridge epoch invalidates old cursors and approvals. Read native history before resuming work or deciding how to handle an unknown write.
 
 Before uninstalling, keep the selected private `config.json` (or legacy `config.local.json`) and artifacts you need outside the checkout. Stop the processes and remove the unneeded checkout and its dependency directory. Treat the launcher cache, saved credentials and default workspace under %LOCALAPPDATA%\CodexBridge separately so you can keep needed data. Installed Codex, its own configuration and history, and the upstream private connector have their own lifecycle.
 

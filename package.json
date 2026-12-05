@@ -22,9 +22,13 @@
   "scripts": {
     "start": "node scripts/start.mjs",
     "start:configure": "node scripts/start.mjs --configure",
+    "stop": "node scripts/start.mjs --stop",
+    "restart": "node scripts/start.mjs --restart",
+    "status": "node scripts/start.mjs --status",
+    "logs": "node scripts/start.mjs --logs",
     "doctor": "node scripts/start.mjs --doctor",
     "poc:g01": "node poc/g01/server.mjs",
-    "test": "node --test poc/g01/markers.test.mjs tests/app-server.test.mjs tests/boundary-messages.test.mjs tests/bridge.test.mjs poc/g01/mcp.test.mjs tests/mcp-core.test.mjs tests/native-controller.test.mjs tests/startup.test.mjs tests/release-package.test.mjs",
+    "test": "node --test poc/g01/markers.test.mjs tests/app-server.test.mjs tests/boundary-messages.test.mjs tests/bridge.test.mjs poc/g01/mcp.test.mjs tests/mcp-core.test.mjs tests/native-controller.test.mjs tests/startup.test.mjs tests/release-package.test.mjs tests/windows-lifecycle.test.mjs",
     "test:mcp": "node --test poc/g01/mcp.test.mjs",
     "test:core": "node --test tests/app-server.test.mjs tests/boundary-messages.test.mjs tests/bridge.test.mjs",
     "test:integration": "node --test poc/g01/mcp.test.mjs tests/mcp-core.test.mjs tests/native-controller.test.mjs tests/startup.test.mjs"
@@ -59,6 +63,7 @@
     "scripts/cli.mjs",
     "scripts/start-windows.ps1",
     "scripts/start.mjs",
+    "scripts/windows-lifecycle.ps1",
     "src/app-server.mjs",
     "src/approval.html",
     "src/approvals.mjs",

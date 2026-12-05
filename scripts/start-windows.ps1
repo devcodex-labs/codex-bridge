@@ -1,7 +1,10 @@
 #Requires -Version 7.2
 [CmdletBinding()]
 param([switch]$Configure, [switch]$Doctor, [switch]$Help, [switch]$WebApprovals, [switch]$InitializeFunctionsOnly, [switch]$Installed,
-    [Alias('Config')][string]$ConfigurationPath)
+    [Alias('Config')][string]$ConfigurationPath,
+    [ValidateSet('start', 'stop', 'restart', 'status', 'logs')][string]$Lifecycle,
+    [ValidatePattern('^[a-f0-9]{32}$')][string]$ManagedRun,
+    [ValidatePattern('^[a-f0-9]{64}$')][string]$ExpectedInstance)
 
 $ErrorActionPreference = 'Stop'
 if (-not $IsWindows) { throw 'Run this launcher on Windows in PowerShell 7.2 or later.' }
@@ -266,11 +269,14 @@ function Get-TunnelHealthAddress([string]$HealthFile) {
     return @{ port = [int]$Matches[1] }
 }
 
-function Get-TunnelReadiness([string]$HealthFile, $Spec, [int]$BridgePort) {
+function Get-TunnelReadiness([string]$HealthFile, $Spec, [int]$BridgePort, [int]$ExpectedRuntimePid) {
     $health = Get-TunnelHealthAddress $HealthFile
     if (!$health.port) { return $health }
     $healthPort = $health.port
     $before = Get-TunnelListenerIdentity $healthPort $Spec $HealthFile $BridgePort
+    if ($ExpectedRuntimePid -and $before.id -ne $ExpectedRuntimePid) {
+        return @{ ready = $false; binding = 'unknown'; detail = 'The Tunnel listener is not owned by this launcher.' }
+    }
     if ($before.state -ne 'match') {
         $detail = if ($before.state -eq 'mismatch') { 'Loopback listener does not match the pinned Tunnel Runtime.' }
             else { 'Tunnel readiness unknown: cannot verify the loopback listener and its launch scope.' }
@@ -364,7 +370,8 @@ function ConvertFrom-TunnelHealthTime($Value) {
         [Globalization.DateTimeStyles]::AssumeUniversal, [ref]$time)) { return $time.UtcDateTime }
 }
 
-function Invoke-TunnelRuntime($Spec, [string[]]$RuntimeArguments, $Candidate, [string]$HealthFile, [int]$BridgePort) {
+function Invoke-TunnelRuntime($Spec, [string[]]$RuntimeArguments, $Candidate, [string]$HealthFile, [int]$BridgePort,
+    $Managed, $StopEvent, $Bridge, [string]$LifecycleFile, $Config, [string]$InstanceDirectory) {
     $start = [Diagnostics.ProcessStartInfo]::new($Spec.path)
     $start.UseShellExecute = $false
     $start.WorkingDirectory = (Get-Location).ProviderPath
@@ -374,12 +381,29 @@ function Invoke-TunnelRuntime($Spec, [string[]]$RuntimeArguments, $Candidate, [s
     # Share the launcher's console and standard handles so output streams live and Ctrl+C reaches the Runtime.
     $runtime = [Diagnostics.Process]::Start($start)
     try {
+        if ($Managed) {
+            $Managed.runtime = @{ pid = $runtime.Id; started = $runtime.StartTime.ToUniversalTime().Ticks }
+        }
         if ($Candidate.save) {
             Write-Host 'Waiting for a successful Tunnel control-plane poll before saving credentials.'
             try { $result = Save-VerifiedTunnelCredentials $Candidate $HealthFile $Spec $BridgePort $runtime }
             catch { $result = 'verification-error' }
             if ($result -eq 'saved') { Write-Host 'Saved Tunnel credentials for this Windows user.' }
             else { Write-Host "Tunnel credentials were not saved ($result)." }
+        }
+        if ($Managed) {
+            $deadline = [DateTime]::UtcNow.AddSeconds(90)
+            while (!$StopEvent.WaitOne(250) -and !$Bridge.HasExited -and !$runtime.HasExited) {
+                if ($Managed.phase -eq 'starting' -and
+                    (Test-ManagedReadiness $Config $InstanceDirectory $Managed)) {
+                    Set-LifecyclePhase $Managed $LifecycleFile 'ready' 'ready'
+                }
+                if ($Managed.phase -eq 'starting' -and [DateTime]::UtcNow -ge $deadline) {
+                    throw 'Bridge and Tunnel did not become ready.'
+                }
+            }
+            if ($StopEvent.WaitOne(0)) { return }
+            throw 'One of the managed processes exited.'
         }
         while (!$runtime.HasExited) { Start-Sleep -Milliseconds 250 }
         if ($runtime.ExitCode -ne 0) { throw "Tunnel Runtime exited with code $($runtime.ExitCode)." }
@@ -557,21 +581,30 @@ $configArguments = if ($PSBoundParameters.ContainsKey('ConfigurationPath')) {
 }
 $config = Get-LauncherConfig $node $project $configArguments
 $config.installed = $Installed.IsPresent
+if ($Installed -and !$Doctor) {
+    $build = & $node (Join-Path $project 'src/index.mjs') --package-check
+    if ($LASTEXITCODE -ne 0 -or ($build | ConvertFrom-Json).state -ne 'package-match') {
+        throw 'Cannot verify the installed Bridge package and dependencies. Reinstall the approved package with npm.'
+    }
+}
 $stateDirectory = $config.dataRoot
 $instanceDirectory = Join-Path $stateDirectory ("instances/" + $config.instanceId)
+$caller = (Get-Location).ProviderPath
+if ($Lifecycle -or $ManagedRun) {
+    . (Join-Path $PSScriptRoot 'windows-lifecycle.ps1')
+    if ($Lifecycle) { exit (Invoke-BridgeLifecycle $Lifecycle $config $instanceDirectory $PSCommandPath $caller) }
+    if ($config.instanceId -cne $ExpectedInstance) { throw 'The Bridge instance changed before managed startup.' }
+}
 $suppliedTunnelId = $env:CONTROL_PLANE_TUNNEL_ID
 $suppliedKey = $env:CONTROL_PLANE_API_KEY
 Remove-Item -LiteralPath Env:CONTROL_PLANE_API_KEY, Env:CONTROL_PLANE_TUNNEL_ID -ErrorAction SilentlyContinue
 Push-Location $project
 $launcherLock = $null
+$managed = $null
+$stopEvent = $null
+$lifecycleFile = Join-Path $instanceDirectory 'lifecycle.json'
 try {
     if ($Doctor) { exit (Invoke-BridgeDoctor $node $stateDirectory $config) }
-    if ($Installed) {
-        $build = & $node (Join-Path $project 'src/index.mjs') --package-check
-        if ($LASTEXITCODE -ne 0 -or ($build | ConvertFrom-Json).state -ne 'package-match') {
-            throw 'Cannot verify the installed Bridge package and dependencies. Reinstall the approved package with npm.'
-        }
-    }
     New-Item -ItemType Directory -Path $instanceDirectory -Force | Out-Null
     try {
         $launcherLock = [IO.File]::Open((Join-Path $instanceDirectory 'launcher.lock'),
@@ -579,12 +612,29 @@ try {
     } catch [IO.IOException] { throw 'Cannot acquire the Bridge instance launcher lock. Check for another launcher.' }
     $port = $config.port
     $endpoint = "http://127.0.0.1:$port/mcp"
+    if ($ManagedRun) {
+        Enter-BridgeJob
+        $owner = Get-Process -Id $PID
+        $managed = @{ instance = $config.instanceId; run = $ManagedRun; pid = $PID
+            started = $owner.StartTime.ToUniversalTime().Ticks; events = @() }
+        $newEvent = $false
+        $stopEvent = [Threading.EventWaitHandle]::new($false, [Threading.EventResetMode]::ManualReset,
+            (Get-LifecycleEventName $managed), [ref]$newEvent)
+        if (!$newEvent) { throw 'Cannot establish managed Bridge shutdown control.' }
+        Set-LifecyclePhase $managed $lifecycleFile 'starting' 'startup'
+        if (!(Test-ManagedBridgePort $port 0)) { throw 'The Bridge port is already in use. Managed mode cannot adopt an existing listener.' }
+        if (!(Test-ManagedCredentialInput $instanceDirectory $suppliedTunnelId $suppliedKey)) {
+            throw 'Managed startup requires saved Tunnel credentials. Run configure in a local terminal first.'
+        }
+        $candidate = Get-TunnelCredentials $instanceDirectory $suppliedTunnelId $suppliedKey
+    }
     if (!$env:CODEX_BRIDGE_TOKEN) {
         $env:CODEX_BRIDGE_TOKEN = Get-LoopbackToken $instanceDirectory
     }
-    $probe = Get-BridgeProbe $endpoint $env:CODEX_BRIDGE_TOKEN
+    $probe = if (!$managed) { Get-BridgeProbe $endpoint $env:CODEX_BRIDGE_TOKEN }
     $status = $probe.status
     if (!$status -and $probe.http) { throw "Another loopback listener answered HTTP $($probe.http) without an authenticated Bridge status." }
+    if ($managed -and $status) { throw 'Managed mode cannot adopt an existing Bridge listener.' }
     if (!$status) {
         if (!$Installed) {
             $stamp = 'node_modules/.codex-bridge-lock'
@@ -599,15 +649,31 @@ try {
             }
         }
 
-        # A separate console keeps the Bridge and its local approval prompt alive when the Tunnel stops.
-        $shell = (Get-Process -Id $PID).Path
-        $bridgeArgs = '-NoLogo -NoProfile -NoExit -EncodedCommand ' + (Get-BridgeCommand $node $project $config)
-        $bridge = Start-Process -FilePath $shell -ArgumentList $bridgeArgs -WorkingDirectory $project -PassThru
+        if ($managed) {
+            if ($stopEvent.WaitOne(0)) { throw 'Managed startup was cancelled.' }
+            if (!(Test-ManagedBridgePort $port 0)) { throw 'The Bridge port is already in use.' }
+            $start = [Diagnostics.ProcessStartInfo]::new($node)
+            $start.UseShellExecute = $false
+            $start.Environment['CODEX_BRIDGE_EXPECT_INSTANCE'] = $config.instanceId
+            $start.Environment['CODEX_BRIDGE_REQUIRE_LOCAL_CONSOLE'] = '1'
+            $start.ArgumentList.Add((Join-Path $project 'src/index.mjs'))
+            if ($Installed) { $start.ArgumentList.Add('--installed') }
+            if ($config.configPath) { $start.ArgumentList.Add($config.configPath) }
+            $bridge = [Diagnostics.Process]::Start($start)
+            $managed.bridge = @{ pid = $bridge.Id; started = $bridge.StartTime.ToUniversalTime().Ticks }
+        } else {
+            # Legacy foreground operation keeps Bridge available after Tunnel exits.
+            $shell = (Get-Process -Id $PID).Path
+            $bridgeArgs = '-NoLogo -NoProfile -NoExit -EncodedCommand ' + (Get-BridgeCommand $node $project $config)
+            $bridge = Start-Process -FilePath $shell -ArgumentList $bridgeArgs -WorkingDirectory $project -PassThru
+        }
         $deadline = [DateTime]::UtcNow.AddSeconds(90)
         do {
             Start-Sleep -Milliseconds 250
-            $status = (Get-BridgeProbe $endpoint $env:CODEX_BRIDGE_TOKEN).status
-        } while (!$status -and !$bridge.HasExited -and [DateTime]::UtcNow -lt $deadline)
+            if (!$managed -or (!$bridge.HasExited -and (Test-ManagedBridgePort $port $bridge.Id))) {
+                $status = (Get-BridgeProbe $endpoint $env:CODEX_BRIDGE_TOKEN).status
+            }
+        } while (!$status -and !$bridge.HasExited -and (!$managed -or !$stopEvent.WaitOne(0)) -and [DateTime]::UtcNow -lt $deadline)
     }
     if ($status) {
         if ($status.build.instanceId -cne $config.instanceId) { throw 'The loopback listener belongs to another or unverified Bridge instance.' }
@@ -617,13 +683,19 @@ try {
     if (!$status.ready) {
         throw 'Bridge did not become ready. Check the other PowerShell window for the Codex startup error, then close it after reading the error.'
     }
-    Write-Host 'Bridge ready. The Bridge window stays open when the Tunnel stops.'
-    $candidate = Get-TunnelCredentials $instanceDirectory $suppliedTunnelId $suppliedKey -Configure:$Configure
+    if ($managed) {
+        if ($stopEvent.WaitOne(0)) { throw 'Managed startup was cancelled.' }
+        if (!(Test-ManagedBridgePort $port $bridge.Id)) { throw 'Cannot verify the managed Bridge listener.' }
+    } else {
+        Write-Host 'Bridge ready. The Bridge window stays open when the Tunnel stops.'
+        $candidate = Get-TunnelCredentials $instanceDirectory $suppliedTunnelId $suppliedKey -Configure:$Configure
+    }
     $null = Install-TunnelRuntime $stateDirectory
     $spec = Get-TunnelRuntimeSpec $stateDirectory
 
     $healthFile = Join-Path $instanceDirectory 'health-url'
-    Write-Host 'Keep this window open and refresh the existing private ChatGPT connector when the Runtime is ready.'
+    Write-Host 'Keep this window available and refresh the existing private ChatGPT connector when the Runtime is ready.'
+    if ($managed -and $stopEvent.WaitOne(0)) { throw 'Managed startup was cancelled.' }
     $runtimeArgs = @(
         'run'
         "--mcp.server-url=channel=main,url=$endpoint"
@@ -634,8 +706,23 @@ try {
         '--health.listen-addr=127.0.0.1:0'
         "--health.url-file=$healthFile"
     )
-    Invoke-TunnelRuntime $spec $runtimeArgs $candidate $healthFile $port
+    Invoke-TunnelRuntime $spec $runtimeArgs $candidate $healthFile $port $managed $stopEvent $bridge $lifecycleFile $config $instanceDirectory
+} catch {
+    if ($managed -and $stopEvent) {
+        if ($stopEvent.WaitOne(0)) { Set-LifecyclePhase $managed $lifecycleFile 'stopped' 'shutdown' }
+        else {
+            $event = if ($managed.phase -eq 'ready') { 'child-exited' } else { 'startup-failed' }
+            Set-LifecyclePhase $managed $lifecycleFile 'failed' $event
+        }
+    }
+    throw
 } finally {
+    if ($stopEvent) {
+        if ($managed.phase -eq 'ready' -and $stopEvent.WaitOne(0)) {
+            Set-LifecyclePhase $managed $lifecycleFile 'stopped' 'shutdown'
+        }
+        $stopEvent.Dispose()
+    }
     if ($launcherLock) { $launcherLock.Dispose() }
     if ($null -ne $suppliedKey) { $env:CONTROL_PLANE_API_KEY = $suppliedKey }
     else { Remove-Item Env:CONTROL_PLANE_API_KEY -ErrorAction SilentlyContinue }

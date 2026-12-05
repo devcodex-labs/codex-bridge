@@ -234,6 +234,10 @@ async function main() {
   if (process.env.CODEX_BRIDGE_EXPECT_INSTANCE && process.env.CODEX_BRIDGE_EXPECT_INSTANCE !== instanceId) {
     throw new Error('Invalid local Bridge instance; configuration changed before startup');
   }
+  const interactive = process.stdin.isTTY && process.stderr.isTTY;
+  if (process.env.CODEX_BRIDGE_REQUIRE_LOCAL_CONSOLE === '1' && !interactive) {
+    throw new Error('Bridge requires a local Windows console for independent confirmations in managed mode.');
+  }
   const { build, approvalHtml, progressHtml } = await readDeployment(undefined, { installed });
   if (installed && build.state !== 'package-match') {
     throw new Error('Could not verify the installed Bridge package and dependencies. Reinstall the approved package with npm.');
@@ -254,7 +258,6 @@ async function main() {
   const { NativeIdentityError, resolveCodexExecutable, verifyNativeExecutable } = native;
   const { startMcp } = mcp;
   const { NativeController } = controllerModule;
-  const interactive = process.stdin.isTTY && process.stderr.isTTY;
   const browserApproval = productionBrowserApproval(interactive, config.approvalPolicy);
   if (browserApproval.bridgeOptions.browserApprovals && !approvalHtml?.trim()) throw new Error('Cannot read the browser approval resource at startup');
   if (!progressHtml?.trim()) throw new Error('Cannot read the browser progress resource at startup');

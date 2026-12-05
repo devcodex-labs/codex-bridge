@@ -11,6 +11,7 @@ export const bridgeVersion = pkg.version;
 const root = fileURLToPath(new URL('..', import.meta.url));
 const files = [
   'package.json', 'package-lock.json', 'scripts/cli.mjs', 'scripts/start.mjs', 'scripts/start-windows.ps1', 'scripts/chrome-doctor.mjs',
+  'scripts/windows-lifecycle.ps1',
   'src/app-server.mjs', 'src/approval.html', 'src/approvals.mjs', 'src/boundary.mjs',
   'src/bridge.mjs', 'src/browser-approval.mjs', 'src/codex-executable.mjs', 'src/deployment.mjs',
   'src/diagnostics.mjs', 'src/elicitation.mjs', 'src/index.mjs', 'src/mcp.mjs',

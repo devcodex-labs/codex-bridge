@@ -120,7 +120,7 @@ test('N02-R01 explicit CLI config values can start with dashes', {
   await writeFile(join(install, 'scripts', 'start-windows.ps1'),
     launcher.replace(anchor, anchor + '\nif ($Configure -and $config.port -eq 18985) { exit 37 }\n' +
       '[pscustomobject]@{ port = $config.port; installed = [bool]$Installed; configure = [bool]$Configure; ' +
-      'doctor = [bool]$Doctor; path = $config.configPath; instanceId = $config.instanceId } | ConvertTo-Json -Compress\nexit 0'));
+      'doctor = [bool]$Doctor; lifecycle = $Lifecycle; path = $config.configPath; instanceId = $config.instanceId } | ConvertTo-Json -Compress\nexit 0'));
   const unusual = join(caller, '--workspace.json');
   await writeFile(unusual, '{"port":18983}');
   await writeFile(join(caller, 'regular.json'), '{"port":18984}');
@@ -180,6 +180,16 @@ test('N02-R01 explicit CLI config values can start with dashes', {
   assert.equal(started.installed, true);
   assert.equal(started.configure, false);
   assert.equal(started.doctor, false);
+  assert.equal(started.lifecycle, 'start');
+  const foreground = installed('start', '--foreground', '--config', 'with spaces.json');
+  assert.equal(foreground.status, 0, foreground.stderr);
+  assert.equal(JSON.parse(foreground.stdout).lifecycle, '');
+  for (const command of ['stop', 'restart', 'status', 'logs']) {
+    const result = installed(command, '--config', '--workspace.json');
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(JSON.parse(result.stdout).lifecycle, command);
+    assert.equal(installed(command, '--foreground').status, 1);
+  }
   for (const [file, port] of [...cases, ['with spaces.json', 18986]]) {
     const original = installed('start', '--configure', '--config', file);
     const alias = installed('configure', '--config', file);
@@ -214,6 +224,20 @@ test('N02-R01 explicit CLI config values can start with dashes', {
   }
   assert.equal(installed('start', '--configure', '--config', 'forward-exit.json').status, 37);
   assert.equal(installed('configure', '--config', 'forward-exit.json').status, 37);
+});
+
+test('managed Bridge refuses to start without a local console', async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'codex-bridge-no-tty-')));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const config = join(root, 'config.json');
+  await writeFile(config, '{}');
+  const result = spawnSync(process.execPath, [entry, config], {
+    cwd: root, encoding: 'utf8', timeout: 10000, windowsHide: true,
+    env: { ...process.env, LOCALAPPDATA: root, XDG_DATA_HOME: root, HOME: root, USERPROFILE: root,
+      CODEX_BRIDGE_EXPECT_INSTANCE: '', CODEX_BRIDGE_TOKEN: token, CODEX_BRIDGE_REQUIRE_LOCAL_CONSOLE: '1' }
+  });
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /requires a local Windows console/);
 });
 
 test('N01 package CLI help, version and unknown command work without user configuration', async () => {

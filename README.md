@@ -27,8 +27,8 @@ The first start needs network access to the authorized upstream service. If the 
 
 ## Quick start
 
-1. **Check the configuration before starting.** Without `--config`, Bridge reads `%LOCALAPPDATA%\CodexBridge\config.json` if it exists. Review its sandbox and `allowedRoots` before using it. Only when that file is absent and you omit `--config` does Bridge use the built-in `read-only` sandbox and `%LOCALAPPDATA%\CodexBridge\workspace`. Then run `codex-bridge start`.
-2. **Enter Tunnel credentials locally.** At the first prompts in PowerShell, enter the existing Tunnel ID and Runtime Key. Keep both out of ChatGPT. After verifying the Runtime is ready, the launcher saves credentials for reuse under your Windows account and protects the key with Windows DPAPI.
+1. **Check the configuration before starting.** Without `--config`, Bridge reads `%LOCALAPPDATA%\CodexBridge\config.json` if it exists. Review its sandbox and `allowedRoots`. If that file is absent and you omit `--config`, Bridge uses the built-in `read-only` sandbox and `%LOCALAPPDATA%\CodexBridge\workspace`.
+2. **Start Bridge.** If credentials are already saved for this instance, run `codex-bridge start`. For first use, run `codex-bridge configure` in a local PowerShell and enter the existing Tunnel ID and Runtime Key there. Keep both out of ChatGPT. Once verification succeeds, the launcher saves the credentials under your Windows account and protects the key with DPAPI. Configure runs in the foreground. To switch to managed mode, stop both foreground consoles, then run `codex-bridge start`. The original command exits when both local services are ready. Keep the separate Bridge console open for approval prompts.
 3. **Connect and check.** Open ChatGPT with your existing private Connector enabled. In a second PowerShell, run `codex-bridge doctor`. Then ask ChatGPT, “Check whether my Codex Bridge is ready.” Doctor checks the local components. The ChatGPT check verifies that the existing Connector can reach Bridge. If the tools are missing or readiness fails, see [Windows startup diagnostics](docs/en/windows-workspace.md#startup-diagnostics).
 4. **Try your first task.** Pick a path from `Authorized directories` in the Bridge startup output. Ask, “Use local Codex in `<authorized path>`. Run `Write-Output 'BRIDGE-HELLO'` and report whether the task completed.” Check that the response contains the marker and a completed status.
 
@@ -55,7 +55,7 @@ The editor opens Notepad and preserves existing files. If the file is missing, i
 - Choose `read-only` for inspection, `workspace-write` for edits under native workspace rules, or `danger-full-access` only when you intend to grant the Windows user's file and network access.
 - New sessions default to `high` reasoning effort. Set `xhigh` explicitly only where native Codex supports it.
 
-Before switching configurations, finish or reconcile active tasks and pending approvals. Press **Ctrl+C in both the old launcher and Bridge consoles** and confirm both have stopped. Changes do not hot-reload, and an old instance can still hold the same port.
+Before editing or switching a running configuration, finish or reconcile active tasks and pending approvals. Stop the old instance using its current configuration. Changes do not hot-reload, and changing the configuration path or port selects a different instance.
 
 For a separate config, use the same `--config` path throughout. Relative paths are resolved from the calling directory. Open and review the selected file first.
 
@@ -70,7 +70,7 @@ codex-bridge start --config .\bridge-config.json
 codex-bridge doctor --config .\bridge-config.json
 ```
 
-If prompted at startup, enter Tunnel credentials only in the local terminal. Run doctor with the same `--config` and check `Sandbox`. Check `Authorized directories` in the Bridge startup output for the actual project paths.
+If the instance has no saved credentials, run `codex-bridge configure` with the same `--config` first. Run doctor with the same `--config` and check `Sandbox`. Check `Authorized directories` in the Bridge console for the actual project paths.
 
 To replace the saved Tunnel credentials, use `codex-bridge configure`. Pass the same `--config` path when using an explicit file. Configure may start Bridge and Tunnel. See [Windows configuration](docs/en/windows-workspace.md#choose-working-directories).
 
@@ -82,7 +82,9 @@ codex-bridge configure --config .\bridge-config.json
 
 ## Stop, upgrade or uninstall
 
-Finish or reconcile active tasks and approvals, then press **Ctrl+C in both the launcher and Bridge consoles**. Stopping only the launcher or Tunnel can leave Bridge running.
+Use `codex-bridge status` for local readiness and `codex-bridge logs` for recent lifecycle events. Use `codex-bridge stop` or `codex-bridge restart` with the same `--config` in the same Windows logon session. Stop and restart end the managed Bridge, Tunnel and their children. Finish or reconcile active tasks and approvals first.
+
+Use `codex-bridge start --foreground` for interactive troubleshooting. In foreground or configure mode, stop both the launcher and Bridge with **Ctrl+C in each console**. Lifecycle commands manage instances created by regular `start`.
 
 Upgrade after both processes have stopped.
 

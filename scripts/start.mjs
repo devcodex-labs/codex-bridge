@@ -6,7 +6,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const configEditUsage = 'codex-bridge config edit [--config <path>]';
-export const packageUsage = 'Usage: codex-bridge [--help | --version | start [--configure] | configure | doctor] [--config <path>]\n' +
+export const packageUsage = 'Usage: codex-bridge [--help | --version | start [--configure | --foreground] | configure | doctor] [--config <path>]\n' +
+  '       codex-bridge {stop|restart|status|logs} [--config <path>]\n' +
   `       ${configEditUsage}\n` +
   'config edit opens the Bridge JSON configuration in Notepad on Windows.\n' +
   'configure is equivalent to start --configure and may start Bridge and Tunnel.\n';
@@ -124,22 +125,31 @@ export function launch(input, installedCommand) {
   const windows = process.platform === 'win32';
   const entry = fileURLToPath(new URL(windows ? './start-windows.ps1' : '../src/index.mjs', import.meta.url));
   const switches = new Map([['--configure', '-Configure'], ['--doctor', '-Doctor'], ['--help', '-Help'], ['--web-approvals', '-WebApprovals']]);
+  const sourceCommand = input.length && ['--stop', '--restart', '--status', '--logs'].includes(input[0]) ? input.shift().slice(2) : undefined;
+  const command = installedCommand ?? sourceCommand;
+  const foreground = windows && input.includes('--foreground');
+  if (foreground) switches.set('--foreground', '');
   const configIndex = windows ? input.indexOf('--config') : -1;
   const config = configIndex < 0 ? undefined : input.splice(configIndex, 2)[1];
 
-  if (!windows && (installed || (input.length === 1 && ['--configure', '--doctor'].includes(input[0])))) {
+  if (!windows && (installed || sourceCommand || (input.length === 1 && ['--configure', '--doctor', '--foreground'].includes(input[0])))) {
     process.stderr.write('This command uses the Windows launcher.\n');
     process.exitCode = 1;
   } else if (windows && ((configIndex >= 0 && (!config || config === '--' || config === '--config' || switches.has(config))) ||
     input.length > 1 || input.some(argument => !switches.has(argument)) ||
-    (installed && input.some(argument => argument !== (installedCommand === 'doctor' ? '--doctor' : '--configure'))))) {
+    (command && input.some(argument => !(command === 'doctor' ? ['--doctor'] :
+      command === 'start' ? ['--configure', '--foreground'] : []).includes(argument))))) {
     process.stderr.write(installed ? packageUsage :
-      'Usage: npm run start, npm run start:configure, or npm run doctor, with optional -- --config <path>\n');
+      'Usage: npm run start, npm run start:configure, or npm run doctor, with optional -- --config <path>\n' +
+      '       npm run {stop|restart|status|logs}, with optional -- --config <path>\n' +
+      '       npm run start -- --foreground\n');
     process.exitCode = 1;
   } else {
     const executable = windows ? 'pwsh.exe' : process.execPath;
+    const lifecycle = input.length === 0 ? command ?? 'start' : undefined;
     const args = windows
-      ? ['-NoLogo', '-NoProfile', '-File', entry, ...input.map(argument => switches.get(argument)),
+      ? ['-NoLogo', '-NoProfile', '-File', entry, ...input.map(argument => switches.get(argument)).filter(Boolean),
+        ...(lifecycle ? ['-Lifecycle', lifecycle] : []),
         ...(installed ? ['-Installed'] : []),
         ...(config === undefined ? [] : ['-Config', config])]
       : [entry, ...input];

@@ -16,7 +16,7 @@ if ((command === undefined || command === '--help') && !args.length) {
   }
 } else if (command === 'configure') {
   launch(['--configure', ...args], 'start');
-} else if (command === 'start' || command === 'doctor') {
+} else if (['start', 'doctor', 'stop', 'restart', 'status', 'logs'].includes(command)) {
   launch(command === 'doctor' ? ['--doctor', ...args] : args, command);
 } else {
   process.stderr.write(packageUsage);

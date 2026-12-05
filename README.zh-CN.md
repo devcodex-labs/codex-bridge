@@ -27,8 +27,8 @@ codex-bridge --version
 
 ## 快速开始
 
-1. **启动前核对配置。** 未传入 `--config` 时，若 `%LOCALAPPDATA%\CodexBridge\config.json` 存在，Bridge 会读取它。使用前先核对其沙箱和 `allowedRoots`。只有该文件不存在且未传入 `--config`，才使用内建 `read-only` 沙箱和 `%LOCALAPPDATA%\CodexBridge\workspace`。核对后运行 `codex-bridge start`。
-2. **在本机输入 Tunnel 凭据。** 首次出现 PowerShell 提示时，输入已有的 Tunnel ID 和 Runtime Key，请勿在 ChatGPT 中输入。核实 Runtime 就绪后，启动器会在当前 Windows 用户目录保存凭据供下次复用，密钥由 Windows DPAPI 保护。
+1. **启动前核对配置。** 未传入 `--config` 时，若 `%LOCALAPPDATA%\CodexBridge\config.json` 存在，Bridge 会读取它。使用前先核对其沙箱和 `allowedRoots`。文件不存在且未传入 `--config` 时，才使用内建 `read-only` 沙箱和 `%LOCALAPPDATA%\CodexBridge\workspace`。
+2. **启动 Bridge。** 若此实例已有保存的凭据，运行 `codex-bridge start`。首次使用请在本机 PowerShell 运行 `codex-bridge configure`，输入已有的 Tunnel ID 和 Runtime Key，请勿在 ChatGPT 中输入。验证成功后，启动器会在当前 Windows 用户目录保存凭据，密钥由 DPAPI 保护。Configure 在前台运行。切换到托管模式时，先停止两个前台控制台中的进程，再运行 `codex-bridge start`。两个本机服务就绪后原命令会退出。保留独立 Bridge 控制台以接收审批提示。
 3. **连接并检查。** 在 ChatGPT 中启用已有私有 Connector。在另一个 PowerShell 运行 `codex-bridge doctor`。再请 ChatGPT「检查我的 Codex Bridge 是否就绪」。前者检查本机组件，后者确认已有 Connector 能访问 Bridge。工具不可见或就绪检查失败时，参阅 [Windows 启动诊断](docs/windows-workspace.md#启动诊断)。
 4. **试运行第一个任务。** 从 Bridge 启动输出的 `Authorized directories` 中选一个路径。请 ChatGPT「用本机 Codex 在 `<已授权路径>` 中运行 `Write-Output 'BRIDGE-HELLO'`，并报告任务是否完成」。核对返回的标记和完成状态。
 
@@ -55,7 +55,7 @@ codex-bridge config edit
 - 仅检查代码时用 `read-only`。按原生工作区规则修改时用 `workspace-write`。只有明确需要授予当前 Windows 用户的文件和网络访问能力时才用 `danger-full-access`。
 - 新会话默认使用 `high` 推理强度。仅在原生 Codex 支持时显式设为 `xhigh`。
 
-切换配置之前，先完成或核对进行中的任务及待处理审批。**分别在旧启动器和 Bridge 控制台按 Ctrl+C**，确认两者均已停止。配置不会热加载，旧实例仍可能占用同一端口。
+编辑或切换正在使用的配置之前，先完成或核对进行中的任务及待处理审批，再按原配置停止旧实例。配置不会热加载，更改配置文件路径或端口会选中另一个实例。
 
 使用独立配置文件时，全程使用同一个 `--config` 路径。相对路径从调用目录解析。先打开并核对所选文件。
 
@@ -70,7 +70,7 @@ codex-bridge start --config .\bridge-config.json
 codex-bridge doctor --config .\bridge-config.json
 ```
 
-启动时如提示输入 Tunnel 凭据，只在本机终端输入。使用同一个 `--config` 运行 doctor，核对 `Sandbox`。再从 Bridge 启动输出的 `Authorized directories` 核对实际项目路径。
+若此实例尚未保存凭据，先使用同一个 `--config` 运行 `codex-bridge configure`。再使用同一个 `--config` 运行 doctor，核对 `Sandbox`。从 Bridge 控制台的 `Authorized directories` 核对实际项目路径。
 
 如需更换已保存的 Tunnel 凭据，运行 `codex-bridge configure`。显式指定配置时沿用同一个 `--config` 路径。配置凭据过程可能启动 Bridge 和 Tunnel。详见 [Windows 配置](docs/windows-workspace.md#选择工作目录)。
 
@@ -82,7 +82,9 @@ codex-bridge configure --config .\bridge-config.json
 
 ## 停止、升级或卸载
 
-完成或核对进行中的任务和审批，再**分别在启动器和 Bridge 控制台按 Ctrl+C**。仅停止启动器或 Tunnel 可能留下仍运行的 Bridge。
+用 `codex-bridge status` 检查本机就绪状态，用 `codex-bridge logs` 查看近期启停事件。在同一 Windows 登录会话中，使用相同的 `--config` 运行 `codex-bridge stop` 或 `codex-bridge restart`。这两个命令会结束托管的 Bridge、Tunnel 及其子进程，请先完成或核对进行中的任务和审批。
+
+使用 `codex-bridge start --foreground` 做交互排查。前台或 configure 模式下，分别在启动器和 Bridge 控制台按 **Ctrl+C** 停止。生命周期命令管理由普通 `start` 创建的实例。
 
 确认两个进程已停止后再升级。
 
