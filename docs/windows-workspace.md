@@ -10,11 +10,11 @@ Windows 11 上使用 PowerShell 7.2+、带 npm 的 Node.js 22.13+ 和已登录�
 
 ### 管理运行实例
 
-普通 `start` 会在独立 Windows 控制台托管 Bridge 和 Tunnel。调用命令等本机就绪后退出。请在同一个 Windows 交互式登录会话中保留独立控制台，以便确认审批。托管启动需要本机 TTY。`start --foreground` 保留原前台双窗口行为，configure 始终在前台运行。
+普通 `start` 在后台运行 Bridge 和 Tunnel，无需保留可见的控制台。调用命令等本机就绪后退出。需要人工审批时，请使用同一个 Windows 交互式桌面。Windows 用户会话是本机信任边界。Bridge 按需打开独立确认窗口，关闭窗口后服务继续运行。`start --foreground` 保留原前台双窗口行为，configure 始终在前台运行。
 
 安装版使用 `codex-bridge status`、`logs`、`stop` 或 `restart`。源码对应 `npm run status`、`npm run logs`、`npm run stop` 和 `npm run restart`。每条命令使用同一配置，例如 `npm run status -- --config .\config.json`。找不到托管实例或无法确认本机就绪时，status 返回非零。若启动时覆盖了 `CODEX_BRIDGE_TOKEN`，健康查询时使用同一值。
 
-停止或重启会结束托管进程组，请先核对任务及审批。托管模式不会接管现有 Bridge 监听。子进程异常退出时，启动器会清理自身进程组，清理后可再次启动。每个实例只记录最近一次启动中最多 16 条时间及事件名。详细输出见独立控制台，组件检查用 `doctor`。这些命令不设置 Windows 登录时自启动。
+停止或重启会结束托管进程组，请先核对任务及审批。启动期间若在有限等待内无法核实实例归属，命令会失败，可查询状态后重试。托管模式不会接管现有 Bridge 监听。子进程异常退出时，启动器会清理自身进程组，清理后可再次启动。每个实例只记录最近一次启动中最多 16 条时间及事件名。组件检查用 `doctor`，需要控制台输出时使用前台模式。这些命令不设置 Windows 登录时自启动。
 
 ## 启动诊断
 
@@ -186,10 +186,10 @@ Windows 上使用 `workspace-write` 时，先在 Codex 原生配置中启用[受
 
 卡片优先使用 MCP Apps 初始化返回的宿主 locale，否则使用浏览器语言，非中文使用英文。可在 English 与简体中文间切换，当前请求、原生内容、表单输入和审批状态保持原样，无须重新加载。
 
-1. 停止旧实例后，在仓库根目录运行 `npm run start`。本机 Bridge 控制台支持独立确认，沿用现有沙箱和审批人设置。`auto_review` 继续自动处理符合条件的请求。`approvalPolicy: never` 时关闭网页审批。启动器和手工入口均拒绝已停用的 `--web-approvals` 参数。
+1. 停止旧实例后，在仓库根目录运行 `npm run start`。Bridge 沿用现有沙箱和审批人设置。`auto_review` 继续自动处理符合条件的请求。`approvalPolicy: never` 时关闭网页审批。启动器和手工入口均拒绝已停用的 `--web-approvals` 参数。
 2. 部署更新后刷新 ChatGPT 私有插件。通过 `bridge/status` 核对 `browserApprovals: true`，确认 `codex_approval_card` 和 `codex_interaction_card` 使用 `ui://codex-bridge/approval-v4.html`，并核对 `codex_approval_read` 已注册。
 3. 启动一项会触发原生审批的任务。ChatGPT 调用 `codex_receive` 获取待审批请求，再用对应的 epoch、Thread ID 和句柄调用 `codex_approval_card`。
-4. 直接在卡片核对预览。点击「批准一次」后，卡片进入等待本机确认状态。在可信本机 Bridge 窗口核对原生详情，按窗口提示输入本次确认。无 TTY、拒绝或超时均不会发出允许回复。
+4. 在卡片核对预览后点击「批准一次」，再在本机 Windows 桌面核对原生详情。托管模式下，在弹窗键入确认指令并点击 **Allow**。前台模式下，在 Bridge 控制台键入确认。关闭、取消、超时或本机确认通道不可用均不会批准。若原请求仍待处理，可以再次发起确认。
 5. 如果卡片未加载审批详情，检查 ChatGPT 连接后点「重新查询状态」。这一步只读取详情。卡片显示「已过期」或「已处理」时，审批按钮不可用。看到「已批准」「已拒绝」或「已取消」表示对应回复已转发给 Codex，可用 `codex_receive` 或原生历史确认后续执行结果。
 6. 如果卡片显示「提交结果未知」，点「重新查询状态」或回到会话查看原生历史。即使查询时请求仍待处理，卡片也会禁用再次提交。
 

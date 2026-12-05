@@ -16,11 +16,11 @@ Use the same command to replace credentials. If verification fails or the Runtim
 
 ### Manage a running instance
 
-Ordinary `start` runs Bridge and Tunnel in one independently managed Windows console. The invoking command waits for local readiness and exits. Keep the independent console open in the same interactive Windows logon session so that you can confirm approvals. Managed startup requires a local TTY. Use `start --foreground` to keep the legacy two-console behavior. Configure always uses the foreground launcher.
+Ordinary `start` runs Bridge and Tunnel in the background without a visible console. The invoking command waits for local readiness and exits. For human approvals, keep access to the same interactive Windows desktop. The Windows user session is the local trust boundary. Bridge opens a separate confirmation window when needed. Closing it leaves the services running. Use `start --foreground` for the legacy two-console behavior. Configure always uses the foreground launcher.
 
 Use `codex-bridge status`, `logs`, `stop` or `restart`, or the corresponding `npm run status`, `npm run logs`, `npm run stop` and `npm run restart` from the checkout. Select the same configuration for every command (for example, `npm run status -- --config .\config.json`). Status is nonzero when the managed instance is missing or local readiness cannot be verified. Use the same `CODEX_BRIDGE_TOKEN` override for health checks if you supplied one.
 
-Stop or restart interrupts the managed process group. Check tasks and approvals first. Managed mode cannot adopt an existing Bridge listener. On child exit it cleans up its own process group and can be started again after cleanup. The per-instance lifecycle record keeps at most 16 timestamps and event names for the most recent launch. See the independent console for detailed output and use `doctor` for component checks. These commands do not manage startup at Windows sign-in.
+Stop or restart interrupts the managed process group. Check tasks and approvals first. If startup is in progress and the launcher cannot verify the instance owner within a bounded wait, the command fails and you can check status before retrying. Managed mode cannot adopt an existing Bridge listener. On child exit it cleans up its own process group and can be started again after cleanup. The per-instance lifecycle record keeps at most 16 timestamps and event names for the most recent launch. Use `doctor` for component checks or foreground mode for console output. These commands do not manage startup at Windows sign-in.
 
 ## Startup diagnostics
 
@@ -176,10 +176,10 @@ Use `model/list` to select a model and a supported reasoning effort. Send `model
 
 The card uses the host locale from MCP Apps initialization when available, otherwise the browser language. Non-Chinese locales use English. The language picker switches between English and Simplified Chinese without reloading the request or changing native content, form input or approval state.
 
-1. With no outstanding work to preserve, stop the old instance and run `npm run start` from the checkout. The local Bridge console supports independent confirmation and keeps the sandbox and reviewer settings. `auto_review` can settle eligible requests. `approvalPolicy: "never"` disables browser approvals. The Windows and manual entry points reject the retired --web-approvals flag.
+1. With no outstanding work to preserve, stop the old instance and run `npm run start` from the checkout. Bridge keeps the configured sandbox and reviewer settings. `auto_review` can settle eligible requests. `approvalPolicy: "never"` disables browser approvals. The Windows and manual entry points reject the retired --web-approvals flag.
 2. After deploying the update, refresh the private ChatGPT plugin. Verify `browserApprovals: true` in `bridge/status` and check that `codex_approval_card` and `codex_interaction_card` reference `ui://codex-bridge/approval-v4.html`. Verify that `codex_approval_read` is registered.
 3. Start an authorized task that can produce a native approval. Call `codex_receive` for the pending request and open the card with its `epoch`, Thread ID and handle.
-4. Review the preview directly in the card. Choose Approve once to request independent confirmation in the local Bridge console, then review the native details there. The console shows the exact confirmation to type. A missing terminal, denial or timeout prevents acceptance.
+4. Review the preview and choose Approve once. Review the native details on the local Windows desktop. In managed mode, type the displayed challenge and click **Allow**. In foreground mode, type the confirmation in the Bridge console. Closing or cancelling the window, timing out or losing the local confirmation channel grants no approval. If the original request is still pending, you can request confirmation again.
 5. If detail fails to load, check the connection and use the card's refresh action. Refresh only reads. Expired or handled requests disable decision buttons. An accepted, declined or cancelled reply was forwarded, which you can reconcile with native events or history.
 6. If submission is unknown, refresh state or check native history in the conversation. The card disables another submission even if a later lookup still reports the request pending.
 
@@ -199,7 +199,7 @@ writeStdin is terminal-input approval and humanCommand is manual-command approva
 | form, openai/form, openaiForm | Supports a top-level object with strings, numbers, integers, booleans, and single- or multi-select enums. Optional fields the native schema allows to be null may be omitted, with nonempty constraints preserved. Accept returns {action:"accept",content:{...}}. Defaults are omitted. Empty forms use content:{} and still require local confirmation, including app access requests. Unsupported forms may be refused or cancelled. |
 | url | Decline or cancel. Opening a URL cannot verify authorization and the card has no verified external handoff. |
 
-The four reply classes preserve the original native JSON-RPC ID. The authenticated preview omits raw commands, diffs, permission profiles, URLs and form defaults. Use the local console to verify full applicable native details. The same form and preview gates apply on both reply surfaces.
+The four reply classes preserve the original native JSON-RPC ID. The authenticated preview omits raw commands, diffs, permission profiles, URLs and form defaults. Use the local confirmation surface to verify the applicable native details. The same form and preview gates apply on both reply surfaces.
 
 Native history cannot reliably associate an MCP tool item with a particular URL authorization. Public items contain only type, related IDs, status and timing. Progress exposes related IDs only. Arguments, results, progress bodies and raw native errors are omitted. If the schema has boolean mcpServerOpenaiFormElicitation and the required request and response, Bridge uses the legacy opt-in with experimentalApi:false. Elicitation refusal and cancellation return content:null.
 

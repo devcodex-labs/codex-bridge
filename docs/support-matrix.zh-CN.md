@@ -12,7 +12,7 @@
 | 任务设置与 Plan/Default 预设查询 | 生成 schema、fixture 和原生 smoke | 原生预设查询已验证。固定 0.172.0 的 CI smoke 不启动模型 Turn。原生协作模式与 Plan 问答独立于智能体的 `update_plan`。 |
 | 原生 Plan 问答（H04） | ChatGPT 宿主实测往返 | 在原生 `item/tool/requestUserInput` 问答选择标记 A，收到 `serverRequest/resolved`，同一 Turn 返回 `H04-ANSWER-A` 后完成。只覆盖本次宿主及场景。iOS、Android 和其他模式仍未验证。 |
 | Windows 与 Ubuntu GitHub Runner、Node.js 22.16.0 | CI 已验证 | `npm test` 运行维护中的 Node 套件，包含 G01 marker 和 MCP。Windows 另跑启动器和固定原生版本的 smoke。Ubuntu CI 不代表 Linux 原生端到端已验证。 |
-| Windows 托管生命周期 | Windows 隔离进程测试 | 使用合成 Bridge 和 Tunnel 后端验证真实 CLI、独立控制台、进程组清理与回环就绪，核实调用控制台退出后仍有本机 TTY。托管模式下现有 Connector 的连通性和真实宿主审批仍待验收。 |
+| Windows 托管生命周期 | Windows 隔离进程测试 | 使用合成 Bridge 和 Tunnel 后端，在调用控制台退出后验证真实 CLI、后台进程归属与回环就绪。关闭隔离审批窗口未产生批准，任务继续可用。现有 Connector 的连通性和真实宿主审批仍待验收。 |
 | 其他发行版、macOS、ARM64 端到端、其他 CLI 版本 | 未验证 | 运行环境的安装 schema 决定可用方法。新环境待实测。 |
 | 官方 Tunnel Runtime-only v0.0.21 | 固定 Runtime 与现有私有连接已验证 | 启动器完整性和就绪门禁已实测，本次 ChatGPT 流程使用已有授权连接。全新 Connector 绑定与仅 Tunnel 中断后的待审批续接延期。 |
 | Chat 进度（H03/H03-P） | 固定构建 `cdcbe3919b7c3a6febc7cdeff2776b6d86099339` 已验收 | 真实 ChatGPT 卡片显示完成，多次查询的原生耗时稳定为 `158498 ms`。本次没有覆盖所有自动计时路径或客户端。真实 `update_plan` 事件仍未验证，独立探针在初始化阶段结束，执行了零个 Turn。V4-R03 延期。 |

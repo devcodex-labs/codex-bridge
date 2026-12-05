@@ -28,9 +28,9 @@ The first start needs network access to the authorized upstream service. If the 
 ## Quick start
 
 1. **Check the configuration before starting.** Without `--config`, Bridge reads `%LOCALAPPDATA%\CodexBridge\config.json` if it exists. Review its sandbox and `allowedRoots`. If that file is absent and you omit `--config`, Bridge uses the built-in `read-only` sandbox and `%LOCALAPPDATA%\CodexBridge\workspace`.
-2. **Start Bridge.** If credentials are already saved for this instance, run `codex-bridge start`. For first use, run `codex-bridge configure` in a local PowerShell and enter the existing Tunnel ID and Runtime Key there. Keep both out of ChatGPT. Once verification succeeds, the launcher saves the credentials under your Windows account and protects the key with DPAPI. Configure runs in the foreground. To switch to managed mode, stop both foreground consoles, then run `codex-bridge start`. The original command exits when both local services are ready. Keep the separate Bridge console open for approval prompts.
+2. **Start Bridge.** If credentials are already saved for this instance, run `codex-bridge start`. For first use, run `codex-bridge configure` in a local PowerShell and enter the existing Tunnel ID and Runtime Key there. Keep both out of ChatGPT. Once verification succeeds, the launcher saves the credentials under your Windows account and protects the key with DPAPI. To switch from configure to managed mode, stop both foreground consoles, then run `codex-bridge start`. Once both local services are ready, the command exits and you can close the original terminal.
 3. **Connect and check.** Open ChatGPT with your existing private Connector enabled. In a second PowerShell, run `codex-bridge doctor`. Then ask ChatGPT, “Check whether my Codex Bridge is ready.” Doctor checks the local components. The ChatGPT check verifies that the existing Connector can reach Bridge. If the tools are missing or readiness fails, see [Windows startup diagnostics](docs/en/windows-workspace.md#startup-diagnostics).
-4. **Try your first task.** Pick a path from `Authorized directories` in the Bridge startup output. Ask, “Use local Codex in `<authorized path>`. Run `Write-Output 'BRIDGE-HELLO'` and report whether the task completed.” Check that the response contains the marker and a completed status.
+4. **Try your first task.** Pick a path from `allowedRoots` in your config. With the built-in defaults, use `%LOCALAPPDATA%\CodexBridge\workspace`. Ask, “Use local Codex in `<authorized path>`. Run `Write-Output 'BRIDGE-HELLO'` and report whether the task completed.”
 
 ## Use it from ChatGPT
 
@@ -39,7 +39,7 @@ The first start needs network access to the authorized upstream service. If the 
 - **Follow up on work:** “Check the progress of the existing task and show its elapsed time. Continue using the same Codex session.” The progress card can refresh while work runs and show the native duration when available.
 - **Plan before editing:** “Use Plan mode to propose a migration. Ask me which compatibility path to keep before proceeding.” If native Codex presents a question, choose or provide your answer in ChatGPT.
 
-You can request a native model and reasoning effort supported by your Codex installation. If Codex sends a human approval request, the approval card shows available choices. To allow an action, review it and confirm separately in the local Bridge console. Eligible requests may instead be handled by Codex automatic review if configured.
+You can request a native model and reasoning effort supported by your Codex installation. When you request approval from the card, managed mode opens a confirmation window on your local Windows desktop. Review the action, type the displayed challenge and choose **Allow**. Closing the window, cancelling or timing out grants no approval. Foreground mode uses the local console. Codex automatic review may handle eligible requests if configured.
 
 ## Configure a project
 
@@ -70,7 +70,7 @@ codex-bridge start --config .\bridge-config.json
 codex-bridge doctor --config .\bridge-config.json
 ```
 
-If the instance has no saved credentials, run `codex-bridge configure` with the same `--config` first. Run doctor with the same `--config` and check `Sandbox`. Check `Authorized directories` in the Bridge console for the actual project paths.
+If the instance has no saved credentials, run `codex-bridge configure` with the same `--config` first. Run doctor with the same `--config` and check `Sandbox`. Select the project path from your configured `allowedRoots`.
 
 To replace the saved Tunnel credentials, use `codex-bridge configure`. Pass the same `--config` path when using an explicit file. Configure may start Bridge and Tunnel. See [Windows configuration](docs/en/windows-workspace.md#choose-working-directories).
 

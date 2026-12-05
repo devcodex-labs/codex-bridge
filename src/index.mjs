@@ -1,10 +1,10 @@
 import { execFile } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { lstat, mkdir, mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { bridgeVersion, readDeployment } from './deployment.mjs';
 export function productionBrowserApproval(interactive, approvalPolicy) {
@@ -169,6 +169,42 @@ async function nativeProtocol(executable, cwd, { filteredEnvironment, pinNativeE
   }
 }
 
+function confirmationDetails(sanitize, { method, params, result }, indent) {
+  return JSON.stringify(sanitize({ method, params, result }), null, indent).replace(/[\u007f-\u009f\u2028-\u202e\u2066-\u2069]/g, c =>
+    '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
+}
+
+export function windowConfirmation(sanitize, shell, execute = execFile) {
+  let busy = false;
+  const helper = fileURLToPath(new URL('../scripts/local-approval.ps1', import.meta.url));
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
+    /^(?:SystemRoot|windir|TEMP|TMP|USERPROFILE)$/i.test(key)));
+  return async request => {
+    const { expiresAt, signal } = request;
+    const deadline = Math.min(Date.now() + 20000, expiresAt);
+    if (busy || Date.now() >= deadline || signal.aborted) return false;
+    busy = true;
+    try {
+      const details = confirmationDetails(sanitize, request, 2);
+      if (Buffer.byteLength(details) > 65536 || Date.now() >= deadline || signal.aborted) return false;
+      // A private pipe and fresh nonce belong to this invocation only. PendingRequests
+      // owns the native scope and rechecks the same request and preview before replying.
+      const nonce = randomBytes(16).toString('hex');
+      const input = JSON.stringify({ details, nonce, expiresAt: deadline });
+      return await new Promise(resolve => {
+        const child = execute(shell, ['-NoLogo', '-NoProfile', '-NonInteractive', '-STA', '-File', helper], {
+          env, windowsHide: true, timeout: Math.max(1, deadline - Date.now()), maxBuffer: 1024, signal
+        }, (error, stdout) => {
+          resolve(!error && !signal.aborted && Date.now() < deadline && stdout === nonce);
+        });
+        child.stdin.on('error', () => {});
+        child.stdin.end(input, 'utf8');
+      });
+    } catch { return false; }
+    finally { busy = false; }
+  };
+}
+
 export function localConfirmation(sanitize) {
   let busy = false;
   return async ({ requestHandle, method, params, result, expiresAt, signal }) => {
@@ -192,8 +228,7 @@ export function localConfirmation(sanitize) {
         reader.once('close', cancel);
         reader.once('error', cancel);
         signal.addEventListener('abort', cancel, { once: true });
-        const details = JSON.stringify(sanitize({ method, params, result })).replace(/[\u007f-\u009f\u2028-\u202e\u2066-\u2069]/g, c =>
-          '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
+        const details = confirmationDetails(sanitize, { method, params, result });
         process.stderr.write(`\nCodex native approval (${Math.ceil(waitMs / 1000)}s)\n${details}\nType ${expected} to confirm this request.\n`);
       });
     } finally {
@@ -235,8 +270,10 @@ async function main() {
     throw new Error('Invalid local Bridge instance; configuration changed before startup');
   }
   const interactive = process.stdin.isTTY && process.stderr.isTTY;
-  if (process.env.CODEX_BRIDGE_REQUIRE_LOCAL_CONSOLE === '1' && !interactive) {
-    throw new Error('Bridge requires a local Windows console for independent confirmations in managed mode.');
+  const approvalShell = process.env.CODEX_BRIDGE_LOCAL_APPROVAL_PWSH;
+  if (approvalShell && (process.platform !== 'win32' || !process.env.CODEX_BRIDGE_EXPECT_INSTANCE ||
+      !path.isAbsolute(approvalShell) || path.basename(approvalShell).toLowerCase() !== 'pwsh.exe')) {
+    throw new Error('Invalid local Windows approval helper.');
   }
   const { build, approvalHtml, progressHtml } = await readDeployment(undefined, { installed });
   if (installed && build.state !== 'package-match') {
@@ -258,7 +295,7 @@ async function main() {
   const { NativeIdentityError, resolveCodexExecutable, verifyNativeExecutable } = native;
   const { startMcp } = mcp;
   const { NativeController } = controllerModule;
-  const browserApproval = productionBrowserApproval(interactive, config.approvalPolicy);
+  const browserApproval = productionBrowserApproval(interactive || approvalShell, config.approvalPolicy);
   if (browserApproval.bridgeOptions.browserApprovals && !approvalHtml?.trim()) throw new Error('Cannot read the browser approval resource at startup');
   if (!progressHtml?.trim()) throw new Error('Cannot read the browser progress resource at startup');
   const executable = await resolveCodexExecutable(config.codexExecutable);
@@ -275,7 +312,7 @@ async function main() {
     allowedRoots, nativeFields: protocol.fields, sandbox, approvalPolicy, approvalsReviewer, networkAccess, defaultModel, defaultReasoningEffort, tempArtifactsDir
   });
   const sanitize = createSanitizer([token, process.env.CONTROL_PLANE_API_KEY, process.env.OPENAI_API_KEY, process.env.OPENAI_ADMIN_KEY]);
-  const confirmLocal = localConfirmation(sanitize);
+  const confirmLocal = approvalShell ? windowConfirmation(sanitize, approvalShell) : localConfirmation(sanitize);
   const controller = new NativeController({
     spawnConnection: async signal => {
       const selected = await resolveCodexExecutable(config.codexExecutable).catch(() => {

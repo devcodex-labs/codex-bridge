@@ -374,6 +374,7 @@ function Invoke-TunnelRuntime($Spec, [string[]]$RuntimeArguments, $Candidate, [s
     $Managed, $StopEvent, $Bridge, [string]$LifecycleFile, $Config, [string]$InstanceDirectory) {
     $start = [Diagnostics.ProcessStartInfo]::new($Spec.path)
     $start.UseShellExecute = $false
+    $start.CreateNoWindow = [bool]$Managed
     $start.WorkingDirectory = (Get-Location).ProviderPath
     foreach ($argument in $RuntimeArguments) { $start.ArgumentList.Add($argument) }
     $start.Environment['CONTROL_PLANE_API_KEY'] = $Candidate.credential.GetNetworkCredential().Password
@@ -613,6 +614,7 @@ try {
     $port = $config.port
     $endpoint = "http://127.0.0.1:$port/mcp"
     if ($ManagedRun) {
+        Use-LifecycleLaunchIntent $instanceDirectory $ManagedRun
         Enter-BridgeJob
         $owner = Get-Process -Id $PID
         $managed = @{ instance = $config.instanceId; run = $ManagedRun; pid = $PID
@@ -654,8 +656,9 @@ try {
             if (!(Test-ManagedBridgePort $port 0)) { throw 'The Bridge port is already in use.' }
             $start = [Diagnostics.ProcessStartInfo]::new($node)
             $start.UseShellExecute = $false
+            $start.CreateNoWindow = $true
             $start.Environment['CODEX_BRIDGE_EXPECT_INSTANCE'] = $config.instanceId
-            $start.Environment['CODEX_BRIDGE_REQUIRE_LOCAL_CONSOLE'] = '1'
+            $start.Environment['CODEX_BRIDGE_LOCAL_APPROVAL_PWSH'] = (Get-Process -Id $PID).Path
             $start.ArgumentList.Add((Join-Path $project 'src/index.mjs'))
             if ($Installed) { $start.ArgumentList.Add('--installed') }
             if ($config.configPath) { $start.ArgumentList.Add($config.configPath) }
@@ -694,7 +697,7 @@ try {
     $spec = Get-TunnelRuntimeSpec $stateDirectory
 
     $healthFile = Join-Path $instanceDirectory 'health-url'
-    Write-Host 'Keep this window available and refresh the existing private ChatGPT connector when the Runtime is ready.'
+    if (!$managed) { Write-Host 'Keep this window available and refresh the existing private ChatGPT connector when the Runtime is ready.' }
     if ($managed -and $stopEvent.WaitOne(0)) { throw 'Managed startup was cancelled.' }
     $runtimeArgs = @(
         'run'

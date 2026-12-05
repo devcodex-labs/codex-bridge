@@ -16,7 +16,7 @@ import { executableDigest, resolveCodexExecutable, verifyNativeExecutable } from
 import { inspectChrome, inspectOptionalMcp } from '../scripts/chrome-doctor.mjs';
 import { editConfig } from '../scripts/start.mjs';
 import { callMethods, queryMethods } from '../src/boundary.mjs';
-import { loadStartupConfig } from '../src/index.mjs';
+import { loadStartupConfig, windowConfirmation } from '../src/index.mjs';
 import { createPackageManifest, packageFiles, packageManifestName, readDeployment } from '../src/deployment.mjs';
 
 const entry = fileURLToPath(new URL('../src/index.mjs', import.meta.url));
@@ -226,7 +226,7 @@ test('N02-R01 explicit CLI config values can start with dashes', {
   assert.equal(installed('configure', '--config', 'forward-exit.json').status, 37);
 });
 
-test('managed Bridge refuses to start without a local console', async t => {
+test('managed Bridge rejects an unbound local approval helper before starting', async t => {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'codex-bridge-no-tty-')));
   t.after(() => rm(root, { recursive: true, force: true }));
   const config = join(root, 'config.json');
@@ -234,10 +234,41 @@ test('managed Bridge refuses to start without a local console', async t => {
   const result = spawnSync(process.execPath, [entry, config], {
     cwd: root, encoding: 'utf8', timeout: 10000, windowsHide: true,
     env: { ...process.env, LOCALAPPDATA: root, XDG_DATA_HOME: root, HOME: root, USERPROFILE: root,
-      CODEX_BRIDGE_EXPECT_INSTANCE: '', CODEX_BRIDGE_TOKEN: token, CODEX_BRIDGE_REQUIRE_LOCAL_CONSOLE: '1' }
+      CODEX_BRIDGE_EXPECT_INSTANCE: '', CODEX_BRIDGE_TOKEN: token, CODEX_BRIDGE_LOCAL_APPROVAL_PWSH: 'pwsh.exe' }
   });
   assert.equal(result.status, 1, result.stderr);
-  assert.match(result.stderr, /requires a local Windows console/);
+  assert.match(result.stderr, /Invalid local Windows approval helper/);
+});
+
+test('managed confirmation only accepts a fresh reply from the current helper invocation', async () => {
+  const replies = [];
+  const confirm = windowConfirmation(() => ({ safe: true }), 'fixture', (_file, _args, options, complete) => ({
+    stdin: {
+      on() {},
+      end(payload) { replies.push({ request: JSON.parse(payload), complete, options }); }
+    }
+  }));
+  const request = (controller = new AbortController(), expiresAt = Date.now() + 10000) => ({
+    expiresAt, signal: controller.signal, params: { private: 'not-for-helper' }
+  });
+  const first = confirm(request());
+  assert.equal(await confirm(request()), false);
+  assert.deepEqual(JSON.parse(replies[0].request.details), { safe: true });
+  replies[0].complete(null, replies[0].request.nonce);
+  assert.equal(await first, true);
+  const replay = confirm(request());
+  replies[1].complete(null, replies[0].request.nonce);
+  assert.equal(await replay, false);
+  const cancelled = new AbortController();
+  const pending = confirm(request(cancelled));
+  cancelled.abort();
+  replies[2].complete(null, replies[2].request.nonce);
+  assert.equal(await pending, false);
+  const inaccessible = confirm(request());
+  replies[3].complete(new Error('window closed'), replies[3].request.nonce);
+  assert.equal(await inaccessible, false);
+  assert.equal(await confirm(request(undefined, Date.now() - 1)), false);
+  assert.equal(replies.length, 4);
 });
 
 test('N01 package CLI help, version and unknown command work without user configuration', async () => {

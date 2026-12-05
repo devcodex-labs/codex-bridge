@@ -61,6 +61,7 @@
     "package-integrity.json",
     "scripts/chrome-doctor.mjs",
     "scripts/cli.mjs",
+    "scripts/local-approval.ps1",
     "scripts/start-windows.ps1",
     "scripts/start.mjs",
     "scripts/windows-lifecycle.ps1",

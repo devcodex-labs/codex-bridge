@@ -1,11 +1,31 @@
 # Windows Job Object owns the children created by this supervisor, including App Server.
 # Its non-inheritable handle stays open until this PowerShell process exits.
-function Enter-BridgeJob {
+function Initialize-BridgeProcessNative {
+    if ('BridgeProcessJob' -as [type]) { return }
     Add-Type -TypeDefinition @'
 using System;
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Text;
 public static class BridgeProcessJob {
+    [StructLayout(LayoutKind.Sequential)]
+    struct StartupInfo {
+        public int Size;
+        public IntPtr Reserved, Desktop, Title;
+        public int X, Y, Width, Height, XChars, YChars, Fill, Flags;
+        public short ShowWindow, ReservedSize;
+        public IntPtr ReservedBytes, Input, Output, Error;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    struct ProcessInfo {
+        public IntPtr Process, Thread;
+        public int Pid, Tid;
+    }
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    static extern bool CreateProcess(string executable, StringBuilder command, IntPtr processAttributes,
+        IntPtr threadAttributes, bool inheritHandles, uint flags, IntPtr environment,
+        string directory, ref StartupInfo startup, out ProcessInfo info);
     [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
     static extern IntPtr CreateJobObject(IntPtr attributes, string name);
     [DllImport("kernel32.dll", SetLastError = true)]
@@ -14,6 +34,23 @@ public static class BridgeProcessJob {
     static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
     [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
     [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+    public static Process Start(string executable, string encodedCommand, string directory) {
+        var startup = new StartupInfo { Size = Marshal.SizeOf<StartupInfo>() };
+        var command = new StringBuilder("\"" + executable + "\" -NoLogo -NoProfile -NonInteractive -EncodedCommand " + encodedCommand);
+        // CREATE_NO_WINDOW and no inherited handles. In particular, no caller's
+        // console or npm/stdout pipes are kept open by the managed process.
+        if (!CreateProcess(executable, command, IntPtr.Zero, IntPtr.Zero, false, 0x08000000,
+                           IntPtr.Zero, directory, ref startup, out var info))
+            throw new Win32Exception();
+        try {
+            var process = Process.GetProcessById(info.Pid);
+            try { _ = process.Handle; return process; }
+            catch { process.Dispose(); throw; }
+        } finally {
+            CloseHandle(info.Thread);
+            CloseHandle(info.Process);
+        }
+    }
     public static void Enter() {
         var job = CreateJobObject(IntPtr.Zero, null);
         if (job == IntPtr.Zero) throw new Win32Exception();
@@ -33,6 +70,10 @@ public static class BridgeProcessJob {
     }
 }
 '@
+}
+
+function Enter-BridgeJob {
+    Initialize-BridgeProcessNative
     [BridgeProcessJob]::Enter()
 }
 
@@ -126,7 +167,38 @@ function Test-ManagedReadiness($Config, [string]$Directory, $Record) {
     }
 }
 
+function Open-LifecycleLock([string]$Path) {
+    try { [IO.File]::Open($Path, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::Write, [IO.FileShare]::None) }
+    catch [IO.IOException] { if (($_.Exception.HResult -band 65535) -ne 32) { throw } }
+}
+
+function Use-LifecycleLaunchIntent([string]$Directory, [string]$Run) {
+    $intent = Join-Path $Directory 'launch-intent'
+    $item = Get-Item -LiteralPath $intent -ErrorAction SilentlyContinue
+    if (!$item -or $item.Length -ne 32 -or $item.PSIsContainer -or
+        ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+        [IO.File]::ReadAllText($intent) -cne $Run) { throw 'Managed launch intent was cancelled or replaced.' }
+    [IO.File]::Delete($intent)
+}
+
 function Invoke-BridgeLifecycle([string]$Action, $Config, [string]$Directory, [string]$Launcher, [string]$Caller) {
+    $commandLock = $null
+    try {
+        if ($Action -in 'start', 'stop', 'restart') {
+            New-Item -ItemType Directory -Path $Directory -Force | Out-Null
+            $deadline = [Diagnostics.Stopwatch]::StartNew()
+            while (!($commandLock = Open-LifecycleLock (Join-Path $Directory 'commands.lock'))) {
+                if ($deadline.ElapsedMilliseconds -ge 4000) {
+                    throw 'Managed Bridge lifecycle is busy (starting or stopping). Check status and retry.'
+                }
+                Start-Sleep -Milliseconds 100
+            }
+        }
+        Invoke-BridgeLifecycleCommand $Action $Config $Directory $Launcher $Caller ([ref]$commandLock)
+    } finally { if ($commandLock) { $commandLock.Dispose() } }
+}
+
+function Invoke-BridgeLifecycleCommand([string]$Action, $Config, [string]$Directory, [string]$Launcher, [string]$Caller, [ref]$CommandLock) {
     $record = Get-LifecycleState $Config $Directory
     if ($Action -eq 'logs') {
         foreach ($entry in $record.events) {
@@ -140,10 +212,28 @@ function Invoke-BridgeLifecycle([string]$Action, $Config, [string]$Directory, [s
     }
     $owner = Get-LifecycleOwner $record
     try {
+        if ($CommandLock.Value -and !$owner) {
+            $deadline = [Diagnostics.Stopwatch]::StartNew()
+            while (!$owner) {
+                $idle = Open-LifecycleLock (Join-Path $Directory 'launcher.lock')
+                if ($idle) {
+                    try {
+                        if ($Action -eq 'stop') { [IO.File]::Delete((Join-Path $Directory 'launch-intent')) }
+                    } finally { $idle.Dispose() }
+                    break
+                }
+                if ($deadline.ElapsedMilliseconds -ge 4000) {
+                    throw 'Bridge launcher is busy (starting or unmanaged). Cannot verify a managed owner.'
+                }
+                Start-Sleep -Milliseconds 100
+                $record = Get-LifecycleState $Config $Directory
+                $owner = Get-LifecycleOwner $record
+            }
+        }
         if ($Action -eq 'status' -or ($Action -eq 'start' -and $owner)) {
             if (!$owner) { Write-Host 'Managed Bridge is not running.'; return 1 }
             if ($record.phase -eq 'ready' -and (Test-ManagedReadiness $Config $Directory $record) -and !$owner.HasExited) {
-                Write-Host 'Managed Bridge and Tunnel are ready. Keep the independent approval window available.'
+                Write-Host 'Managed Bridge and Tunnel are ready.'
                 return 0
             }
             Write-Host 'Managed Bridge is starting, stopping, or not ready. Use logs or doctor for details.'
@@ -165,16 +255,22 @@ function Invoke-BridgeLifecycle([string]$Action, $Config, [string]$Directory, [s
     if ($Config.installed) { $command += ' -Installed' }
     if ($Config.configPath) { $command += " -Config '$($Config.configPath.Replace("'", "''"))'" }
     $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
-    $child = Start-Process -FilePath (Get-Process -Id $PID).Path -ArgumentList "-NoLogo -NoProfile -EncodedCommand $encoded" -WorkingDirectory $Caller -PassThru
+    Initialize-BridgeProcessNative
+    # Stop can revoke an unclaimed launch even if this command exits before handoff.
+    Write-LocalState (Join-Path $Directory 'launch-intent') $run -Replace
+    $child = [BridgeProcessJob]::Start((Get-Process -Id $PID).Path, $encoded, $Caller)
     try {
         $null = $child.Handle
         $deadline = [DateTime]::UtcNow.AddMinutes(5)
         while (!$child.HasExited -and [DateTime]::UtcNow -lt $deadline) {
             $record = Get-LifecycleState $Config $Directory
             if ($record.run -ceq $run -and $record.pid -eq $child.Id -and
-                $record.started -eq $child.StartTime.ToUniversalTime().Ticks -and $record.phase -ceq 'ready') {
-                Write-Host 'Managed Bridge and Tunnel are ready. Keep the independent approval window available.'
-                return 0
+                $record.started -eq $child.StartTime.ToUniversalTime().Ticks) {
+                if ($CommandLock.Value) { $CommandLock.Value.Dispose(); $CommandLock.Value = $null }
+                if ($record.phase -ceq 'ready') {
+                    Write-Host 'Managed Bridge and Tunnel are ready.'
+                    return 0
+                }
             }
             Start-Sleep -Milliseconds 250
         }
