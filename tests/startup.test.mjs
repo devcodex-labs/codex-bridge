@@ -586,6 +586,8 @@ test('N01 staged package identity checks files and resolved dependency versions 
   assert.equal((await inspect()).state, 'unknown');
   await writeFile(identity, JSON.stringify({ ...JSON.parse(manifestBytes), version: '0.0.0' }));
   assert.equal((await inspect()).state, 'mismatch');
+  await writeFile(identity, JSON.stringify({ ...JSON.parse(manifestBytes), name: 'codex-bridge' }));
+  assert.equal((await inspect()).packageFiles, 'mismatch');
   await writeFile(identity, manifestBytes);
   const jose = join(stage, 'node_modules/jose');
   const metadata = join(jose, 'package.json');

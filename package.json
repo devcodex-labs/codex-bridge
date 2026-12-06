@@ -1,5 +1,5 @@
 {
-  "name": "codex-bridge",
+  "name": "@devcodex/codex-bridge",
   "description": "Lightweight MCP adapter for the local Codex App Server",
   "version": "1.0.1",
   "license": "MIT",

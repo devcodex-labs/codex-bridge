@@ -291,7 +291,7 @@ H05 无副作用命令未产生人工审批，H07 本机 TTY 正向验收并入 
 
 ## 升级和移除
 
-更换版本前，记录当前可用的 Bridge 和 Codex CLI 版本，完成或核对待处理的原生操作，按原配置运行 `codex-bridge stop`。前台模式须在各自窗口停止两个进程。执行 `npm install -g codex-bridge@latest` 升级，再使用原配置运行 `codex-bridge start` 和 `codex-bridge doctor`。源码维护者可回到记录的 checkout 和匹配的 CLI。详见[构建身份说明](architecture.zh-CN.md#构建身份和升级)。新的 Bridge epoch 会使旧游标和审批失效。恢复任务或处理结果未知的写入前，先读取原生历史。
+更换版本前，记录当前可用的 Bridge 和 Codex CLI 版本，完成或核对待处理的原生操作，按原配置运行 `codex-bridge stop`。前台模式须在各自窗口停止两个进程。执行 `npm install -g @devcodex/codex-bridge@latest` 升级，再使用原配置运行 `codex-bridge start` 和 `codex-bridge doctor`。源码维护者可回到记录的 checkout 和匹配的 CLI。详见[构建身份说明](architecture.zh-CN.md#构建身份和升级)。新的 Bridge epoch 会使旧游标和审批失效。恢复任务或处理结果未知的写入前，先读取原生历史。
 
 移除前将需保留的私有 `config.json`（或旧 `config.local.json`）和产物保存到 checkout 之外。停止相关进程后，移除不再使用的 checkout 与依赖目录。%LOCALAPPDATA%\CodexBridge 下的启动器缓存、保存的凭据及默认工作区应分别处理，保留所需任务数据。Codex CLI、本机 Codex 配置及历史和上游私有 Connector 按其各自流程管理。
 
@@ -310,7 +310,7 @@ Chrome 检查沿用 N03。临时 npm `_npx` 缓存可能被清理。入口丢失
 
 用户安装请参阅 [npm 安装](../README.zh-CN.md#安装)。以下离线打包说明供维护者复核发行资产。
 
-使用 npm 安装后，`codex-bridge` 无参时与 `--help` 同样显示帮助，`--version` 显示包版本。可从任意工作目录运行 `codex-bridge start` 或 `codex-bridge doctor`，也可传入 `--config <path>`。例如 `codex-bridge doctor --config --workspace.json` 会选择该相对文件。文件名恰好与 CLI 选项相同时可加 `.\\` 前缀。`codex-bridge configure` 与 `codex-bridge start --configure` 等效，沿用启动与 Tunnel 凭据交互，可能启动 Bridge 和 Tunnel。旧凭据仍由用户按原策略重新录入。N02 的 config.json、调用目录相对路径及实例作用域继续生效。
+安装 npm 包 `@devcodex/codex-bridge` 后，`codex-bridge` 无参时与 `--help` 同样显示帮助，`--version` 显示包版本。可从任意工作目录运行 `codex-bridge start` 或 `codex-bridge doctor`，也可传入 `--config <path>`。例如 `codex-bridge doctor --config --workspace.json` 会选择该相对文件。文件名恰好与 CLI 选项相同时可加 `.\\` 前缀。`codex-bridge configure` 与 `codex-bridge start --configure` 等效，沿用启动与 Tunnel 凭据交互，可能启动 Bridge 和 Tunnel。旧凭据仍由用户按原策略重新录入。N02 的 config.json、调用目录相对路径及实例作用域继续生效。
 
 在源码 checkout 运行 `node scripts/prepare-package.mjs <新暂存目录>`，目标须在 checkout 之外，先在新暂存目录针对固定 npm registry tarball 执行 `npm ci --omit=dev --ignore-scripts --no-audit --no-fund`，再执行 `npm pack --offline --ignore-scripts`。npm 将暂存目录中的生产依赖一并打包。应使用全新隔离前缀离线安装复核候选包。准备脚本按允许清单复制文件，由源码锁逐字节生成 npm-shrinkwrap.json，保留所有解析版本，并生成 package-integrity.json，记录格式、版本、构建基线及每个包文件的 SHA-256。正式构建基线为干净且核验过的版本提交。相同文件可复现同一份清单。包内匹配与外部来源证明独立，本地包身份仍将来源标为不可验证。npm 的来源证明与本地匹配独立。
 

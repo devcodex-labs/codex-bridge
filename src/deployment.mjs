@@ -101,7 +101,7 @@ export const packageFiles = Object.freeze([...new Set(['package.json', 'README.m
 export async function createPackageManifest(directory, sourceBase) {
   directory = await realpath(directory);
   const entries = await Promise.all(packageFiles.map(async file => [file, sha256(await readSnapshotFile(directory, file))]));
-  return { format: 1, version: bridgeVersion, sourceBase, files: Object.fromEntries(entries) };
+  return { format: 1, name: pkg.name, version: bridgeVersion, sourceBase, files: Object.fromEntries(entries) };
 }
 
 // The release lock describes the required, platform-independent bundle produced by npm ci.
@@ -237,7 +237,7 @@ async function readPackage(directory) {
   const deps = await packagedDependencies(directory, snapshot.get('npm-shrinkwrap.json'));
   let packageMatches = false;
   try { packageMatches = JSON.stringify(JSON.parse(snapshot.get('package.json'))) === JSON.stringify(pkg); } catch { /* Invalid package metadata. */ }
-  const filesMatch = shape && packageMatches && manifest.version === bridgeVersion &&
+  const filesMatch = shape && packageMatches && manifest.name === pkg.name && manifest.version === bridgeVersion &&
     observed.every(([file, hash]) => hash === manifest.files[file]);
   const state = !shape ? 'unknown' : !filesMatch || deps.state === 'mismatch' ? 'mismatch'
     : deps.state === 'match' ? 'package-match' : 'unknown';

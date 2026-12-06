@@ -7,6 +7,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { packageFiles } from '../src/deployment.mjs';
+import { checkPackBytes, checkPackFiles } from '../scripts/release-package.mjs';
 
 const productionTree = process.env.BRIDGE_TEST_BUNDLED_NODE_MODULES;
 const skip = process.platform !== 'win32' ? 'Requires Windows npm shims'
@@ -87,12 +88,19 @@ test('Windows npm installs a CRLF checkout bundle with intact package identity',
   fs.utimesSync(hiddenLock, now, now);
   const [pack] = JSON.parse(run(node, [npm, 'pack', '--json', '--cache', path.join(root, 'pack-cache'),
     '--pack-destination', root, ...npmFlags], stage));
+  const name = '@devcodex/codex-bridge';
+  const version = json(checkout, 'package.json').version;
+  assert.equal(pack.name, name);
+  assert.equal(pack.filename, `devcodex-codex-bridge-${version}.tgz`);
+  assert.equal(manifest.name, name);
+  checkPackFiles(pack, version);
   const included = new Set(pack.files.map(file => file.path));
   for (const file of ['config.example.json', 'scripts/cli.mjs', 'scripts/start.mjs', 'src/index.mjs']) {
     assert(included.has(file), file);
   }
   assert(![...included].some(file => /(^|\/)(config\.json|tunnel\.local\.json|bridge-token)$/i.test(file)));
   const archive = path.join(root, pack.filename);
+  checkPackBytes(pack, fs.readFileSync(archive));
   for (const [file, bytes] of expected) {
     const packed = execFileSync(path.join(env.SystemRoot, 'System32/tar.exe'), ['-xOf', archive, 'package/' + file],
       { cwd: root, env, windowsHide: true, timeout: 15000 });
@@ -118,10 +126,10 @@ test('Windows npm installs a CRLF checkout bundle with intact package identity',
   assert.equal(path.relative(effectivePrefix, prefix), '');
   assert.deepEqual(fs.readdirSync(cache), []);
   run(node, [npm, 'install', ...isolated, archive]);
-  const installed = path.join(prefix, 'node_modules/codex-bridge');
+  const installed = path.join(prefix, 'node_modules', name);
   const inventory = JSON.parse(run(node, [npm, 'ls', '--depth=0', '--json', ...isolated]));
-  const version = json(checkout, 'package.json').version;
-  assert.equal(inventory.dependencies?.['codex-bridge']?.version, version);
+  assert.equal(inventory.dependencies?.[name]?.version, version);
+  assert(!fs.existsSync(path.join(prefix, 'node_modules', 'codex-bridge')));
   assert.deepEqual(fs.readFileSync(path.join(installed, 'npm-shrinkwrap.json')), shrinkwrap);
   for (const [file, entry] of locked) assert.equal(json(installed, file + '/package.json').version, entry.version, file);
   assert.deepEqual(json(installed, 'package-integrity.json'), manifest);
@@ -154,6 +162,8 @@ test('Windows npm installs a CRLF checkout bundle with intact package identity',
   assert.equal(check().state, 'mismatch');
   fs.writeFileSync(file, original);
   assert.deepEqual(check(), build);
+  run(node, [npm, 'uninstall', ...isolated, name]);
+  for (const removed of [installed, cmdShim, psShim, path.join(prefix, 'codex-bridge')]) assert(!fs.existsSync(removed), removed);
   t.diagnostic(JSON.stringify({ base, archiveSHA256: sha256(fs.readFileSync(archive)), bytes: pack.size,
-    lockedPaths: locked.length, shrinkwrapSHA256: sha256(shrinkwrap), build, shims: ['cmd', 'ps1'], tamper: 'rejected' }));
+    lockedPaths: locked.length, shrinkwrapSHA256: sha256(shrinkwrap), build, name, shims: ['cmd', 'ps1'], tamper: 'rejected', uninstall: 'pass' }));
 });

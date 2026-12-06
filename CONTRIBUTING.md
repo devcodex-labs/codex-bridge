@@ -37,7 +37,7 @@ The repository source code is licensed under the [MIT License](LICENSE).
 
 ## npm releases
 
-The GitHub-only `v1.0.0` release, tag and assets stay in place. The first npm version, `1.0.1`, is a one-time bootstrap. The maintainer first approves the commit and frozen tarball, publishes that tarball interactively with their npm account and 2FA, then verifies install from the registry and compares its digest. npm requires an existing package before a trusted publisher can be configured. After separate release approval, create the `v1.0.1` GitHub release with that same tarball, checksum and [license notes](docs/release-licenses.md). The automatic workflow refuses versions through `1.0.1`; a later rerun cannot publish the bootstrap.
+The GitHub-only `v1.0.0` release, tag and assets stay in place. The first public npm version, `@devcodex/codex-bridge@1.0.1`, is a one-time bootstrap. Use an account authorized to publish for the npm organization `devcodex`. The GitHub repository remains `devcodex-labs/codex-bridge`. The maintainer first approves the commit and frozen tarball, publishes that tarball interactively with their npm account and 2FA, then verifies install from the registry and compares its digest. npm requires an existing package before a trusted publisher can be configured. After separate release approval, create the `v1.0.1` GitHub release with that same tarball, checksum and [license notes](docs/release-licenses.md). The automatic workflow refuses versions through `1.0.1`; a later rerun cannot publish the bootstrap.
 
 ### Build and verify a tarball
 
@@ -54,11 +54,13 @@ $output = Join-Path $env:RUNNER_TEMP 'artifact'
 node scripts/prepare-package.mjs $stage
 ```
 
-In the new stage, install locked production dependencies with `npm ci --omit=dev --ignore-scripts --no-audit --no-fund --registry https://registry.npmjs.org/`. Return to the checkout, then run `node scripts/release-package.mjs pack $stage $output 1.0.1` (use the actual package version). It packs offline, verifies files, installs in an isolated prefix and cache, and checks both Windows shims and installed integrity. It emits the tarball, checksum, license notes and release body. Only these first three files are GitHub assets. The release notes go in the body; the internal checksums and verification prefix stay local.
+In the new stage, install locked production dependencies with `npm ci --omit=dev --ignore-scripts --no-audit --no-fund --registry https://registry.npmjs.org/`. Return to the checkout, then run `node scripts/release-package.mjs pack $stage $output 1.0.1` (use the actual package version). It packs offline, verifies files, installs in an isolated prefix and cache, and checks both Windows shims and installed integrity. It emits `devcodex-codex-bridge-<version>.tgz`, the checksum, license notes and release body. Only these first three files are GitHub assets. The release notes go in the body; the internal checksums and verification prefix stay local.
 
 ### Enable GitHub Trusted Publishing
 
-After registering the npm package and merging the workflow to GitHub, configure the package's trusted publisher under its npm settings.
+After registering `@devcodex/codex-bridge` and merging the workflow to GitHub, configure the trusted publisher under that npm package's settings.
+
+首次发布使用 npm 组织 `devcodex` 的 `@devcodex/codex-bridge@1.0.1`。确认账号在该组织内有发布权限。首次发布成功且工作流合并后，在该 npm 包的设置中配置 Trusted Publishing，按下表填写 GitHub owner `devcodex-labs`、仓库 `codex-bridge`、工作流 `publish.yml` 和环境 `npm-release`。CLI 命令仍为 `codex-bridge`。
 
 | Setting | Value |
 | --- | --- |

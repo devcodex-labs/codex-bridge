@@ -16,10 +16,10 @@ Codex Bridge 采用跨平台 Node.js 核心，是采用 MIT 许可证的开源�
 
 ## 安装
 
-使用 Windows 启动器时，请在 1.0.1 发布到 npm 后再运行下方命令。[v1.0.0](https://github.com/devcodex-labs/codex-bridge/releases/tag/v1.0.0) 是此前通过 GitHub 发布的版本。
+使用 Windows 启动器时，请在 `@devcodex/codex-bridge@1.0.1` 发布到 npm 后再运行下方命令。安装后的 CLI 命令仍为 `codex-bridge`。[v1.0.0](https://github.com/devcodex-labs/codex-bridge/releases/tag/v1.0.0) 是此前通过 GitHub 发布的版本。
 
 ```powershell
-npm install -g codex-bridge
+npm install -g @devcodex/codex-bridge
 codex-bridge --version
 # 完成下方首次设置后：
 codex-bridge start
@@ -99,7 +99,7 @@ codex-bridge configure --config .\bridge-config.json
 若已启用自启，请在搬移、升级或卸载前取消。确认两个进程已停止后再升级，之后可按需重新启用。
 
 ```powershell
-npm install -g codex-bridge@latest
+npm install -g @devcodex/codex-bridge@latest
 codex-bridge --version
 ```
 
@@ -108,7 +108,7 @@ codex-bridge --version
 要删除安装的 CLI，停止后运行：
 
 ```powershell
-npm uninstall -g codex-bridge
+npm uninstall -g @devcodex/codex-bridge
 ```
 
 保留 `%LOCALAPPDATA%\CodexBridge`，以及要继续使用的独立配置、项目或产物目录。Codex CLI、Codex 历史和私有 Connector 独立管理。详见 [Windows 升级与移除指南](docs/windows-workspace.md#升级和移除)。

@@ -4,9 +4,9 @@
 
 ## 1.0.1 (planned)
 
-- Prepare public npm distribution with a Windows launcher. Document manual source startup for the cross-platform Node.js core.
+- Prepare public npm distribution as `@devcodex/codex-bridge`, with the `codex-bridge` Windows CLI. Document manual source startup for the cross-platform Node.js core.
 - Verify one immutable tarball before tag-driven npm and GitHub publishing. npm uses Trusted Publishing, with no long-lived token.
-- 准备 npm 公开分发并提供 Windows 启动器，补充跨平台 Node.js 核心的源码手动启动说明。
+- 以 `@devcodex/codex-bridge` 准备 npm 公开分发，保留 `codex-bridge` Windows CLI，补充跨平台 Node.js 核心的源码手动启动说明。
 - 从稳定版本标签核验同一份 tarball，再通过可信发布提交 npm 和 GitHub。
 
 ## 1.0.0

@@ -28,4 +28,4 @@ The core requires Node.js 22.13.0 or later and a local Codex CLI. Use npm to ins
 
 Evidence is available in the [workflow](https://github.com/devcodex-labs/codex-bridge/blob/main/.github/workflows/verify.yml), [native smoke tests](https://github.com/devcodex-labs/codex-bridge/blob/main/tests/startup.test.mjs), [historical Windows checks](https://github.com/devcodex-labs/codex-bridge/blob/main/docs/evidence/R2-verification.md) and [Windows approval notes](en/windows-workspace.md#local-validation-and-real-host-acceptance).
 
-The first release used GitHub Releases. Public npm distribution starts with 1.0.1. Deferred items retain their acceptance status.
+The first release used GitHub Releases. Public npm distribution is planned from 1.0.1 under `@devcodex/codex-bridge`. Deferred items retain their acceptance status.

@@ -16,10 +16,10 @@ Codex Bridge has a cross-platform Node.js core. It is an MIT-licensed open-sourc
 
 ## Install
 
-For the Windows launcher, run these npm commands only after version 1.0.1 is published to npm. [v1.0.0](https://github.com/devcodex-labs/codex-bridge/releases/tag/v1.0.0) is the previous GitHub release.
+For the Windows launcher, run these commands only after `@devcodex/codex-bridge@1.0.1` is published to npm. The installed CLI is `codex-bridge`. [v1.0.0](https://github.com/devcodex-labs/codex-bridge/releases/tag/v1.0.0) is the previous GitHub release.
 
 ```powershell
-npm install -g codex-bridge
+npm install -g @devcodex/codex-bridge
 codex-bridge --version
 # After completing the first-time setup below:
 codex-bridge start
@@ -99,7 +99,7 @@ Optional: run `codex-bridge autostart enable` to start this instance when you si
 If enabled, disable auto-start before moving, upgrading or uninstalling. Upgrade after both processes have stopped, then enable it again if wanted.
 
 ```powershell
-npm install -g codex-bridge@latest
+npm install -g @devcodex/codex-bridge@latest
 codex-bridge --version
 ```
 
@@ -108,7 +108,7 @@ Start with the same configuration and run `codex-bridge doctor`.
 To remove the installed CLI after stopping it:
 
 ```powershell
-npm uninstall -g codex-bridge
+npm uninstall -g @devcodex/codex-bridge
 ```
 
 Preserve `%LOCALAPPDATA%\CodexBridge` and any separately selected config, project or artifact directories you want to retain. Codex CLI, Codex history and the private Connector have their own lifecycle. [Windows upgrade and removal guide](docs/en/windows-workspace.md#upgrade-and-remove)

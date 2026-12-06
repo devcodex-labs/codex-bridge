@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { packageFiles } from '../src/deployment.mjs';
@@ -9,12 +10,20 @@ import { checkInstalledIdentity, checkPackBytes, checkPackFiles, checkRegistry, 
 
 const readJson = name => JSON.parse(readFileSync(new URL('../' + name, import.meta.url)));
 const release = '1.0.2';
+const scopedName = '@devcodex/codex-bridge';
 const pkg = { ...readJson('package.json'), version: release };
 const lock = readJson('package-lock.json');
 lock.version = release;
 lock.packages[''].version = release;
 const push = { ref: 'refs/tags/v' + release, repo: 'devcodex-labs/codex-bridge', event: 'push',
   created: true, forced: false, after: 'a'.repeat(40) };
+const workflow = () => readFileSync(new URL('../.github/workflows/publish.yml', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
+function runBash(script, env) {
+  const gitPath = process.platform === 'win32' ? execFileSync('git', ['--exec-path'], { encoding: 'utf8' }).trim() : null;
+  const bash = gitPath ? path.resolve(gitPath, '../../../bin/bash.exe') : 'bash';
+  const platform = Object.fromEntries(Object.entries(process.env).filter(([key]) => /^(path|pathext|systemroot|windir|systemdrive|comspec|temp|tmp)$/i.test(key)));
+  return spawnSync(bash, ['--noprofile', '--norc', '-c', script], { env: { ...platform, ...env }, encoding: 'utf8', timeout: 10_000 });
+}
 
 test('public stable release gate binds a new canonical tag to package and both lock versions', () => {
   assert.equal(releaseVersion(push, pkg, lock), release);
@@ -26,16 +35,19 @@ test('public stable release gate binds a new canonical tag to package and both l
     assert.throws(() => releaseVersion({ ...push, ...invalid }, pkg, lock));
   }
   assert.throws(() => releaseVersion(push, { ...pkg, private: true }, lock));
+  assert.throws(() => releaseVersion(push, { ...pkg, name: 'codex-bridge' }, lock));
   assert.throws(() => releaseVersion(push, { ...pkg, version: '1.0.3' }, lock));
   assert.throws(() => releaseVersion(push, pkg, { ...lock, version: '1.0.3' }));
   assert.throws(() => releaseVersion(push, pkg, { ...lock, packages: { '': { ...lock.packages[''], version: '1.0.3' } } }));
 });
 
 test('registry gate distinguishes bootstrap, existing version, HTTP errors and a backward latest tag', () => {
-  const packument = { name: 'codex-bridge', versions: { '1.0.1': { version: '1.0.1' } }, 'dist-tags': { latest: '1.0.1' } };
+  const packument = { name: scopedName, versions: { '1.0.1': { name: scopedName, version: '1.0.1' } }, 'dist-tags': { latest: '1.0.1' } };
   assert.doesNotThrow(() => checkRegistry(200, packument, release));
   for (const status of [404, 429, 500]) assert.throws(() => checkRegistry(status, null, release));
   assert.throws(() => checkRegistry(200, { ...packument, versions: {} }, release));
+  assert.throws(() => checkRegistry(200, { ...packument, name: 'codex-bridge' }, release));
+  assert.throws(() => checkRegistry(200, { ...packument, versions: { '1.0.1': { name: 'codex-bridge', version: '1.0.1' } } }, release));
   assert.throws(() => checkRegistry(200, { ...packument, versions: { ...packument.versions, [release]: {} } }, release));
   assert.throws(() => checkRegistry(200, { ...packument, 'dist-tags': { latest: '1.0.3' } }, release));
 });
@@ -81,12 +93,13 @@ test('authenticated release inventory checks installation scope and paginates ca
 test('archive and installed artifact checks fail closed on altered metadata, paths or bytes', () => {
   const bytes = Buffer.from('fixture');
   const integrity = 'sha512-' + createHash('sha512').update(bytes).digest('base64');
-  const pack = { name: 'codex-bridge', version: release, filename: 'codex-bridge-' + release + '.tgz', size: bytes.length,
+  const pack = { name: scopedName, version: release, filename: 'devcodex-codex-bridge-' + release + '.tgz', size: bytes.length,
     integrity, files: [...packageFiles, 'package-integrity.json', 'node_modules/ajv/LICENSE'].map(path => ({ path })) };
   assert.doesNotThrow(() => checkPackFiles(pack, release));
   assert.doesNotThrow(() => checkPackBytes(pack, bytes));
   assert.throws(() => checkPackBytes(pack, Buffer.from('changed')));
   assert.throws(() => checkPackFiles({ ...pack, filename: 'other.tgz' }, release));
+  assert.throws(() => checkPackFiles({ ...pack, filename: 'codex-bridge-' + release + '.tgz' }, release));
   for (const path of ['README.md', 'readme.md', 'config.json', 'tests/smoke.js', '../foo', 'node_modules/a/../../foo', 'node_modules/a/tool.exe']) {
     assert.throws(() => checkPackFiles({ ...pack, files: [...pack.files, { path }] }, release), path);
   }
@@ -98,7 +111,7 @@ test('archive and installed artifact checks fail closed on altered metadata, pat
 });
 
 test('release workflow is tag-only and grants write privileges in separate jobs', () => {
-  const yaml = readFileSync(new URL('../.github/workflows/publish.yml', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
+  const yaml = workflow();
   assert.match(yaml, /^on:\n  push:\n    tags: \['v\*\.\*\.\*'\]\n\npermissions:\n  contents: read$/m);
   assert.match(yaml, /cancel-in-progress: false/);
   const npm = yaml.slice(yaml.indexOf('\n  npm:\n'), yaml.indexOf('\n  release:\n'));
@@ -110,7 +123,7 @@ test('release workflow is tag-only and grants write privileges in separate jobs'
   assert.match(inventory, /proof: \$\{\{ steps.inventory.outputs.proof \}\}[\s\S]+prove-inventory/);
   assert.doesNotMatch(inventory, /id-token:|npm publish|gh release/);
   assert.doesNotMatch(npm, /contents: write|GH_TOKEN/);
-  assert.match(npm, /npm publish "\.\/codex-bridge-\$VERSION\.tgz" --ignore-scripts/);
+  assert.match(npm, /npm publish "\.\/devcodex-codex-bridge-\$VERSION\.tgz" --ignore-scripts/);
   assert.match(releaseJob, /needs: \[guard, build, npm\][\s\S]+permissions:\n      contents: write/);
   assert.equal((yaml.match(/id-token: write/g) ?? []).length, 1);
   assert.equal((yaml.match(/contents: write/g) ?? []).length, 2);
@@ -118,11 +131,49 @@ test('release workflow is tag-only and grants write privileges in separate jobs'
   for (const job of [npm, releaseJob]) assert.match(job, /sha256sum --check --strict verified\.sha256/);
 });
 
+test('release workflow uses encoded scoped metadata URLs and only the canonical registry tarball', t => {
+  const yaml = workflow();
+  const packageName = yaml.match(/^  BRIDGE_NPM_PACKAGE: '([^']+)'$/m)?.[1];
+  assert.equal(packageName, scopedName);
+  const registry = 'https://registry.npmjs.org';
+  const url = registry + '/@devcodex/codex-bridge/-/codex-bridge-1.0.2.tgz';
+  const snippets = [...yaml.matchAll(/^ {10}(packument=.+|expected_url=.+)$/gm)].map(m => m[1]);
+  assert.equal(snippets.length, 3);
+  for (const snippet of snippets.slice(0, 2)) {
+    const paths = runBash(`set -eu\nregistry=${registry}\n${snippet}\n${snippets[2]}\nprintf '%s\\n' "$packument/$VERSION" "$expected_url"`,
+      { BRIDGE_NPM_PACKAGE: packageName, VERSION: release });
+    assert.ifError(paths.error);
+    assert.equal(paths.status, 0, paths.stderr);
+    assert.deepEqual(paths.stdout.trim().split(/\r?\n/), [registry + '/@devcodex%2fcodex-bridge/1.0.2', url]);
+  }
+  for (const suffix of ['1.0.1', '$VERSION', 'latest']) assert(yaml.includes(`"$packument/${suffix}"`));
+  assert.match(yaml, /release-artifact\/devcodex-codex-bridge-\$\{\{ needs.guard.outputs.version \}\}\.tgz/);
+  assert.match(yaml, /gh release create[\s\S]+--notes-file release-notes\.md "\$tarball"/);
+  const registryCheck = yaml.match(/"\$scratch\/registry\.json" "\$VERSION" "\$integrity" "\$expected_url" <<'NODE'\n([\s\S]+?)^ {10}NODE$/m)?.[1];
+  assert(registryCheck);
+  const dir = mkdtempSync(path.join(tmpdir(), 'bridge-registry-metadata-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const fixture = path.join(dir, 'registry.json');
+  const integrity = 'sha512-fixture';
+  const pkg = { name: packageName, version: release, dist: { tarball: url, integrity } };
+  for (const [entry, status] of [[pkg, 0], [{ ...pkg, name: 'codex-bridge' }, 1],
+    [{ ...pkg, dist: { ...pkg.dist, tarball: registry + '/codex-bridge/-/codex-bridge-1.0.2.tgz' } }, 1],
+    [{ ...pkg, dist: { ...pkg.dist, tarball: url.replace('registry.npmjs.org', 'example.invalid') } }, 1],
+    [{ ...pkg, dist: { ...pkg.dist, integrity: 'sha512-other' } }, 1]]) {
+    writeFileSync(fixture, JSON.stringify(entry));
+    const result = spawnSync(process.execPath, ['--input-type=module', '-', fixture, release, integrity, url], {
+      input: registryCheck, env: { ...process.env, BRIDGE_NPM_PACKAGE: packageName }, encoding: 'utf8', timeout: 10_000
+    });
+    assert.ifError(result.error);
+    assert.equal(result.status, status, result.stderr);
+  }
+});
+
 test('actual npm workflow gate only reaches the publish stub with fresh, scoped inventory proof', () => {
-  const yaml = readFileSync(new URL('../.github/workflows/publish.yml', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
+  const yaml = workflow();
   const gate = yaml.match(/^ {10}expected_proof=[\s\S]+?^ {10}npm publish [^\n]+/m)?.[0];
   assert(gate, 'Missing shell proof check and npm command');
-  const script = 'set -euo pipefail\nregistry=https://registry.npmjs.org\nref="refs/tags/v$VERSION"\nnpm() { printf "%s\\n" "$1"; }\n' +
+  const script = 'set -euo pipefail\nregistry=https://registry.npmjs.org\nref="refs/tags/v$VERSION"\nnpm() { printf "%s %s\\n" "$1" "$2"; }\n' +
     gate.replace(/^ {10}/gm, '');
   const scope = {
     GITHUB_REPOSITORY: push.repo, GITHUB_REF: push.ref, GITHUB_RUN_ID: '87364', GITHUB_RUN_ATTEMPT: '4',
@@ -131,11 +182,6 @@ test('actual npm workflow gate only reaches the publish stub with fresh, scoped 
   const fresh = inventoryProof(scope);
   assert.throws(() => inventoryProof({ ...scope, GITHUB_RUN_ATTEMPT: undefined }));
   assert.throws(() => inventoryProof({ ...scope, GITHUB_REF: 'refs/tags/v1.0.3' }));
-  const gitPath = process.platform === 'win32' ? execFileSync('git', ['--exec-path'], { encoding: 'utf8' }).trim() : null;
-  const bash = gitPath ? path.resolve(gitPath, '../../../bin/bash.exe') : 'bash';
-  const platform = Object.fromEntries(Object.keys(process.env)
-    .filter(key => /^(path|pathext|systemroot|windir|systemdrive|comspec|temp|tmp)$/i.test(key))
-    .map(key => [key, process.env[key]]));
   for (const [label, proof, current] of [
     ['fresh', fresh, scope],
     ['missing', undefined, scope],
@@ -147,10 +193,11 @@ test('actual npm workflow gate only reaches the publish stub with fresh, scoped 
     ['other ref', fresh, { ...scope, GITHUB_REF: 'refs/tags/v1.0.3' }],
     ['other artifact', fresh, { ...scope, FREEZE_DIGEST: 'f'.repeat(64) }]
   ]) {
-    const env = proof === undefined ? { ...platform, ...current } : { ...platform, ...current, INVENTORY_PROOF: proof };
-    const result = spawnSync(bash, ['--noprofile', '--norc', '-c', script], { env, encoding: 'utf8', timeout: 10_000 });
+    const env = proof === undefined ? current : { ...current, INVENTORY_PROOF: proof };
+    const result = runBash(script, env);
     assert.ifError(result.error);
     assert.equal(result.status, label === 'fresh' ? 0 : 1, label + ': ' + result.stderr);
-    assert.equal(result.stdout.split(/\r?\n/).includes('publish'), label === 'fresh', label);
+    if (label === 'fresh') assert.equal(result.stdout.trim(), 'publish ./devcodex-codex-bridge-1.0.2.tgz');
+    else assert.doesNotMatch(result.stdout, /^publish /m, label);
   }
 });

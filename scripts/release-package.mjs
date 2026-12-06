@@ -9,6 +9,9 @@ import { packageFiles } from '../src/deployment.mjs';
 const repository = 'devcodex-labs/codex-bridge';
 const origin = 'https://github.com/' + repository;
 const registry = 'https://registry.npmjs.org';
+const packageName = '@devcodex/codex-bridge';
+const archiveStem = packageName.slice(1).replace('/', '-');
+const registryPackage = registry + '/' + packageName.replace('/', '%2f');
 const bootstrap = '1.0.1';
 const hex = /^[0-9a-f]{40}$/;
 const stable = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/;
@@ -40,7 +43,7 @@ export function releaseVersion({ ref, repo, event, created, forced, after }, pkg
 
 export function checkPackage(pkg, lock, version) {
   parts(version);
-  assert(pkg.name === 'codex-bridge' && pkg.version === version && (pkg.private === undefined || pkg.private === false) &&
+  assert(pkg.name === packageName && pkg.version === version && (pkg.private === undefined || pkg.private === false) &&
     pkg.license === 'MIT' && pkg.repository?.url === 'git+' + origin + '.git' &&
     pkg.publishConfig?.access === 'public' && pkg.publishConfig?.registry === registry + '/',
   'Unexpected package publication metadata');
@@ -54,7 +57,8 @@ export function checkPackage(pkg, lock, version) {
 
 export function checkRegistry(status, packument, version) {
   assert(status === 200, status === 404 ? 'Manual npm bootstrap must complete first' : 'npm registry check failed: ' + status);
-  assert(packument?.name === 'codex-bridge' && packument.versions?.[bootstrap]?.version === bootstrap,
+  const registered = packument?.versions?.[bootstrap];
+  assert(packument?.name === packageName && registered?.name === packageName && registered.version === bootstrap,
     'Cannot verify the registered bootstrap version');
   assert(!Object.hasOwn(packument.versions, version), 'npm version already exists; inspect the existing release manually');
   assert(isNewer(version, packument['dist-tags']?.latest), 'Release must advance the npm latest version');
@@ -157,9 +161,9 @@ async function proveInventory(env) {
 }
 
 export function checkPackFiles(pack, version) {
-  assert.equal(pack.name, 'codex-bridge');
+  assert.equal(pack.name, packageName);
   assert.equal(pack.version, version);
-  assert.equal(pack.filename, 'codex-bridge-' + version + '.tgz');
+  assert.equal(pack.filename, archiveStem + '-' + version + '.tgz');
   assert(Array.isArray(pack.files), 'Missing npm pack file list');
   const files = pack.files.map(file => file.path);
   assert.equal(new Set(files.map(file => file.toLowerCase())).size, files.length, 'Duplicate archive path');
@@ -207,7 +211,7 @@ async function guard() {
   assert.equal(git('rev-parse', 'HEAD'), commit);
   git('merge-base', '--is-ancestor', commit, 'refs/remotes/release/main');
   const [npm, release, repoInfo] = await Promise.all([
-    fetch(registry + '/codex-bridge', { headers: { accept: 'application/vnd.npm.install-v1+json' }, redirect: 'error', signal: AbortSignal.timeout(20_000) }),
+    fetch(registryPackage, { headers: { accept: 'application/vnd.npm.install-v1+json' }, redirect: 'error', signal: AbortSignal.timeout(20_000) }),
     fetch('https://api.github.com/repos/' + repository + '/releases/tags/v' + version,
       { redirect: 'error', signal: AbortSignal.timeout(20_000) }),
     fetch('https://api.github.com/repos/' + repository,
@@ -242,6 +246,7 @@ async function pack(stage, output, expectedVersion) {
   checkPackage(pkg, JSON.parse(shrinkwrap), expectedVersion);
   const sourceManifest = await readJson(path.join(stage, 'package-integrity.json'));
   assert.equal(sourceManifest.version, expectedVersion);
+  assert.equal(sourceManifest.name, pkg.name);
   assert.equal(sourceManifest.sourceBase, commit);
 
   const scratch = path.join(output, '.verification');
@@ -271,7 +276,7 @@ async function pack(stage, output, expectedVersion) {
   assert.equal(npmRun(['prefix', ...global, '--cache', path.join(scratch, 'prefix-probe')], scratch).toLowerCase(), prefix.toLowerCase());
   assert.deepEqual(await readdir(cache), [], 'Expected an empty npm install cache');
   npmRun(['install', ...global, '--cache', cache, tarball], scratch);
-  const installed = path.join(prefix, 'node_modules/codex-bridge');
+  const installed = path.join(prefix, 'node_modules', pkg.name);
   const entry = path.join(installed, 'src/index.mjs');
   checkInstalledIdentity(JSON.parse(run(process.execPath, [entry, '--package-check'], scratch, isolated)), commit);
   assert.deepEqual(await readFile(path.join(installed, 'npm-shrinkwrap.json')), lockBytes);
@@ -292,7 +297,7 @@ async function pack(stage, output, expectedVersion) {
   assert(changes, 'CHANGELOG entry is empty');
   const notes = '# Codex Bridge v' + expectedVersion + '\n\n' + changes +
     '\n\nInstall on Windows / Windows 安装：\n\n' +
-    '\x60\x60\x60powershell\nnpm install -g codex-bridge@' + expectedVersion + '\n\x60\x60\x60\n\n' +
+    '\x60\x60\x60powershell\nnpm install -g ' + packageName + '@' + expectedVersion + '\n\x60\x60\x60\n\n' +
     'An authorized private ChatGPT Connector and Tunnel are required. / 需要已有且获授权的私有 ChatGPT Connector 和 Tunnel。\n\n' +
     '[Windows guide](' + origin + '/blob/v' + expectedVersion + '/docs/en/windows-workspace.md) · ' +
     '[Windows 指南](' + origin + '/blob/v' + expectedVersion + '/docs/windows-workspace.md)\n';
