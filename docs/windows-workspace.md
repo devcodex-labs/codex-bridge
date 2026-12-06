@@ -2,6 +2,8 @@
 
 [English](en/windows-workspace.md) · [中文主页](../README.zh-CN.md) · [支持矩阵](support-matrix.zh-CN.md)
 
+本指南适用于 Windows 启动器。若要在非 Windows 平台运行跨平台 Node.js 核心，请参阅[源码手动启动](architecture.zh-CN.md#在非-windows-平台从源码运行核心)。
+
 ## 启动与 Tunnel 凭据
 
 Windows 11 上使用 PowerShell 7.2+、带 npm 的 Node.js 22.13+ 和已登录的本机 Codex CLI。启动器固定使用 Tunnel Runtime-only v0.0.21。项目已用该版本实测已有的授权私有连接。以下步骤依据官方文档编写，项目尚未验收全新绑定。

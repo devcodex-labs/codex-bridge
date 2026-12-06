@@ -2,6 +2,43 @@
 
 [English](architecture.md) · [中文主页](../README.zh-CN.md) · [支持矩阵](support-matrix.zh-CN.md)
 
+## 在非 Windows 平台从源码运行核心
+
+在 Linux 等非 Windows 平台上，使用源码 checkout、Node.js 22.13+、npm，以及已登录且支持 App Server 的本机 Codex CLI。在 checkout 根目录执行 `npm ci --ignore-scripts --no-audit --no-fund`。Node 入口会启动本机 App Server。安装版 `codex-bridge start`、`configure`、`doctor`、托管生命周期和登录自启命令使用 Windows 启动器。
+
+1. 在 checkout 中创建 `bridge.local.json`，将示例项目路径替换为已存在的绝对目录。如果 `PATH` 中没有正确的 Codex 二进制，可用 `codexExecutable` 指定本机可执行文件的绝对路径。
+
+```json
+{
+  "host": "127.0.0.1",
+  "port": 8765,
+  "allowedRoots": ["/absolute/path/to/project"],
+  "sandbox": "read-only"
+}
+```
+
+2. 在 Bridge 进程环境中私下设置 `CODEX_BRIDGE_TOKEN`，使用独立的随机 base64url token（32–128 个字符）。不要将 token 写入配置文件、Shell 历史、命令参数或日志。使用下列任一命令在前台启动 Bridge。配置文件以位置参数传入，相对路径以调用目录为准。省略路径时，入口查找调用目录下的 `config.local.json`，文件缺失则使用内建默认配置。
+
+```bash
+npm run start -- ./bridge.local.json
+node src/index.mjs ./bridge.local.json
+```
+
+3. 需要远程连接时，请使用与系统和架构匹配的官方 Runtime-only 二进制，核对发行版校验和及二进制的 `run --help`。在同一主机上，向 Runtime 进程环境私下提供已授权的 `CONTROL_PLANE_TUNNEL_ID` 和受限的 `CONTROL_PLANE_API_KEY`，并传入同一个 `CODEX_BRIDGE_TOKEN`。API Key 仅供 Runtime 使用。下列 Runtime-only v0.0.21 参数依据 Windows 启动器契约。若修改了端口，请同步修改 URL，监听保持在回环地址。 [官方 Tunnel 配置](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels) · [Runtime-only v0.0.21](https://github.com/openai/tunnel-client/releases/tag/v0.0.21)
+
+```bash
+/path/to/tunnel-client-runtime run \
+  --mcp.server-url='channel=main,url=http://127.0.0.1:8765/mcp' \
+  --control-plane.api-key=env:CONTROL_PLANE_API_KEY \
+  --mcp.extra-headers='X-Codex-Bridge-Token: env:CODEX_BRIDGE_TOKEN' \
+  --mcp.discovery-extra-headers='X-Codex-Bridge-Token: env:CODEX_BRIDGE_TOKEN' \
+  --mcp.oauth-discovery=disabled
+```
+
+4. 保持两个进程运行，通过已获授权的 ChatGPT Connector 查询 `bridge/status` 来确认连通性。结束当前任务后，可在各自终端按 Ctrl+C 停止进程。人工确认需要本地交互式终端。终端不可用时不会授予批准。
+
+Ubuntu CI 覆盖回归测试。Linux 或 macOS 下的原生 Codex 与 Connector 端到端运行、首次连接及交互式人工审批仍未验收。手动启动没有 Windows 的 DPAPI 存储、桌面审批窗口、托管生命周期或登录自启功能。
+
 ## 协作开发流程
 
 ```mermaid

@@ -2,6 +2,8 @@
 
 [简体中文](../windows-workspace.md) · [README](../../README.md) · [Support matrix](../support-matrix.md)
 
+This guide covers the Windows launcher. For the cross-platform Node.js core outside Windows, see [manual source startup](../architecture.md#run-the-core-from-source-outside-windows).
+
 ## Startup and Tunnel credentials
 
 On Windows 11, use PowerShell 7.2+, Node.js 22.13+ with npm, and a signed-in local Codex CLI. The launcher pins Tunnel Runtime-only v0.0.21. The project has tested an existing authorized private connection with this runtime. The steps below follow official documentation. A fresh binding remains unverified by this project.

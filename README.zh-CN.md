@@ -2,30 +2,32 @@
 
 [English](README.md) · [Windows 指南](docs/windows-workspace.md) · [支持矩阵](docs/support-matrix.zh-CN.md)
 
-Codex Bridge 是采用 MIT 许可证的开源协作开发工具。你可以用 ChatGPT 讨论需求、规划和审查，让本机 Codex 读取真实仓库、运行命令、修改代码并执行测试。
+Codex Bridge 采用跨平台 Node.js 核心，是采用 MIT 许可证的开源协作开发工具。你可以用 ChatGPT 讨论需求、规划和审查，让本机 Codex 读取真实仓库、运行命令、修改代码并执行测试。
 
-**安装前请确认：** 你的 OpenAI Platform 组织和 ChatGPT 工作区具备使用私有 Secure MCP Tunnel 的权限。若从零开始，请按[首次连接指南](docs/windows-workspace.md#首次连接)获取 Tunnel ID 和受限 Runtime API Key，并配置私有插件。
+**连接 ChatGPT 前请确认：** 你的 OpenAI Platform 组织和 ChatGPT 工作区具备使用私有 Secure MCP Tunnel 的权限。若从零开始，请按[首次连接指南](docs/windows-workspace.md#首次连接)获取 Tunnel ID 和受限 Runtime API Key，并配置私有插件。在非 Windows 平台运行核心时，请按[源码手动配置](docs/architecture.zh-CN.md#在非-windows-平台从源码运行核心)完成本机启动。
 
 **连接方式：** ChatGPT ↔ 私有 Connector 和 Tunnel ↔ Bridge ↔ 本机 Codex App Server。共享连接由一位可信操作者管理。Codex 和操作系统负责执行、原生审批和沙箱。Bridge 转发限定作用域的请求和结果，不另设智能体循环、执行引擎或 OS 沙箱。
 
 ## 环境要求
 
-- Windows 11、PowerShell 7.2 或以上、Node.js 22.13 或以上及 npm。
+- 核心需要 Node.js 22.13 或以上及 npm。Windows 启动器使用 PowerShell 7.2 或以上，已在 Windows 11 上测试。
 - 已安装并登录本机 Codex CLI。
-- 可以访问 Secure MCP Tunnel，并有权在目标 ChatGPT 工作区添加和使用私有自定义 MCP 服务器。
+- 连接 ChatGPT 需要已获授权的 Secure MCP Tunnel，并有权在目标工作区添加和使用私有自定义 MCP 服务器。
 
 ## 安装
 
-请在 1.0.1 发布到 npm 后再运行下方命令。[v1.0.0](https://github.com/devcodex-labs/codex-bridge/releases/tag/v1.0.0) 是此前通过 GitHub 发布的版本。
+使用 Windows 启动器时，请在 1.0.1 发布到 npm 后再运行下方命令。[v1.0.0](https://github.com/devcodex-labs/codex-bridge/releases/tag/v1.0.0) 是此前通过 GitHub 发布的版本。
 
 ```powershell
 npm install -g codex-bridge
 codex-bridge --version
 ```
 
-首次启动需要联网访问已获授权的上游服务。若本机没有固定版本的 Tunnel Runtime 缓存，启动器会在此时下载它。
+Windows 启动器会在缓存缺失时下载固定版本的 Tunnel Runtime。连接已获授权的上游服务需要联网。Linux 等非 Windows 平台请[从源码运行核心](docs/architecture.zh-CN.md#在非-windows-平台从源码运行核心)。安装版 CLI 的 `start` 和生命周期命令目前需要 Windows。
 
 ## 快速开始
+
+以下步骤使用 Windows 启动器。
 
 1. **启动前核对配置。** 未传入 `--config` 时，若 `%LOCALAPPDATA%\CodexBridge\config.json` 存在，Bridge 会读取它。使用前先核对其沙箱和 `allowedRoots`。文件不存在且未传入 `--config` 时，才使用内建 `read-only` 沙箱和 `%LOCALAPPDATA%\CodexBridge\workspace`。
 2. **启动 Bridge。** 首次使用时，在本机 PowerShell 运行 `codex-bridge configure`，输入 Tunnel ID 和 Runtime API Key。启动器确认凭据已保存后，停止两个前台进程，再运行 `codex-bridge start`。该实例已保存凭据时，可直接运行 `start`。
@@ -42,6 +44,8 @@ codex-bridge --version
 你可以指定本机 Codex 支持的原生模型和推理强度。从审批卡发起确认后，托管模式会在本机 Windows 桌面打开确认窗口。核对操作、键入窗口提示的确认指令，再点击 **Allow**。关闭、取消或超时均不会批准。前台模式继续使用本机控制台。若已配置原生自动审查，符合条件的请求可能由 Codex 自动处理。
 
 ## 配置自己的项目
+
+以下步骤使用 Windows 编辑器和启动器。非 Windows 平台请参考[源码手动配置](docs/architecture.zh-CN.md#在非-windows-平台从源码运行核心)。
 
 未显式指定配置时，若文件存在，Bridge 会读取 `%LOCALAPPDATA%\CodexBridge\config.json`。可用编辑器打开它。
 
@@ -82,6 +86,8 @@ codex-bridge configure --config .\bridge-config.json
 
 ## 停止、升级或卸载
 
+以下生命周期命令适用于 Windows 启动器。
+
 用 `codex-bridge status` 检查本机就绪状态，用 `codex-bridge logs` 查看近期启停事件。在同一 Windows 登录会话中，使用相同的 `--config` 运行 `codex-bridge stop` 或 `codex-bridge restart`。这两个命令会结束托管的 Bridge、Tunnel 及其子进程，请先完成或核对进行中的任务和审批。
 
 使用 `codex-bridge start --foreground` 做交互排查。前台或 configure 模式下，分别在启动器和 Bridge 控制台按 **Ctrl+C** 停止。生命周期命令管理由普通 `start` 创建的实例。
@@ -107,7 +113,8 @@ npm uninstall -g codex-bridge
 
 ## 支持范围与文档
 
-- 首发面向 Windows 11。已有私有 Connector 的连接已实测，全新绑定和旧版本安装升级尚未验证。
+- Node.js 核心采用跨平台架构。Ubuntu 回归 CI 已通过。Linux 和 macOS 的端到端运行仍未验收，包括手动连接 Tunnel。
+- 托管启动器、DPAPI 凭据存储、任务计划程序自启、Notepad 编辑器及桌面审批窗口为 Windows 功能。已在 Windows 实测已有私有 Connector 的连接，全新绑定和旧版本安装升级尚未验证。
 - 可选浏览器和桌面工具取决于本机 Codex 环境。Windows MCP 已实测启动应用；完整桌面控制和真实浏览器登录后的任务续接尚未验证。
 - 审批卡不能单独完成远程批准。进度计时和 Plan 行为可能随 ChatGPT 客户端及原生 Codex 版本而异。
 

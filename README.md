@@ -2,30 +2,32 @@
 
 [简体中文](README.zh-CN.md) · [Windows guide](docs/en/windows-workspace.md) · [Support matrix](docs/support-matrix.md)
 
-Codex Bridge is an MIT-licensed open-source tool for working with your local Codex from ChatGPT. Discuss, plan and review in ChatGPT while Codex reads your repository and runs commands, edits and tests on your computer.
+Codex Bridge has a cross-platform Node.js core. It is an MIT-licensed open-source tool for working with your local Codex from ChatGPT. Discuss, plan and review in ChatGPT while Codex reads your repository and runs commands, edits and tests on your computer.
 
-**Before installing:** Check that your OpenAI Platform organization and ChatGPT workspace can use private Secure MCP Tunnels. If you are starting from scratch, follow the [first connection guide](docs/en/windows-workspace.md#first-connection) to obtain the Tunnel ID and restricted Runtime API Key and set up the private plugin.
+**Before connecting to ChatGPT:** Check that your OpenAI Platform organization and ChatGPT workspace can use private Secure MCP Tunnels. If you are starting from scratch, follow the [first connection guide](docs/en/windows-workspace.md#first-connection) to obtain the Tunnel ID and restricted Runtime API Key and set up the private plugin. If you run the core outside Windows, use the [manual source setup](docs/architecture.md#run-the-core-from-source-outside-windows) for local startup.
 
 **Connection:** ChatGPT ↔ private Connector and Tunnel ↔ Bridge ↔ local Codex App Server. One trusted operator manages the shared connection. Codex and your OS handle execution, native approvals and sandboxing. Bridge forwards scoped requests and results; it has no separate agent loop, execution engine or OS sandbox.
 
 ## Requirements
 
-- Windows 11, PowerShell 7.2 or later, and Node.js 22.13 or later with npm.
+- Node.js 22.13 or later with npm for the core. The Windows launcher uses PowerShell 7.2 or later and has been tested on Windows 11.
 - Codex CLI installed and signed in locally.
-- Access to a Secure MCP Tunnel and permission to add and use a private custom MCP server in the target ChatGPT workspace.
+- For ChatGPT access, an authorized Secure MCP Tunnel and permission to add and use a private custom MCP server in the target workspace.
 
 ## Install
 
-Run these npm commands only after version 1.0.1 is published to npm. [v1.0.0](https://github.com/devcodex-labs/codex-bridge/releases/tag/v1.0.0) is the previous GitHub release.
+For the Windows launcher, run these npm commands only after version 1.0.1 is published to npm. [v1.0.0](https://github.com/devcodex-labs/codex-bridge/releases/tag/v1.0.0) is the previous GitHub release.
 
 ```powershell
 npm install -g codex-bridge
 codex-bridge --version
 ```
 
-The first start needs network access to the authorized upstream service. If the pinned Tunnel Runtime is missing from the local cache, the launcher downloads it then.
+The Windows launcher downloads the pinned Tunnel Runtime if it is missing from the local cache. Connecting to the authorized upstream service requires network access. On Linux and other non-Windows hosts, run the [core from source](docs/architecture.md#run-the-core-from-source-outside-windows). The installed CLI's `start` and lifecycle commands currently require Windows.
 
 ## Quick start
+
+These steps use the Windows launcher.
 
 1. **Check the configuration before starting.** Without `--config`, Bridge reads `%LOCALAPPDATA%\CodexBridge\config.json` if it exists. Review its sandbox and `allowedRoots`. If that file is absent and you omit `--config`, Bridge uses the built-in `read-only` sandbox and `%LOCALAPPDATA%\CodexBridge\workspace`.
 2. **Start Bridge.** For first use, run `codex-bridge configure` in local PowerShell and enter the Tunnel ID and Runtime API Key there. Once the launcher confirms the credentials were saved, stop both foreground processes and run `codex-bridge start`. With credentials already saved for this instance, go straight to `start`.
@@ -42,6 +44,8 @@ The first start needs network access to the authorized upstream service. If the 
 You can request a native model and reasoning effort supported by your Codex installation. When you request approval from the card, managed mode opens a confirmation window on your local Windows desktop. Review the action, type the displayed challenge and choose **Allow**. Closing the window, cancelling or timing out grants no approval. Foreground mode uses the local console. Codex automatic review may handle eligible requests if configured.
 
 ## Configure a project
+
+These steps use the Windows editor and launcher. For manual configuration outside Windows, see the [source startup steps](docs/architecture.md#run-the-core-from-source-outside-windows).
 
 With no explicit config, Bridge reads `%LOCALAPPDATA%\CodexBridge\config.json` if it exists. Open it with the editor.
 
@@ -82,6 +86,8 @@ codex-bridge configure --config .\bridge-config.json
 
 ## Stop, upgrade or uninstall
 
+These lifecycle commands apply to the Windows launcher.
+
 Use `codex-bridge status` for local readiness and `codex-bridge logs` for recent lifecycle events. Use `codex-bridge stop` or `codex-bridge restart` with the same `--config` in the same Windows logon session. Stop and restart end the managed Bridge, Tunnel and their children. Finish or reconcile active tasks and approvals first.
 
 Use `codex-bridge start --foreground` for interactive troubleshooting. In foreground or configure mode, stop both the launcher and Bridge with **Ctrl+C in each console**. Lifecycle commands manage instances created by regular `start`.
@@ -107,7 +113,8 @@ Preserve `%LOCALAPPDATA%\CodexBridge` and any separately selected config, projec
 
 ## Support and documentation
 
-- The first release targets Windows 11. Existing private Connector use has been exercised. First-time Connector binding and upgrades from older installations are unverified.
+- The Node.js core is cross-platform. Ubuntu regression CI passes. Linux and macOS end-to-end operation, including the manual Tunnel connection, remains unverified.
+- The managed launcher, DPAPI credential storage, Scheduled Task auto-start, Notepad editor and desktop approval window are Windows features. An existing private Connector has been exercised on Windows. First-time Connector binding and upgrades from older installations are unverified.
 - Optional browser and desktop tools depend on your Codex environment. Windows MCP has been exercised for launching an app. Full desktop control and resuming a task after a live browser sign-in remain unverified.
 - Remote approval in the card alone is unavailable. Progress timing and Plan behavior can vary by ChatGPT client and native Codex version.
 
