@@ -21,6 +21,8 @@ Codex Bridge 采用跨平台 Node.js 核心，是采用 MIT 许可证的开源�
 ```powershell
 npm install -g codex-bridge
 codex-bridge --version
+# 完成下方首次设置后：
+codex-bridge start
 ```
 
 Windows 启动器会在缓存缺失时下载固定版本的 Tunnel Runtime。连接已获授权的上游服务需要联网。Linux 等非 Windows 平台请[从源码运行核心](docs/architecture.zh-CN.md#在非-windows-平台从源码运行核心)。安装版 CLI 的 `start` 和生命周期命令目前需要 Windows。

@@ -21,6 +21,8 @@ For the Windows launcher, run these npm commands only after version 1.0.1 is pub
 ```powershell
 npm install -g codex-bridge
 codex-bridge --version
+# After completing the first-time setup below:
+codex-bridge start
 ```
 
 The Windows launcher downloads the pinned Tunnel Runtime if it is missing from the local cache. Connecting to the authorized upstream service requires network access. On Linux and other non-Windows hosts, run the [core from source](docs/architecture.md#run-the-core-from-source-outside-windows). The installed CLI's `start` and lifecycle commands currently require Windows.
