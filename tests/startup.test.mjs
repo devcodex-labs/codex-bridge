@@ -142,7 +142,7 @@ test('N02-R01 explicit CLI config values can start with dashes', {
   await writeFile(join(install, 'scripts', 'start-windows.ps1'),
     launcher.replace(anchor, anchor + '\nif ($Configure -and $config.port -eq 18985) { exit 37 }\n' +
       '[pscustomobject]@{ port = $config.port; installed = [bool]$Installed; configure = [bool]$Configure; ' +
-      'doctor = [bool]$Doctor; lifecycle = $Lifecycle; path = $config.configPath; instanceId = $config.instanceId } | ConvertTo-Json -Compress\nexit 0'));
+      'doctor = [bool]$Doctor; lifecycle = $Lifecycle; autostart = $Autostart; node = $NodeExecutable; path = $config.configPath; instanceId = $config.instanceId } | ConvertTo-Json -Compress\nexit 0'));
   const unusual = join(caller, '--workspace.json');
   await writeFile(unusual, '{"port":18983}');
   await writeFile(join(caller, 'regular.json'), '{"port":18984}');
@@ -211,6 +211,21 @@ test('N02-R01 explicit CLI config values can start with dashes', {
     assert.equal(result.status, 0, result.stderr);
     assert.equal(JSON.parse(result.stdout).lifecycle, command);
     assert.equal(installed(command, '--foreground').status, 1);
+  }
+  for (const action of ['enable', 'disable', 'status']) {
+    const packaged = installed('autostart', action, '--config', 'with spaces.json');
+    const source = spawnSync(process.execPath, [join(install, 'scripts', 'start.mjs'), '--autostart', action, '--config', 'with spaces.json'], options);
+    assert.equal(packaged.status, 0, packaged.stderr);
+    assert.equal(source.status, 0, source.stderr);
+    const result = JSON.parse(packaged.stdout);
+    assert.equal(result.autostart, action);
+    assert.equal(result.lifecycle, '');
+    assert.equal(result.path, join(caller, 'with spaces.json'));
+    assert.equal(result.node, process.execPath);
+    assert.deepEqual(JSON.parse(source.stdout), { ...result, installed: false });
+  }
+  for (const options of [[], ['unknown'], ['status', 'extra'], ['enable', '--config']]) {
+    assert.equal(installed('autostart', ...options).status, 1);
   }
   for (const [file, port] of [...cases, ['with spaces.json', 18986]]) {
     const original = installed('start', '--configure', '--config', file);

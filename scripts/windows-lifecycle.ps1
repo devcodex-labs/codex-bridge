@@ -233,7 +233,8 @@ function Invoke-BridgeLifecycleCommand([string]$Action, $Config, [string]$Direct
         if ($Action -eq 'status' -or ($Action -eq 'start' -and $owner)) {
             if (!$owner) { Write-Host 'Managed Bridge is not running.'; return 1 }
             if ($record.phase -eq 'ready' -and (Test-ManagedReadiness $Config $Directory $record) -and !$owner.HasExited) {
-                Write-Host 'Managed Bridge and Tunnel are ready.'
+                if ($Action -eq 'start') { Write-Host 'Already running. No new instance was started.' }
+                else { Write-Host 'Managed Bridge and Tunnel are ready locally.' }
                 return 0
             }
             Write-Host 'Managed Bridge is starting, stopping, or not ready. Use logs or doctor for details.'
@@ -252,6 +253,8 @@ function Invoke-BridgeLifecycleCommand([string]$Action, $Config, [string]$Direct
 
     $run = [Guid]::NewGuid().ToString('N')
     $command = "& '$($Launcher.Replace("'", "''"))' -ManagedRun '$run' -ExpectedInstance '$($Config.instanceId)'"
+    $command += " -NodeExecutable '$($node.Replace("'", "''"))'"
+    if ($ScheduledStart) { $command += ' -ScheduledStart' }
     if ($Config.installed) { $command += ' -Installed' }
     if ($Config.configPath) { $command += " -Config '$($Config.configPath.Replace("'", "''"))'" }
     $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
@@ -268,7 +271,7 @@ function Invoke-BridgeLifecycleCommand([string]$Action, $Config, [string]$Direct
                 $record.started -eq $child.StartTime.ToUniversalTime().Ticks) {
                 if ($CommandLock.Value) { $CommandLock.Value.Dispose(); $CommandLock.Value = $null }
                 if ($record.phase -ceq 'ready') {
-                    Write-Host 'Managed Bridge and Tunnel are ready.'
+                    Write-Host 'Started successfully in the background. The services are ready locally; you can close this terminal.'
                     return 0
                 }
             }

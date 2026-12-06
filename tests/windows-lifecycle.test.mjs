@@ -34,7 +34,7 @@ test('Windows managed lifecycle owns real processes and survives the calling Pow
   const configuration = join(root, 'test config.json');
   await fs.writeFile(configuration, JSON.stringify({ port, instanceId: instance, dataRoot: data, configPath: configuration }));
   await fs.writeFile(join(root, 'package.json'), JSON.stringify({ version: '1.0.1', scripts: { start: 'node scripts/start.mjs' } }));
-  for (const file of ['cli.mjs', 'start.mjs', 'windows-lifecycle.ps1']) {
+  for (const file of ['cli.mjs', 'start.mjs', 'windows-lifecycle.ps1', 'windows-autostart.ps1']) {
     await fs.copyFile(new URL('../scripts/' + file, import.meta.url), join(scripts, file));
   }
   let launcher = (await fs.readFile(new URL('../scripts/start-windows.ps1', import.meta.url), 'utf8')).replaceAll('\r\n', '\n');
@@ -189,7 +189,7 @@ if (mode === '--launcher-config') {
   assert.equal(parent.code, 0, parent.stderr + await fs.readFile(failureFile, 'utf8').catch(() => ''));
   const caller = JSON.parse(await fs.readFile(callerResult, 'utf8'));
   assert.equal(caller.interactive, true);
-  assert.match(caller.messages.join('\n'), /are ready/);
+  assert.match(caller.messages.join('\n'), /Started successfully in the background.*close this terminal/);
   const first = await record();
   assert.equal(first.phase, 'ready');
   const console = JSON.parse(await fs.readFile(join(root, 'console.json'), 'utf8'));
@@ -218,7 +218,10 @@ public class FixtureConsole {
     }
     exit 0`]);
   assert.equal(noVisibleConsole.code, 0, noVisibleConsole.stderr);
-  assert.equal((await command('status')).code, 0);
+  const status = await command('status');
+  assert.equal(status.code, 0);
+  assert.match(status.stdout, /ready locally/);
+  assert.match(status.stdout, /Auto-start: not enabled/);
   const fixtureCall = route => fetch('http://127.0.0.1:' + port + route, {
     headers: { 'X-Codex-Bridge-Token': env.CODEX_BRIDGE_TOKEN }
   });
@@ -268,7 +271,9 @@ public class FixtureApprovalWindow {
     await fs.unlink(marker);
     assert.equal((await command('status')).code, 0);
   }
-  assert.equal((await command('start')).code, 0);
+  const again = await command('start');
+  assert.equal(again.code, 0);
+  assert.match(again.stdout, /Already running.*No new instance/);
   assert.equal((await record()).run, first.run);
   assert.match((await command('logs')).stdout, /ready/);
   const restart = await command('restart');

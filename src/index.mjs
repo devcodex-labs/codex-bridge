@@ -268,7 +268,9 @@ async function main() {
   }
   if (launcherConfig) {
     const { config, configPath, dataRoot, instanceId } = await loadStartupConfig(args[0]);
-    process.stdout.write(JSON.stringify({ port: config.port, codexExecutable: config.codexExecutable, configPath, dataRoot, instanceId }) + '\n');
+    const canonicalConfigPath = configPath ? await realpath(configPath) : undefined;
+    process.stdout.write(JSON.stringify({ port: config.port, codexExecutable: config.codexExecutable, configPath,
+      canonicalConfigPath, localAppData: path.dirname(userDataRoot()), dataRoot, instanceId }) + '\n');
     return;
   }
   const token = process.env.CODEX_BRIDGE_TOKEN;

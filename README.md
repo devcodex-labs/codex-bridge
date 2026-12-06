@@ -86,7 +86,9 @@ Use `codex-bridge status` for local readiness and `codex-bridge logs` for recent
 
 Use `codex-bridge start --foreground` for interactive troubleshooting. In foreground or configure mode, stop both the launcher and Bridge with **Ctrl+C in each console**. Lifecycle commands manage instances created by regular `start`.
 
-Upgrade after both processes have stopped.
+Optional: run `codex-bridge autostart enable` to start this instance when you sign in to Windows. Auto-start is off by default and requires credentials saved through local `configure`. Use `codex-bridge autostart status` to check it and `codex-bridge autostart disable` to remove it. Use the same `--config` throughout. See [Windows sign-in setup](docs/en/windows-workspace.md#start-at-windows-sign-in).
+
+If enabled, disable auto-start before moving, upgrading or uninstalling. Upgrade after both processes have stopped, then enable it again if wanted.
 
 ```powershell
 npm install -g codex-bridge@latest

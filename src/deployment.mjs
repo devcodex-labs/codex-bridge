@@ -12,7 +12,7 @@ const root = fileURLToPath(new URL('..', import.meta.url));
 const approvalHelperFile = 'scripts/local-approval.ps1';
 const files = [
   'package.json', 'package-lock.json', 'scripts/cli.mjs', 'scripts/start.mjs', 'scripts/start-windows.ps1', 'scripts/chrome-doctor.mjs',
-  'scripts/windows-lifecycle.ps1', approvalHelperFile,
+  'scripts/windows-lifecycle.ps1', 'scripts/windows-autostart.ps1', approvalHelperFile,
   'src/app-server.mjs', 'src/approval.html', 'src/approvals.mjs', 'src/boundary.mjs',
   'src/bridge.mjs', 'src/browser-approval.mjs', 'src/codex-executable.mjs', 'src/deployment.mjs',
   'src/diagnostics.mjs', 'src/elicitation.mjs', 'src/index.mjs', 'src/mcp.mjs',

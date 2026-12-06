@@ -37,7 +37,15 @@ Windows 11 上使用 PowerShell 7.2+、带 npm 的 Node.js 22.13+ 和已登录�
 
 安装版使用 `codex-bridge status`、`logs`、`stop` 或 `restart`。源码对应 `npm run status`、`npm run logs`、`npm run stop` 和 `npm run restart`。每条命令使用同一配置，例如 `npm run status -- --config .\config.json`。找不到托管实例或无法确认本机就绪时，status 返回非零。若启动时覆盖了 `CODEX_BRIDGE_TOKEN`，健康查询时使用同一值。
 
-停止或重启会结束托管进程组，请先核对任务及审批。启动期间若在有限等待内无法核实实例归属，命令会失败，可查询状态后重试。托管模式不会接管现有 Bridge 监听。子进程异常退出时，启动器会清理自身进程组，清理后可再次启动。每个实例只记录最近一次启动中最多 16 条时间及事件名。组件检查用 `doctor`，需要控制台输出时使用前台模式。这些命令不设置 Windows 登录时自启动。
+停止或重启会结束托管进程组，请先核对任务及审批。启动期间若在有限等待内无法核实实例归属，命令会失败，可查询状态后重试。托管模式不会接管现有 Bridge 监听。子进程异常退出时，启动器会清理自身进程组，清理后可再次启动。每个实例只记录最近一次启动中最多 16 条时间及事件名。组件检查用 `doctor`，需要控制台输出时使用前台模式。
+
+### Windows 登录自启
+
+自启默认关闭。可运行 `codex-bridge autostart enable`、`codex-bridge autostart status` 或 `codex-bridge autostart disable`。源码对应 `npm run autostart -- enable`、`npm run autostart -- status` 或 `npm run autostart -- disable`。若使用显式配置，请附上启动时相同的 `--config <路径>`。先在本机用 `configure` 保存 Tunnel 凭据。任务使用这些受 DPAPI 保护的凭据，无需在任务中保存密钥，也不依赖临时凭据环境变量。
+
+任务在当前用户登录 Windows 后以普通权限运行，本机审批仍在该用户的交互桌面上进行。启用只注册任务，禁用只取消注册。`stop` 会保留下次登录时的自启注册。普通 `status` 分别显示本机就绪情况和任务注册状态。请在 ChatGPT 中单独确认 Connector 连通性。
+
+搬移、升级或卸载前，请在原安装位置取消注册，之后可从新安装位置重新启用。如果状态显示任务定义不符或未知，请核对所选配置与任务计划程序访问权限。Bridge 会拒绝替换或删除身份或定义不符的任务。
 
 ## 启动诊断
 

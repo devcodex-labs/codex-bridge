@@ -86,7 +86,9 @@ codex-bridge configure --config .\bridge-config.json
 
 使用 `codex-bridge start --foreground` 做交互排查。前台或 configure 模式下，分别在启动器和 Bridge 控制台按 **Ctrl+C** 停止。生命周期命令管理由普通 `start` 创建的实例。
 
-确认两个进程已停止后再升级。
+可选：运行 `codex-bridge autostart enable`，让该实例在你登录 Windows 时启动。默认关闭，需先在本机用 `configure` 保存凭据。用 `codex-bridge autostart status` 检查状态，用 `codex-bridge autostart disable` 取消注册。各命令均使用同一个 `--config`。详见 [Windows 登录自启](docs/windows-workspace.md#windows-登录自启)。
+
+若已启用自启，请在搬移、升级或卸载前取消。确认两个进程已停止后再升级，之后可按需重新启用。
 
 ```powershell
 npm install -g codex-bridge@latest

@@ -37,7 +37,15 @@ Ordinary `start` runs Bridge and Tunnel in the background without a visible cons
 
 Use `codex-bridge status`, `logs`, `stop` or `restart`, or the corresponding `npm run status`, `npm run logs`, `npm run stop` and `npm run restart` from the checkout. Select the same configuration for every command (for example, `npm run status -- --config .\config.json`). Status is nonzero when the managed instance is missing or local readiness cannot be verified. Use the same `CODEX_BRIDGE_TOKEN` override for health checks if you supplied one.
 
-Stop or restart interrupts the managed process group. Check tasks and approvals first. If startup is in progress and the launcher cannot verify the instance owner within a bounded wait, the command fails and you can check status before retrying. Managed mode cannot adopt an existing Bridge listener. On child exit it cleans up its own process group and can be started again after cleanup. The per-instance lifecycle record keeps at most 16 timestamps and event names for the most recent launch. Use `doctor` for component checks or foreground mode for console output. These commands do not manage startup at Windows sign-in.
+Stop or restart interrupts the managed process group. Check tasks and approvals first. If startup is in progress and the launcher cannot verify the instance owner within a bounded wait, the command fails and you can check status before retrying. Managed mode cannot adopt an existing Bridge listener. On child exit it cleans up its own process group and can be started again after cleanup. The per-instance lifecycle record keeps at most 16 timestamps and event names for the most recent launch. Use `doctor` for component checks or foreground mode for console output.
+
+### Start at Windows sign-in
+
+Auto-start is off by default. Run `codex-bridge autostart enable`, `codex-bridge autostart status` or `codex-bridge autostart disable`. From source, use `npm run autostart -- enable`, `npm run autostart -- status` or `npm run autostart -- disable`. Append the same `--config <path>` used to start the instance. Save your Tunnel credentials with local `configure` first. The task uses those DPAPI-protected credentials without storing a key in the task or relying on temporary credential environment variables.
+
+The task runs after you sign in to Windows with your current user's ordinary permissions. Local approval still uses your interactive desktop. Enable only registers the task and disable only removes it. `stop` leaves the next sign-in registration in place. Regular `status` reports local readiness and task registration independently. Check Connector connectivity from ChatGPT.
+
+Disable auto-start from the original installation before moving, upgrading or uninstalling it, then enable again from the new installation if needed. If status reports a different task definition or an unknown state, check the selected configuration and Task Scheduler access. Bridge refuses to replace or delete a task whose identity or definition differs.
 
 ## Startup diagnostics
 

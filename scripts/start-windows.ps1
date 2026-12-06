@@ -3,6 +3,8 @@
 param([switch]$Configure, [switch]$Doctor, [switch]$Help, [switch]$WebApprovals, [switch]$InitializeFunctionsOnly, [switch]$Installed,
     [Alias('Config')][string]$ConfigurationPath,
     [ValidateSet('start', 'stop', 'restart', 'status', 'logs')][string]$Lifecycle,
+    [ValidateSet('enable', 'disable', 'status')][string]$Autostart,
+    [string]$NodeExecutable, [switch]$ScheduledStart,
     [ValidatePattern('^[a-f0-9]{32}$')][string]$ManagedRun,
     [ValidatePattern('^[a-f0-9]{64}$')][string]$ExpectedInstance)
 
@@ -571,7 +573,18 @@ if ($Help) {
 }
 
 $project = Split-Path $PSScriptRoot -Parent
-$node = (Get-Command node.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+$node = if ($NodeExecutable) {
+    if (![IO.Path]::IsPathFullyQualified($NodeExecutable) -or !(Test-Path -LiteralPath $NodeExecutable -PathType Leaf)) {
+        throw 'The pinned Node executable is unavailable.'
+    }
+    $NodeExecutable
+} else { (Get-Command node.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source }
+if ($ScheduledStart) {
+    if (!$ExpectedInstance -or !$NodeExecutable -or ($Lifecycle -ne 'start' -and !$ManagedRun)) {
+        throw 'Invalid scheduled Bridge launch.'
+    }
+    Remove-Item Env:CONTROL_PLANE_TUNNEL_ID, Env:CONTROL_PLANE_API_KEY, Env:CODEX_BRIDGE_TOKEN, Env:NODE_OPTIONS, Env:NODE_PATH -ErrorAction SilentlyContinue
+}
 $nodeVersion = & $node --version
 if ($LASTEXITCODE -ne 0 -or $nodeVersion -notmatch '^v(\d+\.\d+\.\d+)' -or [version]$Matches[1] -lt [version]'22.13.0') {
     throw 'Install Node.js 22.13.0 or later.'
@@ -591,9 +604,21 @@ if ($Installed -and !$Doctor) {
 $stateDirectory = $config.dataRoot
 $instanceDirectory = Join-Path $stateDirectory ("instances/" + $config.instanceId)
 $caller = (Get-Location).ProviderPath
-if ($Lifecycle -or $ManagedRun) {
+if ($ScheduledStart -and $config.instanceId -cne $ExpectedInstance) { throw 'The scheduled Bridge instance changed.' }
+if ($Lifecycle -or $ManagedRun -or $Autostart) {
     . (Join-Path $PSScriptRoot 'windows-lifecycle.ps1')
-    if ($Lifecycle) { exit (Invoke-BridgeLifecycle $Lifecycle $config $instanceDirectory $PSCommandPath $caller) }
+    if ($Autostart -or $Lifecycle -eq 'status') {
+        . (Join-Path $PSScriptRoot 'windows-autostart.ps1')
+        if ($Autostart) { exit (Invoke-BridgeAutostart $Autostart $config $instanceDirectory $PSCommandPath $node $project) }
+    }
+    if ($Lifecycle) {
+        try {
+            $code = Invoke-BridgeLifecycle $Lifecycle $config $instanceDirectory $PSCommandPath $caller
+        } finally {
+            if ($Lifecycle -eq 'status') { $null = Invoke-BridgeAutostart 'status' $config $instanceDirectory $PSCommandPath $node $project }
+        }
+        exit $code
+    }
     if ($config.instanceId -cne $ExpectedInstance) { throw 'The Bridge instance changed before managed startup.' }
 }
 $suppliedTunnelId = $env:CONTROL_PLANE_TUNNEL_ID
