@@ -251,13 +251,16 @@ function Invoke-BridgeLifecycleCommand([string]$Action, $Config, [string]$Direct
                 return 1
             }
             if ($record.phase -eq 'ready' -and (Test-ManagedReadiness $Config $Directory $record) -and !$owner.HasExited) {
-                if ($Action -eq 'start') { Write-Host 'Already running. No new instance was started.' }
-                else { Write-Host 'Managed Bridge and Tunnel are ready locally.' }
-                Show-ManagedTunnelControlPlane $Config $Directory $record
+                if ($Action -eq 'start') {
+                    Write-Host 'Already running and ready locally. No new instance was started. Use status or doctor for Tunnel connectivity.'
+                } else {
+                    Write-Host 'Managed Bridge and Tunnel are ready locally.'
+                    Show-ManagedTunnelControlPlane $Config $Directory $record
+                }
                 return 0
             }
             Write-Host 'Managed Bridge is starting, stopping, or not ready. Use logs or doctor for details.'
-            Show-ManagedTunnelControlPlane $Config $Directory $record
+            if ($Action -eq 'status') { Show-ManagedTunnelControlPlane $Config $Directory $record }
             return 1
         }
         if ($Action -ne 'stop' -and !(Test-ManagedCredentialInput $Directory $env:CONTROL_PLANE_TUNNEL_ID $env:CONTROL_PLANE_API_KEY)) {
@@ -291,8 +294,7 @@ function Invoke-BridgeLifecycleCommand([string]$Action, $Config, [string]$Direct
                 $record.started -eq $child.StartTime.ToUniversalTime().Ticks) {
                 if ($CommandLock.Value) { $CommandLock.Value.Dispose(); $CommandLock.Value = $null }
                 if ($record.phase -ceq 'ready') {
-                    Write-Host 'Started successfully in the background. The services are ready locally; you can close this terminal.'
-                    Show-ManagedTunnelControlPlane $Config $Directory $record
+                    Write-Host 'Started successfully in the background. The services are ready locally; you can close this terminal. Use status or doctor for Tunnel connectivity.'
                     return 0
                 }
             }

@@ -1,5 +1,7 @@
 #Requires -Version 7.2
 $ErrorActionPreference = 'Stop'
+& (Get-Process -Id $PID).Path -NoProfile -File (Join-Path $PSScriptRoot 'windows-managed-start.test.ps1')
+if ($LASTEXITCODE -ne 0) { throw 'Managed start latency regression failed.' }
 . (Join-Path $PSScriptRoot '../scripts/start-windows.ps1') -InitializeFunctionsOnly
 . (Join-Path $PSScriptRoot '../scripts/windows-autostart.ps1')
 

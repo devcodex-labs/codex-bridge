@@ -279,7 +279,14 @@ public class FixtureApprovalWindow {
   const restart = await command('restart');
   assert.equal(restart.code, 0, restart.stderr);
   assert.notEqual((await record()).run, first.run);
-  const current = await record();
+  let current = await record();
+  // Startup returns before the observer's initial lifecycle update. Settle that
+  // write before making the deliberately stale record in this test.
+  for (let attempt = 0; !current.controlPlane; attempt++) {
+    assert.ok(attempt < 100, 'The post-start control-plane observation was not recorded');
+    await delay(100);
+    current = await record();
+  }
   const currentBytes = await fs.readFile(recordFile, 'utf8');
   // A stale start time cannot control even an existing PID.
   try {

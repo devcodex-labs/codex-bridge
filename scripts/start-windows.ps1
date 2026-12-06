@@ -468,7 +468,7 @@ function Invoke-TunnelRuntime($Spec, [string[]]$RuntimeArguments, $Candidate, [s
                 if ($Managed.phase -eq 'starting' -and [DateTime]::UtcNow -ge $deadline) {
                     throw 'Bridge and Tunnel did not become ready.'
                 }
-                if ($pollCheck.Elapsed.TotalSeconds -ge $nextPollCheck) {
+                if ($Managed.phase -eq 'ready' -and $pollCheck.Elapsed.TotalSeconds -ge $nextPollCheck) {
                     $control = Get-TunnelControlPlaneState $HealthFile $Spec $BridgePort $runtime.Id
                     if ($StopEvent.WaitOne(0) -or $Bridge.HasExited -or $runtime.HasExited) { break }
                     if ($Managed.controlPlane -cne $control) {

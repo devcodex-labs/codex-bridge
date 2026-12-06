@@ -51,7 +51,7 @@ Disable auto-start from the original installation before moving, upgrading or un
 
 ## Startup diagnostics
 
-`start`, `status` and `doctor` report local readiness separately from the Tunnel control plane. **Connected** requires a recent successful poll from the verified Runtime. It does not confirm the ChatGPT Connector. **Retrying** is shown only when Runtime health reports a temporary poll failure and an active retry path. **Unknown** means fresh evidence is unavailable. An observed HTTP 401, 403 or 404 points to Tunnel access or configuration and is reported separately.
+`start` returns once the services are verified ready locally. Use `status` or `doctor` to check the Tunnel control plane separately. **Connected** requires a recent successful poll from the verified Runtime. It does not confirm the ChatGPT Connector. **Retrying** is shown only when Runtime health reports a temporary poll failure and an active retry path. **Unknown** means fresh evidence is unavailable. An observed HTTP 401, 403 or 404 points to Tunnel access or configuration and is reported separately.
 
 If the required OpenAI services are temporarily unreachable at sign-in, check the network. In some restricted networks an existing proxy or VPN may need to come online. Bridge leaves a locally ready instance running while the official Runtime polls and retries. Bridge adds no startup delay on a working network, no Scheduler retries or process restarts. `stop` stops the instance and its polling. `autostart disable` removes future sign-in launches and notices without stopping a running instance. Existing sign-in task definitions are compatible with this change.
 

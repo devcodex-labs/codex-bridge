@@ -51,7 +51,7 @@ Windows 11 上使用 PowerShell 7.2+、带 npm 的 Node.js 22.13+ 和已登录�
 
 ## 启动诊断
 
-`start`、`status` 和 `doctor` 分别报告本机就绪与 Tunnel 控制平面状态。**Connected** 需要已验证 Runtime 的近期成功轮询，不代表 ChatGPT Connector 已连通。只有 Runtime 健康信息显示临时轮询失败且处于重试时才显示 **Retrying**。**Unknown** 表示缺少新鲜的可信证据。观察到的 HTTP 401、403 或 404 会单独报告为 Tunnel 访问或配置问题。
+`start` 核实本机服务就绪后即返回。请用 `status` 或 `doctor` 单独查看 Tunnel 控制平面状态。**Connected** 需要已验证 Runtime 的近期成功轮询，不代表 ChatGPT Connector 已连通。只有 Runtime 健康信息显示临时轮询失败且处于重试时才显示 **Retrying**。**Unknown** 表示缺少新鲜的可信证据。观察到的 HTTP 401、403 或 404 会单独报告为 Tunnel 访问或配置问题。
 
 若登录时暂时无法连接所需的 OpenAI 服务，请检查网络。在部分网络受限环境中，可能要等已有的代理或 VPN 上线。若本机已就绪，Bridge 会保持运行，交由官方 Runtime 轮询和重试。网络正常时无额外启动延时，也不会增加任务计划程序重试或进程重启。`stop` 会停止实例和轮询。`autostart disable` 取消后续登录启动与提示，保持运行中的实例。现有自启任务定义与此变更兼容。
 
