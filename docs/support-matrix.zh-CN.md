@@ -28,4 +28,4 @@
 
 证据见 [CI 工作流](https://github.com/devcodex-labs/codex-bridge/blob/main/.github/workflows/verify.yml)、[原生 smoke 测试](https://github.com/devcodex-labs/codex-bridge/blob/main/tests/startup.test.mjs)、[历史 Windows 验收](https://github.com/devcodex-labs/codex-bridge/blob/main/docs/evidence/R2-verification.md) 和 [Windows 审批验证](windows-workspace.md#本机验证与真实客户端验收)。
 
-首发通过 GitHub Releases 分发。计划从 1.0.1 起，以 `@devcodex/codex-bridge` 在 npm 上公开分发。延期项保留其验收状态。
+Codex Bridge 可通过 [npm](https://www.npmjs.com/package/@devcodex/codex-bridge) 和 [GitHub Releases](https://github.com/devcodex-labs/codex-bridge/releases) 获取。标为尚未验证的功能仍缺少相应的端到端验证。

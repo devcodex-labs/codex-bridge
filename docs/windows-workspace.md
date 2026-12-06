@@ -12,7 +12,7 @@ Windows 11 上使用 PowerShell 7.2+、带 npm 的 Node.js 22.13+ 和已登录�
 
 1. **核对访问权限。** 选定拥有或管理 Tunnel 的 OpenAI Platform 组织，以及将使用它的 ChatGPT 工作区。创建或编辑 Tunnel 需要 Platform 组织所有者或 RBAC 管理员授予 **Tunnels Read + Manage**。运行 Runtime 或在 ChatGPT 选择 Tunnel 需要 **Tunnels Read + Use**。添加和使用自定义 MCP 服务器另受 ChatGPT 工作区权限约束。功能是否可用取决于账号开放情况、权限和工作区安全设置。 [Secure MCP Tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels) · [Platform 权限](https://developers.openai.com/api/docs/guides/rbac)
 2. **获取 Tunnel ID 和 Runtime API Key。** 在 [Platform Tunnels](https://platform.openai.com/settings/organization/tunnels) 创建或复用已获授权的 Tunnel。关联拥有或管理它的 Platform 组织和目标 ChatGPT 工作区，然后复制 `tunnel_id`。在对应组织的 [API keys](https://platform.openai.com/settings/organization/api-keys) 创建 **Restricted** 运行密钥，授予 **Tunnels Read + Use**。密钥对应的主体也需要对目标 Tunnel 有这些权限。Runtime 配置中不要使用 Admin API Key、**Manage** 或不受限的 **All** 权限。 [官方首次设置指南](https://github.com/openai/tunnel-client/blob/master/docs/onboarding.md) · [Tunnel 角色和密钥](https://github.com/openai/tunnel-client/blob/master/docs/permissions.md#creating-keys)
-3. **在本机配置、启动并检查。** 在本机 PowerShell 按下表顺序操作。左列仅适用于 npm 发布后的安装版。源码方式需将 Git 加入 PATH，并在 checkout 根目录运行右列命令。
+3. **在本机配置、启动并检查。** 在本机 PowerShell 按下表顺序操作。通过 npm 安装 `@devcodex/codex-bridge` 的用户使用左列命令。从源码运行时，请将 Git 加入 PATH，并在仓库根目录运行右列命令。
 
    | 步骤 | npm 安装版 | 源码 checkout |
    | --- | --- | --- |
@@ -310,7 +310,7 @@ Chrome 检查沿用 N03。临时 npm `_npx` 缓存可能被清理。入口丢失
 
 用户安装请参阅 [npm 安装](../README.zh-CN.md#安装)。以下离线打包说明供维护者复核发行资产。
 
-安装 npm 包 `@devcodex/codex-bridge` 后，`codex-bridge` 无参时与 `--help` 同样显示帮助，`--version` 显示包版本。可从任意工作目录运行 `codex-bridge start` 或 `codex-bridge doctor`，也可传入 `--config <path>`。例如 `codex-bridge doctor --config --workspace.json` 会选择该相对文件。文件名恰好与 CLI 选项相同时可加 `.\\` 前缀。`codex-bridge configure` 与 `codex-bridge start --configure` 等效，沿用启动与 Tunnel 凭据交互，可能启动 Bridge 和 Tunnel。旧凭据仍由用户按原策略重新录入。N02 的 config.json、调用目录相对路径及实例作用域继续生效。
+安装 npm 包 `@devcodex/codex-bridge` 后，`codex-bridge` 无参时与 `--help` 同样显示帮助，`--version` 显示包版本。可从任意工作目录运行 `codex-bridge start` 或 `codex-bridge doctor`，也可传入 `--config <path>`。例如 `codex-bridge doctor --config --workspace.json` 会选择该相对文件。文件名恰好与 CLI 选项相同时可加 `.\\` 前缀。`codex-bridge configure` 与 `codex-bridge start --configure` 等效，沿用启动与 Tunnel 凭据交互，可能启动 Bridge 和 Tunnel。旧凭据仍由用户按原策略重新录入。这些命令遵循相同的默认 config.json、调用目录相对路径及实例作用域规则。
 
 在源码 checkout 运行 `node scripts/prepare-package.mjs <新暂存目录>`，目标须在 checkout 之外，先在新暂存目录针对固定 npm registry tarball 执行 `npm ci --omit=dev --ignore-scripts --no-audit --no-fund`，再执行 `npm pack --offline --ignore-scripts`。npm 将暂存目录中的生产依赖一并打包。应使用全新隔离前缀离线安装复核候选包。准备脚本按允许清单复制文件，由源码锁逐字节生成 npm-shrinkwrap.json，保留所有解析版本，并生成 package-integrity.json，记录格式、版本、构建基线及每个包文件的 SHA-256。正式构建基线为干净且核验过的版本提交。相同文件可复现同一份清单。包内匹配与外部来源证明独立，本地包身份仍将来源标为不可验证。npm 的来源证明与本地匹配独立。
 

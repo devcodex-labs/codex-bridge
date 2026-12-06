@@ -16,14 +16,14 @@ Codex Bridge 采用跨平台 Node.js 核心，是采用 MIT 许可证的开源�
 
 ## 安装
 
-使用 Windows 启动器时，请在 `@devcodex/codex-bridge@1.0.1` 发布到 npm 后再运行下方命令。安装后的 CLI 命令仍为 `codex-bridge`。[v1.0.0](https://github.com/devcodex-labs/codex-bridge/releases/tag/v1.0.0) 是此前通过 GitHub 发布的版本。
+Windows 用户可以通过 [npm](https://www.npmjs.com/package/@devcodex/codex-bridge) 全局安装 Codex Bridge。安装后的 CLI 命令为 `codex-bridge`。
 
 ```powershell
 npm install -g @devcodex/codex-bridge
 codex-bridge --version
-# 完成下方首次设置后：
-codex-bridge start
 ```
+
+首次使用请按下方快速开始完成配置。该实例已有保存的 Tunnel 凭据时，可直接运行 `codex-bridge start`。
 
 Windows 启动器会在缓存缺失时下载固定版本的 Tunnel Runtime。连接已获授权的上游服务需要联网。Linux 等非 Windows 平台请[从源码运行核心](docs/architecture.zh-CN.md#在非-windows-平台从源码运行核心)。安装版 CLI 的 `start` 和生命周期命令目前需要 Windows。
 
@@ -32,8 +32,8 @@ Windows 启动器会在缓存缺失时下载固定版本的 Tunnel Runtime。连
 以下步骤使用 Windows 启动器。
 
 1. **启动前核对配置。** 未传入 `--config` 时，若 `%LOCALAPPDATA%\CodexBridge\config.json` 存在，Bridge 会读取它。使用前先核对其沙箱和 `allowedRoots`。文件不存在且未传入 `--config` 时，才使用内建 `read-only` 沙箱和 `%LOCALAPPDATA%\CodexBridge\workspace`。
-2. **启动 Bridge。** 首次使用时，在本机 PowerShell 运行 `codex-bridge configure`，输入 Tunnel ID 和 Runtime API Key。启动器确认凭据已保存后，停止两个前台进程，再运行 `codex-bridge start`。该实例已保存凭据时，可直接运行 `start`。
-3. **连接并检查。** 运行 `codex-bridge doctor`，然后在 ChatGPT 添加或选择私有插件。请它用 `codex_query` 调用 `bridge/status`，核对是否返回 `ready: true`。设置和排错详见[首次连接指南](docs/windows-workspace.md#首次连接)。
+2. **配置并启动。** 首次使用时，在本机 PowerShell 运行 `codex-bridge configure`，输入按[首次连接指南](docs/windows-workspace.md#首次连接)获取的 Tunnel ID 和 Runtime API Key。启动器确认凭据已保存后，分别在两个前台控制台按 Ctrl+C 停止 Tunnel 和 Bridge。再运行 `codex-bridge start`，以后台托管方式启动。该实例已有保存的凭据时，可跳过 `configure`。使用独立配置文件时，每条命令均传入相同的 `--config` 路径。
+3. **检查并连接。** 运行 `codex-bridge status` 和 `codex-bridge doctor` 检查本机服务及 Tunnel 连接。在 ChatGPT 中添加或选择私有插件，请它用 `codex_query` 调用 `bridge/status`，确认返回 `ready: true`。这是验证 ChatGPT 能否访问本机 Bridge 的实际检查；本机就绪并不代表 ChatGPT 已连接成功。
 4. **试运行第一个任务。** 从配置的 `allowedRoots` 中选一个路径。使用内置默认配置时，选 `%LOCALAPPDATA%\CodexBridge\workspace`。请 ChatGPT「用本机 Codex 在 `<已授权路径>` 中运行 `Write-Output 'BRIDGE-HELLO'`，并报告任务是否完成」。
 
 ## 在 ChatGPT 中使用
@@ -96,18 +96,24 @@ codex-bridge configure --config .\bridge-config.json
 
 可选：运行 `codex-bridge autostart enable`，让该实例在你登录 Windows 时启动。默认关闭，需先在本机用 `configure` 保存凭据。用 `codex-bridge autostart status` 检查状态，用 `codex-bridge autostart disable` 取消注册。各命令均使用同一个 `--config`。详见 [Windows 登录自启](docs/windows-workspace.md#windows-登录自启)。
 
-若已启用自启，请在搬移、升级或卸载前取消。确认两个进程已停止后再升级，之后可按需重新启用。
+搬移、升级或卸载前，请先完成进行中的任务，取消已启用的自启并停止托管实例。使用默认配置的 npm 安装版可按以下步骤升级：
 
 ```powershell
+codex-bridge autostart disable
+codex-bridge stop
 npm install -g @devcodex/codex-bridge@latest
 codex-bridge --version
+codex-bridge start
+codex-bridge doctor
 ```
 
-继续使用原配置启动，并运行 `codex-bridge doctor`。
+使用独立配置文件时，每条 Bridge 命令均附上原有 `--config` 路径。需要自启时，可再次运行 `codex-bridge autostart enable`。从源码版切换到 npm 安装版时，先在原仓库目录用 `npm run autostart -- disable` 和 `npm run stop`（使用原配置）取消自启并停止旧实例，再启动安装版。
 
-要删除安装的 CLI，停止后运行：
+卸载 npm 安装版：
 
 ```powershell
+codex-bridge autostart disable
+codex-bridge stop
 npm uninstall -g @devcodex/codex-bridge
 ```
 
@@ -115,7 +121,7 @@ npm uninstall -g @devcodex/codex-bridge
 
 ## 支持范围与文档
 
-- Node.js 核心采用跨平台架构。Ubuntu 回归 CI 已通过。Linux 和 macOS 的端到端运行仍未验收，包括手动连接 Tunnel。
+- Node.js 核心采用跨平台架构。目前已在 Windows 上验证端到端连接，核心也通过了 Ubuntu 回归测试。Linux 和 macOS 的端到端连接（包括手动连接 Tunnel）尚未验证。
 - 托管启动器、DPAPI 凭据存储、任务计划程序自启、Notepad 编辑器及桌面审批窗口为 Windows 功能。已在 Windows 实测已有私有 Connector 的连接，全新绑定和旧版本安装升级尚未验证。
 - 可选浏览器和桌面工具取决于本机 Codex 环境。Windows MCP 已实测启动应用；完整桌面控制和真实浏览器登录后的任务续接尚未验证。
 - 审批卡不能单独完成远程批准。进度计时和 Plan 行为可能随 ChatGPT 客户端及原生 Codex 版本而异。

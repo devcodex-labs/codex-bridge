@@ -16,14 +16,14 @@ Codex Bridge has a cross-platform Node.js core. It is an MIT-licensed open-sourc
 
 ## Install
 
-For the Windows launcher, run these commands only after `@devcodex/codex-bridge@1.0.1` is published to npm. The installed CLI is `codex-bridge`. [v1.0.0](https://github.com/devcodex-labs/codex-bridge/releases/tag/v1.0.0) is the previous GitHub release.
+Install the [npm package](https://www.npmjs.com/package/@devcodex/codex-bridge) for the Windows launcher. The installed CLI command is `codex-bridge`.
 
 ```powershell
 npm install -g @devcodex/codex-bridge
 codex-bridge --version
-# After completing the first-time setup below:
-codex-bridge start
 ```
+
+For first-time use, follow Quick start below. If this instance already has saved Tunnel credentials, run `codex-bridge start`.
 
 The Windows launcher downloads the pinned Tunnel Runtime if it is missing from the local cache. Connecting to the authorized upstream service requires network access. On Linux and other non-Windows hosts, run the [core from source](docs/architecture.md#run-the-core-from-source-outside-windows). The installed CLI's `start` and lifecycle commands currently require Windows.
 
@@ -32,8 +32,8 @@ The Windows launcher downloads the pinned Tunnel Runtime if it is missing from t
 These steps use the Windows launcher.
 
 1. **Check the configuration before starting.** Without `--config`, Bridge reads `%LOCALAPPDATA%\CodexBridge\config.json` if it exists. Review its sandbox and `allowedRoots`. If that file is absent and you omit `--config`, Bridge uses the built-in `read-only` sandbox and `%LOCALAPPDATA%\CodexBridge\workspace`.
-2. **Start Bridge.** For first use, run `codex-bridge configure` in local PowerShell and enter the Tunnel ID and Runtime API Key there. Once the launcher confirms the credentials were saved, stop both foreground processes and run `codex-bridge start`. With credentials already saved for this instance, go straight to `start`.
-3. **Connect and check.** Run `codex-bridge doctor`, then add or select the private plugin in ChatGPT. Ask it to call `codex_query` with method `bridge/status` and check for `ready: true`. See the [first connection guide](docs/en/windows-workspace.md#first-connection) for setup and troubleshooting.
+2. **Configure and start.** For first use, run `codex-bridge configure` in local PowerShell and enter the Tunnel ID and Runtime API Key obtained through the [first connection guide](docs/en/windows-workspace.md#first-connection). When the launcher confirms that credentials have been saved, press Ctrl+C in each of the two foreground consoles to stop Tunnel and Bridge. Then run `codex-bridge start` to launch the managed background instance. If credentials are already saved for this instance, skip `configure`. When using a custom configuration, pass the same `--config` path to every command.
+3. **Check and connect.** Run `codex-bridge status` and `codex-bridge doctor` to check the local services and Tunnel connectivity. Add or select the private plugin in ChatGPT, then ask it to call `codex_query` with method `bridge/status` and confirm that it returns `ready: true`. This confirms that ChatGPT can reach the local Bridge; local readiness alone does not confirm that connection.
 4. **Try your first task.** Pick a path from `allowedRoots` in your config. With the built-in defaults, use `%LOCALAPPDATA%\CodexBridge\workspace`. Ask, “Use local Codex in `<authorized path>`. Run `Write-Output 'BRIDGE-HELLO'` and report whether the task completed.”
 
 ## Use it from ChatGPT
@@ -96,18 +96,24 @@ Use `codex-bridge start --foreground` for interactive troubleshooting. In foregr
 
 Optional: run `codex-bridge autostart enable` to start this instance when you sign in to Windows. Auto-start is off by default and requires credentials saved through local `configure`. Use `codex-bridge autostart status` to check it and `codex-bridge autostart disable` to remove it. Use the same `--config` throughout. See [Windows sign-in setup](docs/en/windows-workspace.md#start-at-windows-sign-in).
 
-If enabled, disable auto-start before moving, upgrading or uninstalling. Upgrade after both processes have stopped, then enable it again if wanted.
+Before moving, upgrading or uninstalling, finish active tasks, disable auto-start if enabled, and stop the managed instance. To upgrade an npm installation using the default configuration:
 
 ```powershell
+codex-bridge autostart disable
+codex-bridge stop
 npm install -g @devcodex/codex-bridge@latest
 codex-bridge --version
+codex-bridge start
+codex-bridge doctor
 ```
 
-Start with the same configuration and run `codex-bridge doctor`.
+If you use an explicit configuration, append its `--config` path to the Bridge commands. Re-enable auto-start with `codex-bridge autostart enable` if desired. When switching from a source checkout, disable and stop the old instance using `npm run autostart -- disable` and `npm run stop` from that checkout, with its original configuration, before starting the installed CLI.
 
-To remove the installed CLI after stopping it:
+To uninstall an npm installation:
 
 ```powershell
+codex-bridge autostart disable
+codex-bridge stop
 npm uninstall -g @devcodex/codex-bridge
 ```
 
@@ -115,7 +121,7 @@ Preserve `%LOCALAPPDATA%\CodexBridge` and any separately selected config, projec
 
 ## Support and documentation
 
-- The Node.js core is cross-platform. Ubuntu regression CI passes. Linux and macOS end-to-end operation, including the manual Tunnel connection, remains unverified.
+- The Node.js core is cross-platform. Windows is the tested end-to-end environment. The core passes regression tests on Ubuntu; end-to-end operation on Linux and macOS, including the manual Tunnel connection, has not yet been verified.
 - The managed launcher, DPAPI credential storage, Scheduled Task auto-start, Notepad editor and desktop approval window are Windows features. An existing private Connector has been exercised on Windows. First-time Connector binding and upgrades from older installations are unverified.
 - Optional browser and desktop tools depend on your Codex environment. Windows MCP has been exercised for launching an app. Full desktop control and resuming a task after a live browser sign-in remain unverified.
 - Remote approval in the card alone is unavailable. Progress timing and Plan behavior can vary by ChatGPT client and native Codex version.
