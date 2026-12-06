@@ -201,3 +201,29 @@ test('actual npm workflow gate only reaches the publish stub with fresh, scoped 
     else assert.doesNotMatch(result.stdout, /^publish /m, label);
   }
 });
+
+test('npm and Release download frozen files directly into their working directory', () => {
+  const yaml = workflow();
+  for (const job of ['npm', 'release']) {
+    const block = yaml.split('\n  ' + job + ':\n')[1]?.split(/\n  [\w-]+:\n/)[0];
+    assert.ok(block, job);
+    const download = block.match(/uses: actions\/download-artifact@[^\n]+\n +with:\n((?: {10}[^\n]+\n)+)/);
+    assert.ok(download, job);
+    assert.match(download[1], /^ +artifact-ids: \$\{\{ needs\.build\.outputs\.artifact_id \}\}$/m);
+    assert.match(download[1], /^ +merge-multiple: true$/m);
+    const directory = download[1].match(/^ +path: (.+)$/m)?.[1];
+    assert.match(directory, /^\$\{\{ runner\.temp \}\}\/release$/);
+    assert.equal(block.match(/^ +working-directory: (.+)$/m)?.[1], directory);
+  }
+});
+
+test('v1.0.2 change notes and generated release boilerplate are English', () => {
+  const changelog = readFileSync(new URL('../CHANGELOG.md', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
+  const changes = changelog.split('\n## 1.0.2\n')[1]?.split('\n## ')[0];
+  assert.ok(changes?.trim());
+  assert.doesNotMatch(changes, /\p{Script=Han}/u);
+  const script = readFileSync(new URL('../scripts/release-package.mjs', import.meta.url), 'utf8');
+  const boilerplate = script.split('const notes = ')[1]?.split('await writeFile')[0];
+  assert.match(boilerplate, /Install on Windows:/);
+  assert.doesNotMatch(boilerplate, /\p{Script=Han}/u);
+});

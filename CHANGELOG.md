@@ -5,7 +5,6 @@
 ## 1.0.2
 
 - Clarify installation, first-time setup and troubleshooting in the English and Chinese user guides.
-- 完善中英文用户指南中的安装、首次配置和故障排查说明。
 
 ## 1.0.1
 
