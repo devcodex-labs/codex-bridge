@@ -23,11 +23,11 @@ function Write-LocalState([string]$Path, [string]$Content, [switch]$Replace) {
     }
 }
 
-function Get-TunnelCredentials([string]$Directory, [string]$TunnelId, [string]$SuppliedKey, [switch]$Configure) {
+function Get-TunnelCredentials([string]$Directory, [string]$TunnelId, [string]$SuppliedKey, [switch]$Configure, [switch]$SavedOnly) {
     $path = Join-Path $Directory 'tunnel.local.json'
     if ($Configure) { $TunnelId = $null; $SuppliedKey = $null }
     $fromEnvironment = $TunnelId -or $SuppliedKey
-    if (!$Configure -and !$fromEnvironment -and (Test-Path -LiteralPath $path)) {
+    if ($SavedOnly -or (!$Configure -and !$fromEnvironment -and (Test-Path -LiteralPath $path))) {
         try {
             $saved = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
             if ($saved.tunnelId -isnot [string] -or $saved.tunnelId -cnotmatch '^tunnel_([a-z0-9]{4}_)?[a-z0-9]{32}$') { throw 'Invalid Tunnel ID.' }

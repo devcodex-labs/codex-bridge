@@ -103,6 +103,13 @@ function Invoke-BridgeAutostart([string]$Action, $Config, [string]$Directory,
                 Write-Host 'Auto-start requires saved Tunnel credentials. Run configure in a local terminal first.'
                 return 1
             }
+            try {
+                $saved = Get-TunnelCredentials -Directory $Directory -SavedOnly
+                $saved.credential.Password.Dispose()
+            } catch {
+                Write-Host 'Auto-start requires saved Tunnel credentials that can be loaded. Run configure in a local terminal first.'
+                return 1
+            }
         }
         if (!$task) {
             # TASK_CREATE rejects a competing registration instead of overwriting it.

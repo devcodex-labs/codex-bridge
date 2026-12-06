@@ -131,6 +131,17 @@ try {
         (Get-Content -LiteralPath $path -Raw) -cne $saved -or $script:prompts -ne 4) {
         throw 'Environment credentials must take precedence without replacing saved credentials.'
     }
+    $savedOnly = Get-TunnelCredentials $root $envId $envKey -SavedOnly
+    if ($savedOnly.save -or $savedOnly.credential.UserName -cne $script:tunnelId -or
+        $savedOnly.credential.GetNetworkCredential().Password -cne $script:fixtureKey) {
+        throw 'Saved-only checks must use the persisted credentials.'
+    }
+    $message = try { $null = Get-TunnelCredentials (Join-Path $root 'missing-instance') $envId $envKey -SavedOnly }
+        catch { $_.Exception.Message }
+    if ($message -cnotlike 'Cannot load saved Tunnel credentials.*' -or $script:prompts -ne 4 -or
+        (Get-Content -LiteralPath $path -Raw) -cne $saved) {
+        throw 'Saved-only checks must fail on missing credentials without prompting or writing.'
+    }
     $node = (Get-Command node.exe -CommandType Application | Select-Object -First 1).Source
     $priorKey = $env:CONTROL_PLANE_API_KEY
     $priorId = $env:CONTROL_PLANE_TUNNEL_ID
