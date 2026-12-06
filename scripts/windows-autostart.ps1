@@ -60,6 +60,103 @@ function Test-BridgeAutostartDefinition($Registered, $Expected) {
     return $actualXml.DocumentElement.OuterXml -ceq $expectedXml.DocumentElement.OuterXml
 }
 
+function Test-CurrentBridgeAutostart($Config, [string]$Launcher, [string]$Node, [string]$Project) {
+    try {
+        $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+        $name = "CodexBridge-$sid-$($Config.instanceId)"
+        $scheduler = New-Object -ComObject 'Schedule.Service'
+        $scheduler.Connect()
+        $task = Get-BridgeAutostartTask ($scheduler.GetFolder('\')) $name
+        return [bool]($task -and (Test-BridgeAutostartDefinition $task (New-BridgeAutostartDefinition $scheduler $name $sid $Config $Launcher $Node $Project)))
+    } catch { return $false }
+}
+
+function Start-BridgeNetworkNotice([string]$Message) {
+    if (![Environment]::UserInteractive) { return }
+    $owner = Get-Process -Id $PID
+    try {
+        if (!$owner.SessionId -or !$owner.Path) { return }
+        $body = @'
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public static class NoticeWindow {
+    [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int command);
+}
+"@
+$form = [Windows.Forms.Form]::new()
+$form.Text = 'Codex Bridge'
+$form.ShowInTaskbar = $false
+$form.FormBorderStyle = 'FixedToolWindow'
+$form.TopMost = $true
+$form.StartPosition = 'Manual'
+$form.Width = 420
+$form.Height = 116
+$area = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+$form.Left = $area.Right - $form.Width - 12
+$form.Top = $area.Bottom - $form.Height - 12
+$label = [Windows.Forms.Label]::new()
+$label.Dock = 'Fill'
+$label.Padding = [Windows.Forms.Padding]::new(12)
+$label.Text = $message
+$form.Controls.Add($label)
+$timer = [Windows.Forms.Timer]::new()
+$timer.Interval = 7000
+$timer.Add_Tick({ $form.Close() })
+$form.Add_FormClosed({ [Windows.Forms.Application]::ExitThread() })
+$timer.Start()
+# SW_SHOWNOACTIVATE avoids stealing focus from the active application.
+$null = [NoticeWindow]::ShowWindow($form.Handle, 4)
+[Windows.Forms.Application]::Run()
+$timer.Dispose()
+$form.Dispose()
+'@
+        $script = '$message = ''' + $Message.Replace("'", "''") + "'`n" + $body
+        $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($script))
+        $start = [Diagnostics.ProcessStartInfo]::new($owner.Path)
+        $start.UseShellExecute = $false
+        $start.CreateNoWindow = $true
+        foreach ($name in 'CODEX_BRIDGE_TOKEN','CONTROL_PLANE_API_KEY','CONTROL_PLANE_TUNNEL_ID') {
+            $null = $start.Environment.Remove($name)
+        }
+        foreach ($argument in '-NoLogo','-NoProfile','-NonInteractive','-EncodedCommand',$encoded) {
+            $start.ArgumentList.Add($argument)
+        }
+        [Diagnostics.Process]::Start($start)
+    } finally { $owner.Dispose() }
+}
+
+function Update-BridgeNetworkNotice($Notice, [string]$State, [double]$Elapsed, $Config,
+    [string]$Launcher, [string]$Node, [string]$Project) {
+    try {
+        if ($Notice.process) {
+            if (!$Notice.process.HasExited -and $Elapsed -lt $Notice.deadline) { return }
+            if (!$Notice.process.HasExited) { $Notice.process.Kill() }
+            $Notice.process.Dispose()
+            $Notice.process = $null
+        }
+        $kind, $message = switch -CaseSensitive ($State) {
+            'connected' {
+                if ($Notice.delayed) { 'recovered', 'Connection recovered. OpenAI Tunnel polling is working.' }
+                else { 'connected', 'OpenAI Tunnel polling is working.' }
+            }
+            'authorization-failed' { 'failed', 'OpenAI rejected the Tunnel poll. Check Tunnel access and run configure if needed.' }
+            default {
+                if ($Elapsed -lt 30) { return }
+                if ($State -ceq 'retrying') { 'waiting', 'Tunnel connection delayed. Check network access to OpenAI. Runtime is retrying.' }
+                else { 'waiting', 'Tunnel polling is not confirmed. Check network access to OpenAI or use doctor.' }
+            }
+        }
+        if ($Notice.sent[$kind]) { return }
+        $Notice.sent[$kind] = $true
+        if (!(Test-CurrentBridgeAutostart $Config $Launcher $Node $Project)) { return }
+        if ($kind -cin 'waiting','failed') { $Notice.delayed = $true }
+        $Notice.process = Start-BridgeNetworkNotice $message
+        $Notice.deadline = $Elapsed + 15
+    } catch { return }
+}
+
 function Invoke-BridgeAutostart([string]$Action, $Config, [string]$Directory,
     [string]$Launcher, [string]$Node, [string]$Project) {
     $lock = $null

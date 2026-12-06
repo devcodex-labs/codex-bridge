@@ -116,6 +116,18 @@ function Set-LifecyclePhase($Record, [string]$File, [string]$Phase, [string]$Eve
     }
 }
 
+function Show-ManagedTunnelControlPlane($Config, [string]$Directory, $Record) {
+    $runtime = $null
+    try {
+        $runtime = Get-LifecycleProcess $Record.runtime
+        $state = if (!$runtime) { 'stopped' } else {
+            Get-TunnelControlPlaneState (Join-Path $Directory 'health-url') (Get-TunnelRuntimeSpec $Config.dataRoot) $Config.port $runtime.Id
+        }
+    } catch { $state = 'unknown' }
+    finally { if ($runtime) { $runtime.Dispose() } }
+    Show-TunnelControlPlaneState $state
+}
+
 function Get-LifecycleOwner($Record) {
     if (!$Record) { return }
     try { Get-LifecycleProcess $Record } catch [ArgumentException] {}
@@ -203,7 +215,9 @@ function Invoke-BridgeLifecycleCommand([string]$Action, $Config, [string]$Direct
     if ($Action -eq 'logs') {
         foreach ($entry in $record.events) {
             if ($entry.time -is [long] -and $entry.time -ge 0 -and $entry.time -le [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() -and
-                $entry.event -cin @('startup', 'ready', 'shutdown', 'startup-failed', 'child-exited')) {
+                $entry.event -cin @('startup', 'ready', 'shutdown', 'startup-failed', 'child-exited', 'runtime-exited',
+                    'control-plane-unknown', 'control-plane-connecting', 'control-plane-connected', 'control-plane-retrying',
+                    'control-plane-authorization-failed', 'control-plane-stopped')) {
                 Write-Host "$([DateTimeOffset]::FromUnixTimeMilliseconds($entry.time).ToString('u')) $($entry.event)"
             }
         }
@@ -231,13 +245,19 @@ function Invoke-BridgeLifecycleCommand([string]$Action, $Config, [string]$Direct
             }
         }
         if ($Action -eq 'status' -or ($Action -eq 'start' -and $owner)) {
-            if (!$owner) { Write-Host 'Managed Bridge is not running.'; return 1 }
+            if (!$owner) {
+                Write-Host 'Managed Bridge is not running.'
+                Show-TunnelControlPlaneState 'stopped'
+                return 1
+            }
             if ($record.phase -eq 'ready' -and (Test-ManagedReadiness $Config $Directory $record) -and !$owner.HasExited) {
                 if ($Action -eq 'start') { Write-Host 'Already running. No new instance was started.' }
                 else { Write-Host 'Managed Bridge and Tunnel are ready locally.' }
+                Show-ManagedTunnelControlPlane $Config $Directory $record
                 return 0
             }
             Write-Host 'Managed Bridge is starting, stopping, or not ready. Use logs or doctor for details.'
+            Show-ManagedTunnelControlPlane $Config $Directory $record
             return 1
         }
         if ($Action -ne 'stop' -and !(Test-ManagedCredentialInput $Directory $env:CONTROL_PLANE_TUNNEL_ID $env:CONTROL_PLANE_API_KEY)) {
@@ -272,6 +292,7 @@ function Invoke-BridgeLifecycleCommand([string]$Action, $Config, [string]$Direct
                 if ($CommandLock.Value) { $CommandLock.Value.Dispose(); $CommandLock.Value = $null }
                 if ($record.phase -ceq 'ready') {
                     Write-Host 'Started successfully in the background. The services are ready locally; you can close this terminal.'
+                    Show-ManagedTunnelControlPlane $Config $Directory $record
                     return 0
                 }
             }

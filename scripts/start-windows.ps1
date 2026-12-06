@@ -303,6 +303,31 @@ function Get-TunnelReadiness([string]$HealthFile, $Spec, [int]$BridgePort, [int]
     return @{ ready = $false; binding = 'match'; httpStatus = $status; detail = "Verified local Tunnel listener returned HTTP $status. Check the Tunnel window." }
 }
 
+function Read-TunnelPollObservation([int]$Port) {
+    try {
+        $response = Invoke-WebRequest -Uri "http://127.0.0.1:$Port/health/control-plane" -NoProxy -MaximumRedirection 0 `
+            -DisableKeepAlive -TimeoutSec 2 -SkipHttpErrorCheck
+        if ($response.StatusCode -ne 200 -or $response.Content.Length -gt 8192) { return }
+        $poll = ConvertFrom-Json -InputObject $response.Content -AsHashtable
+        if ($poll -is [Collections.IDictionary] -and $poll.schema_version -is [long] -and $poll.schema_version -eq 1 -and
+            $poll.component -ceq 'control-plane' -and $poll.details -is [Collections.IDictionary] -and !$poll.limited) { return $poll }
+    } catch {}
+}
+
+function Get-TunnelSuccessfulPollTime($Observation, [datetime]$Started, [datetime]$Now) {
+    $count = $Observation.details.consecutive_failures
+    if ($Observation.status -cne 'ok' -or $Observation.state -cnotin 'idle','polling','backpressured' -or
+        ($count -isnot [long] -and $count -isnot [int]) -or $count -ne 0) { return }
+    $success = ConvertFrom-TunnelHealthTime $Observation.details.last_success
+    if ($success -and $success -ge $Started -and $success -le $Now) { return $success }
+}
+
+function Confirm-TunnelPollListener([int]$Port, $Before, [string]$HealthFile, $Spec, [int]$BridgePort) {
+    $after = Get-TunnelListenerIdentity $Port $Spec $HealthFile $BridgePort
+    return ($after.state -eq 'match' -and $after.id -eq $Before.id -and $after.started -eq $Before.started -and
+        (Get-TunnelHealthAddress $HealthFile).port -eq $Port)
+}
+
 function Save-VerifiedTunnelCredentials($Candidate, [string]$HealthFile, $Spec, [int]$BridgePort,
     $RuntimeProcess, [double]$TimeoutSeconds = 90) {
     if (!$Candidate.save) { return 'not-requested' }
@@ -317,27 +342,15 @@ function Save-VerifiedTunnelCredentials($Candidate, [string]$HealthFile, $Spec, 
         if ($boundPort -and ($port -ne $boundPort -or !$ownsListener)) { return 'listener-changed' }
         if ($ownsListener) {
             $boundPort = $port
-            try {
-                $http = @{ NoProxy = $true; MaximumRedirection = 0; DisableKeepAlive = $true; TimeoutSec = 2; SkipHttpErrorCheck = $true }
-                $response = Invoke-WebRequest -Uri "http://127.0.0.1:$port/health/control-plane" @http
-                if ($response.StatusCode -ne 200) { return 'health-unavailable' }
-                $poll = ConvertFrom-Json -InputObject $response.Content -AsHashtable
-            } catch { return 'health-unavailable' }
-            if ($poll -isnot [Collections.IDictionary] -or $poll.schema_version -isnot [long] -or
-                $poll.schema_version -ne 1 -or 'control-plane' -cne $poll.component -or
-                $poll.details -isnot [Collections.IDictionary] -or $poll.limited) {
-                return 'health-unavailable'
-            }
+            $poll = Read-TunnelPollObservation $port
+            if (!$poll) { return 'health-unavailable' }
             if ($poll.details.http_status -in 401,403,404) { return 'authorization-failed' }
             if ($poll.state -eq 'stopped') { return 'runtime-stopped' }
-            # v0.0.21 sets last_success after a successful control-plane poll.
-            $success = ConvertFrom-TunnelHealthTime $poll.details.last_success
-            $failures = $poll.details.consecutive_failures
-            if ('ok' -ceq $poll.status -and $poll.state -cin 'idle','polling','backpressured' -and
-                ($failures -is [long] -or $failures -is [int]) -and $failures -eq 0 -and
-                $success -and $success -ge $started -and $success -le [datetime]::UtcNow) {
+            $success = Get-TunnelSuccessfulPollTime $poll $started ([datetime]::UtcNow)
+            if ($success) {
                 # The component response has no runtime metadata. Read it from the same listener.
                 try {
+                    $http = @{ NoProxy = $true; MaximumRedirection = 0; DisableKeepAlive = $true; TimeoutSec = 2; SkipHttpErrorCheck = $true }
                     $ready = Invoke-WebRequest -Uri "http://127.0.0.1:$port/readyz" @http
                     $response = Invoke-WebRequest -Uri "http://127.0.0.1:$port/health" @http
                     if ($response.StatusCode -ne 200) { return 'health-unavailable' }
@@ -350,9 +363,7 @@ function Save-VerifiedTunnelCredentials($Candidate, [string]$HealthFile, $Spec, 
                 $credential = $Candidate.credential
                 $state = @{ tunnelId = $credential.UserName
                     runtimeKeyDpapi = (ConvertFrom-SecureString -SecureString $credential.Password) }
-                $after = Get-TunnelListenerIdentity $port $Spec $HealthFile $BridgePort
-                if ($after.state -ne 'match' -or $after.id -ne $before.id -or $after.started -ne $before.started -or
-                    (Get-TunnelHealthAddress $HealthFile).port -ne $port) { return 'listener-changed' }
+                if (!(Confirm-TunnelPollListener $port $before $HealthFile $Spec $BridgePort)) { return 'listener-changed' }
                 if ($RuntimeProcess.HasExited -or $timer.Elapsed.TotalSeconds -ge $TimeoutSeconds) { break }
                 $path = Join-Path (Split-Path -Parent $HealthFile) 'tunnel.local.json'
                 Write-LocalState -Path $path -Content ($state | ConvertTo-Json -Compress) -Replace
@@ -370,6 +381,56 @@ function ConvertFrom-TunnelHealthTime($Value) {
     if ($Value -is [string] -and $Value -cmatch '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?Z$' -and
         [DateTimeOffset]::TryParse($Value, [Globalization.CultureInfo]::InvariantCulture,
         [Globalization.DateTimeStyles]::AssumeUniversal, [ref]$time)) { return $time.UtcDateTime }
+}
+
+function Get-TunnelPollState($Observation, [datetime]$Started, [datetime]$Now) {
+    if (!$Observation) { return 'unknown' }
+    $details = $Observation.details
+    $failures = $details.consecutive_failures
+    if ($failures -isnot [long] -or $failures -lt 0) { return 'unknown' }
+    if ($Observation.state -ceq 'stopped') { return 'stopped' }
+    $success = ConvertFrom-TunnelHealthTime $details.last_success
+    if ($details.last_success -and (!$success -or $success -lt $Started -or $success -gt $Now)) { return 'unknown' }
+    if ($failures -eq 0 -and $Observation.state -cin 'starting','idle','polling','backpressured') {
+        if (!$success -and $Observation.status -ceq 'unknown') { return 'connecting' }
+        # v0.0.21 defaults to a 30s long-poll plus a 5s deadline guardrail.
+        if ($success -and ($Now - $success).TotalSeconds -le 75 -and (Get-TunnelSuccessfulPollTime $Observation $Started $Now)) { return 'connected' }
+    }
+    if ($failures -gt 0 -and $Observation.status -ceq 'degraded' -and $Observation.state -cin 'backoff','polling') {
+        $failure = ConvertFrom-TunnelHealthTime $details.last_error
+        if (!$failure -or $failure -lt $Started -or $failure -gt $Now -or ($Now - $failure).TotalSeconds -gt 75) { return 'unknown' }
+        $code = $details.http_status
+        if ($details.failure_category -ceq 'http_error' -and $code -is [long] -and $code -in 401,403,404) { return 'authorization-failed' }
+        if (($details.failure_category -cin 'timeout','network_error' -and !$code) -or
+            ($details.failure_category -ceq 'http_error' -and $code -is [long] -and ($code -in 408,429 -or ($code -ge 500 -and $code -le 599)))) {
+            return 'retrying'
+        }
+    }
+    return 'unknown'
+}
+
+function Get-TunnelControlPlaneState([string]$HealthFile, $Spec, [int]$BridgePort, [int]$ExpectedRuntimePid) {
+    try {
+        $port = (Get-TunnelHealthAddress $HealthFile).port
+        if (!$port) { return 'unknown' }
+        $before = Get-TunnelListenerIdentity $port $Spec $HealthFile $BridgePort
+        if ($before.state -ne 'match' -or ($ExpectedRuntimePid -and $before.id -ne $ExpectedRuntimePid)) { return 'unknown' }
+        $poll = Read-TunnelPollObservation $port
+        if (!$poll -or !(Confirm-TunnelPollListener $port $before $HealthFile $Spec $BridgePort)) { return 'unknown' }
+        return (Get-TunnelPollState $poll $before.started ([datetime]::UtcNow))
+    } catch { return 'unknown' }
+}
+
+function Show-TunnelControlPlaneState([string]$State) {
+    $message = switch -CaseSensitive ($State) {
+        'connected' { 'Connected (recent successful poll). ChatGPT Connector reachability is separate.' }
+        'connecting' { 'Connecting (waiting for the first successful poll).' }
+        'retrying' { 'Retrying after a temporary failure. If OpenAI services are unreachable, check your network connection.' }
+        'authorization-failed' { 'Failed (the service rejected the poll). Check Tunnel access and run configure if credentials or configuration need updating.' }
+        'stopped' { 'Stopped.' }
+        default { 'Unknown (no verified fresh polling state). Check logs and network access if this persists.' }
+    }
+    Write-Host "[INFO] Tunnel control plane: $message"
 }
 
 function Invoke-TunnelRuntime($Spec, [string[]]$RuntimeArguments, $Candidate, [string]$HealthFile, [int]$BridgePort,
@@ -396,6 +457,9 @@ function Invoke-TunnelRuntime($Spec, [string[]]$RuntimeArguments, $Candidate, [s
         }
         if ($Managed) {
             $deadline = [DateTime]::UtcNow.AddSeconds(90)
+            $pollCheck = [Diagnostics.Stopwatch]::StartNew()
+            $nextPollCheck = 0
+            $notice = @{ sent = @{}; delayed = $false }
             while (!$StopEvent.WaitOne(250) -and !$Bridge.HasExited -and !$runtime.HasExited) {
                 if ($Managed.phase -eq 'starting' -and
                     (Test-ManagedReadiness $Config $InstanceDirectory $Managed)) {
@@ -404,9 +468,20 @@ function Invoke-TunnelRuntime($Spec, [string[]]$RuntimeArguments, $Candidate, [s
                 if ($Managed.phase -eq 'starting' -and [DateTime]::UtcNow -ge $deadline) {
                     throw 'Bridge and Tunnel did not become ready.'
                 }
+                if ($pollCheck.Elapsed.TotalSeconds -ge $nextPollCheck) {
+                    $control = Get-TunnelControlPlaneState $HealthFile $Spec $BridgePort $runtime.Id
+                    if ($StopEvent.WaitOne(0) -or $Bridge.HasExited -or $runtime.HasExited) { break }
+                    if ($Managed.controlPlane -cne $control) {
+                        $Managed.controlPlane = $control
+                        try { Set-LifecyclePhase $Managed $LifecycleFile $Managed.phase "control-plane-$control" } catch {}
+                    }
+                    if ($ScheduledStart) { Update-BridgeNetworkNotice $notice $control $pollCheck.Elapsed.TotalSeconds $Config $PSCommandPath $node $project }
+                    $nextPollCheck = $pollCheck.Elapsed.TotalSeconds + 10
+                }
             }
             if ($StopEvent.WaitOne(0)) { return }
-            throw 'One of the managed processes exited.'
+            if ($runtime.HasExited) { throw 'The managed Tunnel Runtime exited. Check logs and doctor.' }
+            throw 'The managed Bridge process exited. Check logs and doctor.'
         }
         while (!$runtime.HasExited) { Start-Sleep -Milliseconds 250 }
         if ($runtime.ExitCode -ne 0) { throw "Tunnel Runtime exited with code $($runtime.ExitCode)." }
@@ -433,6 +508,7 @@ function Show-TunnelRuntimeDiagnostics([string]$Directory, [string]$HealthFile, 
     Write-Host "[INFO] Tunnel Runtime listener identity: $($readiness.binding ?? 'unknown')"
     $label = if ($readiness.ready) { 'OK' } else { 'FAIL' }
     Write-Host "[$label] Tunnel Runtime local readiness: $($readiness.detail)"
+    Show-TunnelControlPlaneState (Get-TunnelControlPlaneState $HealthFile $spec $BridgePort)
     Write-Host '[INFO] ChatGPT Connector reachability: not checked'
     return $readiness
 }
@@ -607,13 +683,24 @@ $caller = (Get-Location).ProviderPath
 if ($ScheduledStart -and $config.instanceId -cne $ExpectedInstance) { throw 'The scheduled Bridge instance changed.' }
 if ($Lifecycle -or $ManagedRun -or $Autostart) {
     . (Join-Path $PSScriptRoot 'windows-lifecycle.ps1')
-    if ($Autostart -or $Lifecycle -eq 'status') {
+    if ($Autostart -or $Lifecycle -eq 'status' -or $ScheduledStart) {
         . (Join-Path $PSScriptRoot 'windows-autostart.ps1')
         if ($Autostart) { exit (Invoke-BridgeAutostart $Autostart $config $instanceDirectory $PSCommandPath $node $project) }
     }
     if ($Lifecycle) {
         try {
             $code = Invoke-BridgeLifecycle $Lifecycle $config $instanceDirectory $PSCommandPath $caller
+        } catch {
+            if ($ScheduledStart) {
+                try {
+                    $failed = Get-LifecycleState $config $instanceDirectory
+                    if ($failed.phase -ceq 'failed' -and (Test-CurrentBridgeAutostart $config $PSCommandPath $node $project)) {
+                        $popup = Start-BridgeNetworkNotice 'Codex Bridge did not start. Use status, logs or doctor to check this instance.'
+                        if ($popup) { $popup.Dispose() }
+                    }
+                } catch {}
+            }
+            throw
         } finally {
             if ($Lifecycle -eq 'status') { $null = Invoke-BridgeAutostart 'status' $config $instanceDirectory $PSCommandPath $node $project }
         }
@@ -649,6 +736,7 @@ try {
             (Get-LifecycleEventName $managed), [ref]$newEvent)
         if (!$newEvent) { throw 'Cannot establish managed Bridge shutdown control.' }
         Set-LifecyclePhase $managed $lifecycleFile 'starting' 'startup'
+        if ($ScheduledStart -and !(Test-CurrentBridgeAutostart $config $PSCommandPath $node $project)) { throw 'Scheduled startup was removed or could not be verified.' }
         if (!(Test-ManagedBridgePort $port 0)) { throw 'The Bridge port is already in use. Managed mode cannot adopt an existing listener.' }
         if (!(Test-ManagedCredentialInput $instanceDirectory $suppliedTunnelId $suppliedKey)) {
             throw 'Managed startup requires saved Tunnel credentials. Run configure in a local terminal first.'
@@ -739,7 +827,8 @@ try {
     if ($managed -and $stopEvent) {
         if ($stopEvent.WaitOne(0)) { Set-LifecyclePhase $managed $lifecycleFile 'stopped' 'shutdown' }
         else {
-            $event = if ($managed.phase -eq 'ready') { 'child-exited' } else { 'startup-failed' }
+            $event = if ($_.Exception.Message -clike 'The managed Tunnel Runtime exited.*') { 'runtime-exited' }
+                elseif ($managed.phase -eq 'ready') { 'child-exited' } else { 'startup-failed' }
             Set-LifecyclePhase $managed $lifecycleFile 'failed' $event
         }
     }

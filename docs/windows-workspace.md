@@ -51,6 +51,12 @@ Windows 11 上使用 PowerShell 7.2+、带 npm 的 Node.js 22.13+ 和已登录�
 
 ## 启动诊断
 
+`start`、`status` 和 `doctor` 分别报告本机就绪与 Tunnel 控制平面状态。**Connected** 需要已验证 Runtime 的近期成功轮询，不代表 ChatGPT Connector 已连通。只有 Runtime 健康信息显示临时轮询失败且处于重试时才显示 **Retrying**。**Unknown** 表示缺少新鲜的可信证据。观察到的 HTTP 401、403 或 404 会单独报告为 Tunnel 访问或配置问题。
+
+若登录时暂时无法连接所需的 OpenAI 服务，请检查网络。在部分网络受限环境中，可能要等已有的代理或 VPN 上线。若本机已就绪，Bridge 会保持运行，交由官方 Runtime 轮询和重试。网络正常时无额外启动延时，也不会增加任务计划程序重试或进程重启。`stop` 会停止实例和轮询。`autostart disable` 取消后续登录启动与提示，保持运行中的实例。现有自启任务定义与此变更兼容。
+
+在 Windows 交互会话中，登录启动可在轮询确认后、约 30 秒仍未连接时、发生明确拒绝或连接恢复时显示短提示。提示按每次启动去重并自动关闭。提示不可用时，请查看 `status`、`doctor` 及有界的 `logs` 记录。
+
 在另一个 Windows 终端运行 `codex-bridge doctor`（npm 安装版）或在源码仓库根目录运行 `npm run doctor`。它依次检查原生 Codex CLI 版本、Bridge 的本机认证和 App Server 状态，以及 Tunnel Runtime 本机 `/readyz`。运行中的 Bridge 会显示已加载的沙箱、默认模型和推理等级。所有检查通过时退出码为 `0`，检查失败或出现部署身份告警时为 `1`。
 
 旧启动器可能尚未记录 Tunnel 的本机健康地址。用新版 `npm run start` 启动 Tunnel 后可查看此项。若本机检查通过但 ChatGPT 工具调用失败，用 ChatGPT 的 `bridge/status` 验证连接。诊断命令只执行本机版本查询和健康探测，无需输入凭据。

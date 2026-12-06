@@ -1,6 +1,61 @@
 #Requires -Version 7.2
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '../scripts/start-windows.ps1') -InitializeFunctionsOnly
+. (Join-Path $PSScriptRoot '../scripts/windows-autostart.ps1')
+
+& {
+    $now = [datetime]::UtcNow
+    $started = $now.AddMinutes(-4)
+    $poll = @{ schema_version = [long]1; component = 'control-plane'; status = 'unknown'; state = 'polling'
+        details = @{ consecutive_failures = [long]0 } }
+    if ((Get-TunnelPollState $poll $started $now) -ne 'connecting') { throw 'No successful poll must remain connecting.' }
+    $poll.status = 'ok'
+    $poll.details.last_success = $now.AddSeconds(-20)
+    if ((Get-TunnelPollState $poll $started $now) -ne 'connected') { throw 'Fresh successful poll was not accepted.' }
+    $poll.details.last_success = $now.AddSeconds(-80)
+    if ((Get-TunnelPollState $poll $started $now) -ne 'unknown') { throw 'Stale poll was accepted.' }
+    foreach ($badTime in @($now.AddSeconds(1), $started.AddSeconds(-1), 'not-a-timestamp')) {
+        $poll.details.last_success = $badTime
+        if ((Get-TunnelPollState $poll $started $now) -ne 'unknown') { throw 'Invalid poll time was accepted.' }
+    }
+    $poll.details.last_success = $now.AddSeconds(-20)
+    $poll.status = 'degraded'
+    $poll.state = 'backoff'
+    $poll.details.consecutive_failures = [long]1
+    $poll.details.last_error = $now.AddSeconds(-1)
+    $poll.details.failure_category = 'network_error'
+    if ((Get-TunnelPollState $poll $started $now) -ne 'retrying') { throw 'Temporary poll failure was not reported.' }
+    $poll.details.failure_category = 'http_error'
+    foreach ($status in 401L,403L,404L) {
+        $poll.details.http_status = $status
+        if ((Get-TunnelPollState $poll $started $now) -ne 'authorization-failed') { throw 'Explicit HTTP rejection was not classified.' }
+    }
+    $poll.details.http_status = 400L
+    if ((Get-TunnelPollState $poll $started $now) -ne 'unknown') { throw 'An unrecognized HTTP error was guessed.' }
+    $poll.limited = $true
+    function Invoke-WebRequest { @{ StatusCode = 200; Content = $poll | ConvertTo-Json -Depth 4 } }
+    if (Read-TunnelPollObservation 8124) { throw 'Limited health data was accepted.' }
+    $poll.limited = $false
+    if (!(Read-TunnelPollObservation 8124)) { throw 'A valid observation was rejected by the shared reader.' }
+
+    $seen = [Collections.Generic.List[string]]::new()
+    function Start-BridgeNetworkNotice($message) { $seen.Add($message); throw 'Simulated notification failure' }
+    function Test-CurrentBridgeAutostart { return $scheduleEnabled }
+    $notice = @{ sent = @{}; delayed = $false }
+    $scheduleEnabled = $true
+    Update-BridgeNetworkNotice $notice 'retrying' 29
+    if ($seen.Count) { throw 'Notice was raised too early.' }
+    Update-BridgeNetworkNotice $notice 'retrying' 30
+    Update-BridgeNetworkNotice $notice 'retrying' 40
+    Update-BridgeNetworkNotice $notice 'connected' 50
+    Update-BridgeNetworkNotice $notice 'connected' 60
+    if ($seen.Count -ne 2 -or $seen[0] -cnotmatch 'retrying' -or $seen[1] -cnotmatch 'recovered') {
+        throw 'Notification failure, retry deduplication or recovery was mishandled.'
+    }
+    $scheduleEnabled = $false
+    Update-BridgeNetworkNotice $notice 'authorization-failed' 80
+    if ($seen.Count -ne 2) { throw 'Disabled task still sent a notice.' }
+}
 
 $root = Join-Path ([IO.Path]::GetTempPath()) ("bridge-launcher-test-" + [Guid]::NewGuid())
 $script:prompts = 0
@@ -72,6 +127,7 @@ try {
                 }
                 if ($script:credentialScenario -eq 'stopped') { $body.state = 'stopped' }
                 if ($script:credentialScenario -eq 'unknown-schema') { $body.schema_version = 2 }
+                if ($script:credentialScenario -eq 'limited') { $body.limited = $true }
                 if ($script:credentialScenario -eq 'runtime-exited') { $runtime.HasExited = $true }
                 return @{ StatusCode = 200; Content = ($body | ConvertTo-Json -Depth 4 -Compress) }
             }
@@ -100,7 +156,7 @@ try {
                 '403' = 'authorization-failed'; 'stopped' = 'runtime-stopped'; 'unavailable' = 'health-unavailable'
                 'changed' = 'listener-changed'; 'unknown-schema' = 'health-unavailable'; 'runtime-exited' = 'unverified'
                 '404' = 'authorization-failed'; 'unready' = 'unverified'; 'poll-failed' = 'unverified'
-                'health-http-401' = 'health-unavailable'
+                'health-http-401' = 'health-unavailable'; 'limited' = 'health-unavailable'
             }.GetEnumerator()) {
                 $script:credentialScenario = $case.Key
                 $script:credentialReads = 0

@@ -88,7 +88,7 @@ codex-bridge configure --config .\bridge-config.json
 
 ## Stop, upgrade or uninstall
 
-These lifecycle commands apply to the Windows launcher.
+These lifecycle commands apply to the Windows launcher. Local readiness and OpenAI Tunnel polling are reported separately. If the required OpenAI services are temporarily unreachable at sign-in, check your network connection and use `codex-bridge status` or `doctor` for the verified state. When the Runtime reports a temporary poll failure, it handles retries itself. If the service rejects the poll, check Tunnel access and use `configure` if the configuration or credentials need updating.
 
 Use `codex-bridge status` for local readiness and `codex-bridge logs` for recent lifecycle events. Use `codex-bridge stop` or `codex-bridge restart` with the same `--config` in the same Windows logon session. Stop and restart end the managed Bridge, Tunnel and their children. Finish or reconcile active tasks and approvals first.
 

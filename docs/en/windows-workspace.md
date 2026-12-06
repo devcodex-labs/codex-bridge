@@ -51,6 +51,12 @@ Disable auto-start from the original installation before moving, upgrading or un
 
 ## Startup diagnostics
 
+`start`, `status` and `doctor` report local readiness separately from the Tunnel control plane. **Connected** requires a recent successful poll from the verified Runtime. It does not confirm the ChatGPT Connector. **Retrying** is shown only when Runtime health reports a temporary poll failure and an active retry path. **Unknown** means fresh evidence is unavailable. An observed HTTP 401, 403 or 404 points to Tunnel access or configuration and is reported separately.
+
+If the required OpenAI services are temporarily unreachable at sign-in, check the network. In some restricted networks an existing proxy or VPN may need to come online. Bridge leaves a locally ready instance running while the official Runtime polls and retries. Bridge adds no startup delay on a working network, no Scheduler retries or process restarts. `stop` stops the instance and its polling. `autostart disable` removes future sign-in launches and notices without stopping a running instance. Existing sign-in task definitions are compatible with this change.
+
+In a Windows interactive session, sign-in startup can show brief notices for confirmed polling, an unresolved connection after about 30 seconds, an explicit rejection or recovery. Notices are deduplicated for each launch and close automatically. If unavailable, use `status`, `doctor` and the bounded `logs` history.
+
 In a second terminal, run `codex-bridge doctor` for an npm installation or `npm run doctor` from the source checkout. It checks the installed native CLI version, the authenticated local Bridge and App Server state, and the local Tunnel Runtime /readyz endpoint. A running Bridge shows its loaded sandbox, model and reasoning effort. All checks passing returns 0. A failed check or deployment identity warning returns 1.
 
 Older launchers might not have recorded the Runtime health address. Start the current launcher to record it. If local checks pass while the connector fails, call `bridge/status` from ChatGPT to verify the end-to-end path. Doctor uses local version and health probes with the existing setup.

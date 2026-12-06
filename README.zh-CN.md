@@ -88,7 +88,7 @@ codex-bridge configure --config .\bridge-config.json
 
 ## 停止、升级或卸载
 
-以下生命周期命令适用于 Windows 启动器。
+以下生命周期命令适用于 Windows 启动器。本机就绪与 OpenAI Tunnel 轮询状态分别显示。若登录时暂时无法连接所需的 OpenAI 服务，请检查网络，并通过 `codex-bridge status` 或 `doctor` 查看已验证状态。Runtime 报告临时轮询失败时会自行重试。若服务拒绝轮询，请核对 Tunnel 访问权限，需要更新配置或凭据时运行 `configure`。
 
 用 `codex-bridge status` 检查本机就绪状态，用 `codex-bridge logs` 查看近期启停事件。在同一 Windows 登录会话中，使用相同的 `--config` 运行 `codex-bridge stop` 或 `codex-bridge restart`。这两个命令会结束托管的 Bridge、Tunnel 及其子进程，请先完成或核对进行中的任务和审批。
 
