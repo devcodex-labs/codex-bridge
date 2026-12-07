@@ -82,7 +82,12 @@ export async function selectInstance(argument, cwd = process.cwd(), root = userD
 
 export async function loadInstanceConfig(instance) {
   await checkConfigFile(instance.configPath);
-  const { resolved, ...config } = await readConfig(instance.configPath, instance.isDefault);
+  const { resolved, ...config } = await readConfig(instance.configPath, instance.isDefault).catch(error => {
+    const original = error.message ?? '';
+    const detail = /^(?:Invalid local (?!Bridge configuration field:)|Bridge requires |Configure (?:an absolute|1–32|explicit ))/.test(original)
+      ? original : 'Cannot read or validate the selected Bridge JSON configuration';
+    throw new LauncherError('configuration-invalid', detail);
+  });
   if (resolved && path.relative(resolved, instance.configPath)) throw new LauncherError('configuration-invalid');
   return config;
 }

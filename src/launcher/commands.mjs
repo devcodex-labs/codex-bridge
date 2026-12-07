@@ -6,16 +6,27 @@ import { savedCredentials, savedToken } from './credentials.mjs';
 import { platform } from './platform/index.mjs';
 import { portFree } from './platform/common.mjs';
 import { prepareRuntime, runtimeSpec, verifyRuntime } from './runtime.mjs';
-import { stateDirectory } from './state.mjs';
+import { readState, stateDirectory } from './state.mjs';
 import { configure, ensureState, inspectInstance, recentEvents, serviceInput, startManaged, statusReady, stopManaged, supervise } from './supervisor.mjs';
 import { randomUUID } from 'node:crypto';
 import { bridgeVersion } from '../deployment.mjs';
 
 const print = value => process.stdout.write(JSON.stringify(value) + '\n');
 const inactive = status => ['stopped', 'failed'].includes(status.state);
-const statusOutput = async (instance, status) => {
+async function autostartState(instance, deployment) {
+  const state = await platform.inspectAutostart(instance);
+  if (state !== 'enabled') return state;
+  if (!await stateDirectory(instance.directory, instance.dataRoot)) return 'mismatch';
+  const input = await readState(path.join(instance.directory, 'autostart-input.json'), { optional: true });
+  const expected = await serviceInput(instance, deployment);
+  if (!input || ['build', 'node', 'entry', 'instanceId', 'configPath'].some(key => input[key] !== expected[key])) return 'mismatch';
+  await platform.prerequisites();
+  return 'enabled';
+}
+
+const statusOutput = async (instance, status, deployment) => {
   const { intent, record, ...output } = status;
-  const autostart = await platform.inspectAutostart(instance).catch(() => 'unavailable');
+  const autostart = await autostartState(instance, deployment).catch(() => 'unavailable');
   print({ instanceId: instance.instanceId, approval: 'unavailable', ...output, autostart });
 };
 
@@ -59,7 +70,7 @@ async function doctor(instance, deployment) {
     return 'present';
   });
   await check('autostart', async () => {
-    const value = await platform.inspectAutostart(instance);
+    const value = await autostartState(instance, deployment);
     if (!['enabled', 'disabled'].includes(value)) throw new LauncherError('autostart-unverified');
     return value;
   }, status.mode === 'foreground');
@@ -94,7 +105,7 @@ export async function runCommand(command, { deployment, cwd }) {
     const status = await inspectInstance(instance, deployment).catch(() => ({
       state: 'unknown', bridge: 'unknown', tunnel: 'unknown', controlPlane: 'unknown', config: 'unreadable', chatgpt: 'unverified'
     }));
-    await statusOutput(instance, status);
+    await statusOutput(instance, status, deployment);
     return statusReady(status) ? 0 : 1;
   }
   if (name === 'logs') {
@@ -106,7 +117,7 @@ export async function runCommand(command, { deployment, cwd }) {
   if (name === 'doctor') return doctor(instance, deployment);
   if (name === 'autostart' && action === 'status') {
     await stateDirectory(instance.directory, instance.dataRoot);
-    const autostart = await platform.inspectAutostart(instance).catch(() => 'unavailable');
+    const autostart = await autostartState(instance, deployment).catch(() => 'unavailable');
     print({ autostart });
     return ['enabled', 'disabled'].includes(autostart) ? 0 : 1;
   }
@@ -156,7 +167,7 @@ export async function runCommand(command, { deployment, cwd }) {
       process.stderr.write('Ignoring Tunnel and loopback-token overrides. Start and restart use saved credentials.\n');
     }
     if (name === 'start' && !inactive(status)) {
-      await statusOutput(instance, status);
+      await statusOutput(instance, status, deployment);
       if (!foreground && ['manual', 'autostart'].includes(status.mode) && statusReady(status)) return 0;
       if (['mismatch', 'unreadable'].includes(status.config)) throw new LauncherError('configuration-changed', 'Correct the config and run restart');
       return 1;
@@ -184,8 +195,14 @@ export async function runCommand(command, { deployment, cwd }) {
       await stopManaged(instance);
     }
     if (foreground) return await supervise(instance, deployment, 'foreground', randomUUID(), { releaseCommands: unlock, planned: snapshot });
-    await statusOutput(instance, await startManaged(instance, deployment, 'manual', snapshot));
+    await statusOutput(instance, await startManaged(instance, deployment, 'manual', snapshot), deployment);
     return 0;
+  } catch (error) {
+    if (name === 'restart') {
+      const final = await inspectInstance(instance, deployment).catch(() => ({ state: 'unknown' }));
+      await statusOutput(instance, final, deployment);
+    }
+    throw error;
   } finally {
     await unlock();
   }
