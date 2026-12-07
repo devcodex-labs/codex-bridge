@@ -28,6 +28,8 @@ Use the same `--config PATH` with each instance command. Relative paths start at
 
 `start --foreground` uses the current terminal. Press Ctrl+C there to stop. Foreground operation can request independent TTY confirmation. In a background session without a local confirmation channel, refuse or cancel pending human approvals. Plan questions can still be answered.
 
+If outbound access requires a proxy, set `HTTPS_PROXY` in the terminal environment for `configure` or `start --foreground`. Background services read proxy variables from the systemd user manager's environment. A shell `export` applies to that shell and its child processes. Bridge passes `HTTP_PROXY`, `HTTPS_PROXY`, and `NO_PROXY` only to Tunnel Runtime, preferring a nonempty uppercase value and falling back to lowercase. Runtime v0.0.21 uses Go's HTTP transport semantics for HTTP, HTTPS, and SOCKS5 proxy URLs. Bridge passes proxy values in memory. Keep URLs containing credentials out of command arguments, diagnostics, and screenshots.
+
 `autostart enable` registers the instance for user-manager startup. `autostart status` checks the registration and `autostart disable` removes it. Registration commands leave the service's running state alone. Stop and disable the selected instance before uninstalling. Retain the data directory if you need its configuration, credentials or workspace.
 
 ## Troubleshooting

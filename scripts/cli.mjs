@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import pkg from '../package.json' with { type: 'json' };
 import { requireDeployment } from '../src/deployment.mjs';
 
@@ -71,7 +71,10 @@ async function main() {
   return runCommand(command, { deployment, cwd });
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+// Node loads the resolved module, but npm's POSIX bin symlink remains in argv.
+// Compare against the loaded filename without looking up the module path again.
+const invoked = process.argv[1] && await realpath(process.argv[1]).catch(() => null);
+if (invoked === fileURLToPath(import.meta.url)) {
   try {
     process.exitCode = await main();
   } catch (error) {

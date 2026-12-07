@@ -110,8 +110,14 @@ export async function prepareRuntime(root, platform) {
   }
 }
 
-function runtimeEnvironment(run, credentials, token) {
-  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => /^(systemroot|windir)$/i.test(key)));
+export function runtimeEnvironment(run, credentials, token, source = process.env) {
+  const env = Object.fromEntries(Object.entries(source).filter(([key]) => /^(systemroot|windir)$/i.test(key)));
+  // Match Go's nonempty uppercase-first lookup and emit one key per variable
+  // for Windows, where the parent process environment is case-insensitive.
+  for (const key of ['HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY']) {
+    const value = source[key] || source[key.toLowerCase()];
+    if (value) env[key] = value;
+  }
   return { ...env, HOME: run, USERPROFILE: run, XDG_CONFIG_HOME: run, LOCALAPPDATA: run, APPDATA: run,
     TMP: run, TEMP: run, TMPDIR: run, CONTROL_PLANE_TUNNEL_ID: credentials.id,
     CONTROL_PLANE_API_KEY: credentials.key, CODEX_BRIDGE_TOKEN: token };

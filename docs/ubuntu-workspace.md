@@ -28,6 +28,8 @@
 
 `start --foreground` 使用当前终端，在同一终端按 Ctrl+C 停止。前台可请求独立 TTY 确认。后台无本机人工确认通道时，可以拒绝或取消人工审批。Plan 问答仍可进行。
 
+需要出站代理时，在运行 `configure` 或 `start --foreground` 的终端环境中设置 `HTTPS_PROXY`。后台服务从 systemd 用户管理器的环境读取代理，终端里的 `export` 只对该终端及其子进程有效。Bridge 仅向 Tunnel Runtime 传递 `HTTP_PROXY`、`HTTPS_PROXY` 和 `NO_PROXY`，每项优先取非空的大写值，再取小写值。Runtime v0.0.21 使用 Go 的 HTTP 传输语义，支持 HTTP、HTTPS 和 SOCKS5 代理 URL。Bridge 在内存中传递代理值。请避免在命令参数、诊断或截图中暴露含凭据的 URL。
+
 `autostart enable` 登记用户管理器启动时运行。`autostart status` 查询登记，`autostart disable` 取消登记。登记操作不改变当前服务运行状态。卸载前对同一实例执行 `autostart disable` 和 `stop`。需要保留配置、凭据或工作区时，保留本机数据目录。
 
 ## 排错

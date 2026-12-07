@@ -1,16 +1,18 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { createServer } from 'node:net';
-import { link, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { link, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { parseCommand } from '../scripts/cli.mjs';
+import { filteredEnvironment } from '../src/app-server.mjs';
 import { editConfig, loadInstanceConfig, selectInstance } from '../src/launcher/config.mjs';
 import { commitCredentials, savedCredentials, savedToken } from '../src/launcher/credentials.mjs';
 import { platform } from '../src/launcher/platform/index.mjs';
-import { loopback, pollState, runtimeSpec } from '../src/launcher/runtime.mjs';
+import { launchRuntime, loopback, pollState, runtimeEnvironment, runtimeSpec } from '../src/launcher/runtime.mjs';
 import { stateDirectory } from '../src/launcher/state.mjs';
 import { validationEndpoint } from '../src/launcher/validation.mjs';
 
@@ -53,6 +55,97 @@ test('public command grammar rejects historical, duplicated and incomplete optio
   const historical = spawnSync(process.execPath, [internal, 'config.json'], { encoding: 'utf8', windowsHide: true });
   assert.equal(historical.status, 1);
   assert.match(historical.stderr, /Usage: codex-bridge start/);
+});
+
+test('Linux npm-style relative bin symlink executes only the loaded CLI entry', { skip: windows }, async t => {
+  const root = await fixture(t);
+  const shim = path.join(root, 'codex-bridge');
+  const alternate = path.join(root, 'Codex-Bridge.mjs');
+  await symlink(path.relative(root, bin), shim);
+  await writeFile(alternate, 'console.log("alternate entry");\n');
+  const run = (args) => spawnSync(process.execPath, args, { cwd: root, encoding: 'utf8' });
+  for (const option of ['--help', '--version', '--invalid']) {
+    const linked = run([shim, option]);
+    const direct = run([bin, option]);
+    assert.equal(linked.status, option === '--invalid' ? 2 : 0);
+    assert.equal(linked.stdout, direct.stdout);
+    assert.equal(linked.stderr, direct.stderr);
+  }
+  const imported = run(['--import', pathToFileURL(shim).href, alternate, '--help']);
+  assert.equal(imported.status, 0);
+  assert.equal(imported.stdout, 'alternate entry\n');
+  const dangling = path.join(root, 'dangling');
+  await symlink('missing.mjs', dangling);
+  const missing = run(['--import', pathToFileURL(shim).href, dangling, '--help']);
+  assert.equal(missing.status, 1);
+  assert.equal(missing.stdout, '');
+});
+
+test('Windows CLI accepts its loaded file through a directory junction', { skip: !windows }, async t => {
+  const root = await fixture(t);
+  const junction = path.join(root, 'scripts');
+  await symlink(path.dirname(bin), junction, 'junction');
+  const result = spawnSync(process.execPath, [path.join(junction, path.basename(bin)), '--help'], {
+    encoding: 'utf8', windowsHide: true
+  });
+  assert.equal(result.status, 0);
+  assert.match(result.stdout, /^Usage:/);
+});
+
+test('Runtime gets only supported proxy variables, with uppercase taking precedence over lowercase', () => {
+  const http = 'http://fixture:synthetic@proxy.invalid:8080';
+  const https = 'https://proxy.invalid:8443';
+  const socks = 'socks5h://proxy.invalid:1080';
+  const source = { HTTP_PROXY: http, http_proxy: socks, HTTPS_PROXY: '', https_proxy: https,
+    NO_PROXY: 'localhost,127.0.0.1', no_proxy: '*', ALL_PROXY: socks, all_proxy: socks,
+    Https_Proxy: socks, TUNNEL_CLIENT_HTTP_PROXY: socks, NODE_OPTIONS: '--invalid', OPENAI_API_KEY: 'fixture' };
+  const env = source => runtimeEnvironment('/fixture', { id: 'test-id', key: 'test-key' }, 'test-token', source);
+  const base = env({});
+  assert.deepEqual(env(source), { ...base, HTTP_PROXY: http, HTTPS_PROXY: https, NO_PROXY: 'localhost,127.0.0.1' });
+  assert.deepEqual(env({ http_proxy: socks, NO_PROXY: '', no_proxy: '*.invalid' }),
+    { ...base, HTTP_PROXY: socks, NO_PROXY: '*.invalid' });
+  assert.deepEqual(env({ Https_Proxy: socks, ALL_PROXY: socks, NO_PROXY: '' }), base);
+  assert.deepEqual(filteredEnvironment({ ...source, ...env(source), PATH: 'fixture' }), { PATH: 'fixture',
+    HOME: '/fixture', USERPROFILE: '/fixture', LOCALAPPDATA: '/fixture', APPDATA: '/fixture',
+    TMP: '/fixture', TEMP: '/fixture', TMPDIR: '/fixture' });
+});
+
+test('Runtime proxy lookup follows the host process case rules', () => {
+  const runtime = new URL('../src/launcher/runtime.mjs', import.meta.url).href;
+  const script = `import { runtimeEnvironment } from ${JSON.stringify(runtime)};
+    process.env.HtTpS_PrOxY = 'http://proxy.invalid';
+    const env = runtimeEnvironment('/fixture', { id: 'test-id', key: 'test-key' }, 'test-token');
+    process.exitCode = (env.HTTPS_PROXY === 'http://proxy.invalid') === (process.platform === 'win32') ? 0 : 1;`;
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => /^(systemroot|windir)$/i.test(key)));
+  const result = spawnSync(process.execPath, ['--input-type=module', '--eval', script], {
+    env, encoding: 'utf8', windowsHide: true
+  });
+  assert.equal(result.status, 0, result.stderr);
+});
+
+test('Runtime proxy failure keeps credentials out of CLI output and the Runtime profile', { skip: windows }, async t => {
+  const root = await fixture(t);
+  const file = path.join(root, 'runtime-fixture');
+  const body = `#!/bin/sh
+test "$HTTPS_PROXY" = 'http://fixture:synthetic@proxy.invalid:8080' || exit 90
+case "$*" in *synthetic*) exit 91;; esac
+printf '%s\\n' "$HTTPS_PROXY" >&2
+exit 17
+`;
+  await writeFile(file, body, { mode: 0o700 });
+  const hash = createHash('sha256').update(body).digest('hex');
+  const runtime = new URL('../src/launcher/runtime.mjs', import.meta.url).href;
+  const script = `import { launchRuntime } from ${JSON.stringify(runtime)};
+    const [dir, executable, hash] = process.argv.slice(1);
+    const launched = await launchRuntime({ directory: dir, executable, hashes: [null, hash] }, dir, 8765,
+      { id: 'test-id', key: 'test-key' }, 'test-token');
+    process.exitCode = (await launched.done).code;`;
+  const result = spawnSync(process.execPath, ['--input-type=module', '--eval', script, root, file, hash], {
+    env: { https_proxy: 'http://fixture:synthetic@proxy.invalid:8080' }, encoding: 'utf8'
+  });
+  assert.equal(result.status, 17);
+  assert.equal(result.stdout.length + result.stderr.length, 0);
+  assert.equal(await readFile(path.join(root, 'runtime.yaml'), 'utf8'), '{}\n');
 });
 
 test('configuration selection survives default creation, broken JSON and port changes', async t => {
