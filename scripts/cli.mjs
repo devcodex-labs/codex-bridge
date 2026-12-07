@@ -14,6 +14,7 @@ export const usage = 'Usage:\n' +
   '  codex-bridge {stop|restart|status|logs|doctor} [--config PATH]\n' +
   '  codex-bridge autostart {enable|disable|status} [--config PATH]\n\n' +
   'Start prompts for credentials on first use. Use a dedicated Tunnel or confirm every other Runtime on it has stopped.\n' +
+  'On Ubuntu, interactive start and configure offer to install the verified Codex CLI if it is missing.\n' +
   'For non-interactive configure, supply both CONTROL_PLANE_TUNNEL_ID and CONTROL_PLANE_API_KEY.\n' +
   'Configure verifies and saves credentials for a stopped instance, then starts it. Stop and restart interrupt tasks.\n' +
   'Windows background operation uses the current user. Ubuntu background operation requires systemd --user and linger.\n';

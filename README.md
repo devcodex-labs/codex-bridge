@@ -83,33 +83,48 @@ Bridge provides no agent loop, execution engine, remote desktop or separate file
 ## Requirements
 
 - Node.js 22.13 or later with npm for the core. The Windows launcher uses PowerShell 7.2 or later and has been tested on Windows 11.
-- Codex CLI installed and signed in locally.
+- A signed-in native Codex CLI. On Ubuntu and WSL, Bridge can offer to install it during interactive setup. [Ubuntu setup](docs/en/ubuntu-workspace.md#requirements)
 - For ChatGPT access, an authorized Secure MCP Tunnel and permission to add and use a private custom MCP server in the target workspace.
 
 ## Install
 
-Install the [npm package](https://www.npmjs.com/package/@devcodex/codex-bridge). The installed CLI command is `codex-bridge`.
+**Source checkout (Windows or Ubuntu).** In the repository root, use `npm ci` and the `npm run` commands below. The checkout runs Bridge directly and does not require a global Bridge installation.
+
+**Published npm package.** Install the [npm package](https://www.npmjs.com/package/@devcodex/codex-bridge) if you want the standalone `codex-bridge` CLI.
 
 ```powershell
 npm install -g @devcodex/codex-bridge
 codex-bridge --version
+codex-bridge start
 ```
-
-Run `codex-bridge start` after installation. From a source checkout, use `npm run start` or `node scripts/cli.mjs start`.
 
 The launcher downloads a pinned OpenAI Tunnel Runtime. The Windows and Ubuntu candidates use the same commands and package. See the [Ubuntu guide](docs/en/ubuntu-workspace.md) for systemd requirements and acceptance status.
 
 ## Quick start
 
-Run the local commands in PowerShell or an Ubuntu terminal.
+Run the source commands from the repository root in PowerShell or an Ubuntu terminal. If needed, install the locked dependencies once with `npm ci`.
 
 1. **Check organization and workspace access.** Identify the OpenAI Platform organization that owns or manages the Tunnel and the ChatGPT workspace that will use it. Creating or editing the Tunnel requires **Tunnels Read + Manage**. Running the Runtime or selecting the Tunnel in ChatGPT requires **Tunnels Read + Use**. Ask a Platform owner or RBAC administrator for the required grants. The ChatGPT workspace separately controls whether you can add and use private custom MCP servers. Availability depends on the account, permissions and workspace security settings.
 2. **Get the Tunnel ID.** In [Platform Tunnels](https://platform.openai.com/settings/organization/tunnels), create or reuse an authorized Tunnel. Make sure it is associated with the correct Platform organization and target ChatGPT workspace, then copy its `tunnel_id`.
 3. **Create a restricted Runtime API Key.** In that organization's [API keys](https://platform.openai.com/settings/organization/api-keys), create a **Restricted** key with only **Tunnels Read + Use**. The identity behind the key also needs these permissions on the target Tunnel. Do not use an Admin API Key, **Manage** or **All** permissions. This is the Runtime's `CONTROL_PLANE_API_KEY` for authenticating to OpenAI, separate from model API access. Bridge generates a separate local token and protects saved secrets with Windows DPAPI or private Ubuntu files. Enter the Runtime key only at the local interactive prompt. Keep both secrets out of ChatGPT, plugin fields, command lines, screenshots and logs.
-4. **Check the configuration before starting.** Without `--config`, Bridge reads `%LOCALAPPDATA%\CodexBridge\config.json` if it exists. Review its sandbox and `allowedRoots`. If that file is absent and you omit `--config`, Bridge uses the built-in `read-only` sandbox and `%LOCALAPPDATA%\CodexBridge\workspace`.
-5. **Start locally.** Run `codex-bridge start`. On first use, confirm you have a dedicated Tunnel or that all other Runtime processes on it have stopped. Enter the Tunnel ID and the Runtime Key, which is masked with `*`. The launcher verifies and saves the credentials, then starts Bridge. Use `codex-bridge status` and `codex-bridge doctor` for local checks. Keep the same `--config` path for each command when using an explicit configuration.
-6. **Add the private plugin and verify the end-to-end connection.** In ChatGPT web, switch to the target workspace and open [Plugins](https://chatgpt.com/plugins). Select **+**, **Add custom MCP server**, then **Tunnel** under **Connection**. Select the matching Tunnel or paste its `tunnel_id` if the form allows it. Choose **No authentication** in the plugin form. The local Runtime adds the `X-Codex-Bridge-Token` header, which Bridge verifies. Review the risk notice, choose **Create as a plugin** if you accept it, install or enable the plugin in the same workspace, and select it in your conversation. Ask ChatGPT to use `codex_query` with `{"method":"bridge/status"}`. A response with `ready: true` confirms the ChatGPT-to-Bridge path. A successful local `doctor` check alone does not establish that connection.
-7. **Try your first task.** Pick a path from `allowedRoots` in your config. With the built-in defaults, use `%LOCALAPPDATA%\CodexBridge\workspace`. Ask, “Use local Codex in `<authorized path>`. Run `Write-Output 'BRIDGE-HELLO'` and report whether the task completed.”
+4. **Check the configuration before starting.** Review the sandbox and `allowedRoots` in the default `config.json` if it exists. The Bridge data directory is `%LOCALAPPDATA%\CodexBridge` on Windows and `~/.local/share/CodexBridge` on Ubuntu. Without a config file or `--config`, Bridge uses its built-in `read-only` policy and a `workspace/` under that directory.
+5. **Start locally.** Run `npm run start`. If no credentials are saved, confirm that the Tunnel is dedicated or that all its other Runtime processes have stopped. Enter the Tunnel ID and the Runtime Key, which is masked with `*`. Bridge verifies the Tunnel, cleans up validation resources, saves the credentials and continues into startup. `npm run configure` explicitly sets or replaces credentials for a stopped instance and then starts it. Use `npm run status` and `npm run doctor` for local checks.
+6. **Add and verify the private plugin.** Follow [Connect Codex Bridge to ChatGPT](#connect-codex-bridge-to-chatgpt) below.
+7. **Try your first task.** Pick a path from `allowedRoots` or use the default `workspace/` directory. Ask ChatGPT to use local Codex in that directory, run `Write-Output 'BRIDGE-HELLO'` on Windows or `printf '%s\n' BRIDGE-HELLO` on Ubuntu, and report whether the task completed.
+
+### Connect Codex Bridge to ChatGPT
+
+In ChatGPT web, switch to the target workspace and open [Plugins](https://chatgpt.com/plugins). This is the current flow and requires no Developer Mode toggle. For the legacy **Apps** interface, see OpenAI Help.
+
+1. With Bridge running, choose **+** → **Add custom MCP server**. Example name **Codex Bridge (private)**. Example description **Use local Codex in authorized project directories**.
+2. Set **Connection** to **Tunnel**. Select your authorized Secure MCP Tunnel, or enter its actual `tunnel_id` in that field (`tunnel_<your-id>` is a placeholder). Set authentication to **No authentication**. The Runtime adds `X-Codex-Bridge-Token` for discovery and calls, and the local Bridge validates it.
+3. Read and accept the risk warning if you agree, then select **Create as a plugin**. Review the tools and enable the plugin as required by the workspace. In a new conversation, select it or `@mention` it where supported. Ask ChatGPT to call `codex_query` with `{"method":"bridge/status"}`. Expect `ready: true`. A successful local `npm run doctor` does not verify the ChatGPT connection.
+
+Enter the Runtime Key only in the local Bridge `start` or `configure` flow. Keep it out of ChatGPT, chat and screenshots. Use the Tunnel field in ChatGPT and keep the Bridge listener on loopback. Do not enter its localhost URL or open a public port.
+
+Business creation and publishing require an admin or owner. Enterprise/Edu admins and owners can create and test, and admins can delegate creation through RBAC. Pro connections are read/fetch only. Full MCP tools require Business, Enterprise or Edu and the applicable account and workspace permissions.
+
+[Complete connection and troubleshooting guide](docs/en/windows-workspace.md#first-connection) · [OpenAI Help on custom MCP servers](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt) · [Secure MCP Tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels)
 
 **If setup fails:** For missing settings or permission errors, check with your Platform or workspace admin. If the Tunnel is missing in ChatGPT, check the workspace association and your **Read + Use** access. For a Runtime HTTP 403, check the restricted key and its identity's access to that Tunnel. For connection failures, check outbound HTTPS to `api.openai.com:443`, the running instance, the consistent `--config` path, and the plugin's Tunnel and authentication settings. This project has tested an existing private connection. A fresh binding remains unverified. See the [detailed Windows setup and troubleshooting guide](docs/en/windows-workspace.md#first-connection).
 
@@ -124,15 +139,15 @@ You can request a native model and reasoning effort supported by your Codex inst
 
 ## Configure a project
 
-Run `codex-bridge config edit`. Windows uses Notepad. Ubuntu uses a local editor from `VISUAL` or `EDITOR` or an available terminal editor.
+Run `npm run config:edit`. Windows uses Notepad. Ubuntu uses a local editor from `VISUAL` or `EDITOR` or an available terminal editor.
 
-With no explicit config, Bridge reads `%LOCALAPPDATA%\CodexBridge\config.json` if it exists. Open it with the editor.
+With no explicit config, the command opens the default `config.json` for your platform.
 
 ```powershell
-codex-bridge config edit
+npm run config:edit
 ```
 
-The editor opens Notepad and preserves existing files. If the file is missing, it creates an advanced template with `danger-full-access`, `on-request`, `auto_review`, and `high`. **Review and adjust it before starting.** See [config.example.json](config.example.json) for the advanced template.
+The editor preserves existing files. If the file is missing, it creates an advanced template with `danger-full-access`, `on-request`, `auto_review`, and `high`. **Review and adjust it before starting.** See [config.example.json](config.example.json) for the advanced template.
 
 - Set `allowedRoots` to existing absolute project directories. Bridge matches the exact canonical working directory. The native sandbox sets filesystem and network permissions.
 - Choose `read-only` for inspection, `workspace-write` for edits under native workspace rules, or `danger-full-access` only when you intend to grant the local user's file and network access.
@@ -143,35 +158,35 @@ Before editing or switching a running configuration, finish or reconcile active 
 For a separate config, use the same `--config` path throughout. Relative paths are resolved from the calling directory. Open and review the selected file first.
 
 ```powershell
-codex-bridge config edit --config .\bridge-config.json
+npm run config:edit -- --config .\bridge-config.json
 ```
 
 Save the reviewed config, then start Bridge. Run doctor in a second PowerShell from the same directory.
 
 ```powershell
-codex-bridge start --config .\bridge-config.json
-codex-bridge doctor --config .\bridge-config.json
+npm run start -- --config .\bridge-config.json
+npm run doctor -- --config .\bridge-config.json
 ```
 
-On first start, enter the credentials when prompted. Run doctor with the same `--config` and check `Sandbox`. Select the project path from your configured `allowedRoots`.
+On first start, enter the credentials when prompted. Run `npm run doctor` with the same `--config` and check the sandbox. Select the project path from your configured `allowedRoots`. In Ubuntu shells, use the equivalent path syntax, for example `npm run status -- --config ./bridge-config.json`.
 
-Run `codex-bridge configure` to set or replace Tunnel credentials and start Bridge. If the instance is running, check tasks and approvals and stop it first. Pass the same `--config` path when using an explicit file. Configure cleans up the temporary validation endpoint and Runtime before saving and starting. See [Windows configuration](docs/en/windows-workspace.md#choose-working-directories).
+Run `npm run configure` to set or replace Tunnel credentials and start Bridge. If the instance is running, check tasks and approvals and stop it first. Pass the same `--config` path when using an explicit file. Configure cleans up the temporary validation endpoint and Runtime before saving and starting. See [Windows configuration](docs/en/windows-workspace.md#choose-working-directories).
 
 For example, to replace credentials for the explicit config:
 
 ```powershell
-codex-bridge configure --config .\bridge-config.json
+npm run configure -- --config .\bridge-config.json
 ```
 
 ## Stop, upgrade or uninstall
 
-Local readiness and OpenAI Tunnel polling are reported separately. If the required OpenAI services are temporarily unreachable at sign-in, check your network connection and use `codex-bridge status` or `doctor` for the verified state. When the Runtime reports a temporary poll failure, it handles retries itself. If the service rejects the poll, check Tunnel access and use `configure` if the configuration or credentials need updating.
+Local readiness and OpenAI Tunnel polling are reported separately. If required OpenAI services are temporarily unreachable, check your network and use `npm run status` or `npm run doctor`. The Runtime retries temporary polling failures. If OpenAI rejects the poll, verify Tunnel access before updating credentials with `npm run configure`.
 
-Use `codex-bridge status` for local readiness and `codex-bridge logs` for recent lifecycle events. Use `codex-bridge stop` or `codex-bridge restart` with the same `--config` as the same local user. Stop and restart end the managed Bridge, Tunnel and their children. Finish or reconcile active tasks and approvals first.
+Use `npm run status` for local readiness and `npm run logs` for recent lifecycle events. Use `npm run stop` or `npm run restart` with the same `--config` as the same local user. Stop and restart end the managed Bridge, Tunnel and their children. Finish or reconcile active tasks and approvals first.
 
-Normal `start` uses the background service when available. Once startup succeeds, you can close the terminal. Ubuntu prompts before falling back to the foreground when systemd user services or linger are unavailable. Use `codex-bridge start --foreground` to select the foreground explicitly. Keep that terminal open and press Ctrl+C there to stop. Ubuntu background services cannot independently confirm human approvals. Plan questions are available separately.
+`npm run start` and `npm run configure` use managed background mode by default. You can close the terminal after background startup succeeds. On Ubuntu, if systemd user services or linger are unavailable, an interactive command asks before falling back to foreground. Enter accepts the fallback. Non-interactive startup reports the missing prerequisite. Use `npm run start -- --foreground` to select foreground explicitly. Keep that terminal open and press Ctrl+C there to stop. Ubuntu background services cannot independently confirm human approvals. Plan questions are available separately.
 
-Optional auto-start starts the instance at Windows sign-in or Ubuntu user-manager startup. Run `codex-bridge autostart enable`, `autostart status` or `autostart disable` with the same configuration path. On Ubuntu, verify the user manager and linger first. [Windows guide](docs/en/windows-workspace.md#start-at-windows-sign-in) · [Ubuntu guide](docs/en/ubuntu-workspace.md)
+Optional auto-start starts the instance at Windows sign-in or Ubuntu user-manager startup. Run `npm run autostart -- status`, `npm run autostart -- enable` or `npm run autostart -- disable` with the same configuration path. On Ubuntu, verify the user manager and linger first. [Windows guide](docs/en/windows-workspace.md#start-at-windows-sign-in) · [Ubuntu guide](docs/en/ubuntu-workspace.md)
 
 Before moving, upgrading or uninstalling, finish active tasks, disable auto-start if enabled, and stop the managed instance. To upgrade an npm installation using the default configuration:
 
@@ -194,7 +209,7 @@ codex-bridge stop
 npm uninstall -g @devcodex/codex-bridge
 ```
 
-Preserve `%LOCALAPPDATA%\CodexBridge` and any separately selected config, project or artifact directories you want to retain. Codex CLI, Codex history and the private Connector have their own lifecycle. [Windows upgrade and removal guide](docs/en/windows-workspace.md#upgrade-and-remove)
+Preserve the Bridge data directory (`%LOCALAPPDATA%\CodexBridge` on Windows or `~/.local/share/CodexBridge` on Ubuntu) and any separately selected config, project or artifact directories you want to retain. Codex CLI, Codex history and the private Connector have their own lifecycle. [Windows upgrade and removal guide](docs/en/windows-workspace.md#upgrade-and-remove)
 
 ## Support and documentation
 

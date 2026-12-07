@@ -4,8 +4,9 @@ import { access, lstat, mkdir, open, readFile, realpath, stat } from 'node:fs/pr
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { localPath } from '../boundary.mjs';
-import { resolveCodexExecutable, executableDigest } from '../codex-executable.mjs';
+import { executableDigest } from '../codex-executable.mjs';
 import { readConfig } from './config-schema.mjs';
+import { resolveLauncherCodex } from './native.mjs';
 
 const windows = process.platform === 'win32';
 const template = new URL('../../config.example.json', import.meta.url);
@@ -99,25 +100,49 @@ export async function loadStartupConfig(argument, cwd) {
 
 export const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
+export async function resolveAllowedRoots(roots, workspace = null) {
+  const canonicalRoots = [];
+  for (const [index, root] of roots.entries()) {
+    validatePath(root);
+    const field = workspace === root ? 'The default workspace' : 'allowedRoots[' + index + ']';
+    const location = field + ' ' + JSON.stringify(root).replaceAll("'", '\\u0027');
+    const selectDirectory = '. Update the Bridge configuration to select an existing directory';
+    let canonical;
+    let info;
+    try {
+      canonical = await realpath(root);
+      info = await stat(canonical);
+      if (info.isDirectory()) await access(canonical, constants.X_OK);
+    } catch (error) {
+      if (error.code === 'ENOENT') throw new LauncherError('allowed-root-missing', location + ' does not exist' + selectDirectory);
+      if (error.code === 'ENOTDIR') throw new LauncherError('allowed-root-not-directory', location + ' is not a directory' + selectDirectory);
+      throw new LauncherError('allowed-root-unreadable', 'Cannot access ' + location + '. Check directory permissions');
+    }
+    if (!info.isDirectory()) throw new LauncherError('allowed-root-not-directory', location + ' is not a directory' + selectDirectory);
+    if (workspace && !path.relative(root, workspace) && path.relative(canonical, root)) {
+      throw new LauncherError('configuration-invalid', 'The default workspace is redirected');
+    }
+    canonicalRoots.push(canonical);
+  }
+  return canonicalRoots;
+}
+
 export async function startupSnapshot(instance, deployment, { prepareWorkspace = false } = {}) {
   const config = await loadInstanceConfig(instance);
+  const workspace = path.join(instance.dataRoot, 'workspace');
   if (!config.allowedRoots) {
-    const workspace = path.join(instance.dataRoot, 'workspace');
     if (prepareWorkspace) await mkdir(workspace, { mode: 0o700 }).catch(error => {
       if (error.code !== 'EEXIST') throw error;
     });
     config.allowedRoots = [workspace];
   }
-  config.allowedRoots = await Promise.all(config.allowedRoots.map(async root => {
-    validatePath(root);
-    const canonical = await realpath(root);
-    if (!(await stat(canonical)).isDirectory() || (!path.relative(root, path.join(instance.dataRoot, 'workspace')) &&
-      path.relative(canonical, root))) throw new LauncherError('configuration-invalid');
-    return canonical;
-  }));
-  const executable = await resolveCodexExecutable(config.codexExecutable);
+  config.allowedRoots = await resolveAllowedRoots(config.allowedRoots, workspace);
+  const executable = await resolveLauncherCodex(instance, config.codexExecutable);
   config.codexExecutable = executable;
-  return { config, nativeHash: await executableDigest(executable), build: deployment.build.sha256,
+  const nativeHash = await executableDigest(executable).catch(() => {
+    throw new LauncherError('native-codex-unverified', 'Check the selected native Codex executable and its permissions');
+  });
+  return { config, nativeHash, build: deployment.build.sha256,
     instanceId: instance.instanceId };
 }
 

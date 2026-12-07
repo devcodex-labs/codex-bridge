@@ -46,39 +46,49 @@ export async function verifyRuntime(spec) {
   return true;
 }
 
-async function download(spec, destination) {
-  const deadline = AbortSignal.timeout(180000);
-  let url = new URL('https://github.com/openai/tunnel-client/releases/download/v' + runtimeVersion + '/' + spec.asset);
+export async function downloadReleaseAsset(source, destination, { sha256, maxBytes, component, signal }) {
+  const timeout = AbortSignal.timeout(180000);
+  const deadline = signal ? AbortSignal.any([signal, timeout]) : timeout;
+  const failed = () => timeout.aborted && !signal?.aborted
+    ? new LauncherError(component + '-download-timeout', 'Check network or proxy access to GitHub Releases and retry')
+    : new LauncherError(component + '-download-failed', 'Check network access to GitHub Releases and retry');
   let response;
-  for (let hop = 0; hop < 4; hop++) {
-    if (url.protocol !== 'https:' || url.username || url.password || url.port ||
-        !['github.com', 'release-assets.githubusercontent.com', 'objects.githubusercontent.com'].includes(url.hostname)) {
-      throw new LauncherError('runtime-download-failed');
-    }
-    response = await fetch(url, { signal: deadline, redirect: 'manual' });
-    if (![301, 302, 303, 307, 308].includes(response.status)) break;
-    const location = response.headers.get('location');
-    await response.body?.cancel();
-    if (!location) throw new LauncherError('runtime-download-failed');
-    url = new URL(location, url);
-  }
-  if (response?.status !== 200 || !response.body || Number(response.headers.get('content-length')) > maxArchive) {
-    await response?.body?.cancel();
-    throw new LauncherError('runtime-download-failed');
-  }
+  let file;
   const hash = createHash('sha256');
-  const file = await open(destination, 'wx', 0o600);
   let size = 0;
   try {
+    let url = new URL(source);
+    for (let hop = 0; hop < 4; hop++) {
+      deadline.throwIfAborted();
+      if (url.protocol !== 'https:' || url.username || url.password || url.port ||
+          !['github.com', 'release-assets.githubusercontent.com', 'objects.githubusercontent.com'].includes(url.hostname)) {
+        throw failed();
+      }
+      // Keep Node's fetch dispatcher, including its configured proxy behavior, for release downloads.
+      response = await fetch(url, { signal: deadline, redirect: 'manual' });
+      if (![301, 302, 303, 307, 308].includes(response.status)) break;
+      const location = response.headers.get('location');
+      await response.body?.cancel();
+      if (!location) throw failed();
+      url = new URL(location, url);
+    }
+    if (response?.status !== 200 || !response.body || Number(response.headers.get('content-length')) > maxBytes) throw failed();
+    const cacheError = () => new LauncherError(component + '-cache-unavailable', 'Check access to the Bridge cache directory and retry');
+    file = await open(destination, 'wx', 0o600).catch(() => { throw cacheError(); });
     for await (const chunk of response.body) {
       size += chunk.length;
-      if (size > maxArchive) throw new LauncherError('runtime-download-failed');
+      if (size > maxBytes) throw failed();
       hash.update(chunk);
-      await file.writeFile(chunk);
+      await file.writeFile(chunk).catch(() => { throw cacheError(); });
     }
-    if (hash.digest('hex') !== spec.hashes[0]) throw new LauncherError('runtime-integrity-mismatch');
+    deadline.throwIfAborted();
+    if (hash.digest('hex') !== sha256) throw new LauncherError(component + '-integrity-mismatch');
+  } catch (error) {
+    if (error instanceof LauncherError) throw error;
+    throw failed();
   } finally {
-    await file.close();
+    await response?.body?.cancel().catch(() => {});
+    await file?.close();
   }
 }
 
@@ -92,7 +102,8 @@ export async function prepareRuntime(root, platform) {
     const archive = prefix + '.zip';
     const binary = prefix + '.binary';
     try {
-      await download(spec, archive);
+      const url = 'https://github.com/openai/tunnel-client/releases/download/v' + runtimeVersion + '/' + spec.asset;
+      await downloadReleaseAsset(url, archive, { sha256: spec.hashes[0], maxBytes: maxArchive, component: 'runtime' });
       // The pinned archive is authenticated before a system extractor sees it.
       // Stream just the fixed member to an exclusive file. No archive paths are created.
       await platform.extractMember(archive, spec.member, binary, maxExecutable);
@@ -230,9 +241,10 @@ export async function observeRuntime(platform, spec, run, owner, started) {
   }
 }
 
-export async function extractWith(tool, args, destination, limit) {
+export async function extractWith(tool, args, destination, limit, signal) {
+  const timeout = AbortSignal.timeout(30000);
   const child = spawn(tool, args, { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true,
-    signal: AbortSignal.timeout(30000) });
+    signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
   const closed = new Promise(resolve => {
     child.once('error', () => resolve(false));
     child.once('close', code => resolve(code === 0));

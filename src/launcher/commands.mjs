@@ -1,9 +1,10 @@
 import path from 'node:path';
 import { createInterface } from 'node:readline/promises';
-import { executableVersion, resolveCodexExecutable, pinNativeExecutable } from '../codex-executable.mjs';
+import { executableVersion, pinNativeExecutable } from '../codex-executable.mjs';
 import { filteredEnvironment } from '../app-server.mjs';
-import { digest, LauncherError, editConfig, loadInstanceConfig, selectInstance, startupSnapshot } from './config.mjs';
+import { digest, LauncherError, editConfig, loadInstanceConfig, resolveAllowedRoots, selectInstance, startupSnapshot } from './config.mjs';
 import { savedCredentials, savedToken } from './credentials.mjs';
+import { installLauncherCodex, linuxCodexVersion, resolveLauncherCodex } from './native.mjs';
 import { platform } from './platform/index.mjs';
 import { portFree } from './platform/common.mjs';
 import { prepareRuntime, runtimeSpec, verifyRuntime } from './runtime.mjs';
@@ -36,8 +37,10 @@ async function doctor(instance, deployment, print) {
   const checks = {};
   const check = async (name, evaluate, optional = false) => {
     try { checks[name] = { ok: true, detail: await evaluate() }; } catch (error) {
-      checks[name] = { ok: false, ...(optional && { optional }), detail:
-        error?.name === 'LauncherError' ? error.message : 'unverified' };
+      const known = error instanceof LauncherError;
+      checks[name] = { ok: false, ...(optional && { optional }),
+        ...(known && ['configuration', 'native', 'platformDependencies'].includes(name) && { code: error.code }),
+        detail: known ? error.message : 'unverified' };
     }
   };
   const status = await inspectInstance(instance, deployment).catch(() => ({ state: 'unknown' }));
@@ -45,13 +48,15 @@ async function doctor(instance, deployment, print) {
   await check('configuration', async () => {
     config = await loadInstanceConfig(instance);
     // A fresh default workspace is created by start. Explicit configuration must already resolve.
-    if (config.allowedRoots) await startupSnapshot(instance, deployment);
+    if (config.allowedRoots) await resolveAllowedRoots(config.allowedRoots, path.join(instance.dataRoot, 'workspace'));
     return { policy: config.sandbox, port: config.port };
   });
   let executable;
   await check('native', async () => {
-    executable = await resolveCodexExecutable(config?.codexExecutable);
-    const pinned = await pinNativeExecutable(executable, { cwd: process.cwd(), env: filteredEnvironment() });
+    executable = await resolveLauncherCodex(instance, config?.codexExecutable);
+    const pinned = await pinNativeExecutable(executable, { cwd: process.cwd(), env: filteredEnvironment() }).catch(() => {
+      throw new LauncherError('native-codex-unverified', 'Check that the selected native executable runs with --version');
+    });
     return pinned.version;
   });
   await check('platformDependencies', () => platform.dependencies());
@@ -96,19 +101,37 @@ async function doctor(instance, deployment, print) {
   return Object.values(checks).some(result => result.ok === false && !result.optional) ? 1 : 0;
 }
 
-async function confirmForeground(issue, { stdin, stderr }) {
-  if (!stdin.isTTY || !stderr.isTTY) throw issue;
-  stderr.write('Background startup unavailable (' + issue.message + ').\n' + foregroundNotice + '\n');
+async function confirmStartup({ stdin, stderr }, question, defaultYes = false) {
   const prompt = createInterface({ input: stdin, output: stderr });
   const cancel = new AbortController();
   prompt.once('close', () => cancel.abort());
   try {
-    const answer = await prompt.question('Start in the foreground? [Y/n] ', { signal: cancel.signal });
-    if (!['', 'y', 'yes'].includes(answer.trim().toLowerCase())) throw new LauncherError('startup-cancelled');
+    const answer = (await prompt.question(question, { signal: cancel.signal })).trim().toLowerCase();
+    return answer === 'y' || answer === 'yes' || (defaultYes && answer === '');
   } catch (error) {
-    if (cancel.signal.aborted) throw new LauncherError('startup-cancelled');
+    if (cancel.signal.aborted) return false;
     throw error;
   } finally { prompt.close(); }
+}
+
+async function confirmForeground(issue, io) {
+  if (!io.stdin.isTTY || !io.stderr.isTTY) throw issue;
+  io.stderr.write('Background startup unavailable (' + issue.message + ').\n' + foregroundNotice + '\n');
+  if (!await confirmStartup(io, 'Start in the foreground? [Y/n] ', true)) throw new LauncherError('startup-cancelled');
+}
+
+async function checkStartupCodex(instance, config, { offerInstall, io, adapter }) {
+  try {
+    await resolveLauncherCodex(instance, config.codexExecutable);
+  } catch (error) {
+    if (error.code !== 'native-codex-not-found' || !offerInstall || process.platform !== 'linux' ||
+        !['x64', 'arm64'].includes(process.arch) || !io.stdin.isTTY || !io.stderr.isTTY) throw error;
+    io.stderr.write('No native Linux Codex CLI was found. Bridge can download the verified OpenAI release to its own user directory.\n');
+    if (!await confirmStartup(io, 'Install Codex CLI ' + linuxCodexVersion + ' for Linux? [y/N] ')) throw error;
+    io.stderr.write('Downloading and verifying Codex CLI ' + linuxCodexVersion + '.\n');
+    const executable = await installLauncherCodex(instance, adapter);
+    io.stderr.write('Codex CLI installed at ' + executable + '. Run this executable with login if sign-in is needed.\n');
+  }
 }
 
 function showBackground({ stderr }, deployment, configPath) {
@@ -127,13 +150,14 @@ async function prepareStartup(instance, deployment, restarting, adapter) {
     await checkNativeConfiguration(snapshot, { ...native, ...schema, createBoundary, filteredEnvironment },
       AbortSignal.timeout(45000)).catch(() => { throw new LauncherError('native-configuration-unverified'); });
   } else {
-    await executableVersion(snapshot.config.codexExecutable, { cwd: snapshot.config.allowedRoots[0], env: filteredEnvironment() });
+    await executableVersion(snapshot.config.codexExecutable, { cwd: snapshot.config.allowedRoots[0], env: filteredEnvironment() })
+      .catch(() => { throw new LauncherError('native-codex-unverified', 'Check that the selected native executable runs with --version'); });
   }
   await prepareRuntime(instance.dataRoot, adapter);
   return snapshot;
 }
 
-const launcher = { configure, inspectInstance, prepareStartup, startManaged, supervise };
+const launcher = { checkStartupCodex, configure, inspectInstance, prepareStartup, startManaged, supervise };
 
 export async function runCommand(command, { deployment, cwd, dataRoot, adapter = platform, io = process, operations = launcher }) {
   const { name, action, configPath } = command;
@@ -201,12 +225,11 @@ export async function runCommand(command, { deployment, cwd, dataRoot, adapter =
       return 0;
     }
     const status = await operations.inspectInstance(instance, deployment);
-    if (name === 'configure') {
-      if (!inactive(status)) throw new LauncherError('instance-busy',
+    if (name === 'configure' && !inactive(status)) {
+      throw new LauncherError('instance-busy',
         'Check running tasks and approvals. Use stop for a background instance or Ctrl+C in its foreground terminal, then run configure again');
-      await operations.configure(instance, { input: io.stdin, output: io.stderr });
-      io.stderr.write('Tunnel credentials verified and saved.\n');
-    } else if (Object.keys(process.env).some(key => /^(?:CONTROL_PLANE_(?:TUNNEL_ID|API_KEY)|CODEX_BRIDGE_TOKEN)$/i.test(key))) {
+    }
+    if (name !== 'configure' && Object.keys(process.env).some(key => /^(?:CONTROL_PLANE_(?:TUNNEL_ID|API_KEY)|CODEX_BRIDGE_TOKEN)$/i.test(key))) {
       io.stderr.write('Ignoring Tunnel and loopback-token overrides. Use configure to supply credentials through the environment.\n');
     }
     if (name === 'start' && !inactive(status)) {
@@ -220,6 +243,17 @@ export async function runCommand(command, { deployment, cwd, dataRoot, adapter =
     }
     if (name === 'restart' && !inactive(status) && !['manual', 'autostart'].includes(status.mode)) {
       throw new LauncherError('instance-busy');
+    }
+    if (process.platform !== 'win32' || name !== 'configure') {
+      const config = await loadInstanceConfig(instance);
+      if (config.allowedRoots) await resolveAllowedRoots(config.allowedRoots, path.join(instance.dataRoot, 'workspace'));
+      if (process.platform === 'linux') {
+        await operations.checkStartupCodex(instance, config, { offerInstall: name === 'start' || name === 'configure', io, adapter });
+      }
+    }
+    if (name === 'configure') {
+      await operations.configure(instance, { input: io.stdin, output: io.stderr });
+      io.stderr.write('Tunnel credentials verified and saved.\n');
     }
     if (!foreground) {
       const issue = await adapter.prerequisites({ allowForeground: name !== 'restart' });

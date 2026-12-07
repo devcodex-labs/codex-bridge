@@ -1,30 +1,33 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { once } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { createServer } from 'node:net';
-import { link, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import fs, { access, chmod, copyFile, link, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
-import { PassThrough, Writable } from 'node:stream';
+import { PassThrough, Readable, Writable } from 'node:stream';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { setImmediate, setTimeout as delay } from 'node:timers/promises';
 import { parseCommand } from '../scripts/cli.mjs';
 import { filteredEnvironment } from '../src/app-server.mjs';
 import { runCommand } from '../src/launcher/commands.mjs';
-import { editConfig, LauncherError, loadInstanceConfig, selectInstance } from '../src/launcher/config.mjs';
+import { editConfig, LauncherError, loadInstanceConfig, selectInstance, userDataRoot } from '../src/launcher/config.mjs';
 import { collectCredentials, commitCredentials, savedCredentials, savedToken } from '../src/launcher/credentials.mjs';
+import { installLauncherCodex, linuxCodexVersion } from '../src/launcher/native.mjs';
 import { platform } from '../src/launcher/platform/index.mjs';
-import { launchRuntime, loopback, pollState, runtimeEnvironment, runtimeSpec } from '../src/launcher/runtime.mjs';
+import { downloadReleaseAsset, launchRuntime, loopback, pollState, runtimeEnvironment, runtimeSpec } from '../src/launcher/runtime.mjs';
 import { stateDirectory } from '../src/launcher/state.mjs';
 import { configure, ensureState, inspectInstance } from '../src/launcher/supervisor.mjs';
 import { validationEndpoint } from '../src/launcher/validation.mjs';
 
 const bin = fileURLToPath(new URL('../scripts/cli.mjs', import.meta.url));
 const windows = process.platform === 'win32';
+const linuxNativeTests = process.platform === 'linux' && ['x64', 'arm64'].includes(process.arch);
 async function fixture(t) {
-  const location = windows ? tmpdir() : homedir();
+  const location = process.env.BRIDGE_TEST_FIXTURE_ROOT ?? (windows ? tmpdir() : homedir());
   const root = await realpath(await mkdtemp(path.join(location, 'bridge-launcher-')));
   t.after(() => rm(root, { recursive: true, force: true }));
   return root;
@@ -126,6 +129,107 @@ test('Runtime proxy lookup follows the host process case rules', () => {
     env, encoding: 'utf8', windowsHide: true
   });
   assert.equal(result.status, 0, result.stderr);
+});
+
+const releaseUrl = 'https://github.com/openai/tunnel-client/releases/download/test/archive.zip';
+
+test('Runtime release download follows bounded allowlisted redirects and verifies the archive', async t => {
+  const root = await fixture(t);
+  const destination = path.join(root, 'archive');
+  const bytes = Buffer.from('fixture archive');
+  const options = { component: 'runtime', maxBytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') };
+  const urls = [];
+  const fetch = t.mock.method(globalThis, 'fetch', async (url, request) => {
+    assert.equal(request.redirect, 'manual');
+    assert.ok(request.signal instanceof AbortSignal);
+    urls.push(url.origin);
+    if (urls.length === 1) return Response.redirect('https://release-assets.githubusercontent.com/fixture', 302);
+    if (urls.length === 2) return Response.redirect('https://objects.githubusercontent.com/fixture', 307);
+    return new Response(bytes);
+  });
+  await downloadReleaseAsset(releaseUrl, destination, options);
+  assert.deepEqual(await readFile(destination), bytes);
+  assert.deepEqual(urls, ['https://github.com', 'https://release-assets.githubusercontent.com', 'https://objects.githubusercontent.com']);
+  fetch.mock.mockImplementation(async () => Response.redirect('https://github.com/fixture'));
+  await assert.rejects(downloadReleaseAsset(releaseUrl, path.join(root, 'redirect-loop'), options), { code: 'runtime-download-failed' });
+  assert.equal(fetch.mock.callCount(), 7);
+});
+
+test('Runtime release download rejects unsafe redirect URLs, oversize responses and SHA mismatch', async t => {
+  const root = await fixture(t);
+  const options = { component: 'runtime', maxBytes: 8, sha256: '0'.repeat(64) };
+  const fake = t.mock.method(globalThis, 'fetch');
+  for (const url of [
+    'http://github.com/fixture', 'https://github.com.invalid/fixture', 'https://github.com:8443/fixture',
+    'https://user@github.com/fixture'
+  ]) {
+    fake.mock.resetCalls();
+    fake.mock.mockImplementation(async () => new Response(null, { status: 302, headers: { location: url } }));
+    await assert.rejects(downloadReleaseAsset(releaseUrl, path.join(root, 'blocked'), options), { code: 'runtime-download-failed' });
+    assert.equal(fake.mock.callCount(), 1);
+  }
+  for (const [name, response, code] of [
+    ['length', new Response('short', { headers: { 'content-length': '9' } }), 'runtime-download-failed'],
+    ['stream', new Response('oversized-body'), 'runtime-download-failed'],
+    ['sha', new Response('bad hash'), 'runtime-integrity-mismatch']
+  ]) {
+    fake.mock.mockImplementation(async () => response);
+    await assert.rejects(downloadReleaseAsset(releaseUrl, path.join(root, name), options), { code });
+  }
+  fake.mock.mockImplementation(async () => new Response('bytes'));
+  const existing = path.join(root, 'existing');
+  await writeFile(existing, 'preserve');
+  await assert.rejects(downloadReleaseAsset(releaseUrl, existing, options), { code: 'runtime-cache-unavailable' });
+  assert.equal(await readFile(existing, 'utf8'), 'preserve');
+});
+
+test('Runtime release download uses one deadline and reports a sanitized timeout', async t => {
+  const root = await fixture(t);
+  const controller = new AbortController();
+  t.mock.method(AbortSignal, 'timeout', milliseconds => {
+    assert.equal(milliseconds, 180000);
+    return controller.signal;
+  });
+  t.mock.method(globalThis, 'fetch', async (url, { signal }) => {
+    assert.equal(signal, controller.signal);
+    controller.abort(new Error('private fixture detail'));
+    signal.throwIfAborted();
+  });
+  await assert.rejects(downloadReleaseAsset(releaseUrl, path.join(root, 'unused'), {
+    component: 'runtime', sha256: '0'.repeat(64), maxBytes: 8
+  }), { code: 'runtime-download-timeout', message: 'runtime-download-timeout: Check network or proxy access to GitHub Releases and retry' });
+});
+
+test('Runtime release download honors Node fetch proxy configuration', {
+  skip: !process.allowedNodeEnvironmentFlags.has('--use-env-proxy'), timeout: 10000
+}, async t => {
+  const root = await fixture(t);
+  const proxy = createServer();
+  let received = '';
+  proxy.on('connection', socket => {
+    socket.once('data', bytes => {
+      received = bytes.toString('ascii').split('\r\n')[0];
+      socket.end('HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
+    });
+  });
+  proxy.listen(0, '127.0.0.1');
+  await once(proxy, 'listening');
+  t.after(() => proxy.close());
+  const script = 'import { downloadReleaseAsset } from ' + JSON.stringify(new URL('../src/launcher/runtime.mjs', import.meta.url).href) +
+    '; try { await downloadReleaseAsset(' + JSON.stringify(releaseUrl) + ', "unused", {' +
+    'component:"runtime", sha256:"0".repeat(64), maxBytes:8, signal:AbortSignal.timeout(3000)}); }' +
+    'catch (error) { console.log(error.message); }';
+  const child = spawn(process.execPath, ['--use-env-proxy', '--input-type=module', '-e', script], {
+    cwd: root, env: { ...filteredEnvironment(), HTTPS_PROXY: 'http://127.0.0.1:' + proxy.address().port },
+    stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true
+  });
+  let output = '', error = '';
+  child.stdout.on('data', bytes => { output += bytes; });
+  child.stderr.on('data', bytes => { error += bytes; });
+  assert.deepEqual(await once(child, 'close'), [0, null]);
+  assert.equal(received, 'CONNECT github.com:443 HTTP/1.1');
+  assert.equal(output.trim(), 'runtime-download-failed: Check network access to GitHub Releases and retry');
+  assert.equal(error, '');
 });
 
 test('Runtime proxy failure keeps credentials out of CLI output and the Runtime profile', { skip: windows }, async t => {
@@ -320,6 +424,12 @@ async function commandFixture(t, { tty = true, backgroundIssue, existing, withCr
   const adapter = {
     async lock() { return () => events.push('unlock'); },
     async inspectAutostart() { return 'disabled'; },
+    async setAutostart(instance, enabled, input) {
+      assert.equal(enabled, true);
+      assert.equal(input.root, dataRoot);
+      assert.equal(input.configPath, instance.configPath);
+      events.push('autostart-register');
+    },
     async prerequisites({ allowForeground } = {}) {
       events.push('background-check');
       if (backgroundIssue && !allowForeground) throw backgroundIssue;
@@ -339,6 +449,7 @@ async function commandFixture(t, { tty = true, backgroundIssue, existing, withCr
   const active = { state: 'active', mode: 'manual', config: 'match', bridge: 'ready', tunnel: 'ready', controlPlane: 'connected' };
   const operations = {
     inspectInstance: existing ? async () => existing : inspectInstance,
+    async checkStartupCodex() {},
     async configure(instance, { firstRun, input, output }) {
       events.push(firstRun ? 'first-run' : 'configure');
       const candidate = await collectCredentials({ input, output, env: firstRun ? {} : configureEnv });
@@ -370,7 +481,7 @@ async function commandFixture(t, { tty = true, backgroundIssue, existing, withCr
     await commitCredentials(instance, adapter, { id: credentialId, key: randomBytes(12).toString('hex') }, null);
   }
   const context = { deployment: { installed: false, build: { state: 'clean' } }, cwd, dataRoot, adapter, io, operations };
-  return { cwd, terminal, events, stdout: () => standardOutput,
+  return { cwd, dataRoot, terminal, events, stdout: () => standardOutput,
     credentialBytes: () => readFile(path.join(instance.directory, 'tunnel.local.json')),
     command: (name = 'start', options = {}) => runCommand({ name, ...options }, context) };
 }
@@ -488,6 +599,34 @@ test('configure refuses an active instance before prompting, changing credential
   assert.equal(running.terminal.screen(), '');
 });
 
+test('Windows configure retains credential setup before startup preflight', { skip: !windows, timeout: 12000 }, async t => {
+  const local = await commandFixture(t, { withCredentials: true });
+  const before = await local.credentialBytes();
+  await writeFile(path.join(local.dataRoot, 'config.json'), JSON.stringify({ allowedRoots: [path.join(local.cwd, 'absent')] }));
+  const result = local.command('configure');
+  await submitStartupCredentials(local.terminal);
+  assert.equal(await result, 0);
+  assert.equal((await local.credentialBytes()).equals(before), false);
+  // Startup is simulated here. Configuration reaches credential validation before handing off to prepareStartup.
+  assert.deepEqual(local.events, ['configure', 'saved', 'background-check', 'prepared', 'background-start', 'unlock']);
+  assert.match(local.terminal.screen(), /You can close this terminal/);
+});
+
+test('Windows autostart checks saved credentials before preparing the workspace and only registers', { skip: !windows }, async t => {
+  assert.equal(userDataRoot(), path.join(process.env.LOCALAPPDATA || path.join(homedir(), 'AppData', 'Local'), 'CodexBridge'));
+  const absent = await commandFixture(t);
+  await assert.rejects(absent.command('autostart', { action: 'enable' }), { code: 'credentials-required' });
+  await assert.rejects(access(path.join(absent.dataRoot, 'workspace')), { code: 'ENOENT' });
+  assert.deepEqual(absent.events, ['unlock']);
+  const configured = await commandFixture(t, { withCredentials: true, existing: { state: 'active', mode: 'manual' } });
+  const before = await configured.credentialBytes();
+  await writeFile(path.join(configured.dataRoot, 'config.json'), JSON.stringify({ codexExecutable: await realpath(process.execPath) }));
+  assert.equal(await configured.command('autostart', { action: 'enable' }), 0);
+  await access(path.join(configured.dataRoot, 'workspace'));
+  assert.deepEqual(configured.events, ['autostart-register', 'unlock']);
+  assert.equal((await configured.credentialBytes()).equals(before), true);
+});
+
 for (const withCredentials of [false, true]) {
   test(`configure ${withCredentials ? 'rotates saved credentials' : 'provisions a new instance'} and continues into managed startup`,
     { timeout: 12000 }, async t => {
@@ -537,6 +676,226 @@ test('local doctor network evidence covers only the Tunnel and control plane', a
   assert.equal(await local.command('doctor', { configPath }), 1);
   assert.deepEqual(JSON.parse(local.stdout()).checks.network, { local: 'not-ready', controlPlane: 'unknown' });
 });
+
+test('startup identifies invalid authorized directories and doctor checks native Codex separately', async t => {
+  const local = await commandFixture(t);
+  const configPath = path.join(local.cwd, 'authorized-roots.json');
+  const missing = path.join(local.cwd, "owner's missing workspace");
+  const file = path.join(local.cwd, 'regular-file');
+  const codexExecutable = path.join(local.cwd, 'missing-codex');
+  await writeFile(file, 'fixture');
+  await writeFile(configPath, JSON.stringify({ allowedRoots: [local.cwd, missing], codexExecutable }));
+  await assert.rejects(local.command('start', { foreground: true, configPath }), {
+    code: 'allowed-root-missing', message: /allowedRoots\[1\].*missing workspace.*does not exist/
+  });
+  assert.deepEqual(local.events, ['unlock']);
+  assert.equal(local.terminal.screen(), '');
+  assert.equal(await local.command('doctor', { configPath }), 1);
+  const invalid = JSON.parse(local.stdout()).checks;
+  assert.equal(invalid.configuration.code, 'allowed-root-missing');
+  assert.equal(invalid.native.code, 'native-codex-path-invalid');
+
+  await writeFile(configPath, JSON.stringify({ allowedRoots: [file], codexExecutable }));
+  await assert.rejects(local.command('start', { foreground: true, configPath }), {
+    code: 'allowed-root-not-directory', message: /allowedRoots\[0\].*regular-file.*is not a directory/
+  });
+  if (!windows && process.getuid() !== 0) {
+    const inaccessible = path.join(local.cwd, 'inaccessible');
+    await mkdir(inaccessible, { mode: 0o600 });
+    try {
+      await writeFile(configPath, JSON.stringify({ allowedRoots: [inaccessible], codexExecutable }));
+      await assert.rejects(local.command('start', { foreground: true, configPath }), { code: 'allowed-root-unreadable' });
+    } finally {
+      await chmod(inaccessible, 0o700);
+    }
+  }
+  await writeFile(configPath, JSON.stringify({ allowedRoots: [local.cwd], codexExecutable }));
+  assert.equal(await local.command('doctor', { configPath }), 1);
+  const corrected = JSON.parse(local.stdout().trim().split('\n').at(-1)).checks;
+  assert.equal(corrected.configuration.ok, true);
+  assert.equal(corrected.native.code, 'native-codex-path-invalid');
+});
+
+test('an absent native Codex is reported as missing with an empty search path', async t => {
+  const cwd = await fixture(t);
+  const native = new URL('../src/launcher/native.mjs', import.meta.url).href;
+  const script = `import { resolveLauncherCodex } from ${JSON.stringify(native)};
+    try { await resolveLauncherCodex({ dataRoot: process.cwd() }); }
+    catch (error) { console.log(error.code); }`;
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+    cwd, env: { ...process.env, PATH: cwd, APPDATA: cwd }, encoding: 'utf8'
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout.trim(), 'native-codex-not-found');
+});
+
+async function linuxCodexFixture(t) {
+  const root = await fixture(t);
+  const source = path.join(root, 'fixture.c');
+  const binary = path.join(root, 'fixture');
+  await writeFile(source, [
+    '#include <stdio.h>',
+    '#include <stdlib.h>',
+    '#include <string.h>',
+    'int main(int argc, char **argv) {',
+    '  if (strstr(argv[0], "volta-shim")) return 7;',
+    '  if (argc == 2 && !strcmp(argv[1], "--version")) { puts("codex-cli 0.0.0"); return 0; }',
+    '  if (argc != 3 || strcmp(argv[1], "which") || strcmp(argv[2], "codex")) return 8;',
+    '  const char *home = getenv("VOLTA_HOME");',
+    '  char file[4096], result[4096];',
+    '  if (!home || snprintf(file, sizeof(file), "%s/selection", home) >= (int) sizeof(file)) return 9;',
+    '  FILE *input = fopen(file, "r");',
+    '  if (!input || !fgets(result, sizeof(result), input)) return 10;',
+    '  fclose(input); puts(result); return 0;',
+    '}'
+  ].join('\n'));
+  const compile = spawnSync('/usr/bin/cc', ['-o', binary, source], {
+    cwd: root, env: { PATH: '/usr/bin:/bin' }, encoding: 'utf8'
+  });
+  if (compile.error?.code === 'ENOENT') { t.skip('Linux ELF fixture requires a C compiler'); return null; }
+  assert.equal(compile.status, 0, 'Linux ELF fixture failed to compile');
+  async function place(relative) {
+    const file = path.join(root, relative);
+    await mkdir(path.dirname(file), { recursive: true });
+    await copyFile(binary, file);
+    await chmod(file, 0o755);
+    return file;
+  }
+  function resolve(directories, configured, { cache = false } = {}) {
+    const module = new URL(cache ? '../src/launcher/native.mjs' : '../src/codex-executable.mjs', import.meta.url).href;
+    const name = cache ? 'resolveLauncherCodex' : 'resolveCodexExecutable';
+    const instance = JSON.stringify({ dataRoot: path.join(root, 'data') });
+    const script = 'import { ' + name + ' } from ' + JSON.stringify(module) + '; ' +
+      'try { console.log(await ' + name + '(' + (cache ? instance + ', ' : '') +
+      (JSON.stringify(configured) ?? 'undefined') + ')); } catch (error) { console.log(error.code); }';
+    const result = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+      cwd: root, env: { ...filteredEnvironment(), PATH: directories.map(dir => path.join(root, dir)).join(':') },
+      encoding: 'utf8', timeout: 15000
+    });
+    assert.equal(result.status, 0, 'Linux resolver fixture failed');
+    assert.equal(result.stderr, '');
+    return result.stdout.trim();
+  }
+  return { root, place, resolve };
+}
+
+test('Linux resolver checks ELF architecture, version, executable permissions and safe symlinks', { skip: !linuxNativeTests }, async t => {
+  const local = await linuxCodexFixture(t);
+  if (!local) return;
+  const native = await local.place('native/codex');
+  await local.place('interop/codex');
+  await writeFile(path.join(local.root, 'interop/codex'), '#!/usr/bin/env bash\nexec volta run codex "$@"\n');
+  const wrong = await local.place('wrong-arch/codex');
+  const bytes = await readFile(wrong);
+  bytes.writeUInt16LE(process.arch === 'x64' ? 183 : 62, 18);
+  await writeFile(wrong, bytes);
+  const wrongVersion = await local.place('wrong-version/codex');
+  await copyFile(process.execPath, wrongVersion);
+  const writable = await local.place('writable/codex');
+  await chmod(writable, 0o777);
+  const logical = path.join(local.root, 'codex');
+  await symlink(native, logical);
+  assert.equal(local.resolve(['interop', 'wrong-arch', 'wrong-version', 'writable', 'native']), native);
+  assert.equal(local.resolve([], logical), native);
+  for (const invalid of ['codex', path.join(local.root, 'interop/codex'), wrong, wrongVersion, writable]) {
+    assert.equal(local.resolve(['native'], invalid), 'native-codex-path-invalid');
+  }
+});
+
+test('Linux Volta resolver pins the native target and rejects broken or escaping shim paths', { skip: !linuxNativeTests }, async t => {
+  const local = await linuxCodexFixture(t);
+  if (!local) return;
+  const shim = await local.place('.volta/bin/volta-shim');
+  await local.place('.volta/bin/volta');
+  const logical = path.join(local.root, '.volta/bin/codex');
+  await symlink('volta-shim', logical);
+  const packageRoot = '.volta/tools/image/packages/@openai/codex';
+  const target = process.arch === 'x64' ? 'x86_64' : 'aarch64';
+  const native = await local.place(packageRoot + '/vendor/' + target + '-unknown-linux-musl/bin/codex');
+  const js = path.join(local.root, packageRoot, 'bin/codex.js');
+  await mkdir(path.dirname(js), { recursive: true });
+  await writeFile(js, '');
+  await writeFile(path.join(local.root, packageRoot, 'package.json'), JSON.stringify({ name: '@openai/codex', bin: 'bin/codex.js' }));
+  const next = await local.place('later/codex');
+  const selection = path.join(local.root, '.volta/selection');
+  assert.equal(local.resolve(['.volta/bin', 'later']), next);
+  await writeFile(selection, js);
+  assert.equal(local.resolve(['.volta/bin', 'later']), native);
+  assert.equal(local.resolve(['later'], logical), native);
+  assert.equal(local.resolve(['later'], shim), 'native-codex-path-invalid');
+  const escaped = path.join(local.root, '.volta/tools/escaped');
+  await symlink(next, escaped);
+  await writeFile(selection, escaped);
+  assert.equal(local.resolve(['.volta/bin', 'later']), next);
+  assert.equal(local.resolve(['later'], logical), 'native-codex-path-invalid');
+});
+
+test('Linux PATH skips broken npm candidates in order and reaches managed-cache verification', { skip: !linuxNativeTests }, async t => {
+  const local = await linuxCodexFixture(t);
+  if (!local) return;
+  const npmRoot = path.join(local.root, 'lib/node_modules/@openai/codex');
+  await mkdir(path.join(npmRoot, 'bin'), { recursive: true });
+  const js = path.join(npmRoot, 'bin/codex.js');
+  await writeFile(js, '');
+  await mkdir(path.join(local.root, 'npm-bin'));
+  const shim = path.join(local.root, 'npm-bin/codex');
+  await symlink(js, shim);
+  await writeFile(path.join(npmRoot, 'package.json'), '{malformed');
+  const first = await local.place('first/codex');
+  const second = await local.place('second/codex');
+  assert.equal(local.resolve(['npm-bin', 'first', 'second']), first);
+  assert.equal(local.resolve(['npm-bin', 'second', 'first']), second);
+  assert.equal(local.resolve(['first'], shim), 'native-codex-path-invalid');
+  const dataRoot = path.join(local.root, 'data');
+  const cache = path.join(dataRoot, 'codex', linuxCodexVersion, 'linux-' + process.arch);
+  assert.equal(local.resolve(['npm-bin'], undefined, { cache: true }), 'native-codex-not-found');
+  await stateDirectory(cache, dataRoot, true);
+  await writeFile(path.join(cache, 'codex'), 'tampered', { mode: 0o700 });
+  assert.equal(local.resolve(['npm-bin'], undefined, { cache: true }), 'native-codex-integrity-mismatch');
+  assert.equal(local.resolve(['first'], shim, { cache: true }), 'native-codex-path-invalid');
+});
+
+test('Linux dependencies include installed tar and classify a missing extractor before downloading', { skip: !linuxNativeTests }, async t => {
+  await platform.dependencies();
+  const cwd = await fixture(t);
+  const original = fs.access;
+  const missing = t.mock.method(fs, 'access', (file, mode) => {
+    if (file === '/usr/bin/tar') throw Object.assign(new Error('fixture'), { code: 'ENOENT' });
+    return original(file, mode);
+  });
+  syncBuiltinESMExports();
+  try {
+    const expected = { code: 'platform-dependency-missing', message: 'platform-dependency-missing: Install tar' };
+    await assert.rejects(platform.dependencies(), expected);
+    await assert.rejects(installLauncherCodex({ dataRoot: path.join(cwd, 'data') }, platform), expected);
+    assert.equal(missing.mock.calls.filter(call => call.arguments[0] === '/usr/bin/tar').length, 2);
+  } finally {
+    missing.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
+test('Linux Codex installation rejects an invalid download before extraction and can retry',
+  { skip: !linuxNativeTests }, async t => {
+    const cwd = await fixture(t);
+    const instance = await selectInstance(undefined, cwd, path.join(cwd, 'data'));
+    const download = t.mock.method(globalThis, 'fetch', async url => {
+      assert.equal(url.origin, 'https://github.com');
+      assert.match(url.pathname, new RegExp('/openai/codex/releases/download/rust-v' + linuxCodexVersion + '/'));
+      return new Response('invalid archive');
+    });
+    let releases = 0;
+    const adapter = {
+      async dependencies() {},
+      async lock() { return () => { releases++; }; },
+      extractCodex() { assert.fail('An unverified archive must not be extracted'); }
+    };
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await assert.rejects(installLauncherCodex(instance, adapter), { code: 'native-codex-integrity-mismatch' });
+    }
+    assert.equal(download.mock.callCount(), 2);
+    assert.equal(releases, 2);
+  });
 
 test('Windows isolated validator preserves the protected credential file on a port failure',
   { skip: !windows, timeout: 25000 }, async t => {

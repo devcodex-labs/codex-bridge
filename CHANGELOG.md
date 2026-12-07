@@ -4,6 +4,8 @@
 
 - Unify the npm and source CLI, verify Tunnel credentials before committing them, and add the Ubuntu systemd user-service candidate. Windows retains DPAPI and Job Object ownership. Ubuntu host and Connector acceptance remain open.
 - 统一 npm 与源码命令。连接凭据经验证与清理后提交。Ubuntu 候选使用 systemd 用户服务，Windows 保留 DPAPI 和 Job Object。Ubuntu 真机与 Connector 验收待完成。
+- Report invalid authorized directories and missing native Codex separately. Offer to install a verified Codex CLI during interactive Linux startup.
+- 分别报告无效授权目录和原生 Codex 缺失。Linux 交互启动时可选择安装经校验的官方 Codex CLI。
 
 ## 1.0.2
 

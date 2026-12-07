@@ -268,7 +268,9 @@ export const linux = {
   approvalCapability: mode => mode === 'foreground' && !!process.stdin.isTTY && !!process.stderr.isTTY,
   extractMember: async (archive, member, destination, limit) =>
     extractWith(await systemTool('unzip'), ['-p', archive, member], destination, limit),
-  async dependencies() { await Promise.all(['flock', 'unzip'].map(systemTool)); },
+  extractCodex: async (archive, member, destination, limit, signal) =>
+    extractWith(await systemTool('tar'), ['-xOzf', archive, '--', member], destination, limit, signal),
+  async dependencies() { await Promise.all(['flock', 'unzip', 'tar'].map(systemTool)); },
   async protect(value) { return value; },
   async unprotect(value) { return value; }
 };

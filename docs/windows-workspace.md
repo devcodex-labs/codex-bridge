@@ -12,15 +12,29 @@ Windows 11 上使用 PowerShell 7.2+、带 npm 的 Node.js 22.13+ 和已登录�
 
 1. **核对访问权限。** 选定拥有或管理 Tunnel 的 OpenAI Platform 组织，以及将使用它的 ChatGPT 工作区。创建或编辑 Tunnel 需要 Platform 组织所有者或 RBAC 管理员授予 **Tunnels Read + Manage**。运行 Runtime 或在 ChatGPT 选择 Tunnel 需要 **Tunnels Read + Use**。添加和使用自定义 MCP 服务器另受 ChatGPT 工作区权限约束。功能是否可用取决于账号开放情况、权限和工作区安全设置。 [Secure MCP Tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels) · [Platform 权限](https://developers.openai.com/api/docs/guides/rbac)
 2. **获取 Tunnel ID 和 Runtime API Key。** 在 [Platform Tunnels](https://platform.openai.com/settings/organization/tunnels) 创建或复用已获授权的 Tunnel。关联拥有或管理它的 Platform 组织和目标 ChatGPT 工作区，然后复制 `tunnel_id`。在对应组织的 [API keys](https://platform.openai.com/settings/organization/api-keys) 创建 **Restricted** 运行密钥，授予 **Tunnels Read + Use**。密钥对应的主体也需要对目标 Tunnel 有这些权限。Runtime 配置中不要使用 Admin API Key、**Manage** 或不受限的 **All** 权限。 [官方首次设置指南](https://github.com/openai/tunnel-client/blob/master/docs/onboarding.md) · [Tunnel 角色和密钥](https://github.com/openai/tunnel-client/blob/master/docs/permissions.md#creating-keys)
-3. **在本机配置、启动并检查。** 在本机 PowerShell 按下表顺序操作。通过 npm 安装 `@devcodex/codex-bridge` 的用户使用左列命令。从源码运行时，请将 Git 加入 PATH，并在仓库根目录运行右列命令。
+3. **在本机配置、启动并检查。** 在本机 PowerShell 按下表操作。从源码运行时，将 Git 加入 PATH，在仓库根目录先执行 `npm ci`。源码无需全局安装 Bridge。仅通过 npm 安装发布包的用户使用安装版命令。
 
-   | 步骤 | npm 安装版 | 源码 checkout |
+   | 步骤 | 源码 checkout | npm 安装版 |
    | --- | --- | --- |
-   | 托管启动 | `codex-bridge start` | `npm run start` |
-   | 本机检查 | `codex-bridge doctor` | `npm run doctor` |
+   | 托管启动 | `npm run start` | `codex-bridge start` |
+   | 查看状态 | `npm run status` | `codex-bridge status` |
+   | 本机诊断 | `npm run doctor` | `codex-bridge doctor` |
 
    首次启动时，在本机输入 Tunnel ID 和以 `*` 遮罩显示的 Key。使用独立 Tunnel，或确认同一 Tunnel 的其他 Runtime 均已停止。启动器等待成功轮询并确认临时 Runtime 归属，清理临时进程及监听后保存凭据，再启动 Bridge。使用 `--config` 时请全程选择同一文件。
-4. **添加私有插件并验证连接。** 在 ChatGPT 网页版切换至目标工作区，打开 [Plugins](https://chatgpt.com/plugins)，选择 **+**、**Add custom MCP server**，再在 **Connection** 下选择 **Tunnel**。选择目标 Tunnel，或在表单允许时粘贴 `tunnel_id`。使用本项目启动器时，插件表单中的认证选择 **No authentication**。在这条链路上 ChatGPT 无需提供额外的 MCP OAuth 凭据，由本机 Runtime 为工具发现和调用附加 `X-Codex-Bridge-Token`，Bridge 会校验该请求头。阅读风险提示并确认接受后，选择 **Create as a plugin**。在同一工作区安装或启用私有插件，在会话中选用它，并请它用 `codex_query` 调用 `{"method":"bridge/status"}`。返回 `ready: true` 才确认 ChatGPT 到 Bridge 的链路就绪。 [添加自定义 MCP 服务器](https://developers.openai.com/api/docs/guides/custom-mcp-server)
+
+#### 在 ChatGPT 中连接 Codex Bridge
+
+在 ChatGPT 网页版切换到目标工作区，打开 [Plugins](https://chatgpt.com/plugins)。当前 Plugins 界面可以直接创建，无需先开启 Developer Mode。如果工作区仍显示旧版 **Apps** 界面，请参考 OpenAI 帮助中的旧版流程。具体入口取决于账号及工作区权限。
+
+Business 工作区由管理员或所有者创建和发布自定义 MCP 插件。Enterprise/Edu 的管理员和所有者可以创建、测试和发布，管理员可通过 RBAC 授权指定成员创建。Pro 的自定义 MCP 连接限于 read/fetch。完整 MCP 工具能力需要网页版 Business、Enterprise 或 Edu，并受当前工作区权限和政策约束。
+
+1. Bridge 运行后，选择 **+** → **Add custom MCP server**。名称可填 **Codex Bridge (private)**，描述可填「在已授权的项目目录使用本机 Codex」。
+2. 在 **Connection** 中选择 **Tunnel**。选择已关联到该工作区且获授权的 Secure MCP Tunnel，或在 Tunnel 字段输入其实际 `tunnel_id`（`tunnel_<your-id>` 是占位符）。插件表单中的认证选择 **No authentication**。本机 Runtime 会为工具发现和调用附加 `X-Codex-Bridge-Token`，Bridge 会校验该请求头。
+3. 阅读风险提示，接受后选择 **Create as a plugin**。检查发现的工具，并按工作区要求启用私有插件。打开新对话，选用该插件，或在界面支持时通过 `@` 提及它。请 ChatGPT 用 `codex_query` 调用 `{"method":"bridge/status"}`。返回 `ready: true` 表明从 ChatGPT 到 Bridge 的链路已就绪。本机 status 和 doctor 仅检查本机组件和 Tunnel 轮询。
+
+Runtime Key 只在本机 Bridge 的 `start` 或 `configure` 流程中输入。不要把它填进 ChatGPT 表单、发到聊天中或放入截图。MCP 默认使用无会话的 Streamable HTTP，监听 `http://127.0.0.1:8765/mcp`。保留本机回环监听，在 ChatGPT 中选择 Tunnel，不要填 localhost URL 或开放公网端口来连接。
+
+[OpenAI 自定义 MCP 帮助](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt) · [Secure MCP Tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels)
 
 **区分两个凭据。** Runtime API Key 作为 `CONTROL_PLANE_API_KEY`，用于 Runtime 向 OpenAI 认证。启动器用 Windows DPAPI 保护 ID 和密钥，存放在当前用户的 `%LOCALAPPDATA%\CodexBridge\instances\<instance-id>\tunnel.local.json`。启动器自动生成并加密保存独立的本机 `CODEX_BRIDGE_TOKEN`，供 Runtime 向本机 Bridge 认证。两个秘密都只留在本机受保护的配置流程中，不要放入 ChatGPT、插件表单、命令行、截图或日志。Bridge 保持回环监听。
 
@@ -30,19 +44,19 @@ Windows 11 上使用 PowerShell 7.2+、带 npm 的 Node.js 22.13+ 和已登录�
 - **ChatGPT 中找不到 Tunnel：** 确认已切换至目标工作区，Platform Tunnels 已列出该工作区关联，且创建插件的操作者有 **Read + Use**。只有 Platform 组织关联时，工作区列表可能为空。如果企业组织与工作区无法通过现有设置完成关联，请联系 OpenAI 客户团队，询问经审核的关联方式。 [Secure MCP Tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels#associate-tunnels-with-the-right-organizations-and-workspaces)
 - **连接或工具发现失败：** 凭据未保存时，检查 Tunnel ID、Runtime 密钥权限，以及默认控制平面是否可出站访问 `api.openai.com:443`。若 `doctor` 失败，先看本机组件和 Runtime 的诊断结果。若它通过但 `bridge/status` 失败，确认托管实例仍在运行，私有插件在目标工作区已启用，Tunnel ID 和认证选项与上述步骤一致。恢复连接后刷新插件工具。`doctor` 通过只说明本机检查通过。
 
-停止该实例后运行 `configure`，验证并保存新凭据，再在后台启动 Bridge。提交前失败保留现有凭据。提交结果未知时先核实持久记录。非交互时为 `configure` 提供完整的 `CONTROL_PLANE_TUNNEL_ID` 与 `CONTROL_PLANE_API_KEY` 对。后续启动、重启和登录自启使用保存的凭据。
+更换凭据前先核对任务和审批，停止对应实例，再运行 `npm run configure`（安装版为 `codex-bridge configure`）。命令验证并保存新凭据，随后后台启动。凭据提交前失败会保留现有凭据。提交结果未知时先核实持久记录。非交互时，通过本机环境提供完整的 `CONTROL_PLANE_TUNNEL_ID` 与 `CONTROL_PLANE_API_KEY` 对。后续启动、重启和登录自启使用保存的凭据。
 
 ### 管理运行实例
 
-普通 `start` 在后台启动 Bridge 和 Tunnel，核实本机就绪后退出，此时可关闭终端。Windows 需要人工审批时使用当前用户交互桌面的独立确认窗口。用 `start --foreground` 在当前终端运行，使用 TTY 确认。请保持该终端打开，并在原终端按 Ctrl+C 停止。
+`npm run start` 在后台启动 Bridge 和 Tunnel，核实本机就绪后退出，此时可关闭终端。Windows 需要人工审批时使用当前用户交互桌面的独立确认窗口。用 `npm run start -- --foreground` 在当前终端运行并使用 TTY 确认（安装版为 `codex-bridge start --foreground`）。前台运行请保持终端打开，并在原终端按 Ctrl+C 停止。
 
-安装版使用 `codex-bridge status`、`logs`、`stop` 或 `restart`。源码对应 `npm run status`、`npm run logs`、`npm run stop` 和 `npm run restart`。每条命令使用同一配置，例如 `npm run status -- --config .\config.json`。找不到托管实例或无法确认本机就绪时，status 返回非零。若启动时覆盖了 `CODEX_BRIDGE_TOKEN`，健康查询时使用同一值。
+源码用 `npm run status`、`npm run logs`、`npm run stop` 和 `npm run restart` 管理运行实例。安装版使用 `codex-bridge` 加相同子命令。每条命令使用同一配置，例如 `npm run status -- --config .\config.json`。找不到托管实例或无法确认本机就绪时，status 返回非零。
 
 停止或重启会结束托管进程组，请先核对任务及审批。启动期间若在有限等待内无法核实实例归属，命令会失败，可查询状态后重试。托管模式不会接管现有 Bridge 监听。子进程异常退出时，启动器会清理自身进程组，清理后可再次启动。每个实例保留最多 120 条脱敏生命周期事件。组件检查用 `doctor`，需要控制台输出时使用前台模式。
 
 ### Windows 登录自启
 
-自启默认关闭。可运行 `codex-bridge autostart enable`、`codex-bridge autostart status` 或 `codex-bridge autostart disable`。源码对应 `npm run autostart -- enable`、`npm run autostart -- status` 或 `npm run autostart -- disable`。若使用显式配置，请附上启动时相同的 `--config <路径>`。先在本机用 `configure` 保存 Tunnel 凭据。任务使用这些受 DPAPI 保护的凭据，无需在任务中保存密钥，也不依赖临时凭据环境变量。
+自启默认关闭。源码用 `npm run autostart -- status`、`npm run autostart -- enable` 和 `npm run autostart -- disable`。安装版使用 `codex-bridge autostart` 后接对应操作。若使用显式配置，请在操作后附上启动时相同的 `--config <路径>`。先在本机用 `npm run configure`（安装版为 `codex-bridge configure`）保存 Tunnel 凭据。任务使用这些受 DPAPI 保护的凭据，无需在任务中保存密钥，也不依赖临时凭据环境变量。
 
 任务在当前用户登录 Windows 后以普通权限运行，本机审批仍在该用户的交互桌面上进行。启用只注册任务，禁用只取消注册。`stop` 会保留下次登录时的自启注册。普通 `status` 分别显示本机就绪情况和任务注册状态。请在 ChatGPT 中单独确认 Connector 连通性。
 
@@ -114,7 +128,7 @@ codex mcp add --env CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS=1 chrome_headless -- $n
 
 `config.example.json` 是高级模板，启用 `danger-full-access`，配置符合条件的请求自动审查，以及新会话的模型和推理等级。使用前，必须把 `allowedRoots` 中的 `C:/path/to/your/workspace` 替换为已存在的绝对工作目录。将 `tempArtifactsDir` 改成本机绝对路径，或删除该字段。省略 `codexExecutable` 时，启动器会自动查找。将填写后的模板复制到 `%LOCALAPPDATA%\CodexBridge\config.json`，或显式选择该文件。
 
-安装 npm 包后，在 Windows 上运行 `codex-bridge config edit`，即可用记事本打开 `%LOCALAPPDATA%\CodexBridge\config.json`。用 `--config <path>` 可编辑其他文件，相对路径以调用目录解析。选中的文件不存在时，命令会复制安装包中的高级模板，并提示在启动 Bridge 前替换工作目录占位符。已有文件保留原内容，JSON 语法无效时会提示并允许在记事本中修复。记事本编辑仅支持 Windows。Tunnel 凭据仍通过 `codex-bridge configure` 设置。
+在 Windows 源码仓库根目录运行 `npm run config:edit`（安装版为 `codex-bridge config edit`），即可用记事本打开 `%LOCALAPPDATA%\CodexBridge\config.json`。源码命令用 `npm run config:edit -- --config <path>` 编辑其他文件（安装版在命令后加 `--config <path>`），相对路径以调用目录解析。选中的文件不存在时，命令会复制安装包中的高级模板，并提示在启动 Bridge 前替换工作目录占位符。已有文件保留原内容，JSON 语法无效时会提示并允许在记事本中修复。记事本编辑仅支持 Windows。Tunnel 凭据通过 `npm run configure`（安装版为 `codex-bridge configure`）设置。
 
 在仓库根使用 `npm run start -- --config .\config.json` 和 `npm run doctor -- --config .\config.json`，显式选用仓库根的个人配置。省略该参数时只查 `%LOCALAPPDATA%\CodexBridge\config.json`，该文件不存在时使用内建只读默认值。显式路径缺失或选中的文件无效时启动失败。相对配置路径以调用目录解析，项目目录和自定义产物路径仍须为绝对路径。
 

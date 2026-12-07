@@ -16,6 +16,7 @@ const files = [
   'src/launcher/config-schema.mjs',
   'src/launcher/config.mjs',
   'src/launcher/credentials.mjs',
+  'src/launcher/native.mjs',
   'src/launcher/platform/common.mjs',
   'src/launcher/platform/index.mjs',
   'src/launcher/platform/linux.mjs',

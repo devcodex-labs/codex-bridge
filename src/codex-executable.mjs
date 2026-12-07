@@ -4,8 +4,10 @@ import { createHash } from 'node:crypto';
 import { promisify } from 'node:util';
 import { access, open, readFile, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
+import { filteredEnvironment } from './app-server.mjs';
 
 const windows = process.platform === 'win32';
+const linux = process.platform === 'linux';
 const executableName = windows ? 'codex.exe' : 'codex';
 
 async function isFile(file) {
@@ -17,9 +19,10 @@ async function nativeFile(candidate) {
   try {
     const file = await realpath(candidate);
     if (windows && path.extname(file).toLowerCase() !== '.exe') return null;
-    if (!await isFile(file)) return null;
+    const info = await stat(file);
+    if (!info.isFile() || (linux && (info.mode & 0o022))) return null;
     await access(file, constants.X_OK);
-    if (process.platform === 'linux') {
+    if (linux) {
       const handle = await open(file, 'r');
       try {
         const magic = Buffer.alloc(20);
@@ -50,6 +53,16 @@ async function windowsNpmBinary(prefix) {
   return null;
 }
 
+function isWithin(directory, file) {
+  const relative = path.relative(directory, file);
+  return relative !== '' && relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
+}
+
+async function linuxPackageBinary(root, target) {
+  const binary = await nativeFile(path.join(root, 'vendor', target, 'bin', executableName));
+  return binary && isWithin(await realpath(root), binary) ? binary : null;
+}
+
 async function linuxNpmBinary(candidate) {
   const target = { x64: 'x86_64-unknown-linux-musl', arm64: 'aarch64-unknown-linux-musl' }[process.arch];
   if (!target) return null;
@@ -66,29 +79,67 @@ async function linuxNpmBinary(candidate) {
     if (!await isFile(path.join(root, 'package.json'))) continue;
     const selected = await metadata(root);
     if (!['@openai/codex', '@openai/' + name].includes(selected.name)) throw new Error('Could not verify the Codex npm platform package');
-    const file = await nativeFile(path.join(root, 'vendor', target, 'bin', executableName));
+    const file = await linuxPackageBinary(root, target);
     if (file) return file;
     throw new Error('Could not find the native executable in the Codex npm platform package');
   }
-  const bundled = await nativeFile(path.join(packageRoot, 'vendor', target, 'bin', executableName));
+  const bundled = await linuxPackageBinary(packageRoot, target);
   if (bundled) return bundled;
   throw new Error('Could not find the Codex npm platform package for this architecture');
 }
 
+async function linuxVoltaBinary(candidate, shim) {
+  const bin = path.dirname(shim);
+  if (path.basename(candidate) !== 'codex' || path.basename(bin) !== 'bin' ||
+      await realpath(path.dirname(candidate)) !== bin) return null;
+  const volta = path.join(bin, 'volta');
+  if (await nativeFile(volta) !== volta) return null;
+  const home = path.dirname(bin);
+  // Ask the owning Volta installation for the actual binary. Never pin or spawn the generic shim.
+  const { stdout } = await exec(volta, ['which', 'codex'], {
+    cwd: home, env: { ...filteredEnvironment(), VOLTA_HOME: home }, timeout: 10000, maxBuffer: 65536, encoding: 'utf8'
+  });
+  const selected = stdout.trim();
+  if (!path.isAbsolute(selected) || /[\u0000-\u001f\u007f]/u.test(selected)) return null;
+  const file = await realpath(selected);
+  const tools = path.join(home, 'tools');
+  if (!isWithin(tools, file) || path.basename(file) === 'volta-shim') return null;
+  const binary = await nativeFile(file) ?? await linuxNpmBinary(file);
+  return binary && isWithin(tools, binary) ? binary : null;
+}
+
 async function resolveCandidate(candidate) {
   const binary = await nativeFile(candidate);
+  if (linux) {
+    try {
+      const file = !binary ? await linuxNpmBinary(candidate) : path.basename(binary) === 'volta-shim'
+        ? await linuxVoltaBinary(candidate, binary) : binary;
+      if (!file) return null;
+      await executableVersion(file, { env: filteredEnvironment() });
+      return file;
+    } catch {
+      // A malformed installation or a failed version probe invalidates only this candidate.
+      return null;
+    }
+  }
   if (binary) return binary;
-  if (process.platform === 'linux') return linuxNpmBinary(candidate);
   if (windows && /\.(?:cmd|ps1)$/i.test(candidate) && /^codex\./i.test(path.basename(candidate)) && await isFile(candidate)) {
     return windowsNpmBinary(path.dirname(candidate));
   }
   return null;
 }
 
+class CodexResolutionError extends Error {
+  constructor(code, message) {
+    super(message);
+    this.code = code;
+  }
+}
+
 export async function resolveCodexExecutable(configured) {
   if (configured !== undefined) {
-    const file = await resolveCandidate(configured);
-    if (!file) throw new Error('The configured Codex path must resolve to the native executable');
+    const file = typeof configured === 'string' && path.isAbsolute(configured) ? await resolveCandidate(configured) : null;
+    if (!file) throw new CodexResolutionError('native-codex-path-invalid', 'The configured Codex path must resolve to the native executable');
     return file;
   }
   const entries = (process.env.PATH ?? '').split(path.delimiter)
@@ -106,7 +157,7 @@ export async function resolveCodexExecutable(configured) {
     const npm = await windowsNpmBinary(path.join(process.env.APPDATA, 'npm'));
     if (npm) return npm;
   }
-  throw new Error('Could not find the native Codex CLI. Install Codex or add its installation to PATH');
+  throw new CodexResolutionError('native-codex-not-found', 'Could not find the native Codex CLI. Install Codex or add its installation to PATH');
 }
 
 const exec = promisify(execFile);
