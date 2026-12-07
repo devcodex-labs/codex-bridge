@@ -370,7 +370,7 @@ export function filteredEnvironment(source = process.env) {
   return Object.fromEntries(Object.entries(source).filter(([key, value]) => envNames.has(key.toLowerCase()) && typeof value === 'string'));
 }
 // This function takes trusted local configuration, never remote executable or shell arguments.
-export async function spawnAppServer({ executable, cwd, experimentalApi, openaiFormElicitation, signal }) {
+export async function spawnAppServer({ executable, cwd, experimentalApi, openaiFormElicitation, nativeProxy, signal }) {
   signal?.throwIfAborted();
   if (!path.isAbsolute(executable) || !path.isAbsolute(cwd)) throw new Error('Absolute local executable and cwd required');
   const file = await realpath(executable), directory = await realpath(cwd);
@@ -378,7 +378,7 @@ export async function spawnAppServer({ executable, cwd, experimentalApi, openaiF
   if (process.platform === 'win32' && path.extname(file).toLowerCase() !== '.exe') throw new Error('Use the verified native Codex executable, not a shell shim');
   signal?.throwIfAborted();
   const child = spawn(file, ['app-server'], {
-    cwd: directory, env: filteredEnvironment(), shell: false,
+    cwd: directory, env: { ...filteredEnvironment(), ...nativeProxy }, shell: false,
     windowsHide: true, stdio: ['pipe', 'pipe', 'pipe']
   });
   return new NativeConnection(child, { experimentalApi, openaiFormElicitation });

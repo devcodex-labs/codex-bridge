@@ -716,6 +716,47 @@ async function fixture(t, { sandbox, approvalPolicy, approvalsReviewer, networkA
 
 const progressPosition = ({ cursor, continuation }) => ({ cursor, continuation });
 
+test('Native App Server proxy preserves local shell exclusions and remains private to the Bridge', async t => {
+  const nativeProtocol = {
+    ...protocol,
+    params: (method, params) => method === 'config/read' ? Object.keys(params).length === 1 && typeof params.cwd === 'string'
+      : protocol.params(method, params)
+  };
+  const { bridge, connection, a, call } = await fixture(t, {
+    nativeProtocol, sandbox: 'workspace-write', defaultReasoningEffort: 'high',
+    nativeProxyVariables: ['HTTPS_PROXY', 'https_proxy']
+  });
+  const original = connection.request.bind(connection);
+  let requests = 0;
+  let localPolicy = { exclude: ['PRIVATE_TOKEN', 'HTTPS_PROXY'], set: { OTHER: 'allowed' } };
+  t.mock.method(connection, 'request', (method, params, guard, lane) => {
+    if (method !== 'config/read') return original(method, params, guard, lane);
+    assert.deepEqual(params, { cwd: a });
+    requests++;
+    return { promise: Promise.resolve({ result: { config: { shell_environment_policy: localPolicy } } }) };
+  });
+  const started = await call('thread/start', { cwd: a });
+  assert.equal(started.state, 'ok');
+  const shellConfig = {
+    'sandbox_workspace_write.network_access': false,
+    'shell_environment_policy.exclude': ['PRIVATE_TOKEN', 'HTTPS_PROXY', 'https_proxy']
+  };
+  assert.deepEqual(connection.history.find(entry => entry.method === 'thread/start').p.config, {
+    ...shellConfig, model_reasoning_effort: 'high'
+  });
+  connection.threads.set('saved', { id: 'saved', cwd: a, ephemeral: false, status: { type: 'idle' } });
+  const resumed = await call('thread/resume', { threadId: 'saved' });
+  assert.equal(resumed.state, 'ok');
+  assert.deepEqual(connection.history.find(entry => entry.method === 'thread/resume').p.config, shellConfig);
+  await assert.rejects(bridge.query({ method: 'config/read', expectedEpoch: 'e', params: { cwd: a } }), /Method not allowed/);
+  assert.equal(requests, 2);
+  localPolicy = { ...localPolicy, set: { https_proxy: 'synthetic' } };
+  const conflicting = await call('thread/start', { cwd: a });
+  assert.equal(conflicting.state, 'error');
+  assert.match(conflicting.error.message, /conflicts with nativeAppServerProxy/);
+  assert.equal(connection.history.filter(entry => entry.method === 'thread/start').length, 1);
+});
+
 test('task registry admission proof is limited to the live epoch and verified Thread cwd', async t => {
   const { bridge, connection, a, b, start } = await fixture(t);
   const scope = { expectedEpoch: 'e', threadId: 'thread-1', cwd: a };

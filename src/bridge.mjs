@@ -168,8 +168,10 @@ export class Bridge {
   #accountUserId;
   #startupAccountRouting;
   constructor({ connection, protocol, boundary, idKey, confirmLocal, browserApprovals = false, sanitize = createSanitizer(),
-    codexVersion = 'unknown', build = { state: 'unknown' }, nativeIdentity = null, waitMs = 15000, rpcLedgerOptions }) {
-    Object.assign(this, { connection, protocol, boundary, sanitize, codexVersion, build, nativeIdentity, waitMs, epoch: connection.epoch, browserApprovals });
+    codexVersion = 'unknown', build = { state: 'unknown' }, nativeIdentity = null, nativeProxyVariables = [],
+    waitMs = 15000, rpcLedgerOptions }) {
+    Object.assign(this, { connection, protocol, boundary, sanitize, codexVersion, build, nativeIdentity,
+      nativeProxyVariables, waitMs, epoch: connection.epoch, browserApprovals });
     this.ledger = new RpcLedger(this.epoch, rpcLedgerOptions);
     this.events = new ThreadEvents(this.epoch);
     if (protocol.supportsStartupWorkspaceRouting) this.#startupAccountRouting = { notification: Promise.withResolvers() };
@@ -493,6 +495,18 @@ export class Bridge {
       }
     }
   }
+  async #excludeNativeProxyFromShell(params, rpc) {
+    const reply = await this.#rpc('config/read', { cwd: params.cwd }, rpc);
+    if (!object(reply.result?.config)) throw new BridgeRequestError('Native shell environment policy could not be verified');
+    const policy = reply.result.config.shell_environment_policy;
+    const exclude = policy?.exclude ?? [];
+    const set = Object.keys(policy?.set ?? {}).map(name => name.toLowerCase());
+    if ((policy != null && !object(policy)) || !Array.isArray(exclude) || !exclude.every(name => typeof name === 'string') ||
+        this.nativeProxyVariables.some(name => set.includes(name.toLowerCase()))) {
+      throw new BridgeRequestError('Native shell environment policy conflicts with nativeAppServerProxy');
+    }
+    params.config = { ...params.config, 'shell_environment_policy.exclude': [...new Set([...exclude, ...this.nativeProxyVariables])] };
+  }
   async #verifyAccountScope(cwd, id, rpc) {
     // Direct native ID reads bypass account discovery. Prove membership using only scoped native lists.
     const fields = this.protocol.fields.get('thread/list');
@@ -687,6 +701,9 @@ export class Bridge {
         meta = await this.#metadata(id, rpc, writeThread);
         return meta.thread;
       });
+      if (this.nativeProxyVariables.length && (method === 'thread/start' || method === 'thread/resume')) {
+        await this.#excludeNativeProxyFromShell(prepared, rpc);
+      }
       signal.throwIfAborted();
       if (scopedId && this.#threads.get(scopedId) !== admission) throw new ThreadReleaseBlocked('Thread admission changed');
       if (transaction && !['idle', 'notLoaded'].includes(meta.thread.status?.type)) {

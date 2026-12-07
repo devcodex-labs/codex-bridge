@@ -10,7 +10,7 @@ import { digest, LauncherError, loadInstanceConfig, selectInstance, startupSnaps
 import { collectCredentials, commitCredentials, savedCredentials, savedToken } from './credentials.mjs';
 import { platform } from './platform/index.mjs';
 import { portFree, waitChild } from './platform/common.mjs';
-import { getHealthPort, launchRuntime, loopback, observeRuntime, prepareRuntime, runtimeSpec, verifyRuntime } from './runtime.mjs';
+import { getHealthPort, launchRuntime, loopback, observeRuntime, prepareRuntime, proxyEnvironment, runtimeSpec, verifyRuntime } from './runtime.mjs';
 import { readLifecycle, readState, replaceState, runDirectory, stateDirectory, writeExclusive } from './state.mjs';
 
 export const supervisorEntry = fileURLToPath(import.meta.url);
@@ -382,7 +382,9 @@ export async function supervise(instance, deployment, mode, runId, { releaseComm
     core = await childProcess(child, record.owner);
     record.bridge = core.owner;
     await update(instance, record, 'starting');
-    child.send({ file: snapshotFile, root: instance.dataRoot, token, instanceId: instance.instanceId, runId,
+    // Read proxy values from the live supervisor environment, never from a saved descriptor or snapshot.
+    const nativeProxy = snapshot.config.nativeAppServerProxy ? proxyEnvironment() : undefined;
+    child.send({ file: snapshotFile, root: instance.dataRoot, token, instanceId: instance.instanceId, runId, nativeProxy,
       snapshotHash: record.snapshotHash, approvalShell: managed ? await platform.approvalShell?.() : undefined }, () => {});
     await waitFor(async () => {
       if (core.exited) throw new LauncherError('bridge-exited');

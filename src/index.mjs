@@ -9,6 +9,7 @@ import { promisify } from 'node:util';
 import { bridgeVersion, readDeployment, requireDeployment } from './deployment.mjs';
 import { digest } from './launcher/config.mjs';
 import { readState, runPattern, instancePattern, stateDirectory } from './launcher/state.mjs';
+import { proxyEnvironment } from './launcher/runtime.mjs';
 export { loadStartupConfig, userDataRoot } from './launcher/config.mjs';
 
 export function productionBrowserApproval(interactive, approvalPolicy) {
@@ -49,6 +50,10 @@ export async function checkNativeConfiguration(snapshot, modules, signal) {
   if (approvalsReviewer === 'auto_review' && !['thread/start', 'thread/resume', 'turn/start']
     .every(method => protocol.supportsApprovalsReviewer(method, approvalsReviewer))) {
     throw new Error('Installed protocol does not support approvalsReviewer auto_review');
+  }
+  if (config.nativeAppServerProxy && (!protocol.fields.get('config/read')?.has('cwd') ||
+      !['thread/start', 'thread/resume'].every(method => protocol.fields.get(method)?.has('config')))) {
+    throw new Error('Installed protocol does not support nativeAppServerProxy shell isolation');
   }
   const boundary = await modules.createBoundary({
     allowedRoots, nativeFields: protocol.fields, sandbox, approvalPolicy, approvalsReviewer, networkAccess,
@@ -157,6 +162,9 @@ async function main() {
   if (digest(snapshot) !== snapshotHash || snapshot.build !== build.sha256 ||
       snapshot.instanceId !== instanceId || snapshot.runId !== runId) throw new Error('Invalid local Bridge startup snapshot');
   const { config } = snapshot;
+  const nativeProxy = config.nativeAppServerProxy ? proxyEnvironment(input.nativeProxy ?? {}) : {};
+  const proxyNames = Object.keys(nativeProxy);
+  const nativeProxyVariables = proxyNames.flatMap(name => [name, name.toLowerCase()]);
   const interactive = process.stdin.isTTY && process.stderr.isTTY;
   if (approvalShell && (process.platform !== 'win32' || !path.isAbsolute(approvalShell) ||
       path.basename(approvalShell).toLowerCase() !== 'pwsh.exe')) throw new Error('Invalid local Windows approval helper.');
@@ -206,7 +214,8 @@ async function main() {
   }
   const { cwd, executable, pinned, protocol, boundary } = checked;
   const nativeIdentity = Object.freeze({ sha256: pinned.sha256, schemaSha256: protocol.schemaSha256 });
-  const sanitize = createSanitizer([token, process.env.CONTROL_PLANE_API_KEY, process.env.OPENAI_API_KEY, process.env.OPENAI_ADMIN_KEY]);
+  const sanitize = createSanitizer([token, process.env.CONTROL_PLANE_API_KEY, process.env.OPENAI_API_KEY,
+    process.env.OPENAI_ADMIN_KEY, ...Object.values(nativeProxy)]);
   const confirmLocal = approvalShell ? windowConfirmation(sanitize, approvalShell, approvalHelper) : localConfirmation(sanitize);
   const controller = new NativeController({
     spawnConnection: async signal => {
@@ -217,12 +226,13 @@ async function main() {
       await verifyNativeExecutable(executable, pinned, { cwd, env: filteredEnvironment(), signal }, true);
       return spawnAppServer({
         executable, cwd: boundary.roots[0], experimentalApi: protocol.supportsCollaborationMode || protocol.supportsStartupWorkspaceRouting,
-        openaiFormElicitation: protocol.supportsOpenaiFormElicitation, signal
+        openaiFormElicitation: protocol.supportsOpenaiFormElicitation, nativeProxy, signal
       });
     },
     verifyIdentity: signal => verifyNativeExecutable(executable, pinned, { signal }),
     makeBridge: connection => new Bridge({ connection, protocol, boundary, idKey, confirmLocal,
-      ...browserApproval.bridgeOptions, sanitize, codexVersion: pinned.version, build: { ...build, instanceId, runId, snapshotHash }, nativeIdentity }),
+      ...browserApproval.bridgeOptions, sanitize, nativeProxyVariables, codexVersion: pinned.version,
+      build: { ...build, instanceId, runId, snapshotHash }, nativeIdentity }),
     validateInitialization: protocol.initialization,
     reportDisconnect: diagnostic => process.stderr.write(`Native App Server disconnected (${diagnostic.reason}) ${JSON.stringify(diagnostic)}\n`)
   });

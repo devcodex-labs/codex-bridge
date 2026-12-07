@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 1.0.4
+
+- Add an opt-in proxy for the native Codex App Server and exclude forwarded proxy variables from newly started and resumed Thread shells.
+- 支持按需为原生 Codex App Server 启用代理，并从新建和续接 Thread 的 Shell 环境中排除传递的代理变量。
+
 ## 1.0.3
 
 - Use the same npm launcher on Windows and Ubuntu. First-time startup and explicit configure verify and save Tunnel credentials, with a masked Runtime Key prompt, then continue into startup. Windows keeps current-user background mode; Ubuntu uses systemd user services or an explicit foreground choice.

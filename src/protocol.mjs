@@ -13,6 +13,7 @@ export const approvalFiles = Object.freeze({
 export const notificationMethods = new Set(['thread/started', 'thread/closed', 'thread/status/changed', 'thread/name/updated', 'thread/tokenUsage/updated', 'turn/started', 'turn/completed', 'turn/diff/updated', 'turn/plan/updated', 'item/started', 'item/completed', 'item/agentMessage/delta', 'item/plan/delta', 'item/commandExecution/outputDelta', 'item/commandExecution/terminalInteraction', 'item/fileChange/outputDelta', 'item/fileChange/patchUpdated', 'item/mcpToolCall/progress', 'item/reasoning/summaryTextDelta', 'item/reasoning/summaryPartAdded', 'serverRequest/resolved', 'error']);
 export const goalNotifications = new Set(['thread/goal/updated', 'thread/goal/cleared']);
 const responseFiles = Object.freeze({
+  'config/read': 'ConfigReadResponse.json',
   'thread/start': 'ThreadStartResponse.json', 'thread/resume': 'ThreadResumeResponse.json',
   'thread/unsubscribe': 'ThreadUnsubscribeResponse.json',
   'thread/read': 'ThreadReadResponse.json', 'thread/list': 'ThreadListResponse.json',
@@ -75,7 +76,7 @@ export async function loadProtocol(dir, { compile } = {}) {
   const serverVariants = new Map((server.oneOf ?? server.anyOf ?? []).map(variant => [methodOf(variant), variant]));
   const reviewerSchemas = new Map();
   const clientVariants = client.oneOf ?? client.anyOf ?? [];
-  for (const m of [...queryMethods, ...callMethods]) {
+  for (const m of [...queryMethods, ...callMethods, 'config/read']) {
     const variant = clientVariants.find(v => methodOf(v) === m);
     const part = variant?.properties?.params;
     const resolved = resolve(client, part);
