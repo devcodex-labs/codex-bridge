@@ -232,19 +232,19 @@ async function waitFor(callback, deadline, signals, stopped = () => false) {
 export async function configure(instance, { firstRun = false, input, output = process.stderr } = {}) {
   const readCandidate = async () => {
     const candidate = await collectCredentials({ input, output, env: firstRun ? {} : process.env });
-    if (firstRun) output.write('Verifying Tunnel credentials with a temporary Runtime.\n');
+    output.write('Verifying Tunnel credentials with a temporary Runtime.\n');
     return candidate;
   };
-  if (!firstRun || process.platform !== 'win32') {
+  if (process.platform !== 'win32') {
     return validateCredentials(instance, readCandidate);
   }
 
-  // Validation joins a kill-on-close Job on Windows. Keep the start caller out
+  // Validation joins a kill-on-close Job on Windows. Keep the launcher out
   // of that Job so its later managed worker can survive the caller's exit.
   const candidate = await readCandidate();
   const signals = stopSignals();
   try {
-    const child = fork(supervisorEntry, ['--validate-first-start', instance.configPath, instance.dataRoot], {
+    const child = fork(supervisorEntry, ['--validate-credentials', instance.configPath, instance.dataRoot], {
       execArgv: [], stdio: ['ignore', 'ignore', 'ignore', 'ipc'], windowsHide: true,
       env: Object.fromEntries(Object.entries(process.env).filter(([key]) =>
         explicitEnv.test(key) || /^(?:https?_proxy|no_proxy)$/i.test(key)))
@@ -577,7 +577,7 @@ async function managedMain(args) {
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   const args = process.argv.slice(2);
-  if (process.platform === 'win32' && process.connected && args.length === 3 && args[0] === '--validate-first-start') {
+  if (process.platform === 'win32' && process.connected && args.length === 3 && args[0] === '--validate-credentials') {
     const signals = stopSignals(true);
     try {
       const [candidate] = await once(process, 'message', { signal: signals.controller.signal });

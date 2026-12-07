@@ -155,7 +155,7 @@ codex-bridge doctor --config .\bridge-config.json
 
 首次启动时按提示输入凭据。使用同一个 `--config` 运行 doctor，核对 `Sandbox`。从配置的 `allowedRoots` 中选择项目路径。
 
-如需更换已保存的 Tunnel 凭据，运行 `codex-bridge configure`。显式指定配置时沿用同一个 `--config` 路径。配置前先停止该实例。验证成功且临时进程和监听清理后才保存。详见 [Windows 配置](docs/windows-workspace.md#选择工作目录)。
+用 `codex-bridge configure` 设置或更换 Tunnel 凭据并启动 Bridge。若实例正在运行，先检查任务和审批，再停止实例。显式指定配置时沿用同一个 `--config` 路径。验证成功并清理临时进程和监听后，命令保存凭据并继续启动。详见 [Windows 配置](docs/windows-workspace.md#选择工作目录)。
 
 例如，使用独立配置文件更换凭据：
 

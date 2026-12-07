@@ -15,7 +15,7 @@ export const usage = 'Usage:\n' +
   '  codex-bridge autostart {enable|disable|status} [--config PATH]\n\n' +
   'Start prompts for credentials on first use. Use a dedicated Tunnel or confirm every other Runtime on it has stopped.\n' +
   'For non-interactive configure, supply both CONTROL_PLANE_TUNNEL_ID and CONTROL_PLANE_API_KEY.\n' +
-  'Run configure on a stopped instance to replace its credentials. Stop and restart interrupt tasks.\n' +
+  'Configure verifies and saves credentials for a stopped instance, then starts it. Stop and restart interrupt tasks.\n' +
   'Windows background operation uses the current user. Ubuntu background operation requires systemd --user and linger.\n';
 
 export function parseCommand([name = '--help', ...args]) {

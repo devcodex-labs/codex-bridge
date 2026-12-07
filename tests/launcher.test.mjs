@@ -310,7 +310,8 @@ test('Runtime Key rejects non-TTY prompts and accepts a complete environment pai
   }
 });
 
-async function commandFixture(t, { tty = true, backgroundIssue, existing } = {}) {
+async function commandFixture(t, { tty = true, backgroundIssue, existing, withCredentials = false,
+  validationError, configureEnv = {} } = {}) {
   const cwd = await fixture(t);
   const dataRoot = path.join(cwd, 'data');
   const terminal = credentialTerminal(tty, tty);
@@ -340,9 +341,10 @@ async function commandFixture(t, { tty = true, backgroundIssue, existing } = {})
     inspectInstance: existing ? async () => existing : inspectInstance,
     async configure(instance, { firstRun, input, output }) {
       events.push(firstRun ? 'first-run' : 'configure');
-      const candidate = await collectCredentials({ input, output, env: {} });
+      const candidate = await collectCredentials({ input, output, env: firstRun ? {} : configureEnv });
+      if (validationError) throw validationError;
       await savedToken(instance, adapter, true);
-      await commitCredentials(instance, adapter, candidate, null);
+      await commitCredentials(instance, adapter, candidate, await savedCredentials(instance, adapter, true));
       events.push('saved');
     },
     async prepareStartup() { events.push('prepared'); return {}; },
@@ -361,8 +363,15 @@ async function commandFixture(t, { tty = true, backgroundIssue, existing } = {})
       return 0;
     }
   };
+  const instance = await selectInstance(undefined, cwd, dataRoot);
+  if (withCredentials) {
+    await ensureState(instance);
+    await savedToken(instance, adapter, true);
+    await commitCredentials(instance, adapter, { id: credentialId, key: randomBytes(12).toString('hex') }, null);
+  }
   const context = { deployment: { installed: false, build: { state: 'clean' } }, cwd, dataRoot, adapter, io, operations };
   return { cwd, terminal, events, stdout: () => standardOutput,
+    credentialBytes: () => readFile(path.join(instance.directory, 'tunnel.local.json')),
     command: (name = 'start', options = {}) => runCommand({ name, ...options }, context) };
 }
 
@@ -379,7 +388,7 @@ async function submitStartupCredentials(terminal) {
   const start = await enterTunnelId(terminal, '\r');
   terminal.input.write(randomBytes(4).toString('hex') + '\r');
   await setImmediate();
-  assert.equal(terminal.screen().slice(start).startsWith('********\n'), true, 'First-start key must be masked');
+  assert.equal(terminal.screen().slice(start).startsWith('********\n'), true, 'Runtime Key must be masked');
 }
 
 test('normal first start verifies and saves credentials before Windows managed background startup', { timeout: 12000 }, async t => {
@@ -433,6 +442,28 @@ for (const [code, guidance] of [
     await assert.rejects(piped.command(), { code, message: code + ': ' + guidance });
     assert.deepEqual(piped.events, ['background-check', 'unlock']);
   });
+
+  test(`Ubuntu configure saves the key before offering foreground on ${code}`, { timeout: 12000 }, async t => {
+    const backgroundIssue = new LauncherError(code, guidance);
+    const local = await commandFixture(t, { backgroundIssue });
+    const result = local.command('configure');
+    await submitStartupCredentials(local.terminal);
+    await waitForPrompt(local.terminal, 'Start in the foreground? [Y/n] ');
+    assert.deepEqual(local.events, ['configure', 'saved', 'background-check']);
+    local.terminal.input.write('\r');
+    assert.equal(await result, 0);
+    assert.deepEqual(local.events.slice(3), ['prepared', 'unlock', 'foreground-start']);
+    assert.match(local.stdout(), /Local Bridge and Tunnel ready.*Keep this terminal open.*Ctrl\+C/);
+    assert.doesNotMatch(local.stdout() + local.terminal.screen(), /chatgpt|connector/i);
+
+    const piped = await commandFixture(t, { tty: false, backgroundIssue, configureEnv: {
+      CONTROL_PLANE_TUNNEL_ID: credentialId, CONTROL_PLANE_API_KEY: randomBytes(12).toString('hex')
+    } });
+    await assert.rejects(piped.command('configure'), { code, message: code + ': ' + guidance });
+    assert.deepEqual(piped.events, ['configure', 'saved', 'background-check', 'unlock']);
+    assert.match(piped.terminal.screen(), /Tunnel credentials verified and saved/);
+    assert.doesNotMatch(piped.terminal.screen(), /Start in the foreground\?/);
+  });
 }
 
 test('Ubuntu foreground fallback can be declined or cancelled before configuring credentials', { timeout: 12000 }, async t => {
@@ -448,20 +479,41 @@ test('Ubuntu foreground fallback can be declined or cancelled before configuring
   }
 });
 
-test('explicit configure refuses an active instance and ends after saving for a stopped instance', { timeout: 12000 }, async t => {
-  const running = await commandFixture(t, { existing: { state: 'active', mode: 'manual' } });
-  await assert.rejects(running.command('configure'), { code: 'instance-busy' });
+test('configure refuses an active instance before prompting, changing credentials or starting', async t => {
+  const running = await commandFixture(t, { withCredentials: true, existing: { state: 'active', mode: 'manual' } });
+  const before = await running.credentialBytes();
+  await assert.rejects(running.command('configure'), { code: 'instance-busy', message: /tasks and approvals.*stop.*Ctrl\+C.*configure/ });
   assert.deepEqual(running.events, ['unlock']);
+  assert.equal((await running.credentialBytes()).equals(before), true);
+  assert.equal(running.terminal.screen(), '');
+});
 
-  const stopped = await commandFixture(t);
-  const result = stopped.command('configure');
-  await submitStartupCredentials(stopped.terminal);
-  assert.equal(await result, 0);
-  assert.deepEqual(stopped.events, ['configure', 'saved', 'unlock']);
-  assert.deepEqual(JSON.parse(stopped.stdout()), { credentials: 'verified-and-saved', state: 'stopped' });
+for (const withCredentials of [false, true]) {
+  test(`configure ${withCredentials ? 'rotates saved credentials' : 'provisions a new instance'} and continues into managed startup`,
+    { timeout: 12000 }, async t => {
+      const local = await commandFixture(t, { withCredentials });
+      const before = withCredentials ? await local.credentialBytes() : null;
+      const result = local.command('configure');
+      await submitStartupCredentials(local.terminal);
+      assert.equal(await result, 0);
+      assert.deepEqual(local.events, ['configure', 'saved', 'background-check', 'prepared', 'background-start', 'unlock']);
+      if (before) assert.equal((await local.credentialBytes()).equals(before), false);
+      assert.equal(JSON.parse(local.stdout()).state, 'active');
+      assert.match(local.terminal.screen(), /verified and saved.*You can close this terminal/s);
+      assert.doesNotMatch(local.stdout() + local.terminal.screen(), /chatgpt|connector/i);
+    });
+}
 
-  assert.equal(await stopped.command(), 0);
-  assert.deepEqual(stopped.events.slice(3), ['background-check', 'prepared', 'background-start', 'unlock']);
+test('configure preserves saved credentials and skips startup when Tunnel validation fails', { timeout: 12000 }, async t => {
+  const local = await commandFixture(t, { withCredentials: true, validationError: new LauncherError('tunnel-authorization-failed') });
+  const before = await local.credentialBytes();
+  const rejection = assert.rejects(local.command('configure'), { code: 'tunnel-authorization-failed' });
+  await submitStartupCredentials(local.terminal);
+  await rejection;
+  assert.deepEqual(local.events, ['configure', 'unlock']);
+  assert.equal((await local.credentialBytes()).equals(before), true);
+  assert.equal(local.stdout(), '');
+  assert.doesNotMatch(local.terminal.screen(), /credentials verified and saved|you can close this terminal/i);
 });
 
 test('local status reports the Tunnel and control plane without a Connector field', async t => {
@@ -486,7 +538,7 @@ test('local doctor network evidence covers only the Tunnel and control plane', a
   assert.deepEqual(JSON.parse(local.stdout()).checks.network, { local: 'not-ready', controlPlane: 'unknown' });
 });
 
-test('Windows first-start validator returns an isolated port failure without saving credentials',
+test('Windows isolated validator preserves the protected credential file on a port failure',
   { skip: !windows, timeout: 25000 }, async t => {
     const cwd = await fixture(t);
     const dataRoot = path.join(cwd, 'data');
@@ -498,11 +550,14 @@ test('Windows first-start validator returns an isolated port failure without sav
     await writeFile(configPath, JSON.stringify({ port: server.address().port }));
     const instance = await selectInstance(configPath, cwd, dataRoot);
     await ensureState(instance);
+    await commitCredentials(instance, platform, { id: credentialId, key: randomBytes(12).toString('hex') }, null);
+    const file = path.join(instance.directory, 'tunnel.local.json');
+    const before = await readFile(file);
     const terminal = credentialTerminal();
     const rejection = assert.rejects(configure(instance, { firstRun: true, ...terminal }), { code: 'port-conflict' });
     await submitStartupCredentials(terminal);
     await rejection;
-    assert.equal(await savedCredentials(instance, platform, true), null);
+    assert.equal((await readFile(file)).equals(before), true);
   });
 
 test('credential records retain the same token and refuse to replace unreadable state', async t => {

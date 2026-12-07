@@ -16,7 +16,7 @@
 
 1. 在 [Platform Tunnels](https://platform.openai.com/settings/organization/tunnels) 选择已获 [Secure MCP Tunnels](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels) 授权的组织和项目。创建或选择 Tunnel，复制 `tunnel_...` ID，将 Tunnel 关联到目标 ChatGPT 工作区。建立连接的用户需要目标 Tunnel 的 **Read + Use** 权限。
 2. 在组织的 [API keys](https://platform.openai.com/settings/organization/api-keys) 创建 **Restricted** Runtime Key，只授予 **Tunnels Read + Use**。密钥对应主体也须有目标 Tunnel 的相应权限。使用独立 Tunnel，或确认该 Tunnel 的其他 Runtime 均已停止。同一 Tunnel 的 Runtime 共享轮询队列。
-3. 可选执行 `codex-bridge config edit` 配置授权目录与原生策略。执行 `codex-bridge start`。首次启动时，在本机输入 Tunnel ID 和以 `*` 逐字符遮罩显示的 Runtime Key。启动器核实成功轮询、清理临时进程及监听后保存凭据，再启动 Bridge。非交互运行时，可先为 `codex-bridge configure` 提供完整的 `CONTROL_PLANE_TUNNEL_ID` 和 `CONTROL_PLANE_API_KEY` 环境变量对。
+3. 可选执行 `codex-bridge config edit` 配置授权目录与原生策略。执行 `codex-bridge start`，也可用 `codex-bridge configure` 为已停止的实例设置或更换凭据。按提示输入 Tunnel ID 和以 `*` 遮罩显示的 Runtime Key。启动器核实成功轮询、清理临时进程及监听后保存凭据，再启动 Bridge。非交互运行 `configure` 时，提供完整的 `CONTROL_PLANE_TUNNEL_ID` 和 `CONTROL_PLANE_API_KEY` 环境变量对，并确保满足后台运行条件。
 4. 用 `codex-bridge status` 和 `codex-bridge doctor` 检查本机状态。CLI 分别报告 Bridge/native、Tunnel 本机就绪和 OpenAI 轮询。
 5. 在已获授权的 ChatGPT 工作区打开 [Plugins](https://chatgpt.com/plugins)，选 **+**、**Add custom MCP server**，再选择 **Tunnel**、目标 Tunnel 和 ChatGPT-MCP 传输的 **No authentication**。Runtime 会给本机 Bridge 附加独立回环 token。保存前检查工具列表。 [完整首次连接步骤](windows-workspace.md#首次连接)
 

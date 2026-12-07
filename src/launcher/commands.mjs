@@ -202,12 +202,11 @@ export async function runCommand(command, { deployment, cwd, dataRoot, adapter =
     }
     const status = await operations.inspectInstance(instance, deployment);
     if (name === 'configure') {
-      if (!inactive(status)) throw new LauncherError('instance-busy');
+      if (!inactive(status)) throw new LauncherError('instance-busy',
+        'Check running tasks and approvals. Use stop for a background instance or Ctrl+C in its foreground terminal, then run configure again');
       await operations.configure(instance, { input: io.stdin, output: io.stderr });
-      print({ credentials: 'verified-and-saved', state: 'stopped' });
-      return 0;
-    }
-    if (Object.keys(process.env).some(key => /^(?:CONTROL_PLANE_(?:TUNNEL_ID|API_KEY)|CODEX_BRIDGE_TOKEN)$/i.test(key))) {
+      io.stderr.write('Tunnel credentials verified and saved.\n');
+    } else if (Object.keys(process.env).some(key => /^(?:CONTROL_PLANE_(?:TUNNEL_ID|API_KEY)|CODEX_BRIDGE_TOKEN)$/i.test(key))) {
       io.stderr.write('Ignoring Tunnel and loopback-token overrides. Use configure to supply credentials through the environment.\n');
     }
     if (name === 'start' && !inactive(status)) {
@@ -223,7 +222,7 @@ export async function runCommand(command, { deployment, cwd, dataRoot, adapter =
       throw new LauncherError('instance-busy');
     }
     if (!foreground) {
-      const issue = await adapter.prerequisites({ allowForeground: name === 'start' });
+      const issue = await adapter.prerequisites({ allowForeground: name !== 'restart' });
       if (issue) {
         await confirmForeground(issue, io);
         foreground = true;
@@ -231,7 +230,7 @@ export async function runCommand(command, { deployment, cwd, dataRoot, adapter =
     }
     if (!await savedCredentials(instance, adapter, name === 'start')) {
       if (!io.stdin.isTTY || !io.stderr.isTTY) throw new LauncherError('credentials-required',
-        'Run start in a local terminal or use configure with both Tunnel environment variables first');
+        'Run start in a local terminal or run configure with both Tunnel environment variables');
       await operations.configure(instance, { firstRun: true, input: io.stdin, output: io.stderr });
       io.stderr.write('Tunnel credentials verified and saved. Starting Codex Bridge.\n');
     }

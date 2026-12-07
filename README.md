@@ -155,7 +155,7 @@ codex-bridge doctor --config .\bridge-config.json
 
 On first start, enter the credentials when prompted. Run doctor with the same `--config` and check `Sandbox`. Select the project path from your configured `allowedRoots`.
 
-To replace the saved Tunnel credentials, use `codex-bridge configure`. Pass the same `--config` path when using an explicit file. Stop the instance first. Configure uses a temporary validation endpoint and Runtime, then saves only after cleanup. See [Windows configuration](docs/en/windows-workspace.md#choose-working-directories).
+Run `codex-bridge configure` to set or replace Tunnel credentials and start Bridge. If the instance is running, check tasks and approvals and stop it first. Pass the same `--config` path when using an explicit file. Configure cleans up the temporary validation endpoint and Runtime before saving and starting. See [Windows configuration](docs/en/windows-workspace.md#choose-working-directories).
 
 For example, to replace credentials for the explicit config:
 
