@@ -23,7 +23,7 @@ export const fatalControlPlane = state => ['authorization-failed', 'stopped'].in
 const commandLock = instance => path.join(instance.directory, 'commands.lock');
 const runLock = instance => path.join(instance.directory, 'launcher.lock');
 const stopping = new Set(['stopped', 'failed']);
-const explicitEnv = /^(path|pathext|systemroot|windir|systemdrive|comspec|localappdata|appdata|userprofile|programfiles(?:\(x86\))?|programw6432|home|homedrive|homepath|user|username|logname|term|shell|xdg_data_home|xdg_config_home|xdg_state_home|codex_home|codex_sqlite_home|lang|lc_[a-z_]+|temp|tmp|tmpdir)$/i;
+const explicitEnv = /^(path|pathext|systemroot|windir|systemdrive|comspec|localappdata|appdata|userprofile|programfiles(?:\(x86\))?|programw6432|home|homedrive|homepath|user|username|logname|term|shell|xdg_data_home|xdg_config_home|xdg_state_home|codex_home|codex_sqlite_home|node_extra_ca_certs|lang|lc_[a-z_]+|temp|tmp|tmpdir)$/i;
 
 export async function serviceInput(instance, deployment) {
   return { instanceId: instance.instanceId, configPath: instance.configPath, root: instance.dataRoot,
@@ -383,7 +383,7 @@ export async function supervise(instance, deployment, mode, runId, { releaseComm
     record.bridge = core.owner;
     await update(instance, record, 'starting');
     // Read proxy values from the live supervisor environment, never from a saved descriptor or snapshot.
-    const nativeProxy = snapshot.config.nativeAppServerProxy ? proxyEnvironment() : undefined;
+    const nativeProxy = snapshot.config.nativeAppServerProxy === false ? undefined : proxyEnvironment();
     child.send({ file: snapshotFile, root: instance.dataRoot, token, instanceId: instance.instanceId, runId, nativeProxy,
       snapshotHash: record.snapshotHash, approvalShell: managed ? await platform.approvalShell?.() : undefined }, () => {});
     await waitFor(async () => {

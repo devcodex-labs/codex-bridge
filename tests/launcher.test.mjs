@@ -18,7 +18,7 @@ import { editConfig, LauncherError, loadInstanceConfig, selectInstance, userData
 import { collectCredentials, commitCredentials, savedCredentials, savedToken } from '../src/launcher/credentials.mjs';
 import { installLauncherCodex, linuxCodexVersion } from '../src/launcher/native.mjs';
 import { platform } from '../src/launcher/platform/index.mjs';
-import { downloadReleaseAsset, launchRuntime, loopback, pollState, runtimeEnvironment, runtimeSpec } from '../src/launcher/runtime.mjs';
+import { downloadReleaseAsset, launchRuntime, loopback, nativeProxySettings, pollState, runtimeEnvironment, runtimeSpec } from '../src/launcher/runtime.mjs';
 import { stateDirectory } from '../src/launcher/state.mjs';
 import { configure, ensureState, inspectInstance } from '../src/launcher/supervisor.mjs';
 import { validationEndpoint } from '../src/launcher/validation.mjs';
@@ -119,7 +119,9 @@ test('Runtime gets only supported proxy variables, with uppercase taking precede
   assert.deepEqual(env({ http_proxy: socks, NO_PROXY: '', no_proxy: '*.invalid' }),
     { ...base, HTTP_PROXY: socks, NO_PROXY: '*.invalid' });
   assert.deepEqual(env({ Https_Proxy: socks, ALL_PROXY: socks, NO_PROXY: '' }), base);
-  assert.deepEqual(filteredEnvironment({ ...source, ...env(source), PATH: 'fixture' }), { PATH: 'fixture',
+  const certificateBundle = path.resolve('fixture-ca.pem');
+  assert.deepEqual(filteredEnvironment({ ...source, ...env(source), PATH: 'fixture', NODE_EXTRA_CA_CERTS: certificateBundle }), {
+    PATH: 'fixture', NODE_EXTRA_CA_CERTS: certificateBundle,
     HOME: '/fixture', USERPROFILE: '/fixture', LOCALAPPDATA: '/fixture', APPDATA: '/fixture',
     TMP: '/fixture', TEMP: '/fixture', TMPDIR: '/fixture' });
 });
@@ -135,6 +137,28 @@ test('Runtime proxy lookup follows the host process case rules', () => {
     env, encoding: 'utf8', windowsHide: true
   });
   assert.equal(result.status, 0, result.stderr);
+});
+
+test('Native task shells get a credential-free proxy when their sandbox permits networking', () => {
+  const proxy = { HTTP_PROXY: 'http://proxy.invalid:8080', HTTPS_PROXY: 'https://proxy.invalid:8443', NO_PROXY: 'localhost' };
+  const shellEnvironment = windows ? proxy : { ...proxy, http_proxy: proxy.HTTP_PROXY,
+    https_proxy: proxy.HTTPS_PROXY, no_proxy: proxy.NO_PROXY };
+  const enabled = { sandbox: 'danger-full-access' };
+  const shared = { environment: shellEnvironment, shellExclusions: [] };
+  const disabled = { environment: {}, shellExclusions: [] };
+  assert.deepEqual(nativeProxySettings(enabled, proxy), shared);
+  assert.deepEqual(nativeProxySettings({ ...enabled, nativeAppServerProxy: true }, proxy), shared);
+  assert.deepEqual(nativeProxySettings({ sandbox: 'workspace-write', networkAccess: true }, proxy), shared);
+  assert.deepEqual(nativeProxySettings({ ...enabled, nativeAppServerProxy: false }, proxy), disabled);
+  assert.deepEqual(nativeProxySettings({ sandbox: 'workspace-write', networkAccess: false }, proxy), disabled);
+  const modelOnly = environment => ({ environment, shellExclusions: ['HTTP_PROXY', 'http_proxy',
+    'HTTPS_PROXY', 'https_proxy', 'NO_PROXY', 'no_proxy'] });
+  assert.deepEqual(nativeProxySettings({ sandbox: 'read-only', nativeAppServerProxy: true }, proxy), modelOnly(proxy));
+  for (const https of ['https://test:synthetic@proxy.invalid', 'https://proxy.invalid/?test=synthetic', 'opaque-proxy.invalid']) {
+    const privateProxy = { ...proxy, HTTPS_PROXY: https };
+    assert.deepEqual(nativeProxySettings(enabled, privateProxy), disabled);
+    assert.deepEqual(nativeProxySettings({ ...enabled, nativeAppServerProxy: true }, privateProxy), modelOnly(privateProxy));
+  }
 });
 
 const releaseUrl = 'https://github.com/openai/tunnel-client/releases/download/test/archive.zip';

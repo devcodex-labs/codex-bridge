@@ -132,6 +132,36 @@ export function proxyEnvironment(source = process.env) {
   return env;
 }
 
+function credentialFreeProxy(value) {
+  if (/[?#\s\\]/u.test(value)) return false;
+  try {
+    const url = new URL(value);
+    return ['http:', 'https:', 'socks5:', 'socks5h:'].includes(url.protocol) && !!url.hostname &&
+      !url.username && !url.password && ['', '/'].includes(url.pathname);
+  } catch {
+    return false;
+  }
+}
+
+export function nativeProxySettings(config, source = process.env) {
+  const disabled = { environment: {}, shellExclusions: [] };
+  if (config.nativeAppServerProxy === false) return disabled;
+  const environment = proxyEnvironment(source);
+  const endpoints = [environment.HTTP_PROXY, environment.HTTPS_PROXY].filter(Boolean);
+  const networkAllowed = config.sandbox === 'danger-full-access' ||
+    (config.sandbox === 'workspace-write' && config.networkAccess === true);
+  const shareWithShell = networkAllowed && endpoints.length > 0 && endpoints.every(credentialFreeProxy);
+  if (shareWithShell) {
+    // curl uses lowercase http_proxy on Unix. Windows environment keys are case insensitive.
+    if (process.platform !== 'win32') {
+      for (const [name, value] of Object.entries(environment)) environment[name.toLowerCase()] = value;
+    }
+    return { environment, shellExclusions: [] };
+  }
+  if (config.nativeAppServerProxy !== true) return disabled;
+  return { environment, shellExclusions: Object.keys(environment).flatMap(name => [name, name.toLowerCase()]) };
+}
+
 export function runtimeEnvironment(run, credentials, token, source = process.env) {
   const env = Object.fromEntries(Object.entries(source).filter(([key]) => /^(systemroot|windir)$/i.test(key)));
   return { ...env, ...proxyEnvironment(source), HOME: run, USERPROFILE: run, XDG_CONFIG_HOME: run, LOCALAPPDATA: run, APPDATA: run,

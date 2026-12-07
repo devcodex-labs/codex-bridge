@@ -38,7 +38,7 @@ export async function readConfig(file, optional) {
   if (unknownField !== undefined) throw new Error(`Invalid local Bridge configuration field: ${JSON.stringify(unknownField)}`);
   const { host = '127.0.0.1', port = 8765, allowedRoots, codexExecutable, sandbox = 'read-only',
     approvalPolicy, approvalsReviewer, workspaceWrite, defaultModel, defaultReasoningEffort = 'high', tempArtifactsDir,
-    nativeAppServerProxy = false } = config;
+    nativeAppServerProxy } = config;
   if (host !== '127.0.0.1' || !Number.isInteger(port) || port < 1 || port > 65535) {
     throw new Error('Bridge requires the IPv4 loopback address and a valid port');
   }
@@ -77,7 +77,9 @@ export async function readConfig(file, optional) {
   if (typeof defaultReasoningEffort !== 'string' || !/^[a-z][a-z0-9_-]{0,63}$/.test(defaultReasoningEffort)) {
     throw new Error('Invalid local defaultReasoningEffort; use a reasoning effort advertised by model/list');
   }
-  if (typeof nativeAppServerProxy !== 'boolean') throw new Error('Invalid local nativeAppServerProxy; expected a boolean');
+  if (nativeAppServerProxy !== undefined && typeof nativeAppServerProxy !== 'boolean') {
+    throw new Error('Invalid local nativeAppServerProxy; expected a boolean');
+  }
   let artifactsDirectory;
   if (tempArtifactsDir !== undefined) {
     try {
@@ -89,5 +91,5 @@ export async function readConfig(file, optional) {
   }
   return { resolved, port, allowedRoots, codexExecutable, sandbox, approvalPolicy, approvalsReviewer,
     networkAccess: workspaceWrite?.networkAccess ?? false, defaultModel, defaultReasoningEffort, tempArtifactsDir: artifactsDirectory,
-    ...(nativeAppServerProxy && { nativeAppServerProxy }) };
+    ...(nativeAppServerProxy !== undefined && { nativeAppServerProxy }) };
 }

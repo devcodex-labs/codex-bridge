@@ -365,7 +365,7 @@ export class NativeConnection extends EventEmitter {
   }
 }
 
-const envNames = new Set('path pathext home userprofile appdata localappdata systemroot windir systemdrive comspec temp tmp tmpdir lang lc_all lc_ctype term shell user username logname homedrive homepath programfiles programfiles(x86) programw6432 codex_home codex_sqlite_home'.split(' '));
+const envNames = new Set('path pathext home userprofile appdata localappdata systemroot windir systemdrive comspec temp tmp tmpdir lang lc_all lc_ctype term shell user username logname homedrive homepath programfiles programfiles(x86) programw6432 codex_home codex_sqlite_home node_extra_ca_certs'.split(' '));
 export function filteredEnvironment(source = process.env) {
   return Object.fromEntries(Object.entries(source).filter(([key, value]) => envNames.has(key.toLowerCase()) && typeof value === 'string'));
 }

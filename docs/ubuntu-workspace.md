@@ -47,7 +47,9 @@ systemd 用户服务可用且已启用 linger 时，`npm run start` 和 `npm run
 
 需要出站代理时，在首次启动验证凭据、执行 `npm run configure` 或前台运行所用的终端环境中设置 `HTTPS_PROXY`。后台服务从 systemd 用户管理器的环境读取代理，终端里的 `export` 只对该终端及其子进程有效。Bridge 向 Tunnel Runtime 传递 `HTTP_PROXY`、`HTTPS_PROXY` 和 `NO_PROXY`，每项优先取非空的大写值，再取小写值。Runtime v0.0.21 使用 Go 的 HTTP 传输语义，支持 HTTP、HTTPS 和 SOCKS5 代理 URL。
 
-如果原生 Codex App Server 也需要代理来访问模型服务，在 Bridge JSON 配置中设置 `"nativeAppServerProxy": true` 并重启。Bridge 在内存中向 App Server 传递同一组代理变量，并在新建或续接 Thread 时，把已传递的变量名追加到现有的 Shell 环境排除列表。使用此选项前，请移除 `shell_environment_policy.set` 中冲突的代理项。请避免在命令参数、诊断或截图中暴露含凭据的代理 URL。
+任务网络权限已开启且启动环境中的代理 URL 不含凭据时，Bridge 默认向原生 Codex App Server 和任务 Shell 传递代理，Git 和 curl 等工具可继承这组变量。现有的 Codex Shell 环境策略仍然生效。启动环境中的 `NODE_EXTRA_CA_CERTS` 也会传递给 Node.js 子进程，供 npm 等工具校验 HTTPS。`danger-full-access` 允许任务联网，`workspace-write` 需要启用 `workspaceWrite.networkAccess`。设置 `"nativeAppServerProxy": false` 可关闭 Bridge 向 App Server 和任务传递代理。
+
+如果 App Server 需要使用含凭据的代理，或者任务的网络权限关闭，可以显式设置 `"nativeAppServerProxy": true` 供模型连接使用。Bridge 在内存中传递代理值，并在新建或续接 Thread 时从任务 Shell 环境中排除这组变量。使用仅 App Server 的代理时，请移除 `shell_environment_policy.set` 中冲突的代理项。代理配置变更需要重启 Bridge。
 
 `npm run autostart -- enable` 登记用户管理器启动时运行。`npm run autostart -- status` 查询登记，`npm run autostart -- disable` 取消登记。登记操作不改变当前服务运行状态。卸载前，对同一实例执行 `npm run autostart -- disable` 和 `npm run stop`。需要保留配置、凭据或工作区时，保留本机数据目录。
 

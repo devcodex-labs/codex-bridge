@@ -9,7 +9,7 @@ import { promisify } from 'node:util';
 import { bridgeVersion, readDeployment, requireDeployment } from './deployment.mjs';
 import { digest } from './launcher/config.mjs';
 import { readState, runPattern, instancePattern, stateDirectory } from './launcher/state.mjs';
-import { proxyEnvironment } from './launcher/runtime.mjs';
+import { nativeProxySettings } from './launcher/runtime.mjs';
 export { loadStartupConfig, userDataRoot } from './launcher/config.mjs';
 
 export function productionBrowserApproval(interactive, approvalPolicy) {
@@ -40,7 +40,7 @@ async function nativeProtocol(executable, cwd, { filteredEnvironment, pinNativeE
   }
 }
 
-export async function checkNativeConfiguration(snapshot, modules, signal) {
+export async function checkNativeConfiguration(snapshot, modules, signal, proxySource = process.env) {
   const { config } = snapshot;
   const { codexExecutable: executable, allowedRoots, sandbox, approvalPolicy, approvalsReviewer,
     networkAccess, defaultModel, defaultReasoningEffort, tempArtifactsDir } = config;
@@ -51,7 +51,8 @@ export async function checkNativeConfiguration(snapshot, modules, signal) {
     .every(method => protocol.supportsApprovalsReviewer(method, approvalsReviewer))) {
     throw new Error('Installed protocol does not support approvalsReviewer auto_review');
   }
-  if (config.nativeAppServerProxy && (!protocol.fields.get('config/read')?.has('cwd') ||
+  const proxy = nativeProxySettings(config, proxySource);
+  if (proxy.shellExclusions.length && (!protocol.fields.get('config/read')?.has('cwd') ||
       !['thread/start', 'thread/resume'].every(method => protocol.fields.get(method)?.has('config')))) {
     throw new Error('Installed protocol does not support nativeAppServerProxy shell isolation');
   }
@@ -59,7 +60,7 @@ export async function checkNativeConfiguration(snapshot, modules, signal) {
     allowedRoots, nativeFields: protocol.fields, sandbox, approvalPolicy, approvalsReviewer, networkAccess,
     defaultModel, defaultReasoningEffort, tempArtifactsDir
   });
-  return { cwd, executable, pinned, protocol, boundary };
+  return { cwd, executable, pinned, protocol, boundary, proxy };
 }
 
 function confirmationDetails(sanitize, { method, params, result }, indent) {
@@ -162,9 +163,6 @@ async function main() {
   if (digest(snapshot) !== snapshotHash || snapshot.build !== build.sha256 ||
       snapshot.instanceId !== instanceId || snapshot.runId !== runId) throw new Error('Invalid local Bridge startup snapshot');
   const { config } = snapshot;
-  const nativeProxy = config.nativeAppServerProxy ? proxyEnvironment(input.nativeProxy ?? {}) : {};
-  const proxyNames = Object.keys(nativeProxy);
-  const nativeProxyVariables = proxyNames.flatMap(name => [name, name.toLowerCase()]);
   const interactive = process.stdin.isTTY && process.stderr.isTTY;
   if (approvalShell && (process.platform !== 'win32' || !path.isAbsolute(approvalShell) ||
       path.basename(approvalShell).toLowerCase() !== 'pwsh.exe')) throw new Error('Invalid local Windows approval helper.');
@@ -200,7 +198,8 @@ async function main() {
   let checked;
   try {
     if (!process.connected) return;
-    checked = await checkNativeConfiguration(snapshot, { ...native, ...schema, createBoundary, filteredEnvironment }, abortStartup.signal);
+    checked = await checkNativeConfiguration(snapshot, { ...native, ...schema, createBoundary, filteredEnvironment },
+      abortStartup.signal, input.nativeProxy ?? {});
     if (abortStartup.signal.aborted) return;
   } catch (error) {
     if (abortStartup.signal.aborted) return;
@@ -212,7 +211,8 @@ async function main() {
     process.removeListener('message', earlyMessage);
     if (abortStartup.signal.aborted && process.connected) process.disconnect();
   }
-  const { cwd, executable, pinned, protocol, boundary } = checked;
+  const { cwd, executable, pinned, protocol, boundary, proxy } = checked;
+  const { environment: nativeProxy, shellExclusions: nativeProxyVariables } = proxy;
   const nativeIdentity = Object.freeze({ sha256: pinned.sha256, schemaSha256: protocol.schemaSha256 });
   const sanitize = createSanitizer([token, process.env.CONTROL_PLANE_API_KEY, process.env.OPENAI_API_KEY,
     process.env.OPENAI_ADMIN_KEY, ...Object.values(nativeProxy)]);
