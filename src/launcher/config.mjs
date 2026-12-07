@@ -1,0 +1,156 @@
+import { createHash } from 'node:crypto';
+import { constants } from 'node:fs';
+import { access, lstat, mkdir, open, readFile, realpath, stat } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import path from 'node:path';
+import { localPath } from '../boundary.mjs';
+import { resolveCodexExecutable, executableDigest } from '../codex-executable.mjs';
+import { readConfig } from './config-schema.mjs';
+
+const windows = process.platform === 'win32';
+const template = new URL('../../config.example.json', import.meta.url);
+const absent = error => {
+  if (error.code !== 'ENOENT') throw error;
+  return null;
+};
+
+export class LauncherError extends Error {
+  name = 'LauncherError';
+  constructor(code, guidance) {
+    super(guidance ? code + ': ' + guidance : code);
+    this.code = code;
+  }
+}
+
+export function userDataRoot() {
+  const parent = windows ? process.env.LOCALAPPDATA || path.join(homedir(), 'AppData', 'Local')
+    : path.join(homedir(), '.local', 'share');
+  return path.join(parent, 'CodexBridge');
+}
+
+async function canonicalDirectory(directory) {
+  const parent = path.dirname(directory);
+  const info = await lstat(directory).catch(absent);
+  if (info) {
+    const canonical = await realpath(directory);
+    if (!(await stat(canonical)).isDirectory()) throw new LauncherError('configuration-invalid');
+    return canonical;
+  }
+  if (parent === directory) throw new LauncherError('configuration-invalid');
+  return path.join(await canonicalDirectory(parent), path.basename(directory));
+}
+
+function validatePath(file) {
+  try { localPath(file); } catch { throw new LauncherError('configuration-invalid'); }
+  if (/[\u0000-\u001f\u007f]/u.test(file) || (windows && file.slice(3).split(/[\\/]/).some(part =>
+    /^(?:con|prn|aux|nul|conin\$|conout\$|com[1-9¹²³]|lpt[1-9¹²³])(?: *\.|$)|[. ]$/iu.test(part)))) {
+    throw new LauncherError('configuration-invalid');
+  }
+}
+
+async function checkConfigFile(file) {
+  const info = await lstat(file).catch(absent);
+  if (!info) return false;
+  if (!info.isFile() || info.nlink !== 1 || (!windows &&
+    (info.uid !== process.getuid() || (info.mode & 0o022) !== 0))) {
+    throw new LauncherError('configuration-invalid', 'Select a regular, user-owned JSON file with one hard link');
+  }
+  return true;
+}
+
+export async function selectInstance(argument, cwd = process.cwd(), root = userDataRoot()) {
+  validatePath(root);
+  const dataRoot = await canonicalDirectory(root);
+  if (path.relative(root, dataRoot)) throw new LauncherError('configuration-invalid', 'Bridge data directory is redirected');
+  if (argument !== undefined && (!argument.trim() || (windows && /^(?:[A-Za-z]:(?![\\/])|[\\/](?![\\/]))/.test(argument)))) {
+    throw new LauncherError('configuration-invalid');
+  }
+  const defaultPath = path.join(dataRoot, 'config.json');
+  const requested = path.resolve(cwd, argument ?? defaultPath);
+  validatePath(requested);
+  const parent = await canonicalDirectory(path.dirname(requested));
+  const configPath = path.join(parent, path.basename(requested));
+  const relative = path.relative(dataRoot, configPath);
+  if (path.extname(configPath).toLowerCase() !== '.json' || /^(?:tunnel\.local|service-input|lifecycle)\.json$/i.test(path.basename(configPath)) ||
+      /^(?:instances|runtime)(?:[\\/]|$)/i.test(relative)) throw new LauncherError('configuration-invalid', 'Select a Bridge configuration file');
+  await checkConfigFile(configPath);
+  const key = windows ? configPath.toLowerCase() : configPath;
+  const isDefault = !path.relative(configPath, defaultPath);
+  const instanceId = digest(['codex-bridge-instance-v2', windows ? dataRoot.toLowerCase() : dataRoot, isDefault ? null : key]);
+  return { dataRoot, configPath, instanceId, isDefault, directory: path.join(dataRoot, 'instances', instanceId) };
+}
+
+export async function loadInstanceConfig(instance) {
+  await checkConfigFile(instance.configPath);
+  const { resolved, ...config } = await readConfig(instance.configPath, instance.isDefault);
+  if (resolved && path.relative(resolved, instance.configPath)) throw new LauncherError('configuration-invalid');
+  return config;
+}
+
+export async function loadStartupConfig(argument, cwd) {
+  const instance = await selectInstance(argument, cwd);
+  return { ...instance, config: await loadInstanceConfig(instance) };
+}
+
+export const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+
+export async function startupSnapshot(instance, deployment, { prepareWorkspace = false } = {}) {
+  const config = await loadInstanceConfig(instance);
+  if (!config.allowedRoots) {
+    const workspace = path.join(instance.dataRoot, 'workspace');
+    if (prepareWorkspace) await mkdir(workspace, { mode: 0o700 }).catch(error => {
+      if (error.code !== 'EEXIST') throw error;
+    });
+    config.allowedRoots = [workspace];
+  }
+  config.allowedRoots = await Promise.all(config.allowedRoots.map(async root => {
+    validatePath(root);
+    const canonical = await realpath(root);
+    if (!(await stat(canonical)).isDirectory() || (!path.relative(root, path.join(instance.dataRoot, 'workspace')) &&
+      path.relative(canonical, root))) throw new LauncherError('configuration-invalid');
+    return canonical;
+  }));
+  const executable = await resolveCodexExecutable(config.codexExecutable);
+  config.codexExecutable = executable;
+  return { config, nativeHash: await executableDigest(executable), build: deployment.build.sha256,
+    instanceId: instance.instanceId };
+}
+
+async function editTarget(instance) {
+  if (!await checkConfigFile(instance.configPath)) {
+    const config = JSON.parse(await readFile(template, 'utf8'));
+    if (!windows) {
+      config.allowedRoots = [path.join(homedir(), 'workspace')];
+      config.tempArtifactsDir = path.join(instance.dataRoot, 'temp-artifacts');
+    }
+    let file;
+    try {
+      if (instance.isDefault) await mkdir(instance.dataRoot, { recursive: true, mode: 0o700 });
+      file = await open(instance.configPath, 'wx', 0o600);
+      await file.writeFile(JSON.stringify(config, null, 2) + '\n');
+      process.stderr.write('Created an advanced template. Replace allowedRoots with existing absolute working directories. Each Thread cwd must match exactly. danger-full-access grants the current user’s file and network permissions.\n');
+    } catch (error) {
+      if (error.code !== 'EEXIST') throw error;
+    } finally {
+      await file?.close();
+    }
+  }
+  if (!await checkConfigFile(instance.configPath) ||
+      path.relative(await realpath(instance.configPath), instance.configPath)) throw new LauncherError('configuration-invalid');
+  return instance.configPath;
+}
+
+export async function editConfig(instance, platform) {
+  const editor = await platform.findEditor();
+  const file = await editTarget(instance);
+  await platform.openEditor(editor, file);
+}
+
+export async function findOnPath(name) {
+  for (const folder of (process.env.PATH ?? '').split(path.delimiter).filter(p => path.isAbsolute(p))) {
+    const file = await realpath(path.join(folder, name)).catch(() => null);
+    if (file && await access(file, constants.X_OK).then(() => true, () => false) &&
+      (await stat(file)).isFile()) return file;
+  }
+  return null;
+}

@@ -1,0 +1,156 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { createServer } from 'node:net';
+import { link, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { homedir, tmpdir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import test from 'node:test';
+import { parseCommand } from '../scripts/cli.mjs';
+import { editConfig, loadInstanceConfig, selectInstance } from '../src/launcher/config.mjs';
+import { commitCredentials, savedCredentials, savedToken } from '../src/launcher/credentials.mjs';
+import { platform } from '../src/launcher/platform/index.mjs';
+import { loopback, pollState, runtimeSpec } from '../src/launcher/runtime.mjs';
+import { stateDirectory } from '../src/launcher/state.mjs';
+import { validationEndpoint } from '../src/launcher/validation.mjs';
+
+const bin = fileURLToPath(new URL('../scripts/cli.mjs', import.meta.url));
+const windows = process.platform === 'win32';
+async function fixture(t) {
+  const location = windows ? tmpdir() : homedir();
+  const root = await realpath(await mkdtemp(path.join(location, 'bridge-launcher-')));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  return root;
+}
+
+test('public command grammar rejects historical, duplicated and incomplete options before platform work', () => {
+  for (const args of [
+    ['start', '--configure'], ['start', 'file.json'], ['--doctor'], ['--managed'], ['--version', '--help'],
+    ['start', '--foreground', '--foreground'], ['doctor', '--foreground'], ['status', '--config'],
+    ['config', 'edit', '--config', '--foreground'], ['stop', '--config', './one', '--config', './two'],
+    ['autostart'], ['autostart', 'status', 'extra'], ['--config', './anything']
+  ]) {
+    const result = spawnSync(process.execPath, [bin, ...args], { encoding: 'utf8', windowsHide: true });
+    assert.equal(result.status, 2, args.join(' '));
+    assert.match(result.stderr, /^invalid-arguments/);
+  }
+  const help = spawnSync(process.execPath, [bin], { encoding: 'utf8', windowsHide: true });
+  assert.equal(help.status, 0);
+  assert.match(help.stdout, /dedicated Tunnel/);
+  assert.match(help.stdout, /config edit/);
+  const version = spawnSync(process.execPath, [bin, '--version'], { encoding: 'utf8', windowsHide: true });
+  assert.equal(version.status, 0);
+  assert.match(version.stdout, /^\d+\.\d+\.\d+\r?\n$/);
+  assert.deepEqual(parseCommand(['start', '--config', 'with spaces.json', '--foreground']),
+    parseCommand(['start', '--foreground', '--config', 'with spaces.json']));
+  for (const name of ['configure', 'start', 'stop', 'restart', 'status', 'logs', 'doctor']) {
+    assert.equal(parseCommand([name, '--config', './-config.json']).configPath, './-config.json');
+  }
+  for (const action of ['enable', 'disable', 'status']) {
+    assert.equal(parseCommand(['autostart', action, '--config', './config.json']).action, action);
+  }
+  const internal = fileURLToPath(new URL('../src/index.mjs', import.meta.url));
+  const historical = spawnSync(process.execPath, [internal, 'config.json'], { encoding: 'utf8', windowsHide: true });
+  assert.equal(historical.status, 1);
+  assert.match(historical.stderr, /Usage: codex-bridge start/);
+});
+
+test('configuration selection survives default creation, broken JSON and port changes', async t => {
+  const root = await fixture(t);
+  const data = path.join(root, 'CodexBridge');
+  const orig = await selectInstance(undefined, root, data);
+  assert.equal((await loadInstanceConfig(orig)).sandbox, 'read-only');
+  await writeFile(path.join(root, 'config.local.json'), '{"port":7654}');
+  assert.equal((await loadInstanceConfig(orig)).port, 8765);
+  const editor = { findEditor: () => 'fixture', openEditor: (_, file) => assert.equal(file, orig.configPath) };
+  await editConfig(orig, editor);
+  const content = await readFile(orig.configPath, 'utf8');
+  assert.equal(JSON.parse(content).sandbox, 'danger-full-access');
+  await editConfig(orig, editor);
+  assert.equal(await readFile(orig.configPath, 'utf8'), content);
+  const explicit = await selectInstance(orig.configPath, root, data);
+  assert.equal(explicit.instanceId, orig.instanceId);
+  const custom = await selectInstance('./custom.json', root, data);
+  await writeFile(custom.configPath, '{"port":9345}');
+  assert.equal((await selectInstance(custom.configPath, root, data)).instanceId, custom.instanceId);
+  await writeFile(custom.configPath, '{"port":9123}');
+  assert.equal((await loadInstanceConfig(custom)).port, 9123);
+  await writeFile(custom.configPath, '{');
+  await assert.rejects(loadInstanceConfig(custom), /Cannot read/);
+  assert.equal((await selectInstance(custom.configPath, root, data)).instanceId, custom.instanceId);
+  await link(custom.configPath, path.join(root, 'alias.json'));
+  await assert.rejects(selectInstance(custom.configPath, root, data), /one hard link/);
+  await assert.rejects(selectInstance('tunnel.local.json', root, data), /Bridge configuration file/);
+});
+
+test('credential records retain the same token and refuse to replace unreadable state', async t => {
+  const root = await fixture(t);
+  const instance = await selectInstance(undefined, root, path.join(root, 'CodexBridge'));
+  await stateDirectory(instance.directory, instance.dataRoot, true);
+  assert.equal(await savedCredentials(instance, platform, true), null);
+  const token = await savedToken(instance, platform, true);
+  assert.equal(await savedToken(instance, platform, true), token);
+  const candidate = { id: 'tunnel_' + 'a'.repeat(32), key: 'synthetic-test-data' };
+  await commitCredentials(instance, platform, candidate, null);
+  const previous = await savedCredentials(instance, platform);
+  assert.equal(previous.id, candidate.id);
+  assert.equal(previous.key, candidate.key);
+  const file = path.join(instance.directory, 'tunnel.local.json');
+  if (windows) assert.doesNotMatch(await readFile(file, 'utf8'), /synthetic-test-data/);
+  else assert.equal((await import('node:fs/promises').then(fs => fs.stat(file))).mode & 0o777, 0o600);
+  await writeFile(file, 'null');
+  await assert.rejects(savedCredentials(instance, platform, true), /unsafe-state-file/);
+});
+
+test('platform lock keeps ownership after the system lock request exits', { timeout: 30000 }, async t => {
+  const root = await fixture(t);
+  const directory = path.join(root, 'test-state');
+  await mkdir(directory, { mode: 0o700 });
+  const file = path.join(directory, 'fixture.lock');
+  const unlock = await platform.lock(file);
+  try {
+    await assert.rejects(platform.lock(file), /instance-busy/);
+  } finally { await unlock(); }
+  await (await platform.lock(file))();
+});
+
+test('local listener probes require the actual listening process', { timeout: 30000 }, async t => {
+  const http = createServer(socket => socket.end());
+  await new Promise(resolve => http.listen(0, '127.0.0.1', resolve));
+  t.after(() => http.close());
+  const owner = await platform.identity(process.pid);
+  assert.equal(await platform.listener(owner, http.address().port, owner.image), true);
+  assert.equal(await platform.listener({ ...owner, birth: 'earlier' }, http.address().port, owner.image), false);
+});
+
+test('configuration MCP endpoint authenticates, discovers no tools and rejects task invocations', async t => {
+  const token = 'fixture-' + 'a'.repeat(40);
+  const http = await validationEndpoint(0, token);
+  t.after(() => { http.close(); http.closeAllConnections(); });
+  const port = http.address().port;
+  const post = (method, params, value = token) => loopback(port, '/mcp', { token: value,
+    body: { jsonrpc: '2.0', id: 1, method, params } });
+  const initialize = await post('initialize', { protocolVersion: '2025-06-18', capabilities: {},
+    clientInfo: { name: 'test', version: '1' } });
+  assert.equal(JSON.parse(initialize.text).result.serverInfo.name, 'codex-bridge-connection-validation');
+  assert.deepEqual(JSON.parse((await post('tools/list', {})).text).result.tools, []);
+  assert.ok(JSON.parse((await post('tools/call', { name: 'codex_call' })).text).error);
+  assert.equal((await post('tools/list', {}, 'wrong')).status, 401);
+});
+
+test('Runtime status requires matching schema and fresh generation evidence', () => {
+  const now = Date.now();
+  const recent = new Date(now - 1000).toISOString();
+  const started = now - 2000;
+  const observation = { component: 'control-plane', snapshot_at: recent, schema_version: 1,
+    status: 'ok', state: 'polling', details: { last_success: recent, consecutive_failures: 0 } };
+  assert.equal(pollState(observation, started, now).state, 'connected');
+  assert.equal(pollState(observation, now, now).state, 'unknown');
+  assert.equal(pollState({ ...observation, schema_version: 2 }, started, now).state, 'unknown');
+  const failure = { ...observation, status: 'degraded', state: 'backoff',
+    details: { last_error: recent, consecutive_failures: 1, http_status: 403, failure_category: 'http_error' } };
+  assert.equal(pollState(failure, started, now).state, 'authorization-failed');
+  assert.equal(pollState({ ...failure, details: { ...failure.details, http_status: 503 } }, started, now).state, 'retrying');
+  assert.equal(runtimeSpec('.', 'linux', 'x64').hashes[1], 'd82fa113e4bc7ab896ff143120b725e588c2f244935e6d315ccea4ee90c03647');
+  assert.match(runtimeSpec('.', 'linux', 'arm64').asset, /linux-arm64\.zip$/);
+});

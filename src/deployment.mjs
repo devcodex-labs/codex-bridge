@@ -11,8 +11,22 @@ export const bridgeVersion = pkg.version;
 const root = fileURLToPath(new URL('..', import.meta.url));
 const approvalHelperFile = 'scripts/local-approval.ps1';
 const files = [
-  'package.json', 'package-lock.json', 'scripts/cli.mjs', 'scripts/start.mjs', 'scripts/start-windows.ps1', 'scripts/chrome-doctor.mjs',
-  'scripts/windows-lifecycle.ps1', 'scripts/windows-autostart.ps1', approvalHelperFile,
+  'package.json', 'package-lock.json', 'config.example.json', 'scripts/cli.mjs', 'scripts/chrome-doctor.mjs', approvalHelperFile,
+  'src/launcher/commands.mjs',
+  'src/launcher/config-schema.mjs',
+  'src/launcher/config.mjs',
+  'src/launcher/credentials.mjs',
+  'src/launcher/platform/common.mjs',
+  'src/launcher/platform/index.mjs',
+  'src/launcher/platform/linux.mjs',
+  'src/launcher/platform/windows-job.ps1',
+  'src/launcher/platform/windows-worker.ps1',
+  'src/launcher/platform/windows.mjs',
+  'src/launcher/platform/windows.ps1',
+  'src/launcher/runtime.mjs',
+  'src/launcher/state.mjs',
+  'src/launcher/supervisor.mjs',
+  'src/launcher/validation.mjs',
   'src/app-server.mjs', 'src/approval.html', 'src/approvals.mjs', 'src/boundary.mjs',
   'src/bridge.mjs', 'src/browser-approval.mjs', 'src/codex-executable.mjs', 'src/deployment.mjs',
   'src/diagnostics.mjs', 'src/elicitation.mjs', 'src/index.mjs', 'src/mcp.mjs',
@@ -56,6 +70,8 @@ async function gitState(directory, snapshot) {
       const [, id, file] = /^100(?:644|755) blob ([0-9a-f]+)\t(.+)$/.exec(line) ?? [];
       return [file, id];
     }));
+    if (!['src/index.mjs', 'scripts/cli.mjs', 'package.json'].every(file => blobs.get(file)) ||
+        JSON.parse(await git('show', commit + ':package.json')).name !== pkg.name) return null;
     const algorithm = commit.length === 40 ? 'sha1' : 'sha256';
     const verifiedBytes = file => {
       const data = snapshot.get(file);
@@ -268,4 +284,24 @@ export async function readDeployment(directory = root, { installed = false } = {
     approvalHtml: snapshot.get('src/approval.html')?.toString('utf8'),
     progressHtml: snapshot.get('src/progress.html')?.toString('utf8'),
     approvalHelper: git?.approvalHelper };
+}
+
+export async function requireDeployment() {
+  // npm installs and copied directories cannot use an enclosing repository's identity.
+  const entry = await realpath(root);
+  const source = await readDeployment(entry);
+  if (source.build.commit && ['clean', 'dirty'].includes(source.build.state)) {
+    // Check package markers even when an installation is inside a Git checkout.
+    const packaged = await Promise.all([packageManifestName, 'npm-shrinkwrap.json'].map(file =>
+      lstat(path.join(entry, file)).then(() => true, error => {
+        if (error.code === 'ENOENT') return false;
+        throw error;
+      })));
+    if (!packaged.some(Boolean) && !entry.split(path.sep).some(part => part.toLowerCase() === 'node_modules')) {
+      return { ...source, installed: false };
+    }
+  }
+  const installed = await readDeployment(entry, { installed: true });
+  if (installed.build.state !== 'package-match') throw new Error('deployment-integrity-unverified');
+  return { ...installed, installed: true };
 }

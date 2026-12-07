@@ -2,7 +2,7 @@ import { constants } from 'node:fs';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { promisify } from 'node:util';
-import { access, open, realpath, stat } from 'node:fs/promises';
+import { access, open, readFile, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 
 const windows = process.platform === 'win32';
@@ -19,6 +19,16 @@ async function nativeFile(candidate) {
     if (windows && path.extname(file).toLowerCase() !== '.exe') return null;
     if (!await isFile(file)) return null;
     await access(file, constants.X_OK);
+    if (process.platform === 'linux') {
+      const handle = await open(file, 'r');
+      try {
+        const magic = Buffer.alloc(20);
+        const { bytesRead } = await handle.read(magic, 0, magic.length, 0);
+        const machine = { x64: 62, arm64: 183 }[process.arch];
+        if (bytesRead !== magic.length || magic.readUInt32BE(0) !== 0x7f454c46 ||
+            magic[4] !== 2 || magic[5] !== 1 || magic.readUInt16LE(18) !== machine) return null;
+      } finally { await handle.close(); }
+    }
     return file;
   } catch {
     return null;
@@ -40,9 +50,44 @@ async function windowsNpmBinary(prefix) {
   return null;
 }
 
+async function linuxNpmBinary(candidate) {
+  const target = { x64: 'x86_64-unknown-linux-musl', arm64: 'aarch64-unknown-linux-musl' }[process.arch];
+  if (!target) return null;
+  const shim = await realpath(candidate).catch(() => null);
+  if (!shim || !shim.endsWith('/@openai/codex/bin/codex.js')) return null;
+  const packageRoot = path.dirname(path.dirname(shim));
+  const metadata = async root => JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'));
+  const pkg = await metadata(packageRoot);
+  if (pkg.name !== '@openai/codex' || !/^(?:\.\/)?bin\/codex\.js$/.test(
+    typeof pkg.bin === 'string' ? pkg.bin : pkg.bin?.codex ?? '')) throw new Error('Could not verify the official Codex npm shim');
+  const name = 'codex-linux-' + process.arch;
+  const platformRoots = [path.join(packageRoot, 'node_modules', '@openai', name), path.join(path.dirname(packageRoot), name)];
+  for (const root of platformRoots) {
+    if (!await isFile(path.join(root, 'package.json'))) continue;
+    const selected = await metadata(root);
+    if (!['@openai/codex', '@openai/' + name].includes(selected.name)) throw new Error('Could not verify the Codex npm platform package');
+    const file = await nativeFile(path.join(root, 'vendor', target, 'bin', executableName));
+    if (file) return file;
+    throw new Error('Could not find the native executable in the Codex npm platform package');
+  }
+  const bundled = await nativeFile(path.join(packageRoot, 'vendor', target, 'bin', executableName));
+  if (bundled) return bundled;
+  throw new Error('Could not find the Codex npm platform package for this architecture');
+}
+
+async function resolveCandidate(candidate) {
+  const binary = await nativeFile(candidate);
+  if (binary) return binary;
+  if (process.platform === 'linux') return linuxNpmBinary(candidate);
+  if (windows && /\.(?:cmd|ps1)$/i.test(candidate) && /^codex\./i.test(path.basename(candidate)) && await isFile(candidate)) {
+    return windowsNpmBinary(path.dirname(candidate));
+  }
+  return null;
+}
+
 export async function resolveCodexExecutable(configured) {
   if (configured !== undefined) {
-    const file = await nativeFile(configured);
+    const file = await resolveCandidate(configured);
     if (!file) throw new Error('The configured Codex path must resolve to the native executable');
     return file;
   }
@@ -50,7 +95,7 @@ export async function resolveCodexExecutable(configured) {
     .map(entry => entry.replace(/^"(.*)"$/, '$1'))
     .filter(entry => path.isAbsolute(entry));
   for (const directory of new Set(entries)) {
-    const native = await nativeFile(path.join(directory, executableName));
+    const native = await resolveCandidate(path.join(directory, executableName));
     if (native) return native;
     if (windows && (await isFile(path.join(directory, 'codex.cmd')) || await isFile(path.join(directory, 'codex.ps1')))) {
       const npm = await windowsNpmBinary(directory);

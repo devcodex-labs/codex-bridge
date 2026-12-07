@@ -1,26 +1,83 @@
 #!/usr/bin/env node
+import { realpath, stat } from 'node:fs/promises';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import pkg from '../package.json' with { type: 'json' };
-import { editConfig, launch, packageUsage } from './start.mjs';
+import { requireDeployment } from '../src/deployment.mjs';
 
-const [command, ...args] = process.argv.slice(2);
-if ((command === undefined || command === '--help') && !args.length) {
-  process.stdout.write(packageUsage);
-} else if (command === '--version' && !args.length) {
-  process.stdout.write(pkg.version + '\n');
-} else if (command === 'config' && args[0] === 'edit') {
+export const usage = 'Usage:\n' +
+  '  codex-bridge --help\n' +
+  '  codex-bridge --version\n' +
+  '  codex-bridge config edit [--config PATH]\n' +
+  '  codex-bridge configure [--config PATH]\n' +
+  '  codex-bridge start [--foreground] [--config PATH]\n' +
+  '  codex-bridge {stop|restart|status|logs|doctor} [--config PATH]\n' +
+  '  codex-bridge autostart {enable|disable|status} [--config PATH]\n\n' +
+  'Configure with a dedicated Tunnel, or confirm that every other Runtime on the same Tunnel has stopped.\n' +
+  'For non-interactive configure, supply both CONTROL_PLANE_TUNNEL_ID and CONTROL_PLANE_API_KEY.\n' +
+  'Start uses saved credentials. Stop and restart interrupt tasks on the selected instance.\n' +
+  'Windows background operation uses the current user. Ubuntu background operation requires systemd --user and linger.\n';
+
+export function parseCommand([name = '--help', ...args]) {
+  const invalid = () => { throw new Error('invalid-arguments'); };
+  if (name === '--help' || name === '--version') {
+    if (args.length) invalid();
+    return { name };
+  }
+  const action = ['config', 'autostart'].includes(name) ? args.shift() : undefined;
+  if (name === 'config' ? action !== 'edit'
+    : name === 'autostart' ? !['enable', 'disable', 'status'].includes(action)
+      : !['configure', 'start', 'stop', 'restart', 'status', 'logs', 'doctor'].includes(name)) invalid();
+  let configPath;
+  let foreground = false;
+  while (args.length) {
+    const option = args.shift();
+    if (option === '--config' && configPath === undefined) {
+      configPath = args.shift();
+      if (!configPath?.trim() || configPath.startsWith('-') || /[\u0000-\u001f\u007f]/u.test(configPath)) invalid();
+    } else if (option === '--foreground' && name === 'start' && !foreground) {
+      foreground = true;
+    } else invalid();
+  }
+  return { name, action, configPath, foreground };
+}
+
+async function callerDirectory(deployment, name) {
+  if (deployment.installed || !process.env.INIT_CWD) return process.cwd();
+  const { INIT_CWD, npm_lifecycle_event, npm_package_json } = process.env;
+  const expected = name === 'config' ? 'config:edit' : name;
+  if (npm_lifecycle_event !== expected || !npm_package_json ||
+      path.relative(await realpath(npm_package_json), await realpath(new URL('../package.json', import.meta.url)))) {
+    return process.cwd();
+  }
+  if (!path.isAbsolute(INIT_CWD) || !(await stat(INIT_CWD)).isDirectory()) throw new Error('configuration-invalid');
+  return realpath(INIT_CWD);
+}
+
+async function main() {
+  let command;
   try {
-    await editConfig(args.slice(1));
+    command = parseCommand(process.argv.slice(2));
+  } catch {
+    process.stderr.write('invalid-arguments\n' + usage);
+    return 2;
+  }
+  if (command.name === '--help') { process.stdout.write(usage); return 0; }
+  if (command.name === '--version') { process.stdout.write(pkg.version + '\n'); return 0; }
+  if (!['win32', 'linux'].includes(process.platform)) throw new Error('platform-unsupported');
+  const deployment = await requireDeployment();
+  const cwd = await callerDirectory(deployment, command.name);
+  const { runCommand } = await import('../src/launcher/commands.mjs');
+  return runCommand(command, { deployment, cwd });
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  try {
+    process.exitCode = await main();
   } catch (error) {
-    process.stderr.write(error.message + '\n');
+    const message = error instanceof Error && /^[a-z][a-z0-9-]+(?:: [^'\r\n]+)?$/.test(error.message) &&
+      (error.name === 'LauncherError' || !error.message.includes(':')) ? error.message : 'operation-failed';
+    process.stderr.write(message + '\n');
     process.exitCode = 1;
   }
-} else if (command === 'configure') {
-  launch(['--configure', ...args], 'start');
-} else if (command === 'autostart') {
-  launch(args, 'autostart');
-} else if (['start', 'doctor', 'stop', 'restart', 'status', 'logs'].includes(command)) {
-  launch(command === 'doctor' ? ['--doctor', ...args] : args, command);
-} else {
-  process.stderr.write(packageUsage);
-  process.exitCode = 1;
 }

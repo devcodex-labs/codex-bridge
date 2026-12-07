@@ -1,12 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter, once } from 'node:events';
-import { spawn, spawnSync } from 'node:child_process';
+import { fork, spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import fs, { access, mkdir, mkdtemp, readFile, realpath, rename, writeFile, rm } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
-import { tmpdir } from 'node:os';
-import { delimiter, join, resolve } from 'node:path';
+import { homedir, tmpdir } from 'node:os';
+import { delimiter, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
@@ -14,10 +14,10 @@ import { createServer } from 'node:net';
 import { spawnAppServer } from '../src/app-server.mjs';
 import { executableDigest, resolveCodexExecutable, verifyNativeExecutable } from '../src/codex-executable.mjs';
 import { inspectChrome, inspectOptionalMcp } from '../scripts/chrome-doctor.mjs';
-import { editConfig } from '../scripts/start.mjs';
+import { digest, selectInstance, startupSnapshot } from '../src/launcher/config.mjs';
 import { callMethods, queryMethods } from '../src/boundary.mjs';
 import { loadStartupConfig, windowConfirmation } from '../src/index.mjs';
-import { createPackageManifest, packageFiles, packageManifestName, readDeployment } from '../src/deployment.mjs';
+import { createPackageManifest, packageFiles, packageManifestName, readDeployment, requireDeployment } from '../src/deployment.mjs';
 
 const entry = fileURLToPath(new URL('../src/index.mjs', import.meta.url));
 const token = randomBytes(32).toString('base64url');
@@ -82,13 +82,13 @@ test('N02 Windows config uses only the user default or an explicit caller-relati
   assert.equal(absolute.config.tempArtifactsDir, artifacts);
   await assert.rejects(access(artifacts), { code: 'ENOENT' });
   await assert.rejects(loadStartupConfig('missing.json', caller), /Cannot read/);
-  await assert.rejects(loadStartupConfig('C:relative.json', caller), /caller-relative/);
+  await assert.rejects(loadStartupConfig('C:relative.json', caller), /configuration-invalid/);
   await writeFile(defaultFile, '{');
   await assert.rejects(loadStartupConfig(undefined, caller), /Cannot read/);
   await writeFile(defaultFile, '{"tempArtifactsDir":"relative"}');
   await assert.rejects(loadStartupConfig(undefined, caller), /tempArtifactsDir/);
   await writeFile(legacy, '{"port":18767}');
-  assert.notEqual((await loadStartupConfig(legacy, other)).instanceId, relative.instanceId);
+  assert.equal((await loadStartupConfig(legacy, other)).instanceId, relative.instanceId);
 });
 
 test('N02 deployment without Git does not claim a verified identity', async t => {
@@ -113,168 +113,16 @@ test('source deployment snapshot releases only approval helper bytes matching th
   const file = join(root, 'scripts', 'local-approval.ps1');
   const source = 'exit 1\n';
   await writeFile(file, source);
-  git('add', 'scripts/local-approval.ps1');
+  await mkdir(join(root, 'src'));
+  await writeFile(join(root, 'src/index.mjs'), '');
+  await writeFile(join(root, 'scripts/cli.mjs'), '');
+  await fs.copyFile(new URL('../package.json', import.meta.url), join(root, 'package.json'));
+  git('add', 'scripts', 'src', 'package.json');
   git('commit', '-qm', 'Isolated approval fixture');
   await writeFile(file, 'exit 1\r\n');
   assert.equal((await readDeployment(root)).approvalHelper, Buffer.from(source).toString('base64'));
   await writeFile(file, 'exit 0\n');
   assert.equal((await readDeployment(root)).approvalHelper, undefined);
-});
-
-test('N02-R01 explicit CLI config values can start with dashes', {
-  skip: process.platform !== 'win32'
-}, async t => {
-  // The runner may expose TEMP through a Windows 8.3 alias.
-  const root = await realpath(await mkdtemp(join(tmpdir(), 'codex-bridge-n02-cli-')));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const caller = join(root, 'caller');
-  const install = join(root, 'install');
-  await Promise.all([caller, join(install, 'scripts'), join(install, 'src')].map(directory =>
-    mkdir(directory, { recursive: true })));
-  for (const file of ['package.json', 'scripts/cli.mjs', 'scripts/start.mjs', 'src/index.mjs', 'src/deployment.mjs', 'src/boundary.mjs']) {
-    await fs.copyFile(new URL('../' + file, import.meta.url), join(install, file));
-  }
-  // Exercise the real wrapper, PowerShell binding and Node projection. Exit after
-  // configuration selection, before doctor contacts even a synthetic endpoint.
-  const launcher = await readFile(new URL('../scripts/start-windows.ps1', import.meta.url), 'utf8');
-  const anchor = '$config = Get-LauncherConfig $node $project $configArguments';
-  assert.ok(launcher.includes(anchor));
-  await writeFile(join(install, 'scripts', 'start-windows.ps1'),
-    launcher.replace(anchor, anchor + '\nif ($Configure -and $config.port -eq 18985) { exit 37 }\n' +
-      '[pscustomobject]@{ port = $config.port; installed = [bool]$Installed; configure = [bool]$Configure; ' +
-      'doctor = [bool]$Doctor; lifecycle = $Lifecycle; autostart = $Autostart; node = $NodeExecutable; path = $config.configPath; instanceId = $config.instanceId } | ConvertTo-Json -Compress\nexit 0'));
-  const unusual = join(caller, '--workspace.json');
-  await writeFile(unusual, '{"port":18983}');
-  await writeFile(join(caller, 'regular.json'), '{"port":18984}');
-  await writeFile(join(caller, 'with spaces.json'), '{"port":18986}');
-  await writeFile(join(caller, 'forward-exit.json'), '{"port":18985}');
-  const options = {
-    cwd: caller, encoding: 'utf8', timeout: 15000, windowsHide: true,
-    env: { ...process.env, LOCALAPPDATA: join(root, 'data'), CODEX_BRIDGE_TOKEN: token,
-      CODEX_BRIDGE_EXPECT_INSTANCE: 'fixture-stop-before-startup' }
-  };
-  const node = (...args) => spawnSync(process.execPath, [entry, ...args], options);
-  const windows = (...args) => spawnSync(process.execPath, [
-    join(install, 'scripts', 'start.mjs'), '--doctor', ...args
-  ], options);
-  const installed = (...args) => spawnSync(process.execPath, [join(install, 'scripts', 'cli.mjs'), ...args], options);
-  const cases = [
-    ['--workspace.json', 18983], ['.\\--workspace.json', 18983],
-    ['regular.json', 18984], [unusual, 18983]
-  ];
-  for (const [file, port] of cases) {
-    const probe = node('--launcher-config', file);
-    assert.equal(probe.status, 0, probe.stderr);
-    assert.equal(JSON.parse(probe.stdout).port, port);
-    const wrapper = windows('--config', file);
-    assert.equal(wrapper.status, 0, wrapper.stderr);
-    assert.equal(JSON.parse(wrapper.stdout).port, port, wrapper.stdout);
-    const packaged = installed('doctor', '--config', file);
-    assert.equal(packaged.status, 0, packaged.stderr);
-    const projection = JSON.parse(packaged.stdout);
-    assert.equal(projection.port, port);
-    assert.equal(projection.installed, true);
-    assert.equal(projection.doctor, true);
-  }
-  const direct = node('--', '--workspace.json');
-  assert.equal(direct.status, 1);
-  assert.match(direct.stderr, /configuration changed before startup/);
-  for (const args of [['--workspace.json'], ['--'], ['--web-approvals'], ['regular.json', 'extra']]) {
-    const result = node(...args);
-    assert.equal(result.status, 1);
-    assert.match(result.stderr, /Usage:/);
-  }
-  for (const args of [['--unknown'], ['--config'], ['--config', '--doctor'],
-    ['--config', 'regular.json', '--config', 'regular.json'], ['--config', 'regular.json', 'extra']]) {
-    const result = windows(...args);
-    assert.equal(result.status, 1);
-    assert.match(result.stderr, /^Usage: npm run start, npm run start:configure, or npm run doctor/);
-  }
-  for (const result of [node('--launcher-config', '--missing.json'), windows('--config', '--missing.json')]) {
-    assert.equal(result.status, 1);
-    assert.match(result.stderr, /Cannot read the local Bridge JSON configuration/);
-  }
-  const plainStart = installed('start', '--config', '--workspace.json');
-  assert.equal(plainStart.status, 0, plainStart.stderr);
-  const started = JSON.parse(plainStart.stdout);
-  assert.equal(started.port, 18983);
-  assert.equal(started.path, unusual);
-  assert.equal(started.installed, true);
-  assert.equal(started.configure, false);
-  assert.equal(started.doctor, false);
-  assert.equal(started.lifecycle, 'start');
-  const foreground = installed('start', '--foreground', '--config', 'with spaces.json');
-  assert.equal(foreground.status, 0, foreground.stderr);
-  assert.equal(JSON.parse(foreground.stdout).lifecycle, '');
-  for (const command of ['stop', 'restart', 'status', 'logs']) {
-    const result = installed(command, '--config', '--workspace.json');
-    assert.equal(result.status, 0, result.stderr);
-    assert.equal(JSON.parse(result.stdout).lifecycle, command);
-    assert.equal(installed(command, '--foreground').status, 1);
-  }
-  for (const action of ['enable', 'disable', 'status']) {
-    const packaged = installed('autostart', action, '--config', 'with spaces.json');
-    const source = spawnSync(process.execPath, [join(install, 'scripts', 'start.mjs'), '--autostart', action, '--config', 'with spaces.json'], options);
-    assert.equal(packaged.status, 0, packaged.stderr);
-    assert.equal(source.status, 0, source.stderr);
-    const result = JSON.parse(packaged.stdout);
-    assert.equal(result.autostart, action);
-    assert.equal(result.lifecycle, '');
-    assert.equal(result.path, join(caller, 'with spaces.json'));
-    assert.equal(result.node, process.execPath);
-    assert.deepEqual(JSON.parse(source.stdout), { ...result, installed: false });
-  }
-  for (const options of [[], ['unknown'], ['status', 'extra'], ['enable', '--config']]) {
-    assert.equal(installed('autostart', ...options).status, 1);
-  }
-  for (const [file, port] of [...cases, ['with spaces.json', 18986]]) {
-    const original = installed('start', '--configure', '--config', file);
-    const alias = installed('configure', '--config', file);
-    assert.equal(original.status, 0, original.stderr);
-    assert.equal(alias.status, 0, alias.stderr);
-    const projection = JSON.parse(alias.stdout);
-    assert.deepEqual(projection, JSON.parse(original.stdout));
-    assert.equal(projection.port, port);
-    assert.equal(projection.path, resolve(caller, file));
-    assert.equal(projection.installed, true);
-    assert.equal(projection.configure, true);
-    assert.equal(projection.doctor, false);
-    assert.match(projection.instanceId, /^[a-f0-9]{64}$/);
-  }
-  const help = installed('--help');
-  assert.equal(help.status, 0, help.stderr);
-  assert.match(help.stdout, /^Usage: codex-bridge .*\| configure \| doctor\]/);
-  assert.doesNotMatch(help.stdout, /npm run/);
-  for (const command of [['start'], ['doctor'], ['configure'], ['start', '--configure']]) {
-    for (const args of [['--config'], ['--unknown'], ['--config', 'regular.json', '--config', 'regular.json'],
-      ['--config', 'regular.json', 'extra']]) {
-      const result = installed(...command, ...args);
-      assert.equal(result.status, 1);
-      assert.equal(result.stderr, help.stdout, [...command, ...args].join(' '));
-    }
-  }
-  for (const args of [['start', '--doctor'], ['doctor', '--configure'], ['configure', '--configure'],
-    ['configure', '--config', '--configure'], ['start', '--configure', '--configure']]) {
-    const result = installed(...args);
-    assert.equal(result.status, 1);
-    assert.equal(result.stderr, help.stdout, args.join(' '));
-  }
-  assert.equal(installed('start', '--configure', '--config', 'forward-exit.json').status, 37);
-  assert.equal(installed('configure', '--config', 'forward-exit.json').status, 37);
-});
-
-test('managed Bridge rejects an unbound local approval helper before starting', async t => {
-  const root = await realpath(await mkdtemp(join(tmpdir(), 'codex-bridge-no-tty-')));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const config = join(root, 'config.json');
-  await writeFile(config, '{}');
-  const result = spawnSync(process.execPath, [entry, config], {
-    cwd: root, encoding: 'utf8', timeout: 10000, windowsHide: true,
-    env: { ...process.env, LOCALAPPDATA: root, XDG_DATA_HOME: root, HOME: root, USERPROFILE: root,
-      CODEX_BRIDGE_EXPECT_INSTANCE: '', CODEX_BRIDGE_TOKEN: token, CODEX_BRIDGE_LOCAL_APPROVAL_PWSH: 'pwsh.exe' }
-  });
-  assert.equal(result.status, 1, result.stderr);
-  assert.match(result.stderr, /Invalid local Windows approval helper/);
 });
 
 test('managed confirmation only accepts a fresh reply from the current helper invocation', async () => {
@@ -312,186 +160,6 @@ test('managed confirmation only accepts a fresh reply from the current helper in
   assert.equal(await inaccessible, false);
   assert.equal(await confirm(request(undefined, Date.now() - 1)), false);
   assert.equal(replies.length, 4);
-});
-
-test('N01 package CLI help, version and unknown command work without user configuration', async () => {
-  const cli = fileURLToPath(new URL('../scripts/cli.mjs', import.meta.url));
-  const run = (...args) => spawnSync(process.execPath, [cli, ...args], { encoding: 'utf8', cwd: tmpdir(), windowsHide: true });
-  const help = run('--help');
-  assert.equal(help.status, 0, help.stderr);
-  const noArgs = run();
-  assert.equal(noArgs.status, 0, noArgs.stderr);
-  assert.match(help.stdout, /^Usage: codex-bridge/);
-  assert.match(help.stdout, /codex-bridge config edit \[--config <path>\]/);
-  assert.match(help.stdout, /configure is equivalent to start --configure and may start Bridge and Tunnel/);
-  assert.equal(noArgs.stdout, help.stdout);
-  const version = run('--version');
-  assert.equal(version.status, 0, version.stderr);
-  assert.equal(version.stdout.trim(), JSON.parse(await readFile(new URL('../package.json', import.meta.url))).version);
-  for (const args of [['--version', 'extra'], ['--help', 'extra'], ['invalid']]) {
-    const result = run(...args);
-    assert.equal(result.status, 1);
-    assert.equal(result.stderr, help.stdout);
-    assert.doesNotMatch(result.stderr, /npm run/);
-  }
-  const badEdit = run('config', 'edit', '--config');
-  assert.equal(badEdit.status, 1);
-  assert.match(badEdit.stderr, process.platform === 'win32' ? /Usage: codex-bridge config edit/ : /only available on Windows/);
-});
-
-test('config edit creates a Windows template once and opens existing files without replacing them', {
-  skip: process.platform !== 'win32'
-}, async t => {
-  const root = await realpath(await mkdtemp(join(tmpdir(), 'bridge-config-edit-')));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const warnings = [];
-  const launches = [];
-  const spawnEditor = (...args) => {
-    launches.push(args);
-    const child = new EventEmitter();
-    child.unref = () => {};
-    queueMicrotask(() => child.emit('spawn'));
-    return child;
-  };
-  const systemRoot = join(root, 'Windows');
-  const notepad = join(systemRoot, 'System32', 'notepad.exe');
-  await mkdir(join(systemRoot, 'System32'), { recursive: true });
-  await writeFile(notepad, 'synthetic system executable');
-  await writeFile(join(root, 'notepad.exe'), 'synthetic caller executable');
-  const options = { dataRoot: join(root, 'user data', 'CodexBridge'), systemRoot, cwd: root, spawnEditor, warn: text => warnings.push(text) };
-  for (const invalidRoot of ['', 'relative-windows', join(root, 'missing Notepad')]) {
-    await assert.rejects(editConfig([], { ...options, systemRoot: invalidRoot }), /Could not locate Notepad.*SystemRoot/);
-    assert.equal(launches.length, 0);
-  }
-  const file = join(options.dataRoot, 'config.json');
-  let busyStats = 0;
-  const concurrent = { ...options, statConfig: async file => {
-    if (busyStats < 2) {
-      busyStats++;
-      throw Object.assign(new Error('synthetic Windows sharing violation'), { code: 'EBUSY' });
-    }
-    return fs.stat(file);
-  } };
-  await Promise.all([editConfig([], concurrent), editConfig([], concurrent)]);
-  assert.equal(busyStats, 2);
-  assert.deepEqual(await readFile(file), await readFile(new URL('../config.example.json', import.meta.url)));
-  assert.equal(warnings.filter(warning => warning.includes('Created an advanced configuration template')).length, 1);
-  assert.match(warnings.join('\n'), /allowedRoots.*existing absolute.*danger-full-access.*file and network/);
-  const notepadOptions = { shell: false, detached: true, stdio: 'ignore' };
-  const expectedLaunch = [notepad, [await realpath(file)], notepadOptions];
-  assert.deepEqual(launches, [expectedLaunch, expectedLaunch]);
-
-  const personal = '{"defaultReasoningEffort":"xhigh"}\n';
-  await writeFile(file, personal);
-  warnings.length = 0;
-  await editConfig([], options);
-  assert.equal(await readFile(file, 'utf8'), personal);
-  assert.deepEqual(warnings, []);
-  assert.deepEqual(launches.at(-1), expectedLaunch);
-
-  const custom = join('custom dir', 'with spaces & punctuation.json');
-  const customFile = join(root, custom);
-  await editConfig(['--config', custom], options);
-  assert.deepEqual(await readFile(customFile), await readFile(new URL('../config.example.json', import.meta.url)));
-  assert.deepEqual(launches.at(-1), [notepad, [await realpath(customFile)], notepadOptions]);
-
-  await writeFile(customFile, '{bad json');
-  warnings.length = 0;
-  await editConfig(['--config', customFile], options);
-  assert.deepEqual(warnings, ['The Bridge configuration contains invalid JSON. You can fix it in Notepad.']);
-  assert.equal(await readFile(customFile, 'utf8'), '{bad json');
-  assert.deepEqual(launches.at(-1), [notepad, [await realpath(customFile)], notepadOptions]);
-
-  for (const args of [['--config'], ['--config', ''], ['--config', ' '], ['--config', '--help'], ['--unknown', file],
-    ['--config', file, 'extra']]) {
-    await assert.rejects(editConfig(args, options), /Usage: codex-bridge config edit/);
-  }
-  for (const argument of ['C:relative.json', '/rooted.json', '//./pipe/editor', 'config.json:stream', 'NUL.json', 'invalid\0.json']) {
-    await assert.rejects(editConfig(['--config', argument], options), /Invalid configuration path/);
-  }
-  await assert.rejects(editConfig(['--config', 'tunnel.local.json'], options), /Credential files cannot be opened/);
-  assert.equal(launches.length, 5);
-
-  const failedEditor = () => {
-    const child = new EventEmitter();
-    queueMicrotask(() => child.emit('error', new Error('fixture spawn failure')));
-    return child;
-  };
-  await assert.rejects(editConfig([], { ...options, spawnEditor: failedEditor }), /Could not start Notepad/);
-  assert.equal(await readFile(file, 'utf8'), personal);
-});
-
-test('config edit rejects NTFS credential hard links and unverifiable link counts', {
-  skip: process.platform !== 'win32'
-}, async t => {
-  const root = await realpath(await mkdtemp(join(tmpdir(), 'bridge-config-links-')));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const systemRoot = join(root, 'Windows');
-  await mkdir(join(systemRoot, 'System32'), { recursive: true });
-  await writeFile(join(systemRoot, 'System32', 'notepad.exe'), 'synthetic executable');
-  let launches = 0;
-  const options = { systemRoot, cwd: root, spawnEditor: () => { launches++; assert.fail('opened protected file'); },
-    warn: () => assert.fail('read protected fixture contents') };
-  for (const [name, alias] of [['tunnel.local.json', 'tunnel-alias.json'], ['bridge-token', 'token-alias.json']]) {
-    await writeFile(join(root, name), 'synthetic non-JSON credential');
-    await fs.link(join(root, name), join(root, alias));
-    assert.equal((await fs.stat(join(root, alias))).nlink, 2);
-    await assert.rejects(editConfig(['--config', name], options), /Credential files cannot be opened/);
-    await assert.rejects(editConfig(['--config', alias], options), /exactly one hard link/);
-  }
-  await writeFile(join(root, 'ordinary.json'), '{}');
-  await assert.rejects(editConfig(['--config', 'ordinary.json'], {
-    ...options, statConfig: async () => ({ isFile: () => true })
-  }), /exactly one hard link/);
-  let checks = 0;
-  await assert.rejects(editConfig(['--config', 'ordinary.json'], {
-    ...options, statConfig: async () => ({ isFile: () => true, nlink: ++checks === 1 ? 1 : undefined })
-  }), /exactly one hard link/);
-  assert.equal(checks, 2);
-  assert.equal(launches, 0);
-});
-
-test('config edit rejects a relative LOCALAPPDATA for the default and preserves explicit local paths', {
-  skip: process.platform !== 'win32'
-}, async t => {
-  const root = await realpath(await mkdtemp(join(tmpdir(), 'bridge-config-root-')));
-  const previous = process.env.LOCALAPPDATA;
-  t.after(async () => {
-    if (previous === undefined) delete process.env.LOCALAPPDATA;
-    else process.env.LOCALAPPDATA = previous;
-    await rm(root, { recursive: true, force: true });
-  });
-  const systemRoot = join(root, 'Windows');
-  const notepad = join(systemRoot, 'System32', 'notepad.exe');
-  await mkdir(join(systemRoot, 'System32'), { recursive: true });
-  await writeFile(notepad, 'synthetic executable');
-  const launches = [];
-  const options = { systemRoot, cwd: root, warn: () => {}, spawnEditor: (command, args) => {
-    launches.push([command, args]);
-    const child = new EventEmitter();
-    child.unref = () => {};
-    queueMicrotask(() => child.emit('spawn'));
-    return child;
-  } };
-  process.env.LOCALAPPDATA = 'relative-local';
-  await assert.rejects(editConfig([], options), /Invalid local Bridge data directory/);
-  await assert.rejects(access(join(root, 'relative-local')), { code: 'ENOENT' });
-  await assert.rejects(access(join(root, 'CodexBridge')), { code: 'ENOENT' });
-  assert.deepEqual(launches, []);
-  await editConfig(['--config', 'explicit.json'], options);
-  process.env.LOCALAPPDATA = join(root, 'absolute-local');
-  await editConfig([], options);
-  assert.deepEqual(launches, [
-    [notepad, [await realpath(join(root, 'explicit.json'))]],
-    [notepad, [await realpath(join(process.env.LOCALAPPDATA, 'CodexBridge/config.json'))]]
-  ]);
-});
-
-test('config edit declines on non-Windows before spawning an editor', async () => {
-  await assert.rejects(editConfig([], {
-    platform: 'linux',
-    spawnEditor: () => assert.fail('config edit started an editor on a non-Windows system')
-  }), /only available on Windows/);
 });
 
 test('N01 staged package identity checks files and resolved dependency versions without Git', async t => {
@@ -555,12 +223,12 @@ test('N01 staged package identity checks files and resolved dependency versions 
       assert.equal(tampered.approvalHelper, undefined);
       const config = join(fixture, 'config.json');
       await writeFile(config, '{}');
-      const refused = spawnSync(process.execPath, [join(stage, 'src', 'index.mjs'), '--installed', config], {
+      const refused = spawnSync(process.execPath, [join(stage, 'scripts', 'cli.mjs'), 'start', '--config', config], {
         encoding: 'utf8', windowsHide: true, timeout: 10000, cwd: fixture,
         env: { ...process.env, LOCALAPPDATA: fixture, CODEX_BRIDGE_TOKEN: token, CODEX_BRIDGE_EXPECT_INSTANCE: '' }
       });
       assert.equal(refused.status, 1, refused.stderr);
-      assert.match(refused.stderr, /Could not verify the installed Bridge package/);
+      assert.match(refused.stderr, /deployment-integrity-unverified/);
       assert.equal(await confirm({
         method: 'isolated synthetic request', params: marker('request-marker', 'must stay data'),
         expiresAt: Date.now() + 10000, signal: new AbortController().signal
@@ -662,7 +330,7 @@ test('N01 installed start refuses missing dependencies before writing program or
     env: { ...process.env, PATH: fixture + delimiter + process.env.PATH, N01_TRAP: marker, LOCALAPPDATA: local }
   });
   assert.equal(result.status, 1, result.stderr);
-  assert.match(result.stderr, /Reinstall the approved package with npm/);
+  assert.match(result.stderr, /deployment-integrity-unverified/);
   for (const file of [marker, join(stage, 'node_modules'), join(local, 'CodexBridge')]) {
     await assert.rejects(access(file), { code: 'ENOENT' });
   }
@@ -926,21 +594,28 @@ test('N03 doctor classifies unavailable entry, unknown source and bounded invent
   ]) assert.deepEqual(await inspect(rows, { run }), { inventory, runtime: 'not-checked' });
 });
 
-function launch(config, overrides = {}, options = [], controlledStop = false) {
-  // Windows ChildProcess.kill cannot deliver a catchable SIGTERM to this fixture CLI.
-  const signalFixture = controlledStop ? ['--import', 'data:text/javascript,' + encodeURIComponent(
-    "process.once('message', message => { if (message === 'fixture-stop') { process.disconnect(); process.emit('SIGTERM'); } });"
-  )] : [];
-  const child = spawn(process.execPath, [...signalFixture, entry, ...options, config], {
-    env: { ...process.env, CODEX_BRIDGE_TOKEN: token, ...overrides },
-    stdio: ['ignore', 'pipe', 'pipe', ...(controlledStop ? ['ipc'] : [])], windowsHide: true
+async function launch(config, root) {
+  const deployment = await requireDeployment();
+  const data = process.platform === 'win32' ? root : join(root, '.local', 'share');
+  const instance = await selectInstance(config, root, join(data, 'CodexBridge'));
+  await mkdir(instance.dataRoot, { recursive: true, mode: 0o700 });
+  const runId = 'd4304f34-cfd1-4998-aa62-3e4167717359';
+  const run = join(instance.directory, 'runs', runId);
+  await mkdir(run, { recursive: true, mode: 0o700 });
+  const snapshot = { ...await startupSnapshot(instance, deployment, { prepareWorkspace: true }), runId };
+  const file = join(run, 'snapshot.json');
+  await writeFile(file, JSON.stringify(snapshot), { mode: 0o600 });
+  const child = fork(entry, [], {
+    env: { ...process.env, HOME: root, USERPROFILE: root, LOCALAPPDATA: root },
+    stdio: ['ignore', 'pipe', 'pipe', 'ipc'], windowsHide: true
   });
   let stdout = '', stderr = '';
   child.stdout.on('data', bytes => { stdout += bytes; });
   child.stderr.on('data', bytes => { stderr += bytes; });
   const closed = once(child, 'close').then(([code]) => ({ code, stdout, stderr }));
+  child.send({ file, root: instance.dataRoot, token, instanceId: instance.instanceId, runId, snapshotHash: digest(snapshot) });
   const stop = () => {
-    if (child.connected) child.send('fixture-stop', () => {});
+    if (child.connected) child.send('stop', () => {});
     return closed;
   };
   return { child, closed, stop, output: () => ({ stdout, stderr }) };
@@ -1021,172 +696,6 @@ test('native executable identity rejects changed bytes and a missing executable'
   await assert.rejects(verifyNativeExecutable(file, pinned, { cwd: root }, true), { reason: 'native-identity-unavailable' });
 });
 
-test('legacy web approval flag is rejected before loading explicit local policies', async t => {
-  const root = await mkdtemp(join(tmpdir(), 'bridge-startup-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const config = join(root, 'config.json');
-  for (const policy of [
-    { approvalPolicy: 'never', approvalsReviewer: 'user' },
-    { approvalPolicy: 'on-request', approvalsReviewer: 'auto_review' }
-  ]) {
-    const bytes = JSON.stringify(policy);
-    await writeFile(config, bytes);
-    const rejected = await launch(config, {}, ['--web-approvals']).closed;
-    assert.equal(rejected.code, 1);
-    assert.match(rejected.stderr, /--web-approvals is no longer supported/);
-    assert.equal(rejected.stdout, '');
-    assert.equal(await readFile(config, 'utf8'), bytes);
-  }
-});
-
-test('CLI rejects invalid host, missing token and non-native executable before listening', async t => {
-  const root = await mkdtemp(join(tmpdir(), 'bridge-startup-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const config = join(root, 'config.json');
-  const base = { allowedRoots: [root], codexExecutable: join(root, 'absent.exe') };
-  await writeFile(config, JSON.stringify({ ...base, host: '0.0.0.0' }));
-  const host = await launch(config).closed;
-  assert.equal(host.code, 1);
-  assert.match(host.stderr, /IPv4 loopback/);
-  const missingToken = await launch(config, { CODEX_BRIDGE_TOKEN: '' }).closed;
-  assert.equal(missingToken.code, 1);
-  assert.match(missingToken.stderr, /Set CODEX_BRIDGE_TOKEN/);
-  await writeFile(config, JSON.stringify(base));
-  const executable = await launch(config).closed;
-  assert.equal(executable.code, 1);
-  assert.match(executable.stderr, /must resolve to the native executable/);
-  assert.equal(executable.stdout, '');
-  assert.doesNotMatch(executable.stderr, new RegExp(token));
-  await writeFile(config, JSON.stringify({ sandbox: 'workspace-write' }));
-  const writeScope = await launch(config).closed;
-  assert.equal(writeScope.code, 1);
-  assert.match(writeScope.stderr, /explicit authorized project directories for workspace-write/);
-  await writeFile(config, JSON.stringify({ sandbox: 'danger-full-access' }));
-  const fullAccessScope = await launch(config).closed;
-  assert.equal(fullAccessScope.code, 1);
-  assert.match(fullAccessScope.stderr, /explicit authorized project directories for danger-full-access/);
-
-  const invalidOptions = [
-    [{ approvalPolicy: 'always' }, /Invalid local approvalPolicy/],
-    [{ approvalsReviewer: 'autoReview' }, /Invalid local approvalsReviewer/],
-    [{ approvalsReviewer: 'auto_review', approvalPolicy: 'never' }, /auto_review requires approvalPolicy on-request/],
-    [{ defaultModel: 'contains whitespace' }, /Invalid local defaultModel/],
-    [{ defaultReasoningEffort: 'very high' }, /Invalid local defaultReasoningEffort/],
-    [{ tempArtifactsDir: 'relative/path' }, /Invalid local tempArtifactsDir/],
-    [{ tempArtifactsDir: null }, /Invalid local tempArtifactsDir/],
-    [{ tempArtifactsDir: join(root, 'line\nbreak') }, /Invalid local tempArtifactsDir/],
-    [{ sandbox: 'danger-full-access', workspaceWrite: { networkAccess: true } }, /workspaceWrite; requires/],
-    [{ sandbox: 'workspace-write', workspaceWrite: { networkAccess: 'true' } }, /workspaceWrite\.networkAccess/],
-    [{ sandbox: 'workspace-write', workspaceWrite: { writableRoots: [] } }, /Invalid local workspaceWrite fields/]
-  ];
-  for (const [options, message] of invalidOptions) {
-    await writeFile(config, JSON.stringify({ ...base, ...options }));
-    const result = await launch(config).closed;
-    assert.equal(result.code, 1);
-    assert.match(result.stderr, message);
-  }
-});
-
-// Real CLI/SDK HTTP and OS pipes, with an App Server fixture executable.
-test('CLI owns one child across multiple MCP exchanges and shuts down only that child', { skip: process.platform === 'win32', timeout: 15000 }, async t => {
-  const root = await mkdtemp(join(tmpdir(), 'bridge-startup-'));
-  const config = join(root, 'config.json');
-  const executable = join(root, 'codex');
-  const port = await freePort();
-  const tempArtifactsDir = join(root, 'temporary artifacts');
-  await writeFile(executable, `#!${process.execPath}
-const fs = require('node:fs');
-const path = require('node:path');
-const args = process.argv.slice(2);
-if (args[0] === '--version') { console.log('codex-cli 1.2.3'); process.exit(0); }
-if (args[1] === 'generate-json-schema') {
-  if (args.includes('--help')) { console.log('  --out <DIR>'); process.exit(0); }
-  if (args.includes('--experimental')) process.exit(2);
-  const root = args[3];
-  const object = { type: 'object' };
-  fs.mkdirSync(path.join(root, 'v2'));
-  fs.mkdirSync(path.join(root, 'v1'));
-  function put(name, data) { fs.writeFileSync(path.join(root, name), JSON.stringify(data)); }
-  put('ClientRequest.json', { oneOf: [
-    { properties: { method: { const: 'thread/read' }, params: { type: 'object', properties: {
-      threadId: { type: 'string' }, includeTurns: { type: 'boolean' }
-    } } } },
-    { properties: { method: { const: 'thread/start' }, params: { type: 'object', properties: {
-      config: { type: 'object', properties: { model_reasoning_effort: { type: 'string' } } }
-    } } } }
-  ] });
-  put('ServerRequest.json', { oneOf: [] });
-  put('ServerNotification.json', { oneOf: [] });
-  put('v1/InitializeResponse.json', { type: 'object', required: ['userAgent'], properties: { userAgent: { type: 'string' } } });
-  put('v2/ThreadReadResponse.json', object);
-  put('v2/ThreadStartResponse.json', object);
-  process.exit(0);
-}
-fs.appendFileSync(path.join(process.cwd(), 'fixture-starts'), process.pid + '\\n');
-if (process.env.CODEX_BRIDGE_TOKEN) process.exit(3);
-const reader = require('node:readline').createInterface({ input: process.stdin });
-reader.on('line', line => {
-  const message = JSON.parse(line);
-  if (message.method === 'initialize') {
-    if (message.params.capabilities.experimentalApi !== false) process.exit(4);
-    console.log(JSON.stringify({ id: message.id, result: { userAgent: 'fixture' } }));
-  }
-});
-`, { mode: 0o700 });
-  await writeFile(config, JSON.stringify({ port, tempArtifactsDir }));
-  const { child, closed, output } = launch(config, { HOME: root, PATH: root + delimiter + process.env.PATH });
-  t.after(async () => {
-    child.kill('SIGTERM');
-    await closed;
-    await rm(root, { recursive: true, force: true });
-  });
-  await waitUntilReady({ child, closed, output });
-  const url = new URL(`http://127.0.0.1:${port}/mcp`);
-  const probe = await fetch(url, {
-    method: 'POST',
-    headers: { 'x-codex-bridge-token': token, 'mcp-protocol-version': '2025-06-18',
-      accept: 'application/json, text/event-stream', 'content-type': 'application/json' },
-    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call',
-      params: { name: 'codex_query', arguments: { method: 'bridge/status' } } })
-  });
-  assert.equal((await probe.json()).result.structuredContent.result.ready, true);
-  const clients = [];
-  t.after(() => Promise.all(clients.map(client => client.close())));
-  const epochs = [];
-  for (let i = 0; i < 2; i++) {
-    const client = new Client({ name: 'startup-test', version: '1.0.0' });
-    clients.push(client);
-    await client.connect(new StreamableHTTPClientTransport(url, { requestInit: { headers: { 'x-codex-bridge-token': token } } }));
-    const { tools } = await client.listTools();
-    assert.deepEqual(tools.map(tool => tool.name).sort(),
-      ['codex_call', 'codex_progress_card', 'codex_progress_read', 'codex_query', 'codex_receive', 'codex_respond']);
-    const r = await client.callTool({ name: 'codex_query', arguments: { method: 'bridge/status' } });
-    assert.equal(r.structuredContent.result.ready, true);
-    assert.equal(r.structuredContent.result.version, 'codex-cli 1.2.3');
-    assert.equal(r.structuredContent.result.approvalPolicy, 'on-request');
-    assert.equal(r.structuredContent.result.approvalsReviewer, 'user');
-    assert.equal(r.structuredContent.result.tempArtifactsDir, tempArtifactsDir);
-    assert.equal(r.structuredContent.result.defaultReasoningEffort, 'high');
-    assert.equal(r.structuredContent.result.methods.includes('collaborationMode/list'), false);
-    epochs.push(r.structuredContent.epoch);
-    await client.close();
-  }
-  assert.equal(epochs[0], epochs[1]);
-  const starts = (await readFile(join(root, '.local', 'share', 'CodexBridge', 'workspace', 'fixture-starts'), 'utf8')).trim().split('\n');
-  assert.equal(starts.length, 1);
-  assert.doesNotThrow(() => process.kill(Number(starts[0]), 0));
-  child.kill('SIGTERM');
-  const stopped = await closed;
-  assert.equal(stopped.code, 0);
-  assert.match(stopped.stdout, /Codex Bridge stopped \(native shutdown confirmed\)/);
-  assert.throws(() => process.kill(Number(starts[0]), 0), { code: 'ESRCH' });
-
-  await writeFile(config, JSON.stringify({ port, approvalsReviewer: 'auto_review' }));
-  const unsupported = await launch(config, { HOME: root, PATH: root + delimiter + process.env.PATH }).closed;
-  assert.equal(unsupported.code, 1);
-  assert.match(unsupported.stderr, /Installed protocol does not support approvalsReviewer auto_review/);
-});
-
 const nativeExecutable = process.env.BRIDGE_TEST_CODEX_EXECUTABLE;
 const nativeCases = [
   { sandbox: 'read-only' },
@@ -1197,7 +706,7 @@ const nativeCases = [
 for (const { sandbox, networkAccess, approvalPolicy, approvalsReviewer, defaultModel, defaultReasoningEffort } of nativeCases) {
   const description = networkAccess === undefined ? sandbox : `${sandbox} with network ${networkAccess ? 'on' : 'off'}`;
   test(`installed native executable checks ${description} without starting a model Turn`, { skip: !nativeExecutable, timeout: 90000 }, async t => {
-    const root = await mkdtemp(join(tmpdir(), 'bridge-native-smoke-'));
+    const root = await realpath(await mkdtemp(join(process.platform === 'win32' ? tmpdir() : homedir(), 'bridge-native-smoke-')));
     assert.equal((await resolveCodexExecutable()).toLowerCase(), (await resolveCodexExecutable(nativeExecutable)).toLowerCase());
     let bridge, client, ready = false;
     t.after(async () => {
@@ -1233,14 +742,14 @@ for (const { sandbox, networkAccess, approvalPolicy, approvalsReviewer, defaultM
     const port = await freePort();
     const data = process.platform === 'win32' ? root : join(root, '.local', 'share');
     const cwd = join(data, 'CodexBridge', 'workspace');
-    if (sandbox !== 'read-only') await mkdir(cwd, { recursive: true });
+    if (sandbox !== 'read-only') await mkdir(cwd, { recursive: true, mode: 0o700 });
     const workspaceWrite = networkAccess === undefined ? undefined : { networkAccess };
     const tempArtifactsDir = sandbox === 'danger-full-access' ? join(root, 'temporary artifacts') : undefined;
     await writeFile(config, JSON.stringify({
-      port, ...(sandbox === 'read-only' ? {} : { sandbox, allowedRoots: [cwd] }),
+      port, codexExecutable: nativeExecutable, ...(sandbox === 'read-only' ? {} : { sandbox, allowedRoots: [cwd] }),
       approvalPolicy, approvalsReviewer, workspaceWrite, defaultModel, defaultReasoningEffort, tempArtifactsDir
     }));
-    bridge = launch(config, process.platform === 'win32' ? { LOCALAPPDATA: root } : { HOME: root }, [], true);
+    bridge = await launch(config, root);
     await waitUntilReady(bridge);
     ready = true;
     client = new Client({ name: 'bridge-native-smoke', version: '1.0.0' });

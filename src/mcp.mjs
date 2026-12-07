@@ -161,7 +161,7 @@ async function body(req) {
   return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks, size)));
 }
 // MCP exchanges own only their SDK transport, never the native connection or Thread.
-export async function startMcp({ bridge, capture = () => ({ bridge }), token, port = 8765, approvalHtml, progressHtml }) {
+export async function startMcp({ bridge, capture = () => ({ bridge }), token, port = 8765, approvalHtml, progressHtml, makeServer }) {
   if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{32,128}$/.test(token)) throw new Error('Independent random loopback token required');
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('Invalid port');
   let active = 0;
@@ -181,10 +181,10 @@ export async function startMcp({ bridge, capture = () => ({ bridge }), token, po
     let mcp;
     res.once('close', () => { active--; if (mcp) void mcp.close().catch(() => {}); });
     try {
-      const generation = capture();
+      const generation = makeServer ? null : capture();
       const parsed = await body(req);
       if (res.destroyed) return;
-      mcp = buildMcp(generation.bridge, generation.queryStatus, approvalHtml, progressHtml);
+      mcp = makeServer ? makeServer() : buildMcp(generation.bridge, generation.queryStatus, approvalHtml, progressHtml);
       const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
       await mcp.connect(transport);
       if (res.destroyed) { await mcp.close(); return; }

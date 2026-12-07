@@ -1,0 +1,190 @@
+param([Parameter(Mandatory)][string]$Operation)
+$ErrorActionPreference = 'Stop'
+
+function Process-Identity([int]$ProcessId) {
+    $process = Get-Process -Id $ProcessId -ErrorAction SilentlyContinue
+    if (!$process) { return $null }
+    $cim = Get-CimInstance Win32_Process -Filter "ProcessId = $ProcessId"
+    if (!$cim -or !$process.Path) { throw 'Process identity unknown' }
+    $owner = Invoke-CimMethod -InputObject $cim -MethodName GetOwnerSid
+    if ($owner.ReturnValue -ne 0) { throw 'Process owner unknown' }
+    @{
+        pid = $ProcessId
+        parent = [int]$cim.ParentProcessId
+        birth = [string]$process.StartTime.ToUniversalTime().Ticks
+        image = $process.Path
+        user = $owner.Sid
+    }
+}
+
+function Worker-Command([string]$Descriptor) {
+    $script = "$PSScriptRoot/windows-worker.ps1"
+    $file64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($script))
+    $record64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Descriptor))
+    $source = '& ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String(''' + $file64 +
+        '''))) -Descriptor ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String(''' + $record64 + ''')))'
+    [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($source))
+}
+
+function Test-Worker([int]$ProcessId, [string]$Descriptor) {
+    $cim = Get-CimInstance Win32_Process -Filter "ProcessId = $ProcessId"
+    $encoded = Worker-Command $Descriptor
+    $cim -and $cim.CommandLine.EndsWith(" -NoLogo -NoProfile -NonInteractive -EncodedCommand $encoded",
+        [StringComparison]::Ordinal)
+}
+
+function Schedule-Task($InputRecord) {
+    $scheduler = New-Object -ComObject 'Schedule.Service'
+    $scheduler.Connect()
+    $folder = $scheduler.GetFolder('\')
+    $task = $null
+    try { $task = $folder.GetTask($InputRecord.name) } catch {
+        if ($_.Exception.HResult -ne -2147024894) { throw }
+    }
+    $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $owner = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+    if ($task) {
+        $definition = $task.Definition
+        $action = $definition.Actions.Item(1)
+        if (!$InputRecord.definition -or $definition.Actions.Count -ne 1 -or $action.Type -ne 0 -or
+            $action.Path -ine $InputRecord.definition.node -or $action.Arguments -cne $InputRecord.definition.arguments -or
+            $action.WorkingDirectory -ine $InputRecord.definition.cwd -or $definition.Triggers.Count -ne 1 -or
+            $definition.Triggers.Item(1).Type -ne 9 -or !$definition.Triggers.Item(1).Enabled -or
+            $definition.Principal.LogonType -ne 3 -or $definition.Principal.RunLevel -ne 0) { return 'mismatch' }
+        foreach ($account in @($definition.Principal.UserId, $definition.Triggers.Item(1).UserId)) {
+            if ($account -ine $sid -and $account -ine $owner) { return 'mismatch' }
+        }
+        if ($InputRecord.action -eq 'disable') { $folder.DeleteTask($InputRecord.name, 0); return 'disabled' }
+        if ($InputRecord.action -eq 'enable' -and !$task.Enabled) { $task.Enabled = $true }
+        if ($task.Enabled) { return 'enabled' }
+        return 'disabled'
+    }
+    if ($InputRecord.action -ne 'enable') { return 'disabled' }
+    $definition = $scheduler.NewTask(0)
+    $definition.RegistrationInfo.Description = 'Codex Bridge managed login trigger'
+    $definition.Principal.UserId = $sid
+    $definition.Principal.LogonType = 3
+    $definition.Principal.RunLevel = 0
+    $definition.Settings.AllowDemandStart = $false
+    $definition.Settings.DisallowStartIfOnBatteries = $false
+    $definition.Settings.StopIfGoingOnBatteries = $false
+    $definition.Settings.ExecutionTimeLimit = 'PT0S'
+    $definition.Settings.MultipleInstances = 2
+    $definition.Settings.RestartCount = 0
+    $trigger = $definition.Triggers.Create(9)
+    $trigger.UserId = $sid
+    $trigger.Enabled = $true
+    $action = $definition.Actions.Create(0)
+    $action.Path = $InputRecord.definition.node
+    $action.Arguments = $InputRecord.definition.arguments
+    $action.WorkingDirectory = $InputRecord.definition.cwd
+    # TASK_CREATE only. Never replace a task that appeared after inspection.
+    $null = $folder.RegisterTaskDefinition($InputRecord.name, $definition, 2, $sid, $null, 3)
+    return 'enabled'
+}
+
+try {
+    $line = [Console]::In.ReadLine()
+    $data = $line | ConvertFrom-Json
+    $result = switch ($Operation) {
+        'lock' {
+            $until = [datetime]::UtcNow.AddMilliseconds($data.timeout)
+            $handle = $null
+            do {
+                try { $handle = [IO.File]::Open($data.path, 'OpenOrCreate', 'ReadWrite', 'None') }
+                catch [IO.IOException] {
+                    if (($_.Exception.HResult -band 0xffff) -notin 32,33) { throw }
+                    if ([datetime]::UtcNow -lt $until) { Start-Sleep -Milliseconds 100 }
+                }
+            } while (!$handle -and [datetime]::UtcNow -lt $until)
+            if (!$handle) { exit 75 }
+            try { [Console]::Out.WriteLine('locked'); $null = [Console]::In.ReadLine() }
+            finally { $handle.Dispose() }
+            exit 0
+        }
+        'identity' { Process-Identity ([int]$data.pid) }
+        'worker-identity' {
+            $observed = Process-Identity ([int]$data.pid)
+            if ($observed -and !(Test-Worker $data.pid $data.path)) { throw 'Unknown worker' }
+            $observed
+        }
+        'attach-job' {
+            $self = Get-CimInstance Win32_Process -Filter "ProcessId = $PID"
+            $owner = Process-Identity ([int]$data.pid)
+            if (!$owner -or $self.ParentProcessId -ne $owner.pid -or $owner.birth -cne $data.birth) { throw 'Unknown caller' }
+            . "$PSScriptRoot/windows-job.ps1"
+            Initialize-BridgeProcessNative
+            [BridgeProcessJob]::Attach($owner.pid, [long]$owner.birth)
+            $true
+        }
+        'listener' {
+            $matches = @(Get-NetTCPConnection -State Listen -ErrorAction Stop | Where-Object LocalPort -eq $data.port)
+            $matches.Count -eq 1 -and $matches[0].LocalAddress -eq '127.0.0.1' -and $matches[0].OwningProcess -eq $data.pid
+        }
+        'protect' { ConvertFrom-SecureString (ConvertTo-SecureString -String $data.value -AsPlainText -Force) }
+        'unprotect' { [Net.NetworkCredential]::new('', (ConvertTo-SecureString -String $data.value)).Password }
+        'autostart' { Schedule-Task $data }
+        'notice' {
+            if (![Environment]::UserInteractive -or !(Get-Process -Id $PID).SessionId) { $false; break }
+            $message = switch -CaseSensitive ($data.state) {
+                'connected' { 'OpenAI Tunnel polling is working.' }
+                'recovered' { 'Connection recovered. OpenAI Tunnel polling is working.' }
+                'waiting' { 'Tunnel polling is not confirmed. Check network access to OpenAI or use doctor.' }
+                'authorization-failed' { 'OpenAI rejected the Tunnel poll. Check Tunnel access and use configure if needed.' }
+                default { throw 'Unsupported notice' }
+            }
+            Add-Type -AssemblyName System.Windows.Forms
+            Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class BridgeNotice { [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int command); }'
+            $form = [Windows.Forms.Form]::new()
+            $form.Text = 'Codex Bridge'
+            $form.ShowInTaskbar = $false
+            $form.FormBorderStyle = 'FixedToolWindow'
+            $form.TopMost = $true
+            $form.StartPosition = 'Manual'
+            $form.Width = 420
+            $form.Height = 116
+            $area = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+            $form.Left = $area.Right - $form.Width - 12
+            $form.Top = $area.Bottom - $form.Height - 12
+            $label = [Windows.Forms.Label]::new()
+            $label.Dock = 'Fill'
+            $label.Padding = [Windows.Forms.Padding]::new(12)
+            $label.Text = $message
+            $form.Controls.Add($label)
+            $timer = [Windows.Forms.Timer]::new()
+            $timer.Interval = 7000
+            $timer.Add_Tick({ $form.Close() })
+            $form.Add_FormClosed({ [Windows.Forms.Application]::ExitThread() })
+            $timer.Start()
+            $null = [BridgeNotice]::ShowWindow($form.Handle, 4)
+            [Windows.Forms.Application]::Run()
+            $timer.Dispose()
+            $form.Dispose()
+            $true
+        }
+        'worker' {
+            . "$PSScriptRoot/windows-job.ps1"
+            Initialize-BridgeProcessNative
+            $encoded = Worker-Command $data.path
+            $worker = [BridgeProcessJob]::Start((Get-Process -Id $PID).Path, $encoded, $PSScriptRoot)
+            @{ pid = $worker.Id; birth = [string]$worker.StartTime.ToUniversalTime().Ticks }
+        }
+        'kill-worker' {
+            $worker = Get-Process -Id ([int]$data.pid) -ErrorAction SilentlyContinue
+            if (!$worker) { $true; break }
+            $null = $worker.Handle
+            $live = Process-Identity $worker.Id
+            if (!$live -or $data.birth -cne $live.birth -or $data.user -cne $live.user -or $data.image -ine $live.image -or
+                !(Test-Worker $data.pid $data.path)) {
+                throw 'Unknown worker'
+            }
+            $worker.Kill()
+            $worker.WaitForExit(10000)
+        }
+        default { throw 'Unsupported operation' }
+    }
+    if ($null -eq $result) { [Console]::Out.WriteLine('null'); exit 0 }
+    [Console]::Out.WriteLine((ConvertTo-Json -InputObject $result -Compress -Depth 5))
+} catch {
+    exit 1
+}

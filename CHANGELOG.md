@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Unify the npm and source CLI, verify Tunnel credentials before committing them, and add the Ubuntu systemd user-service candidate. Windows retains DPAPI and Job Object ownership. Ubuntu host and Connector acceptance remain open.
+- 统一 npm 与源码命令。连接凭据经验证与清理后提交。Ubuntu 候选使用 systemd 用户服务，Windows 保留 DPAPI 和 Job Object。Ubuntu 真机与 Connector 验收待完成。
+
 ## 1.0.2
 
 - Clarify installation, first-time setup and troubleshooting in the English and Chinese user guides.

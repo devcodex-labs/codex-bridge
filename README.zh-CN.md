@@ -1,6 +1,6 @@
 # Codex Bridge
 
-[English](README.md) · [Windows 指南](docs/windows-workspace.md) · [支持矩阵](docs/support-matrix.zh-CN.md)
+[English](README.md) · [Windows 指南](docs/windows-workspace.md) · [Ubuntu 指南](docs/ubuntu-workspace.md) · [支持矩阵](docs/support-matrix.zh-CN.md)
 
 Codex Bridge 把 ChatGPT 与本机 Codex 接起来。你可以在同一对话中讨论设计，让 Codex 到仓库里执行，查看实际证据，再决定下一步。目前实际验证的宿主是 ChatGPT。
 
@@ -24,7 +24,7 @@ Codex Bridge 把 ChatGPT 与本机 Codex 接起来。你可以在同一对话中
 - **在现有仓库中工作。** 让本机 Codex 在原生权限范围内查看代码、实现变更和运行测试，并在证据可用时回读真实任务状态、命令输出和测试结果。
 - **跟进和续接原生任务。** 新建或续接 Codex 会话和任务轮次，选择本机 Codex 支持的模型、推理强度和协作模式，并在 ChatGPT 中回答受支持的原生 Plan 提问。进度卡片可以刷新任务状态，在原生耗时可用时显示耗时。刷新行为取决于宿主和客户端。
 - **分开实现和审查。** 可以请宿主分别使用不同的 Codex 会话做开发和独立验证。如何分工由宿主或用户决定，Bridge 负责转发作用域内的请求和结果。
-- **在 Windows 后台运行。** 托管启动器提供状态查询、日志和可选的登录后自启。受支持的原生审批请求会转发，需要人工确认时仍须在本机独立确认。
+- **在后台运行。** 托管启动器提供状态查询、日志和可选的登录后自启。受支持的原生审批请求会转发，需要人工确认时仍须在本机独立确认。
 
 ## 与其他 Codex 使用方式的区别
 
@@ -78,7 +78,7 @@ Bridge 不实现 Agent Loop、执行引擎、远程桌面或独立文件系统�
 
 - **权限和费用。** Bridge 采用 MIT 许可证，可免费使用。ChatGPT、Codex 和上游服务各有访问条件和用量规则。按[首次连接指南](docs/windows-workspace.md#首次连接)核对工作区和 Platform 权限、已授权的 Tunnel、私有插件及受限的 Runtime API Key。
 - **本机可用性。** 电脑需要开机联网，Bridge 和 Tunnel Runtime 需要保持运行。Windows 启动器需要 Node.js、npm、PowerShell，以及已在本机登录的 Codex CLI。原生审批需要人工时，请在本机独立确认。
-- **数据和权限边界。** 代码在本机执行，但选定的请求、源码片段、命令输出和测试结果可能经私有连接进入宿主。仅供单一可信操作者使用，缩小授权项目范围，避免传入秘密，进一步分享前先核查输出。Bridge 监听回环地址，Windows 启动器使用 DPAPI 保护已保存的秘密。建议从最小权限开始。没有配置文件且未指定路径时，内建策略为只读。使用高级模板的完全访问权限前请先审查。
+- **数据和权限边界。** 代码在本机执行，但选定的请求、源码片段、命令输出和测试结果可能经私有连接进入宿主。仅供单一可信操作者使用，缩小授权项目范围，避免传入秘密，进一步分享前先核查输出。Bridge 监听回环地址，通过 Windows DPAPI 或 Ubuntu 私有文件权限保护已保存的秘密。建议从最小权限开始。没有配置文件且未指定路径时，内建策略为只读。使用高级模板的完全访问权限前请先审查。
 
 ## 环境要求
 
@@ -88,7 +88,7 @@ Bridge 不实现 Agent Loop、执行引擎、远程桌面或独立文件系统�
 
 ## 安装
 
-Windows 用户可以通过 [npm](https://www.npmjs.com/package/@devcodex/codex-bridge) 全局安装 Codex Bridge。安装后的 CLI 命令为 `codex-bridge`。
+通过 [npm](https://www.npmjs.com/package/@devcodex/codex-bridge) 全局安装 Codex Bridge。安装后的 CLI 命令为 `codex-bridge`。
 
 ```powershell
 npm install -g @devcodex/codex-bridge
@@ -97,17 +97,17 @@ codex-bridge --version
 
 首次使用请按下方快速开始完成配置。该实例已有保存的 Tunnel 凭据时，可直接运行 `codex-bridge start`。
 
-Windows 启动器会在缓存缺失时下载固定版本的 Tunnel Runtime。连接已获授权的上游服务需要联网。Linux 等非 Windows 平台请[从源码运行核心](docs/architecture.zh-CN.md#在非-windows-平台从源码运行核心)。安装版 CLI 的 `start` 和生命周期命令目前需要 Windows。
+启动器在缓存缺失时下载并校验固定版本的 OpenAI Tunnel Runtime。Windows 与 Ubuntu 候选采用同一包和命令。[Ubuntu 指南](docs/ubuntu-workspace.md)说明 systemd 前提及验收状态。
 
 ## 快速开始
 
-以下步骤使用 Windows 启动器。
+在本机 PowerShell 或 Ubuntu 终端执行命令。
 
 1. **确认组织和工作区权限。** 确认哪个 OpenAI Platform 组织拥有或管理 Tunnel，以及将在哪个 ChatGPT 工作区使用它。创建或编辑 Tunnel 需要 **Tunnels Read + Manage**，运行 Runtime 或在 ChatGPT 中选择 Tunnel 需要 **Tunnels Read + Use**。请 Platform 组织所有者或 RBAC 管理员授予对应权限。能否添加和使用私有自定义 MCP 服务器，还取决于账号开放情况、ChatGPT 工作区权限和安全设置。
 2. **获取 Tunnel ID。** 打开 [Platform Tunnels](https://platform.openai.com/settings/organization/tunnels)，创建或复用已获授权的 Tunnel。确认它关联到正确的 Platform 组织和目标 ChatGPT 工作区，然后复制 `tunnel_id`。
-3. **创建受限 Runtime API Key。** 在对应组织的 [API keys](https://platform.openai.com/settings/organization/api-keys) 创建 **Restricted** 密钥，只授予 **Tunnels Read + Use**。密钥对应的主体也必须对目标 Tunnel 有这些权限。不要使用 Admin API Key、**Manage** 或 **All** 权限。这是 Runtime 向 OpenAI 认证的 `CONTROL_PLANE_API_KEY`，与模型调用的 API Key 用途不同。Windows 启动器默认自动生成本机 `CODEX_BRIDGE_TOKEN`，并用 DPAPI 保护已保存的秘密，无需手工创建本机 token。Runtime 密钥只在本机交互提示中输入。不要把两个密钥放入 ChatGPT、插件表单、命令行、截图或日志。
+3. **创建受限 Runtime API Key。** 在对应组织的 [API keys](https://platform.openai.com/settings/organization/api-keys) 创建 **Restricted** 密钥，只授予 **Tunnels Read + Use**。密钥对应的主体也必须对目标 Tunnel 有这些权限。不要使用 Admin API Key、**Manage** 或 **All** 权限。这是 Runtime 向 OpenAI 认证的 `CONTROL_PLANE_API_KEY`，与模型调用的 API Key 用途不同。Bridge 自动生成独立的本机 `CODEX_BRIDGE_TOKEN`，并使用 Windows DPAPI 或 Ubuntu 私有文件权限保护已保存的秘密，无需手工创建本机 token。Runtime 密钥只在本机交互提示中输入。不要把两个密钥放入 ChatGPT、插件表单、命令行、截图或日志。
 4. **启动前核对配置。** 未传入 `--config` 时，若 `%LOCALAPPDATA%\CodexBridge\config.json` 存在，Bridge 会读取它。使用前先核对其沙箱和 `allowedRoots`。文件不存在且未传入 `--config` 时，才使用内建 `read-only` 沙箱和 `%LOCALAPPDATA%\CodexBridge\workspace`。
-5. **在本机配置并启动。** 在本机 PowerShell 运行 `codex-bridge configure`，按提示输入 Tunnel ID 和 Runtime API Key。看到 **Saved Tunnel credentials for this Windows user.** 后，在两个前台控制台分别按 Ctrl+C 停止 Tunnel 和 Bridge。再运行 `codex-bridge start` 启动后台托管实例，并用 `codex-bridge status` 和 `codex-bridge doctor` 检查本机服务及 Tunnel 状态。该实例已有保存的凭据时，可跳过 `configure`。使用独立配置时，全程传入相同的 `--config` 路径。
+5. **在本机配置并启动。** 执行 `codex-bridge configure`，输入 Tunnel ID 和 Runtime API Key。使用独立 Tunnel，或确认同一 Tunnel 的其他 Runtime 均已停止。命令验证成功后清理临时进程及监听，保存凭据并退出。执行 `codex-bridge start`，再用 `codex-bridge status` 和 `codex-bridge doctor` 检查。显式指定配置时，全程传入相同的 `--config` 路径。
 6. **添加私有插件并验证端到端连接。** 在 ChatGPT 网页版切换到目标工作区，打开 [Plugins](https://chatgpt.com/plugins)。依次选择 **+**、**Add custom MCP server**，再在 **Connection** 下选择 **Tunnel**。选择对应 Tunnel，或在表单允许时粘贴 `tunnel_id`。插件表单中的认证选择 **No authentication**。本机 Runtime 会附加 `X-Codex-Bridge-Token` 请求头，Bridge 会校验它。阅读风险提示，接受后选择 **Create as a plugin**，在同一工作区安装或启用私有插件，并在对话中选用它。请 ChatGPT 用 `codex_query` 调用 `{"method":"bridge/status"}`。返回 `ready: true` 才确认 ChatGPT 到 Bridge 的链路已通。`doctor` 在本机通过不足以确认这条连接。
 7. **试运行第一个任务。** 从配置的 `allowedRoots` 中选一个路径。使用内置默认配置时，选 `%LOCALAPPDATA%\CodexBridge\workspace`。请 ChatGPT「用本机 Codex 在 `<已授权路径>` 中运行 `Write-Output 'BRIDGE-HELLO'`，并报告任务是否完成」。
 
@@ -124,7 +124,7 @@ Windows 启动器会在缓存缺失时下载固定版本的 Tunnel Runtime。连
 
 ## 配置自己的项目
 
-以下步骤使用 Windows 编辑器和启动器。非 Windows 平台请参考[源码手动配置](docs/architecture.zh-CN.md#在非-windows-平台从源码运行核心)。
+执行 `codex-bridge config edit`。Windows 使用记事本。Ubuntu 使用 `VISUAL`、`EDITOR` 指定的本机编辑器或可用的终端编辑器。
 
 未显式指定配置时，若文件存在，Bridge 会读取 `%LOCALAPPDATA%\CodexBridge\config.json`。可用编辑器打开它。
 
@@ -135,10 +135,10 @@ codex-bridge config edit
 该命令用记事本打开配置，保留已有文件。缺少文件时会创建高级模板，采用 `danger-full-access`、`on-request`、`auto_review` 和 `high`。**启动前请核对并调整。** 高级模板见 [config.example.json](config.example.json)。
 
 - 将 `allowedRoots` 设为已存在的绝对项目目录。Bridge 校验精确的规范工作目录。文件和网络权限由原生沙箱决定。
-- 仅检查代码时用 `read-only`。按原生工作区规则修改时用 `workspace-write`。只有明确需要授予当前 Windows 用户的文件和网络访问能力时才用 `danger-full-access`。
+- 仅检查代码时用 `read-only`。按原生工作区规则修改时用 `workspace-write`。只有明确需要授予当前用户的文件和网络访问能力时才用 `danger-full-access`。
 - 新会话默认使用 `high` 推理强度。仅在原生 Codex 支持时显式设为 `xhigh`。
 
-编辑或切换正在使用的配置之前，先完成或核对进行中的任务及待处理审批，再按原配置停止旧实例。配置不会热加载，更改配置文件路径或端口会选中另一个实例。
+编辑或切换正在使用的配置之前，先完成或核对进行中的任务及待处理审批，再按原配置停止旧实例。配置不会热加载，端口变更需重启当前实例，配置路径变更会选择另一个实例。
 
 使用独立配置文件时，全程使用同一个 `--config` 路径。相对路径从调用目录解析。先打开并核对所选文件。
 
@@ -155,7 +155,7 @@ codex-bridge doctor --config .\bridge-config.json
 
 若此实例尚未保存凭据，先使用同一个 `--config` 运行 `codex-bridge configure`。再使用同一个 `--config` 运行 doctor，核对 `Sandbox`。从配置的 `allowedRoots` 中选择项目路径。
 
-如需更换已保存的 Tunnel 凭据，运行 `codex-bridge configure`。显式指定配置时沿用同一个 `--config` 路径。配置凭据过程可能启动 Bridge 和 Tunnel。详见 [Windows 配置](docs/windows-workspace.md#选择工作目录)。
+如需更换已保存的 Tunnel 凭据，运行 `codex-bridge configure`。显式指定配置时沿用同一个 `--config` 路径。配置前先停止该实例。验证成功且临时进程和监听清理后才保存。详见 [Windows 配置](docs/windows-workspace.md#选择工作目录)。
 
 例如，使用独立配置文件更换凭据：
 
@@ -165,13 +165,13 @@ codex-bridge configure --config .\bridge-config.json
 
 ## 停止、升级或卸载
 
-以下生命周期命令适用于 Windows 启动器。本机就绪与 OpenAI Tunnel 轮询状态分别显示。若登录时暂时无法连接所需的 OpenAI 服务，请检查网络，并通过 `codex-bridge status` 或 `doctor` 查看已验证状态。Runtime 报告临时轮询失败时会自行重试。若服务拒绝轮询，请核对 Tunnel 访问权限，需要更新配置或凭据时运行 `configure`。
+本机就绪与 OpenAI Tunnel 轮询状态分别显示。若登录时暂时无法连接所需的 OpenAI 服务，请检查网络，并通过 `codex-bridge status` 或 `doctor` 查看已验证状态。Runtime 报告临时轮询失败时会自行重试。若服务拒绝轮询，请核对 Tunnel 访问权限，需要更新配置或凭据时运行 `configure`。
 
-用 `codex-bridge status` 检查本机就绪状态，用 `codex-bridge logs` 查看近期启停事件。在同一 Windows 登录会话中，使用相同的 `--config` 运行 `codex-bridge stop` 或 `codex-bridge restart`。这两个命令会结束托管的 Bridge、Tunnel 及其子进程，请先完成或核对进行中的任务和审批。
+用 `codex-bridge status` 检查本机就绪状态，用 `codex-bridge logs` 查看近期启停事件。以同一本机用户身份，使用相同的 `--config` 运行 `codex-bridge stop` 或 `codex-bridge restart`。这两个命令会结束托管的 Bridge、Tunnel 及其子进程，请先完成或核对进行中的任务和审批。
 
-使用 `codex-bridge start --foreground` 做交互排查。前台或 configure 模式下，分别在启动器和 Bridge 控制台按 **Ctrl+C** 停止。生命周期命令管理由普通 `start` 创建的实例。
+使用 `codex-bridge start --foreground` 做交互排查。在原终端按 Ctrl+C 停止。Ubuntu 后台没有独立人工确认通道，Plan 问答可继续使用。
 
-可选：运行 `codex-bridge autostart enable`，让该实例在你登录 Windows 时启动。默认关闭，需先在本机用 `configure` 保存凭据。用 `codex-bridge autostart status` 检查状态，用 `codex-bridge autostart disable` 取消注册。各命令均使用同一个 `--config`。详见 [Windows 登录自启](docs/windows-workspace.md#windows-登录自启)。
+可选自启在 Windows 登录时或 Ubuntu 用户管理器启动时触发。使用 `codex-bridge autostart enable`、`autostart status` 或 `autostart disable` 管理同一实例。Ubuntu 需要用户管理器和 linger。 [Windows 指南](docs/windows-workspace.md#windows-登录自启) · [Ubuntu 指南](docs/ubuntu-workspace.md)
 
 搬移、升级或卸载前，请先完成进行中的任务，取消已启用的自启并停止托管实例。使用默认配置的 npm 安装版可按以下步骤升级：
 
@@ -198,8 +198,7 @@ npm uninstall -g @devcodex/codex-bridge
 
 ## 支持范围与文档
 
-- Node.js 核心采用跨平台架构。目前已在 Windows 上验证端到端连接，核心也通过了 Ubuntu 回归测试。Linux 和 macOS 的端到端连接（包括手动连接 Tunnel）尚未验证。
-- 托管启动器、DPAPI 凭据存储、任务计划程序自启、Notepad 编辑器及桌面审批窗口为 Windows 功能。已在 Windows 实测已有私有 Connector 的连接，全新绑定和旧版本安装升级尚未验证。
+- Windows 有历史私有 Connector 和原生证据。Ubuntu 候选以 22.04 和 24.04 LTS 为目标，服务、SSH 注销及 Connector 的剩余验收见支持矩阵。
 - 可选浏览器和桌面工具取决于本机 Codex 环境。Windows MCP 已实测启动应用；完整桌面控制和真实浏览器登录后的任务续接尚未验证。
 - 审批卡不能单独完成远程批准。进度计时和 Plan 行为可能随 ChatGPT 客户端及原生 Codex 版本而异。
 

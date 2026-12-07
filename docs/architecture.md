@@ -2,42 +2,9 @@
 
 [简体中文](architecture.zh-CN.md) · [README](../README.md) · [Support matrix](support-matrix.md)
 
-## Run the core from source outside Windows
+## Run from source
 
-On Linux or another non-Windows host, use a checkout, Node.js 22.13+, npm and a signed-in native Codex CLI with App Server support. From the checkout root, run `npm ci --ignore-scripts --no-audit --no-fund`. The Node entry starts its native App Server. The installed `codex-bridge start`, `configure`, `doctor`, managed lifecycle and sign-in auto-start commands use the Windows launcher.
-
-1. Create `bridge.local.json` in the checkout. Replace the sample project path with an existing absolute directory. Set `codexExecutable` to the absolute native executable path if the correct Codex binary is not on `PATH`.
-
-```json
-{
-  "host": "127.0.0.1",
-  "port": 8765,
-  "allowedRoots": ["/absolute/path/to/project"],
-  "sandbox": "read-only"
-}
-```
-
-2. Privately set `CODEX_BRIDGE_TOKEN` in the Bridge process environment to an independent random base64url token (32–128 characters). Keep it out of configuration files, shell history, command arguments and logs. Run either command below in the foreground. The configuration is a positional path resolved from the calling directory. If omitted, the entry looks for `config.local.json` in the calling directory and uses built-in defaults if the file is absent.
-
-```bash
-npm run start -- ./bridge.local.json
-node src/index.mjs ./bridge.local.json
-```
-
-3. For remote access, use the official Runtime-only binary for your OS and architecture. Check the release checksum and the binary's `run --help`. On the same host, privately supply the authorized `CONTROL_PLANE_TUNNEL_ID` and restricted `CONTROL_PLANE_API_KEY` to the Runtime environment, along with the same `CODEX_BRIDGE_TOKEN`. The API key belongs only to Runtime. Use the Runtime-only v0.0.21 arguments below, based on the Windows launcher's contract. Adjust the URL port if needed and keep the listener on loopback. [Official Tunnel setup](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels) · [Runtime-only v0.0.21](https://github.com/openai/tunnel-client/releases/tag/v0.0.21)
-
-```bash
-/path/to/tunnel-client-runtime run \
-  --mcp.server-url='channel=main,url=http://127.0.0.1:8765/mcp' \
-  --control-plane.api-key=env:CONTROL_PLANE_API_KEY \
-  --mcp.extra-headers='X-Codex-Bridge-Token: env:CODEX_BRIDGE_TOKEN' \
-  --mcp.discovery-extra-headers='X-Codex-Bridge-Token: env:CODEX_BRIDGE_TOKEN' \
-  --mcp.oauth-discovery=disabled
-```
-
-4. Keep both processes running and confirm connectivity by querying `bridge/status` from the authorized ChatGPT Connector. Finish active work before stopping the processes with Ctrl+C in each terminal. Human confirmation uses the local console when an interactive terminal is available. An unavailable console grants no approval.
-
-Ubuntu CI exercises regression tests. Linux or macOS native and Connector end-to-end operation, first connection and interactive human approval remain unverified. Manual startup has no Windows DPAPI store, desktop approval window, managed lifecycle or sign-in registration.
+After `npm ci` in the Git checkout, use `npm run config:edit`, `npm run configure` and `npm run start`. The installed command and source scripts share the parser, instance selection and defaults. Use `npm run start -- --foreground` to run in the console. On Ubuntu, background operation uses systemd user services with linger. Windows uses a Job Object and a current-user login trigger. Each instance has a stable configuration selection, a startup snapshot and a separate run ID. [Ubuntu guide](en/ubuntu-workspace.md) · [Windows guide](en/windows-workspace.md)
 
 ## Collaborative development
 

@@ -2,7 +2,7 @@
 
 [English](en/windows-workspace.md) · [中文主页](../README.zh-CN.md) · [支持矩阵](support-matrix.zh-CN.md)
 
-本指南适用于 Windows 启动器。若要在非 Windows 平台运行跨平台 Node.js 核心，请参阅[源码手动启动](architecture.zh-CN.md#在非-windows-平台从源码运行核心)。
+本指南适用于 Windows。Ubuntu 的安装、systemd 与 SSH 前提见 [Ubuntu 指南](ubuntu-workspace.md)。
 
 ## 启动与 Tunnel 凭据
 
@@ -16,14 +16,14 @@ Windows 11 上使用 PowerShell 7.2+、带 npm 的 Node.js 22.13+ 和已登录�
 
    | 步骤 | npm 安装版 | 源码 checkout |
    | --- | --- | --- |
-   | 前台配置 | `codex-bridge configure` | `npm run start:configure` |
+   | 验证并保存凭据 | `codex-bridge configure` | `npm run configure` |
    | 托管启动 | `codex-bridge start` | `npm run start` |
    | 本机检查 | `codex-bridge doctor` | `npm run doctor` |
 
-   在本机配置提示中输入 ID 和密钥。启动器会掩蔽密钥，最多等待 90 秒，核实本次启动的 Runtime 在 `/health/control-plane` 成功 poll 且进程归属正确后保存。看到 **Saved Tunnel credentials for this Windows user.** 后，分别在两个前台控制台按 Ctrl+C，停止 Tunnel 和 Bridge，再运行 `start`，随后运行 `doctor`。工具发现和调用期间保持托管实例运行。使用 `--config` 时，请全程选择同一文件。
+   在本机输入 Tunnel ID 和不回显的 Key。使用独立 Tunnel，或确认同一 Tunnel 的其他 Runtime 均已停止。命令最多等待 90 秒取得新鲜成功轮询，确认 Runtime 归属并清理临时进程及监听后保存并退出。使用 `--config` 时请全程选择同一文件。
 4. **添加私有插件并验证连接。** 在 ChatGPT 网页版切换至目标工作区，打开 [Plugins](https://chatgpt.com/plugins)，选择 **+**、**Add custom MCP server**，再在 **Connection** 下选择 **Tunnel**。选择目标 Tunnel，或在表单允许时粘贴 `tunnel_id`。使用本项目启动器时，插件表单中的认证选择 **No authentication**。在这条链路上 ChatGPT 无需提供额外的 MCP OAuth 凭据，由本机 Runtime 为工具发现和调用附加 `X-Codex-Bridge-Token`，Bridge 会校验该请求头。阅读风险提示并确认接受后，选择 **Create as a plugin**。在同一工作区安装或启用私有插件，在会话中选用它，并请它用 `codex_query` 调用 `{"method":"bridge/status"}`。返回 `ready: true` 才确认 ChatGPT 到 Bridge 的链路就绪。 [添加自定义 MCP 服务器](https://developers.openai.com/api/docs/guides/custom-mcp-server)
 
-**区分两个凭据。** Runtime API Key 作为 `CONTROL_PLANE_API_KEY`，用于 Runtime 向 OpenAI 认证。启动器将 ID 以普通文本保存，并用 Windows DPAPI 保护密钥，存放在当前用户的 `%LOCALAPPDATA%\CodexBridge\instances\<instance-id>\tunnel.local.json`。除非显式提供，启动器会自动生成并加密保存本机 `CODEX_BRIDGE_TOKEN`，供 Runtime 向本机 Bridge 认证。两个秘密都只留在本机受保护的配置流程中，不要放入 ChatGPT、插件表单、命令行、截图或日志。Bridge 保持回环监听。
+**区分两个凭据。** Runtime API Key 作为 `CONTROL_PLANE_API_KEY`，用于 Runtime 向 OpenAI 认证。启动器用 Windows DPAPI 保护 ID 和密钥，存放在当前用户的 `%LOCALAPPDATA%\CodexBridge\instances\<instance-id>\tunnel.local.json`。启动器自动生成并加密保存独立的本机 `CODEX_BRIDGE_TOKEN`，供 Runtime 向本机 Bridge 认证。两个秘密都只留在本机受保护的配置流程中，不要放入 ChatGPT、插件表单、命令行、截图或日志。Bridge 保持回环监听。
 
 #### 首次连接排错
 
@@ -31,15 +31,15 @@ Windows 11 上使用 PowerShell 7.2+、带 npm 的 Node.js 22.13+ 和已登录�
 - **ChatGPT 中找不到 Tunnel：** 确认已切换至目标工作区，Platform Tunnels 已列出该工作区关联，且创建插件的操作者有 **Read + Use**。只有 Platform 组织关联时，工作区列表可能为空。如果企业组织与工作区无法通过现有设置完成关联，请联系 OpenAI 客户团队，询问经审核的关联方式。 [Secure MCP Tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels#associate-tunnels-with-the-right-organizations-and-workspaces)
 - **连接或工具发现失败：** 凭据未保存时，检查 Tunnel ID、Runtime 密钥权限，以及默认控制平面是否可出站访问 `api.openai.com:443`。若 `doctor` 失败，先看本机组件和 Runtime 的诊断结果。若它通过但 `bridge/status` 失败，确认托管实例仍在运行，私有插件在目标工作区已启用，Tunnel ID 和认证选项与上述步骤一致。恢复连接后刷新插件工具。`doctor` 通过只说明本机检查通过。
 
-更换凭据时使用同一命令。遇到验证失败或在确认成功 poll 前退出，原有凭据会保留。`/readyz` 报告本机就绪。Key 的签发、撤销和轮换由上游及操作者负责。通过 `CONTROL_PLANE_TUNNEL_ID`、`CONTROL_PLANE_API_KEY` 提供的凭据优先且仅用于本次启动。托管启动要求两个变量齐备。前台启动可以提示补齐缺少的值。Bridge 的本机通信令牌由启动器自动生成并加密保存。切换托管模式前，分别停止前台 Tunnel 和 Bridge。
+停止该实例后运行 configure 更新凭据。提交前失败保留现有凭据。提交结果未知时先核实持久记录。非交互时为 configure 提供完整的 `CONTROL_PLANE_TUNNEL_ID` 与 `CONTROL_PLANE_API_KEY` 对。启动、重启和登录自启使用保存的凭据。
 
 ### 管理运行实例
 
-普通 `start` 在后台运行 Bridge 和 Tunnel，无需保留可见的控制台。调用命令等本机就绪后退出。需要人工审批时，请使用同一个 Windows 交互式桌面。Windows 用户会话是本机信任边界。Bridge 按需打开独立确认窗口，关闭窗口后服务继续运行。`start --foreground` 保留原前台双窗口行为，configure 始终在前台运行。
+普通 `start` 在后台启动 Bridge 和 Tunnel，核实本机就绪后退出。Windows 需要人工审批时使用当前用户交互桌面的独立确认窗口。用 `start --foreground` 在当前终端运行，使用 TTY 确认。
 
 安装版使用 `codex-bridge status`、`logs`、`stop` 或 `restart`。源码对应 `npm run status`、`npm run logs`、`npm run stop` 和 `npm run restart`。每条命令使用同一配置，例如 `npm run status -- --config .\config.json`。找不到托管实例或无法确认本机就绪时，status 返回非零。若启动时覆盖了 `CODEX_BRIDGE_TOKEN`，健康查询时使用同一值。
 
-停止或重启会结束托管进程组，请先核对任务及审批。启动期间若在有限等待内无法核实实例归属，命令会失败，可查询状态后重试。托管模式不会接管现有 Bridge 监听。子进程异常退出时，启动器会清理自身进程组，清理后可再次启动。每个实例只记录最近一次启动中最多 16 条时间及事件名。组件检查用 `doctor`，需要控制台输出时使用前台模式。
+停止或重启会结束托管进程组，请先核对任务及审批。启动期间若在有限等待内无法核实实例归属，命令会失败，可查询状态后重试。托管模式不会接管现有 Bridge 监听。子进程异常退出时，启动器会清理自身进程组，清理后可再次启动。每个实例保留最多 120 条脱敏生命周期事件。组件检查用 `doctor`，需要控制台输出时使用前台模式。
 
 ### Windows 登录自启
 
@@ -53,13 +53,13 @@ Windows 11 上使用 PowerShell 7.2+、带 npm 的 Node.js 22.13+ 和已登录�
 
 `start` 核实本机服务就绪后即返回。请用 `status` 或 `doctor` 单独查看 Tunnel 控制平面状态。**Connected** 需要已验证 Runtime 的近期成功轮询，不代表 ChatGPT Connector 已连通。只有 Runtime 健康信息显示临时轮询失败且处于重试时才显示 **Retrying**。**Unknown** 表示缺少新鲜的可信证据。观察到的 HTTP 401、403 或 404 会单独报告为 Tunnel 访问或配置问题。
 
-若登录时暂时无法连接所需的 OpenAI 服务，请检查网络。在部分网络受限环境中，可能要等已有的代理或 VPN 上线。若本机已就绪，Bridge 会保持运行，交由官方 Runtime 轮询和重试。网络正常时无额外启动延时，也不会增加任务计划程序重试或进程重启。`stop` 会停止实例和轮询。`autostart disable` 取消后续登录启动与提示，保持运行中的实例。现有自启任务定义与此变更兼容。
+若登录时暂时无法连接所需的 OpenAI 服务，请检查网络。在部分网络受限环境中，可能要等已有的代理或 VPN 上线。若本机已就绪，Bridge 会保持运行，交由官方 Runtime 轮询和重试。网络正常时无额外启动延时，也不会增加任务计划程序重试或进程重启。`stop` 会停止实例和轮询。`autostart disable` 取消后续登录启动与提示，保持运行中的实例。
 
 在 Windows 交互会话中，登录启动可在轮询确认后、约 30 秒仍未连接时、发生明确拒绝或连接恢复时显示短提示。提示按每次启动去重并自动关闭。提示不可用时，请查看 `status`、`doctor` 及有界的 `logs` 记录。
 
 在另一个 Windows 终端运行 `codex-bridge doctor`（npm 安装版）或在源码仓库根目录运行 `npm run doctor`。它依次检查原生 Codex CLI 版本、Bridge 的本机认证和 App Server 状态，以及 Tunnel Runtime 本机 `/readyz`。运行中的 Bridge 会显示已加载的沙箱、默认模型和推理等级。所有检查通过时退出码为 `0`，检查失败或出现部署身份告警时为 `1`。
 
-旧启动器可能尚未记录 Tunnel 的本机健康地址。用新版 `npm run start` 启动 Tunnel 后可查看此项。若本机检查通过但 ChatGPT 工具调用失败，用 ChatGPT 的 `bridge/status` 验证连接。诊断命令只执行本机版本查询和健康探测，无需输入凭据。
+若本机检查通过但工具调用失败，用 ChatGPT 的 `bridge/status` 验证连接。诊断命令执行只读探测，无需输入凭据。
 
 `bridge/status` 在原生连接关闭后仍可经同一 HTTP/Tunnel 读取。正常运行时 `nativeState` 为 `ready`，`disconnect` 为 `null`。原生连接关闭时，`nativeState` 为 `closed`，`disconnect` 记录首个固定原因码 `reason`、UTC 时间 `at` 和触发阶段 `stage`。
 
@@ -117,9 +117,9 @@ codex mcp add --env CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS=1 chrome_headless -- $n
 
 安装 npm 包后，在 Windows 上运行 `codex-bridge config edit`，即可用记事本打开 `%LOCALAPPDATA%\CodexBridge\config.json`。用 `--config <path>` 可编辑其他文件，相对路径以调用目录解析。选中的文件不存在时，命令会复制安装包中的高级模板，并提示在启动 Bridge 前替换工作目录占位符。已有文件保留原内容，JSON 语法无效时会提示并允许在记事本中修复。记事本编辑仅支持 Windows。Tunnel 凭据仍通过 `codex-bridge configure` 设置。
 
-在仓库根使用 `npm run start -- --config .\config.json` 和 `npm run doctor -- --config .\config.json`，显式选用仓库根的个人配置。旧 `config.local.json` 也可用 `--config` 选用。省略该参数时只查 `%LOCALAPPDATA%\CodexBridge\config.json`，该文件不存在时使用内建只读默认值。显式路径缺失或选中的文件无效时启动失败。直接运行 Node 入口时使用位置参数。相对配置路径以调用目录解析，项目目录和自定义产物路径仍须为绝对路径。
+在仓库根使用 `npm run start -- --config .\config.json` 和 `npm run doctor -- --config .\config.json`，显式选用仓库根的个人配置。省略该参数时只查 `%LOCALAPPDATA%\CodexBridge\config.json`，该文件不存在时使用内建只读默认值。显式路径缺失或选中的文件无效时启动失败。相对配置路径以调用目录解析，项目目录和自定义产物路径仍须为绝对路径。
 
-实例按规范化用户数据根、配置文件真实路径（默认实例为保留标识）和端口确定，安装树搬移不换键。同端口的另一个实例不会被接受。实例目录内分别保存 DPAPI 凭据、本机 token 与就绪记录，Tunnel 版本缓存仍在原目录。旧 checkout 范围的 token、全局旧 Tunnel 凭据文件和健康记录留在原处。计划切换时，用同一 `--config` 运行 `npm run start:configure` 并重新输入现有 Tunnel ID 和 Runtime Key，新实例会生成自己的本机 token 并重新验证就绪。无需读取或解密旧文件，现有运行实例应等用户批准的维护窗口再切换。
+用户数据根与规范配置路径决定实例，端口属于启动快照。配置发生变化时，status 报告不一致，start 保持原服务。用 restart 应用有效配置。JSON 损坏时，stop 和 autostart disable 仍可管理已验证的自有对象。
 
 用户使用 npm 安装的 CLI，维护者也可从 checkout 使用源码启动器。有 Git 的部署身份检查继续生效。参见[包身份及隔离验收](#npm-包与维护者打包windows)。省略 `defaultModel` 时由 Codex 选择模型，省略 `defaultReasoningEffort` 时 Bridge 使用 `high`。启动器会自动查找 Codex 可执行文件。[配置模板](../config.example.json)
 
@@ -276,7 +276,7 @@ H05 无副作用命令未产生人工审批，H07 本机 TTY 正向验收并入 
 
 ## 生效和验证
 
-1. 按原配置停止旧实例。托管模式用 `npm run stop`，前台模式分别停止启动器和 Bridge。保存新配置后重新执行 `npm run start`。
+1. 按原配置停止旧实例。托管模式用 `npm run stop`，前台模式在原终端按 Ctrl+C。保存新配置后重新执行 `npm run start`。
 2. 检查 Bridge 窗口中的 `Authorized directories`，确认目录和括号内显示的沙箱模式。
 3. 在 ChatGPT 中用 `codex_query` 调用 `bridge/status`，确认 `ready: true` 和已配置的字段。`tempArtifactsDir` 显示临时产物根目录，省略时为 `null`。`workspace-write` 还会显示 `workspaceWrite.networkAccess`。后续请求使用新的 `epoch`。
 4. 用 `codex_query` 调用 `thread/list`，在 `params.cwd` 中传入该目录，核对返回的历史会话。空的 `result.data` 表示该目录下没有可见的匹配记录。
@@ -291,9 +291,9 @@ H05 无副作用命令未产生人工审批，H07 本机 TTY 正向验收并入 
 
 ## 升级和移除
 
-更换版本前，记录当前可用的 Bridge 和 Codex CLI 版本，完成或核对待处理的原生操作，按原配置运行 `codex-bridge stop`。前台模式须在各自窗口停止两个进程。执行 `npm install -g @devcodex/codex-bridge@latest` 升级，再使用原配置运行 `codex-bridge start` 和 `codex-bridge doctor`。源码维护者可回到记录的 checkout 和匹配的 CLI。详见[构建身份说明](architecture.zh-CN.md#构建身份和升级)。新的 Bridge epoch 会使旧游标和审批失效。恢复任务或处理结果未知的写入前，先读取原生历史。
+更换版本前，记录当前可用的 Bridge 和 Codex CLI 版本，完成或核对待处理的原生操作，按原配置运行 `codex-bridge stop`。前台模式在原终端按 Ctrl+C。执行 `npm install -g @devcodex/codex-bridge@latest` 升级，再使用原配置运行 `codex-bridge start` 和 `codex-bridge doctor`。源码维护者可回到记录的 checkout 和匹配的 CLI。详见[构建身份说明](architecture.zh-CN.md#构建身份和升级)。新的 Bridge epoch 会使旧游标和审批失效。恢复任务或处理结果未知的写入前，先读取原生历史。
 
-移除前将需保留的私有 `config.json`（或旧 `config.local.json`）和产物保存到 checkout 之外。停止相关进程后，移除不再使用的 checkout 与依赖目录。%LOCALAPPDATA%\CodexBridge 下的启动器缓存、保存的凭据及默认工作区应分别处理，保留所需任务数据。Codex CLI、本机 Codex 配置及历史和上游私有 Connector 按其各自流程管理。
+移除前将需保留的私有 `config.json`和产物保存到 checkout 之外。停止相关进程后，移除不再使用的 checkout 与依赖目录。%LOCALAPPDATA%\CodexBridge 下的启动器缓存、保存的凭据及默认工作区应分别处理，保留所需任务数据。Codex CLI、本机 Codex 配置及历史和上游私有 Connector 按其各自流程管理。
 
 ## N07 外部依赖与健康诊断
 
@@ -310,7 +310,7 @@ Chrome 检查沿用 N03。临时 npm `_npx` 缓存可能被清理。入口丢失
 
 用户安装请参阅 [npm 安装](../README.zh-CN.md#安装)。以下离线打包说明供维护者复核发行资产。
 
-安装 npm 包 `@devcodex/codex-bridge` 后，`codex-bridge` 无参时与 `--help` 同样显示帮助，`--version` 显示包版本。可从任意工作目录运行 `codex-bridge start` 或 `codex-bridge doctor`，也可传入 `--config <path>`。例如 `codex-bridge doctor --config --workspace.json` 会选择该相对文件。文件名恰好与 CLI 选项相同时可加 `.\\` 前缀。`codex-bridge configure` 与 `codex-bridge start --configure` 等效，沿用启动与 Tunnel 凭据交互，可能启动 Bridge 和 Tunnel。旧凭据仍由用户按原策略重新录入。这些命令遵循相同的默认 config.json、调用目录相对路径及实例作用域规则。
+安装后运行 `codex-bridge --help` 获取统一命令契约。源码和 npm 安装版使用同一解析器。文件名以短横线开头时，给相对路径加 `.\` 前缀。
 
 在源码 checkout 运行 `node scripts/prepare-package.mjs <新暂存目录>`，目标须在 checkout 之外，先在新暂存目录针对固定 npm registry tarball 执行 `npm ci --omit=dev --ignore-scripts --no-audit --no-fund`，再执行 `npm pack --offline --ignore-scripts`。npm 将暂存目录中的生产依赖一并打包。应使用全新隔离前缀离线安装复核候选包。准备脚本按允许清单复制文件，由源码锁逐字节生成 npm-shrinkwrap.json，保留所有解析版本，并生成 package-integrity.json，记录格式、版本、构建基线及每个包文件的 SHA-256。正式构建基线为干净且核验过的版本提交。相同文件可复现同一份清单。包内匹配与外部来源证明独立，本地包身份仍将来源标为不可验证。npm 的来源证明与本地匹配独立。
 

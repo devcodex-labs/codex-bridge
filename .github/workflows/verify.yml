@@ -33,16 +33,6 @@ jobs:
           package-manager-cache: false
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npm test
-      - name: Windows npm launcher and credential storage
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $help = npm.cmd run start -- --help
-          $launchExit = $LASTEXITCODE
-          $help | Write-Output
-          if ($launchExit -ne 0 -or ($help -join "`n") -notmatch 'Usage: npm run start') { throw 'npm start did not reach the Windows launcher' }
-          pwsh -NoProfile -File ./tests/windows-startup.test.ps1
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Windows native App Server smoke
         if: runner.os == 'Windows'
         shell: pwsh
@@ -66,14 +56,10 @@ jobs:
           $doctor = npm run doctor
           $doctorExit = $LASTEXITCODE
           $doctor | Write-Output
-          if ($doctorExit -ne 1 -or !($doctor -match '\[OK\] Codex: codex-cli 0\.172\.0') -or
-              !($doctor -match '\[FAIL\] Bridge:') -or !($doctor -match '\[FAIL\] Tunnel Runtime local readiness:')) {
-            throw 'Doctor must detect the installed Codex and report stopped services.'
+          $diagnostics = $doctor | Select-Object -Last 1 | ConvertFrom-Json
+          if ($doctorExit -ne 1 -or $diagnostics.checks.native.detail -ne 'codex-cli 0.172.0' -or
+              $diagnostics.checks.service.detail -ne 'stopped' -or $diagnostics.checks.credentials.ok) {
+            throw 'Doctor must report the real Codex, the stopped instance, and missing credentials.'
           }
-          $tokens = $null
-          $parseErrors = $null
-          [void][System.Management.Automation.Language.Parser]::ParseFile(
-              (Join-Path $PWD 'scripts/start-windows.ps1'), [ref]$tokens, [ref]$parseErrors)
-          if ($parseErrors.Count) { throw ($parseErrors -join [Environment]::NewLine) }
           node --test --test-name-pattern 'installed native executable|installed Codex non-experimental schema' tests/startup.test.mjs tests/bridge.test.mjs
           exit $LASTEXITCODE

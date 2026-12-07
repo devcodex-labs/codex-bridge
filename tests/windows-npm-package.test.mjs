@@ -95,7 +95,8 @@ test('Windows npm installs a CRLF checkout bundle with intact package identity',
   assert.equal(manifest.name, name);
   checkPackFiles(pack, version);
   const included = new Set(pack.files.map(file => file.path));
-  for (const file of ['config.example.json', 'scripts/cli.mjs', 'scripts/start.mjs', 'src/index.mjs']) {
+  for (const file of ['config.example.json', 'scripts/cli.mjs', 'src/launcher/supervisor.mjs',
+    'src/launcher/platform/windows-job.ps1', 'src/launcher/platform/linux.mjs', 'src/index.mjs']) {
     assert(included.has(file), file);
   }
   assert(![...included].some(file => /(^|\/)(config\.json|tunnel\.local\.json|bridge-token)$/i.test(file)));
