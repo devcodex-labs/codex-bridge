@@ -1,16 +1,18 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { createServer } from 'node:net';
 import { link, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
+import { PassThrough, Writable } from 'node:stream';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
+import { setImmediate } from 'node:timers/promises';
 import { parseCommand } from '../scripts/cli.mjs';
 import { filteredEnvironment } from '../src/app-server.mjs';
 import { editConfig, loadInstanceConfig, selectInstance } from '../src/launcher/config.mjs';
-import { commitCredentials, savedCredentials, savedToken } from '../src/launcher/credentials.mjs';
+import { collectCredentials, commitCredentials, savedCredentials, savedToken } from '../src/launcher/credentials.mjs';
 import { platform } from '../src/launcher/platform/index.mjs';
 import { launchRuntime, loopback, pollState, runtimeEnvironment, runtimeSpec } from '../src/launcher/runtime.mjs';
 import { stateDirectory } from '../src/launcher/state.mjs';
@@ -174,6 +176,135 @@ test('configuration selection survives default creation, broken JSON and port ch
   await link(custom.configPath, path.join(root, 'alias.json'));
   await assert.rejects(selectInstance(custom.configPath, root, data), /one hard link/);
   await assert.rejects(selectInstance('tunnel.local.json', root, data), /Bridge configuration file/);
+});
+
+const credentialId = 'tunnel_' + 'a'.repeat(32);
+const keyPrompt = 'Runtime Key: ';
+
+function credentialTerminal(inputTTY = true, outputTTY = true) {
+  const rawModes = [];
+  const input = Object.assign(new PassThrough(), {
+    isTTY: inputTTY,
+    isRaw: false,
+    setRawMode(mode) {
+      this.isRaw = mode;
+      rawModes.push(mode);
+    }
+  });
+  let screen = '';
+  const output = new Writable({
+    write(chunk, encoding, callback) {
+      screen += chunk.toString();
+      callback();
+    }
+  });
+  output.isTTY = outputTTY;
+  return { input, output, env: {}, rawModes, screen: () => screen };
+}
+
+async function enterTunnelId(terminal, enter) {
+  terminal.input.write('yes' + enter);
+  await setImmediate();
+  terminal.input.write(credentialId + enter);
+  await setImmediate();
+  assert.equal(terminal.screen().includes('yes\r\n'), true, 'Confirmation should echo normally');
+  assert.equal(terminal.screen().includes(credentialId), true, 'Tunnel ID should echo normally');
+  assert.equal(terminal.screen().endsWith(keyPrompt), true);
+  assert.equal(terminal.input.isRaw, true);
+  return terminal.screen().length;
+}
+
+for (const { host, enter, backspace, pasteStart, pasteEnd } of [
+  { host: 'Windows', enter: '\r', backspace: '\b', pasteStart: '', pasteEnd: '' },
+  { host: 'POSIX', enter: '\n', backspace: '\x7f', pasteStart: '\x1b[200~', pasteEnd: '\x1b[201~' }
+]) {
+  test(`Runtime Key masks typing and paste and erases the last mask on ${host} TTY input`, { timeout: 5000 }, async () => {
+    const terminal = credentialTerminal();
+    const result = collectCredentials(terminal);
+    const start = await enterTunnelId(terminal, enter);
+    const mask = () => terminal.screen().slice(start);
+    const typed = randomBytes(1).toString('hex');
+    const pasted = Buffer.from(String.fromCodePoint(0x1f511) + randomBytes(1).toString('hex'));
+    terminal.input.write(backspace + typed);
+    await setImmediate();
+    assert.equal(mask() === '**', true, 'Typing should only write two masks');
+    terminal.input.write(pasteStart);
+    terminal.input.write(pasted.subarray(0, 2));
+    terminal.input.write(pasted.subarray(2));
+    terminal.input.write(pasteEnd);
+    await setImmediate();
+    assert.equal(mask() === '*****', true, 'Paste should add one mask per character, including split UTF-8');
+    terminal.input.write(backspace);
+    await setImmediate();
+    assert.equal(mask() === '*****\b \b', true, 'Backspace should erase one mask');
+    terminal.input.write(host === 'Windows' ? '\r\n' : enter);
+    const credentials = await result;
+    assert.equal(credentials.id, credentialId);
+    assert.equal(credentials.key === typed + pasted.toString().slice(0, -1), true, 'Returned key should match input');
+    assert.equal(mask() === '*****\b \b\n', true, 'Runtime Key prompt output should contain only masks and edit controls');
+    assert.equal(terminal.screen().includes(credentials.key), false, 'Output should never contain the key');
+    assert.deepEqual(terminal.rawModes, [true, false, true, false]);
+    assert.equal(terminal.input.listenerCount('keypress'), 0);
+  });
+}
+
+test('Runtime Key Ctrl+C aborts and restores the terminal', { timeout: 5000 }, async () => {
+  const terminal = credentialTerminal();
+  const interrupts = process.listenerCount('SIGINT');
+  const result = collectCredentials(terminal);
+  const start = await enterTunnelId(terminal, '\r');
+  const rejection = assert.rejects(result, { code: 'configuration-cancelled' });
+  terminal.input.write(randomBytes(2).toString('hex') + '\x03');
+  await rejection;
+  assert.equal(terminal.screen().slice(start) === '****\n', true, 'Cancelled input should remain masked');
+  assert.deepEqual(terminal.rawModes, [true, false, true, false]);
+  assert.equal(terminal.input.isPaused(), true);
+  assert.equal(terminal.input.listenerCount('keypress'), 0);
+  assert.equal(process.listenerCount('SIGINT'), interrupts);
+});
+
+test('Runtime Key bracketed paste waits for Enter and rejects a multiline value', { timeout: 5000 }, async () => {
+  const terminal = credentialTerminal();
+  const result = collectCredentials(terminal);
+  const start = await enterTunnelId(terminal, '\n');
+  const rejection = assert.rejects(result, { code: 'credentials-invalid' });
+  const first = randomBytes(1).toString('hex');
+  const second = randomBytes(1).toString('hex');
+  terminal.input.write('\x1b[200~' + first + '\n' + second + '\x1b[201~');
+  await setImmediate();
+  assert.equal(terminal.screen().slice(start) === '*****', true, 'Paste should stay masked until Enter');
+  assert.equal(terminal.input.isRaw, true);
+  terminal.input.write('\n');
+  await rejection;
+  assert.equal(terminal.input.isRaw, false);
+});
+
+test('Runtime Key terminal EOF cancels safely', { timeout: 5000 }, async () => {
+  const terminal = credentialTerminal();
+  const result = collectCredentials(terminal);
+  const start = await enterTunnelId(terminal, '\r');
+  const rejection = assert.rejects(result, { code: 'configuration-cancelled' });
+  terminal.input.end(randomBytes(1).toString('hex'));
+  await rejection;
+  assert.equal(terminal.screen().slice(start) === '**\n', true, 'Incomplete input should remain masked');
+  assert.deepEqual(terminal.rawModes, [true, false, true, false]);
+});
+
+test('Runtime Key rejects non-TTY prompts and accepts a complete environment pair silently', async () => {
+  const key = randomBytes(12).toString('hex');
+  for (const terminal of [credentialTerminal(false, true), credentialTerminal(true, false)]) {
+    terminal.input.write(key);
+    await assert.rejects(collectCredentials(terminal), { code: 'credentials-required' });
+    terminal.env.CONTROL_PLANE_API_KEY = key;
+    await assert.rejects(collectCredentials(terminal), { code: 'credentials-invalid' });
+    terminal.env.CONTROL_PLANE_TUNNEL_ID = credentialId;
+    const credentials = await collectCredentials(terminal);
+    assert.equal(credentials.id, credentialId);
+    assert.equal(credentials.key === key, true, 'Environment credentials should be preserved');
+    assert.equal(terminal.screen().length, 0, 'Non-TTY credentials must produce no output');
+    assert.deepEqual(terminal.rawModes, []);
+    assert.equal(terminal.input.listenerCount('data'), 0);
+  }
 });
 
 test('credential records retain the same token and refuse to replace unreadable state', async t => {

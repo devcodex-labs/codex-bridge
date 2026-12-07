@@ -1,7 +1,8 @@
 import { randomBytes, randomUUID } from 'node:crypto';
+import { on } from 'node:events';
 import path from 'node:path';
+import { emitKeypressEvents } from 'node:readline';
 import { createInterface } from 'node:readline/promises';
-import { Writable } from 'node:stream';
 import { LauncherError } from './config.mjs';
 import { readState, replaceState, writeExclusive } from './state.mjs';
 
@@ -12,32 +13,63 @@ const valid = (id, key) => typeof id === 'string' && idPattern.test(id) &&
 const credentialFile = instance => path.join(instance.directory, 'tunnel.local.json');
 const tokenFile = instance => path.join(instance.directory, 'bridge-token');
 
-export async function collectCredentials() {
-  const id = process.env.CONTROL_PLANE_TUNNEL_ID;
-  const key = process.env.CONTROL_PLANE_API_KEY;
+async function readRuntimeKey(input, output) {
+  if (input.readableEnded || input.destroyed) throw new LauncherError('configuration-cancelled');
+  const characters = [];
+  const wasRaw = input.isRaw;
+  const cancel = new AbortController();
+  const interrupt = () => cancel.abort();
+  let pasting = false;
+  emitKeypressEvents(input);
+  const keys = on(input, 'keypress', { signal: cancel.signal, close: ['end', 'close'] });
+  process.once('SIGINT', interrupt);
+  try {
+    input.setRawMode(true);
+    if (!input.isRaw) throw new LauncherError('credentials-input-failed');
+    output.write('Runtime Key: ');
+    input.resume();
+    for await (const [character, { name, ctrl, meta }] of keys) {
+      if (ctrl && (name === 'c' || name === 'd')) break;
+      if (ctrl || meta) continue;
+      if (name === 'paste-start' || name === 'paste-end') {
+        pasting = name === 'paste-start';
+      } else if (!pasting && (name === 'return' || name === 'enter')) {
+        return characters.join('');
+      } else if (!pasting && name === 'backspace') {
+        if (characters.pop() !== undefined) output.write('\b \b');
+      } else if (character && (pasting || character >= ' ' || name === 'tab')) {
+        characters.push(character);
+        output.write('*');
+      }
+    }
+  } catch {
+    if (!cancel.signal.aborted) throw new LauncherError('credentials-input-failed');
+  } finally {
+    input.pause();
+    await keys.return();
+    process.off('SIGINT', interrupt);
+    if (input.isRaw !== wasRaw) input.setRawMode(wasRaw);
+    output.write('\n');
+  }
+  throw new LauncherError('configuration-cancelled');
+}
+
+export async function collectCredentials({ input = process.stdin, output = process.stderr, env = process.env } = {}) {
+  const id = env.CONTROL_PLANE_TUNNEL_ID;
+  const key = env.CONTROL_PLANE_API_KEY;
   if (id !== undefined || key !== undefined) {
     if (!valid(id, key)) throw new LauncherError('credentials-invalid', 'Supply the complete Tunnel ID and Runtime Key pair');
     return { id, key };
   }
-  if (!process.stdin.isTTY || !process.stderr.isTTY) throw new LauncherError('credentials-required', 'Use a local terminal or supply both Tunnel environment variables to configure');
-  const confirmations = createInterface({ input: process.stdin, output: process.stderr });
+  if (!input.isTTY || !output.isTTY) throw new LauncherError('credentials-required', 'Use a local terminal or supply both Tunnel environment variables to configure');
+  const confirmations = createInterface({ input, output });
   try {
     const answer = await confirmations.question('Confirm use of a dedicated Tunnel or that every other Runtime on this Tunnel has stopped. Type yes to continue: ');
     if (answer !== 'yes') throw new LauncherError('configuration-cancelled');
     const selected = (await confirmations.question('Tunnel ID: ')).trim();
     if (!idPattern.test(selected)) throw new LauncherError('credentials-invalid', 'Check the Tunnel ID format');
     confirmations.close();
-    const silent = new Writable({ write(chunk, encoding, callback) { callback(); } });
-    const hidden = createInterface({ input: process.stdin, output: silent, terminal: true });
-    const cancel = new AbortController();
-    hidden.once('SIGINT', () => cancel.abort());
-    hidden.once('close', () => cancel.abort());
-    process.stderr.write('Runtime Key (hidden): ');
-    let secret;
-    try { secret = await hidden.question('', { signal: cancel.signal }); } finally {
-      hidden.close();
-      process.stderr.write('\n');
-    }
+    const secret = await readRuntimeKey(input, output);
     if (!valid(selected, secret)) throw new LauncherError('credentials-invalid', 'Check the Runtime Key format');
     return { id: selected, key: secret };
   } finally {
