@@ -2,8 +2,12 @@
 
 ## Unreleased
 
+## 1.0.5
+
 - Forward credential-free proxies to Codex task shells by default when the sandbox allows networking. Preserve `NODE_EXTRA_CA_CERTS` for Node.js HTTPS clients and keep authenticated proxies scoped to the opted-in App Server.
+- Document Chrome DevTools MCP setup and the verified headless browser task in the README.
 - 当沙箱允许联网时，默认向 Codex 任务 Shell 传递无凭据的代理。保留 Node.js HTTPS 客户端的 `NODE_EXTRA_CA_CERTS`，含凭据的代理仅在显式启用后传递给 App Server。
+- 在 README 中补充 Chrome DevTools MCP 接入步骤和已验证的无头浏览器任务。
 
 ## 1.0.4
 
