@@ -45,7 +45,7 @@ test('Windows example opts into full access with explicit project and artifact p
 test('N02 Windows config uses only the user default or an explicit caller-relative path', {
   skip: process.platform !== 'win32'
 }, async t => {
-  const root = await mkdtemp(join(tmpdir(), 'codex-bridge-n02-'));
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'codex-bridge-n02-')));
   const previous = process.env.LOCALAPPDATA;
   process.env.LOCALAPPDATA = root;
   t.after(async () => {
@@ -163,7 +163,7 @@ test('managed confirmation only accepts a fresh reply from the current helper in
 });
 
 test('N01 staged package identity checks files and resolved dependency versions without Git', async t => {
-  const fixture = await mkdtemp(join(tmpdir(), 'codex-bridge-n01-'));
+  const fixture = await realpath(await mkdtemp(join(tmpdir(), 'codex-bridge-n01-')));
   t.after(() => rm(fixture, { recursive: true, force: true }));
   const prefix = join(fixture, 'node_modules');
   await mkdir(prefix);
@@ -315,7 +315,7 @@ test('N01 staged package identity checks files and resolved dependency versions 
 test('N01 installed start refuses missing dependencies before writing program or user state', {
   skip: process.platform !== 'win32'
 }, async t => {
-  const fixture = await mkdtemp(join(tmpdir(), 'codex-bridge-n01-start-'));
+  const fixture = await realpath(await mkdtemp(join(tmpdir(), 'codex-bridge-n01-start-')));
   t.after(() => rm(fixture, { recursive: true, force: true }));
   const stage = join(fixture, 'installed package');
   const generator = fileURLToPath(new URL('../scripts/prepare-package.mjs', import.meta.url));

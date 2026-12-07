@@ -98,6 +98,12 @@ test('Windows CLI accepts its loaded file through a directory junction', { skip:
   });
   assert.equal(result.status, 0);
   assert.match(result.stdout, /^Usage:/);
+  const alternate = path.join(root, 'alternate.mjs');
+  await writeFile(alternate, 'console.log("alternate entry");\n');
+  const imported = spawnSync(process.execPath, ['--import', pathToFileURL(path.join(junction, path.basename(bin))).href,
+    alternate, '--help'], { encoding: 'utf8', windowsHide: true });
+  assert.equal(imported.status, 0);
+  assert.equal(imported.stdout.trim(), 'alternate entry');
 });
 
 test('Runtime gets only supported proxy variables, with uppercase taking precedence over lowercase', () => {

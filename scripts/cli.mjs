@@ -73,9 +73,18 @@ async function main() {
 }
 
 // Node loads the resolved module, but npm's POSIX bin symlink remains in argv.
-// Compare against the loaded filename without looking up the module path again.
+// Windows can give the entry and the loaded module different aliases for the same file.
+async function sameWindowsEntry(invoked, loaded) {
+  try {
+    const [a, b] = await Promise.all([stat(invoked, { bigint: true }), stat(loaded, { bigint: true })]);
+    return a.isFile() && b.isFile() && a.ino !== 0n && a.ino === b.ino && a.dev === b.dev;
+  } catch {
+    return false;
+  }
+}
+const loaded = fileURLToPath(import.meta.url);
 const invoked = process.argv[1] && await realpath(process.argv[1]).catch(() => null);
-if (invoked === fileURLToPath(import.meta.url)) {
+if (invoked && (invoked === loaded || (process.platform === 'win32' && await sameWindowsEntry(invoked, loaded)))) {
   try {
     process.exitCode = await main();
   } catch (error) {
