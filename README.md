@@ -2,9 +2,22 @@
 
 [简体中文](README.zh-CN.md) · [Windows guide](docs/en/windows-workspace.md) · [Support matrix](docs/support-matrix.md)
 
-Codex Bridge connects an AI assistant to your local Codex for collaborative software development. In ChatGPT, you can discuss a requirement, decide on an approach, and ask Codex to work in an authorized repository on your computer. Bring the command output, test results and task state back into the same conversation to review the work and decide what comes next.
+Codex Bridge connects ChatGPT to your local Codex so you can turn a design discussion into repository work, check the evidence, and decide what to do next in the same conversation. ChatGPT is the host verified in practice.
 
-It helps when a task spans several rounds of discussion and implementation. Instead of copying prompts into another window and pasting results back, you can follow the original Codex session, ask for additional verification, or request an independent review. ChatGPT is the host exercised in practice. Choose where to plan, implement and review based on the task and your preferences.
+[Install](#install) · [First connection](docs/en/windows-workspace.md#first-connection) · [Example](#example-from-design-to-review) · [Support](#support-and-documentation) · [npm](https://www.npmjs.com/package/@devcodex/codex-bridge) · [Releases](https://github.com/devcodex-labs/codex-bridge/releases) · [MIT](LICENSE)
+
+## Why Codex Bridge?
+
+1. **Combine analysis and execution.** Discuss requirements, compare designs and weigh risks in ChatGPT, then use local Codex to inspect code, make changes and run tests. Either can help with planning. Choose the division of work that fits the task.
+2. **Check the implementation independently.** Ask the host to use a separate Codex session to review the agreed requirements, actual diff and test evidence. This reduces reliance on the implementer's own account. Native Codex can also review changes. A separate session alone guarantees neither independence nor correctness.
+3. **Turn project context into a task.** Use the conversation history, memory, project information, preferences and decisions actually available to ChatGPT. Confirm key constraints before dispatch. Codex may have its own memory. Bridge neither retrieves ChatGPT memory nor synchronizes all conversations.
+4. **Separate development, review and verification.** The host can assign different roles to different native sessions. If work runs in parallel, the host or user coordinates it and isolates workspaces where needed. Bridge relays requests and results.
+5. **Decide with evidence from the machine.** Read the current repository, uncommitted diff, dependencies, environment, command output, test results and native task state where available. Ask for direct readback when a summary is insufficient. Evidence can be partial.
+6. **Keep the work connected.** Resume a native session to follow up on a fix or run another check, with less copy and paste. You decide when to authorize, pause or continue. Updates depend on supported refresh and resume behavior in the current client and session.
+
+### When to use it
+
+Bridge is useful for maintainers, technical leads and solo developers who discuss a project in ChatGPT over time and need local implementation with review. For a one-off edit, direct Codex may be enough. If you only need remote access to Codex, consider its native remote experience first. Bridge is unsuitable if you lack private Tunnel access, cannot share task outputs with the host, or need isolation between multiple users.
 
 ## What you can do
 
@@ -29,13 +42,15 @@ The user makes decisions, ChatGPT can plan and review, and local Codex does the 
 
 ```mermaid
 flowchart TD
-    User["User: requirements and decisions"] --> Host["ChatGPT: discuss, plan and dispatch"]
+    Context["Available project context and prior decisions"] --> Host["ChatGPT: clarify, compare and coordinate"]
     Host --> Bridge["Bridge: relay scoped requests and results"]
-    Bridge --> Codex["Local Codex: work in the repository and run tests"]
-    Codex -->|Output, state and test evidence| Bridge
-    Bridge --> Review["ChatGPT: review or request an independent check"]
-    Review --> User
-    Review -->|Optional verification in a separate Codex session| Bridge
+    Bridge --> Dev["Local Codex session: implement and test"]
+    Bridge --> Check["Optional separate Codex session: review and verify"]
+    Dev --> Evidence["Actual diff, command output and test results"]
+    Check --> Evidence
+    Evidence -->|Read back through Bridge| Host
+    Host --> User["User: review evidence and decide"]
+    User -->|Confirm constraints or request another check| Host
 ```
 
 The connection is intended for one trusted operator. The private Connector is authorized in the ChatGPT workspace. The official Tunnel Runtime connects to the local Bridge MCP endpoint. Bridge talks to Codex App Server over stdio. Native Codex and the operating system govern execution permissions and approvals.
@@ -54,6 +69,16 @@ flowchart TD
 ```
 
 Bridge provides no agent loop, execution engine, remote desktop or separate filesystem sandbox. Its `allowedRoots` rule checks the requested working directory. The native sandbox and approvals govern what Codex can do. Setup requires an eligible workspace and Platform organization, permission to use private custom MCP plugins, and an authorized Secure MCP Tunnel. See the [first connection guide](docs/en/windows-workspace.md#first-connection).
+
+### Example: from design to review
+
+> Use the architecture constraints we agreed on in this project. Restate the ones you can actually see and ask me to confirm anything missing. Have local Codex read the authorized repository and compare two approaches before editing. After I choose an approach, dispatch the implementation to a Codex session. Then ask a separate session to review the agreed requirements and actual diff and rerun the relevant tests. Bring back the commands, test outcomes, discrepancies and open questions so I can make the decision. Do not commit or publish.
+
+### Before you connect
+
+- **Access and cost.** Bridge is free under MIT. ChatGPT, Codex and upstream services have their own access and usage terms. Check the [first connection guide](docs/en/windows-workspace.md#first-connection) for workspace and Platform permissions, the authorized Tunnel, the private plugin and the restricted Runtime API Key.
+- **Local availability.** Keep the computer online and Bridge and the Tunnel Runtime running. The Windows launcher requires Node.js, npm and PowerShell, plus a signed-in local Codex CLI. Be available for independent local confirmation when a native approval requires it.
+- **Data and permissions.** Code runs locally, but selected requests, source snippets, command output and test results can reach the host over the private connection. Use one trusted operator, limit authorized projects, omit secrets and review output before sharing it further. Bridge listens on loopback and the Windows launcher protects saved secrets with DPAPI. Start with least privilege. With no configuration file and no explicit path the built-in policy is read-only. Review the advanced template before using its full-access setting.
 
 ## Requirements
 
