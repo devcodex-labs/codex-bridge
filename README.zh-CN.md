@@ -139,6 +139,29 @@ Business 由管理员或所有者创建和发布。Enterprise/Edu 的管理员�
 
 你可以指定本机 Codex 支持的原生模型和推理强度。从审批卡发起确认后，托管模式会在本机 Windows 桌面打开确认窗口。核对操作、键入窗口提示的确认指令，再点击 **Allow**。关闭、取消或超时均不会批准。前台模式继续使用本机控制台。若已配置原生自动审查，符合条件的请求可能由 Codex 自动处理。
 
+### 接入 Chrome DevTools MCP
+
+在 **Bridge 所用 Codex CLI 的同一台机器或容器、同一系统账号和同一个 `CODEX_HOME`** 中安装 Chrome 或 Chromium 并注册 Chrome DevTools MCP。浏览器由原生 Codex 启动和操作，Bridge 通过已有的 ChatGPT 连接派发任务。
+
+1. 在该环境运行 `codex mcp list --json`。如果已有同名条目，先核对并复用。`codex mcp add` 会替换同名条目。
+2. Ubuntu 上可注册 `chrome_headless`，用于无需人工交互的隔离任务。以下命令要求浏览器、Node.js 和 Bridge 使用的同一个 `codex` 已在 `PATH` 中。Windows 和有界面专用浏览器的接入方式见 [Chrome MCP 配置指南](docs/windows-workspace.md#可选-chrome-mcp)。
+
+   ```bash
+   chrome=$(command -v google-chrome || command -v chromium || command -v chrome-headless-shell)
+   node_bin=$(command -v node)
+   mcp_dir="$HOME/.local/share/CodexBridge/chrome-mcp"
+   npm install --prefix "$mcp_dir" --ignore-scripts chrome-devtools-mcp@1.14.0
+   mcp_entry=$(realpath "$mcp_dir/node_modules/.bin/chrome-devtools-mcp")
+   codex mcp add --env CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS=1 chrome_headless -- \
+     "$node_bin" "$mcp_entry" "--executablePath=$chrome" \
+     --headless --isolated --no-usage-statistics --no-performance-crux
+   codex mcp list --json
+   ```
+
+3. 用原配置重启 Bridge。前台运行时，在原终端停止后重新启动。然后在 ChatGPT 发起新任务，例如「用 `chrome_headless` 打开 `https://example.com/`，读取页面快照并告诉我标题」。目标地址需要从浏览器所在环境访问。已配置图形桌面和专用 profile 时，普通浏览器任务可用 `chrome_dedicated`。
+
+`codex mcp list` 用来确认注册。验收时检查派发的 Codex 任务是否实际调用 Chrome MCP，并返回页面中的结果。在隔离 Ubuntu 中，通过 Bridge 1.0.4 的本地 MCP 接口派发任务，Codex CLI 0.172.0-alpha.2 使用 Chrome DevTools MCP 1.14.0 和 Chrome for Testing Headless Shell 158.0.8127.91，成功启动浏览器、打开本地测试页、点击按钮并读取更新后的结果。此次 root 容器测试启动 Chrome 时使用了临时 profile，并关闭了浏览器沙箱。日常使用请用能正常启用 Chrome 沙箱的账号运行浏览器。图形桌面操作和真实站点登录需另行验证。
+
 ## 配置自己的项目
 
 执行 `npm run config:edit`。Windows 使用记事本。Ubuntu 使用 `VISUAL`、`EDITOR` 指定的本机编辑器或可用的终端编辑器。
@@ -216,7 +239,7 @@ npm uninstall -g @devcodex/codex-bridge
 ## 支持范围与文档
 
 - Windows 有历史私有 Connector 和原生证据。Ubuntu 以 22.04 和 24.04 LTS 为目标。支持矩阵区分自动化检查与实际部署验证。
-- 可选浏览器和桌面工具取决于本机 Codex 环境。Windows MCP 已实测启动应用；完整桌面控制和真实浏览器登录后的任务续接尚未验证。
+- [Chrome DevTools MCP 接入与浏览器验证](#接入-chrome-devtools-mcp)。Windows MCP 已实测启动应用；完整桌面控制和真实浏览器登录后的任务续接尚未验证。
 - 审批卡不能单独完成远程批准。进度计时和 Plan 行为可能随 ChatGPT 客户端及原生 Codex 版本而异。
 
 [支持矩阵](docs/support-matrix.zh-CN.md) · [Windows 指南](docs/windows-workspace.md) · [架构与高级集成参考](docs/architecture.zh-CN.md#高级集成参考)

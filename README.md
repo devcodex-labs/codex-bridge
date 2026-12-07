@@ -139,6 +139,29 @@ For work that may take a while, ask ChatGPT to dispatch asynchronously and show 
 
 You can request a native model and reasoning effort supported by your Codex installation. When you request approval from the card, managed mode opens a confirmation window on your local Windows desktop. Review the action, type the displayed challenge and choose **Allow**. Closing the window, cancelling or timing out grants no approval. Foreground mode uses the local console. Codex automatic review may handle eligible requests if configured.
 
+### Use Chrome DevTools MCP for browser tasks
+
+Install Chrome or Chromium and register Chrome DevTools MCP in the **same machine or container, OS account and `CODEX_HOME` that run Bridge's Codex CLI**. Codex starts the browser and calls its tools. Bridge dispatches the task to Codex through your existing ChatGPT connection.
+
+1. Run `codex mcp list --json` in that environment. If the browser entry is already present, review and reuse it. `codex mcp add` replaces an entry with the same name.
+2. On Ubuntu, register `chrome_headless` for an isolated task with no manual interaction. Run this from a terminal with the browser, Node.js and the same `codex` executable on `PATH`. For Windows and a visible browser with a dedicated profile, see the [Chrome MCP setup guide](docs/en/windows-workspace.md#optional-chrome-mcp).
+
+   ```bash
+   chrome=$(command -v google-chrome || command -v chromium || command -v chrome-headless-shell)
+   node_bin=$(command -v node)
+   mcp_dir="$HOME/.local/share/CodexBridge/chrome-mcp"
+   npm install --prefix "$mcp_dir" --ignore-scripts chrome-devtools-mcp@1.14.0
+   mcp_entry=$(realpath "$mcp_dir/node_modules/.bin/chrome-devtools-mcp")
+   codex mcp add --env CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS=1 chrome_headless -- \
+     "$node_bin" "$mcp_entry" "--executablePath=$chrome" \
+     --headless --isolated --no-usage-statistics --no-performance-crux
+   codex mcp list --json
+   ```
+
+3. Restart your existing Bridge instance with the same configuration. For a foreground instance, stop it in its original terminal and start it again. In a new ChatGPT task, ask “Use `chrome_headless` to open `https://example.com/`, take a snapshot, and report the page title.” The target must be reachable from the browser's environment. Use `chrome_dedicated` for ordinary browser work when you have a graphical session and a dedicated profile configured.
+
+`codex mcp list` confirms registration. To verify operation, check that the dispatched Codex task called the Chrome MCP tools and returned information from the page. In an isolated Ubuntu test through Bridge 1.0.4's local MCP endpoint, Codex CLI 0.172.0-alpha.2 used Chrome DevTools MCP 1.14.0 and Chrome for Testing Headless Shell 158.0.8127.91 to launch the browser, navigate to a local test page, click a button and read the updated result. The root container test started Chrome with a temporary profile and its browser sandbox disabled. For regular use, run Chrome under a user that can start it with its sandbox enabled. Visible desktop interaction and real-site sign-in require separate verification.
+
 ## Configure a project
 
 Run `npm run config:edit`. Windows uses Notepad. Ubuntu uses a local editor from `VISUAL` or `EDITOR` or an available terminal editor.
@@ -216,7 +239,7 @@ Preserve the Bridge data directory (`%LOCALAPPDATA%\CodexBridge` on Windows or `
 ## Support and documentation
 
 - Windows has historical Connector and native evidence. Ubuntu targets 22.04 and 24.04 LTS. The support matrix distinguishes automated checks from deployment checks on an actual host.
-- Optional browser and desktop tools depend on your Codex environment. Windows MCP has been exercised for launching an app. Full desktop control and resuming a task after a live browser sign-in remain unverified.
+- [Chrome DevTools MCP setup and browser verification](#use-chrome-devtools-mcp-for-browser-tasks). Windows MCP has been exercised for launching an app. Full desktop control and resuming a task after a live browser sign-in remain unverified.
 - Remote approval in the card alone is unavailable. Progress timing and Plan behavior can vary by ChatGPT client and native Codex version.
 
 [Support matrix](docs/support-matrix.md) · [Windows guide](docs/en/windows-workspace.md) · [Architecture and advanced integration reference](docs/architecture.md#advanced-reference)
