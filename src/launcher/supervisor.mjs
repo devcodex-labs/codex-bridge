@@ -1,5 +1,6 @@
 import { fork } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
 import { realpath, rename, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -100,7 +101,7 @@ async function inspectGeneration(instance, record, token) {
 
 export async function inspectInstance(instance, deployment, { checkManaged = true } = {}) {
   const output = { state: 'stopped', bridge: 'not-ready', tunnel: 'not-ready', controlPlane: 'unknown',
-    config: 'unchecked', chatgpt: 'unverified' };
+    config: 'unchecked' };
   if (!await stateDirectory(instance.directory, instance.dataRoot)) return output;
   const record = await readLifecycle(instance);
   const intent = await readState(launchFile(instance), { optional: true });
@@ -157,16 +158,21 @@ async function newRecord(instance, runId, mode) {
   return { run, record };
 }
 
-function stopSignals() {
+function stopSignals(watchParent = false) {
   const controller = new AbortController();
   let signal;
   const interrupt = () => { signal = 'SIGINT'; controller.abort(); };
   const terminate = () => { signal = 'SIGTERM'; controller.abort(); };
   process.on('SIGINT', interrupt);
   process.on('SIGTERM', terminate);
+  if (watchParent) {
+    process.once('disconnect', terminate);
+    if (!process.connected) terminate();
+  }
   return { controller, get signal() { return signal; }, dispose() {
     process.removeListener('SIGINT', interrupt);
     process.removeListener('SIGTERM', terminate);
+    if (watchParent) process.removeListener('disconnect', terminate);
   } };
 }
 
@@ -223,16 +229,50 @@ async function waitFor(callback, deadline, signals, stopped = () => false) {
   throw new LauncherError('readiness-timeout');
 }
 
-export async function configure(instance) {
-  const release = await platform.lock(runLock(instance));
+export async function configure(instance, { firstRun = false, input, output = process.stderr } = {}) {
+  const readCandidate = async () => {
+    const candidate = await collectCredentials({ input, output, env: firstRun ? {} : process.env });
+    if (firstRun) output.write('Verifying Tunnel credentials with a temporary Runtime.\n');
+    return candidate;
+  };
+  if (!firstRun || process.platform !== 'win32') {
+    return validateCredentials(instance, readCandidate);
+  }
+
+  // Validation joins a kill-on-close Job on Windows. Keep the start caller out
+  // of that Job so its later managed worker can survive the caller's exit.
+  const candidate = await readCandidate();
   const signals = stopSignals();
-  let run, record, runtime, http, healthPort;
+  try {
+    const child = fork(supervisorEntry, ['--validate-first-start', instance.configPath, instance.dataRoot], {
+      execArgv: [], stdio: ['ignore', 'ignore', 'ignore', 'ipc'], windowsHide: true,
+      env: Object.fromEntries(Object.entries(process.env).filter(([key]) =>
+        explicitEnv.test(key) || /^(?:https?_proxy|no_proxy)$/i.test(key)))
+    });
+    const finished = waitChild(child);
+    const disconnect = () => { if (child.connected) child.disconnect(); };
+    signals.controller.signal.addEventListener('abort', disconnect, { once: true });
+    let failure;
+    child.once('message', code => { failure = code; });
+    child.send(candidate, error => { if (error) disconnect(); });
+    const result = await finished;
+    if (signals.signal) throw new LauncherError('configuration-cancelled');
+    if (result.code !== 0) throw new LauncherError(typeof failure === 'string' && /^[a-z-]+$/.test(failure)
+      ? failure : 'credential-validation-failed');
+  } finally { signals.dispose(); }
+}
+
+async function validateCredentials(instance, readCandidate, signals = stopSignals()) {
+  let release, run, record, runtime, http, healthPort;
   let cleaned = true;
   try {
+    release = await platform.lock(runLock(instance));
+    if (signals.controller.signal.aborted) throw new LauncherError('configuration-cancelled');
     const config = await loadInstanceConfig(instance);
     await portFree(config.port);
     const previous = await savedCredentials(instance, platform, true);
-    const candidate = await collectCredentials();
+    const candidate = await readCandidate();
+    if (signals.controller.signal.aborted) throw new LauncherError('configuration-cancelled');
     await platform.containForeground?.();
     const token = await savedToken(instance, platform, true);
     ({ run, record } = await newRecord(instance, randomUUID(), 'configure'));
@@ -290,11 +330,11 @@ export async function configure(instance) {
     throw error;
   } finally {
     signals.dispose();
-    await release();
+    await release?.();
   }
 }
 
-export async function supervise(instance, deployment, mode, runId, { releaseCommands, input, planned } = {}) {
+export async function supervise(instance, deployment, mode, runId, { releaseCommands, input, planned, onReady } = {}) {
   const releaseRun = await platform.lock(runLock(instance));
   const signals = stopSignals();
   let record, run, core, runtime, failed;
@@ -360,7 +400,7 @@ export async function supervise(instance, deployment, mode, runId, { releaseComm
       return result.local === 'ready' ? result : null;
     }, Date.now() + 90000, signals, requestedStop);
     await update(instance, record, 'active', 'local-ready');
-    if (!managed) process.stdout.write('Local Bridge and Tunnel ready. Control plane ' + observed.state + '. ChatGPT Connector unverified.\n');
+    onReady?.(observed.state);
     let nextNotice = Date.now();
     const noticeSent = new Set();
     while (!signals.controller.signal.aborted && !await requestedStop()) {
@@ -536,7 +576,21 @@ async function managedMain(args) {
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
-  try { process.exitCode = await managedMain(process.argv.slice(2)); } catch {
+  const args = process.argv.slice(2);
+  if (process.platform === 'win32' && process.connected && args.length === 3 && args[0] === '--validate-first-start') {
+    const signals = stopSignals(true);
+    try {
+      const [candidate] = await once(process, 'message', { signal: signals.controller.signal });
+      await validateCredentials(await selectInstance(args[1], process.cwd(), args[2]), () => candidate, signals);
+      process.exitCode = 0;
+    } catch (error) {
+      if (process.connected) await new Promise(resolve => process.send(error instanceof LauncherError ? error.code : 'credential-validation-failed', resolve));
+      process.exitCode = 1;
+    } finally {
+      signals.dispose();
+      if (process.connected) process.disconnect();
+    }
+  } else try { process.exitCode = await managedMain(args); } catch {
     process.stderr.write('Managed Bridge startup failed. Check codex-bridge status and logs.\n');
     process.exitCode = 1;
   }

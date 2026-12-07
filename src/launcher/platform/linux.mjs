@@ -94,13 +94,19 @@ async function lock(file, timeout = 0) {
   }
 }
 
-async function prerequisites() {
+async function prerequisites({ allowForeground = false } = {}) {
   try { await system('systemctl', ['--user', 'show-environment']); } catch {
-    throw new LauncherError('service-manager-unavailable', 'Use a systemd user session or start --foreground');
+    const error = new LauncherError('service-manager-unavailable', 'Use a working systemd user session or run start --foreground in a terminal');
+    if (allowForeground) return error;
+    throw error;
   }
   const args = ['show-user', String(process.getuid()), '--property=Linger', '--value'];
   const { stdout } = await system('loginctl', args).catch(() => ({ stdout: '' }));
-  if (stdout.trim() !== 'yes') throw new LauncherError('linger-required', 'Enable linger locally with loginctl enable-linger when authorized');
+  if (stdout.trim() !== 'yes') {
+    const error = new LauncherError('linger-required', 'Run loginctl enable-linger when authorized or run start --foreground in a terminal');
+    if (allowForeground) return error;
+    throw error;
+  }
 }
 
 function quoteUnit(value) {

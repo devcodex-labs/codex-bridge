@@ -4,7 +4,7 @@
 
 ## 从源码运行
 
-在 Git checkout 中执行 `npm ci`，再使用 `npm run config:edit`、`npm run configure` 和 `npm run start`。安装命令与源码脚本共享解析、实例选择及默认配置。用 `npm run start -- --foreground` 在当前终端运行。Ubuntu 后台使用启用 linger 的 systemd 用户服务，Windows 使用 Job Object 和当前用户登录触发。每个实例分别保有稳定配置选择、启动快照和运行代次。 [Ubuntu 指南](ubuntu-workspace.md) · [Windows 指南](windows-workspace.md)
+在 Git checkout 中执行 `npm ci`，再用 `npm run start` 启动。缺少凭据时会进入交互配置。可用 `npm run config:edit` 编辑配置，用 `npm run configure` 更换已停止实例的凭据。安装命令与源码脚本共享解析、实例选择及默认配置。用 `npm run start -- --foreground` 在当前终端运行。Ubuntu 后台使用启用 linger 的 systemd 用户服务，Windows 使用 Job Object 和当前用户登录触发。每个实例分别保有稳定配置选择、启动快照和运行代次。 [Ubuntu 指南](ubuntu-workspace.md) · [Windows 指南](windows-workspace.md)
 
 ## 协作开发流程
 

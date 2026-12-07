@@ -16,11 +16,10 @@ Windows 11 上使用 PowerShell 7.2+、带 npm 的 Node.js 22.13+ 和已登录�
 
    | 步骤 | npm 安装版 | 源码 checkout |
    | --- | --- | --- |
-   | 验证并保存凭据 | `codex-bridge configure` | `npm run configure` |
    | 托管启动 | `codex-bridge start` | `npm run start` |
    | 本机检查 | `codex-bridge doctor` | `npm run doctor` |
 
-   在本机输入 Tunnel ID 和不回显的 Key。使用独立 Tunnel，或确认同一 Tunnel 的其他 Runtime 均已停止。命令最多等待 90 秒取得新鲜成功轮询，确认 Runtime 归属并清理临时进程及监听后保存并退出。使用 `--config` 时请全程选择同一文件。
+   首次启动时，在本机输入 Tunnel ID 和以 `*` 遮罩显示的 Key。使用独立 Tunnel，或确认同一 Tunnel 的其他 Runtime 均已停止。启动器等待成功轮询并确认临时 Runtime 归属，清理临时进程及监听后保存凭据，再启动 Bridge。使用 `--config` 时请全程选择同一文件。
 4. **添加私有插件并验证连接。** 在 ChatGPT 网页版切换至目标工作区，打开 [Plugins](https://chatgpt.com/plugins)，选择 **+**、**Add custom MCP server**，再在 **Connection** 下选择 **Tunnel**。选择目标 Tunnel，或在表单允许时粘贴 `tunnel_id`。使用本项目启动器时，插件表单中的认证选择 **No authentication**。在这条链路上 ChatGPT 无需提供额外的 MCP OAuth 凭据，由本机 Runtime 为工具发现和调用附加 `X-Codex-Bridge-Token`，Bridge 会校验该请求头。阅读风险提示并确认接受后，选择 **Create as a plugin**。在同一工作区安装或启用私有插件，在会话中选用它，并请它用 `codex_query` 调用 `{"method":"bridge/status"}`。返回 `ready: true` 才确认 ChatGPT 到 Bridge 的链路就绪。 [添加自定义 MCP 服务器](https://developers.openai.com/api/docs/guides/custom-mcp-server)
 
 **区分两个凭据。** Runtime API Key 作为 `CONTROL_PLANE_API_KEY`，用于 Runtime 向 OpenAI 认证。启动器用 Windows DPAPI 保护 ID 和密钥，存放在当前用户的 `%LOCALAPPDATA%\CodexBridge\instances\<instance-id>\tunnel.local.json`。启动器自动生成并加密保存独立的本机 `CODEX_BRIDGE_TOKEN`，供 Runtime 向本机 Bridge 认证。两个秘密都只留在本机受保护的配置流程中，不要放入 ChatGPT、插件表单、命令行、截图或日志。Bridge 保持回环监听。
@@ -31,11 +30,11 @@ Windows 11 上使用 PowerShell 7.2+、带 npm 的 Node.js 22.13+ 和已登录�
 - **ChatGPT 中找不到 Tunnel：** 确认已切换至目标工作区，Platform Tunnels 已列出该工作区关联，且创建插件的操作者有 **Read + Use**。只有 Platform 组织关联时，工作区列表可能为空。如果企业组织与工作区无法通过现有设置完成关联，请联系 OpenAI 客户团队，询问经审核的关联方式。 [Secure MCP Tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels#associate-tunnels-with-the-right-organizations-and-workspaces)
 - **连接或工具发现失败：** 凭据未保存时，检查 Tunnel ID、Runtime 密钥权限，以及默认控制平面是否可出站访问 `api.openai.com:443`。若 `doctor` 失败，先看本机组件和 Runtime 的诊断结果。若它通过但 `bridge/status` 失败，确认托管实例仍在运行，私有插件在目标工作区已启用，Tunnel ID 和认证选项与上述步骤一致。恢复连接后刷新插件工具。`doctor` 通过只说明本机检查通过。
 
-停止该实例后运行 configure 更新凭据。提交前失败保留现有凭据。提交结果未知时先核实持久记录。非交互时为 configure 提供完整的 `CONTROL_PLANE_TUNNEL_ID` 与 `CONTROL_PLANE_API_KEY` 对。启动、重启和登录自启使用保存的凭据。
+停止该实例后运行 configure 更新凭据。提交前失败保留现有凭据。提交结果未知时先核实持久记录。非交互时为 configure 提供完整的 `CONTROL_PLANE_TUNNEL_ID` 与 `CONTROL_PLANE_API_KEY` 对。后续启动、重启和登录自启使用保存的凭据。
 
 ### 管理运行实例
 
-普通 `start` 在后台启动 Bridge 和 Tunnel，核实本机就绪后退出。Windows 需要人工审批时使用当前用户交互桌面的独立确认窗口。用 `start --foreground` 在当前终端运行，使用 TTY 确认。
+普通 `start` 在后台启动 Bridge 和 Tunnel，核实本机就绪后退出，此时可关闭终端。Windows 需要人工审批时使用当前用户交互桌面的独立确认窗口。用 `start --foreground` 在当前终端运行，使用 TTY 确认。请保持该终端打开，并在原终端按 Ctrl+C 停止。
 
 安装版使用 `codex-bridge status`、`logs`、`stop` 或 `restart`。源码对应 `npm run status`、`npm run logs`、`npm run stop` 和 `npm run restart`。每条命令使用同一配置，例如 `npm run status -- --config .\config.json`。找不到托管实例或无法确认本机就绪时，status 返回非零。若启动时覆盖了 `CODEX_BRIDGE_TOKEN`，健康查询时使用同一值。
 

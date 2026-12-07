@@ -95,7 +95,7 @@ npm install -g @devcodex/codex-bridge
 codex-bridge --version
 ```
 
-首次使用请按下方快速开始完成配置。该实例已有保存的 Tunnel 凭据时，可直接运行 `codex-bridge start`。
+安装后运行 `codex-bridge start`。从源码运行时，使用 `npm run start` 或 `node scripts/cli.mjs start`。
 
 启动器在缓存缺失时下载并校验固定版本的 OpenAI Tunnel Runtime。Windows 与 Ubuntu 候选采用同一包和命令。[Ubuntu 指南](docs/ubuntu-workspace.md)说明 systemd 前提及验收状态。
 
@@ -107,7 +107,7 @@ codex-bridge --version
 2. **获取 Tunnel ID。** 打开 [Platform Tunnels](https://platform.openai.com/settings/organization/tunnels)，创建或复用已获授权的 Tunnel。确认它关联到正确的 Platform 组织和目标 ChatGPT 工作区，然后复制 `tunnel_id`。
 3. **创建受限 Runtime API Key。** 在对应组织的 [API keys](https://platform.openai.com/settings/organization/api-keys) 创建 **Restricted** 密钥，只授予 **Tunnels Read + Use**。密钥对应的主体也必须对目标 Tunnel 有这些权限。不要使用 Admin API Key、**Manage** 或 **All** 权限。这是 Runtime 向 OpenAI 认证的 `CONTROL_PLANE_API_KEY`，与模型调用的 API Key 用途不同。Bridge 自动生成独立的本机 `CODEX_BRIDGE_TOKEN`，并使用 Windows DPAPI 或 Ubuntu 私有文件权限保护已保存的秘密，无需手工创建本机 token。Runtime 密钥只在本机交互提示中输入。不要把两个密钥放入 ChatGPT、插件表单、命令行、截图或日志。
 4. **启动前核对配置。** 未传入 `--config` 时，若 `%LOCALAPPDATA%\CodexBridge\config.json` 存在，Bridge 会读取它。使用前先核对其沙箱和 `allowedRoots`。文件不存在且未传入 `--config` 时，才使用内建 `read-only` 沙箱和 `%LOCALAPPDATA%\CodexBridge\workspace`。
-5. **在本机配置并启动。** 执行 `codex-bridge configure`，输入 Tunnel ID 和 Runtime API Key。使用独立 Tunnel，或确认同一 Tunnel 的其他 Runtime 均已停止。命令验证成功后清理临时进程及监听，保存凭据并退出。执行 `codex-bridge start`，再用 `codex-bridge status` 和 `codex-bridge doctor` 检查。显式指定配置时，全程传入相同的 `--config` 路径。
+5. **在本机启动。** 执行 `codex-bridge start`。首次启动时，确认使用独立 Tunnel，或确认同一 Tunnel 的其他 Runtime 均已停止。输入 Tunnel ID 和用 `*` 遮罩显示的 Runtime Key。启动器验证并保存凭据后继续启动 Bridge。可用 `codex-bridge status` 和 `codex-bridge doctor` 检查本机状态。显式指定配置时，全程传入相同的 `--config` 路径。
 6. **添加私有插件并验证端到端连接。** 在 ChatGPT 网页版切换到目标工作区，打开 [Plugins](https://chatgpt.com/plugins)。依次选择 **+**、**Add custom MCP server**，再在 **Connection** 下选择 **Tunnel**。选择对应 Tunnel，或在表单允许时粘贴 `tunnel_id`。插件表单中的认证选择 **No authentication**。本机 Runtime 会附加 `X-Codex-Bridge-Token` 请求头，Bridge 会校验它。阅读风险提示，接受后选择 **Create as a plugin**，在同一工作区安装或启用私有插件，并在对话中选用它。请 ChatGPT 用 `codex_query` 调用 `{"method":"bridge/status"}`。返回 `ready: true` 才确认 ChatGPT 到 Bridge 的链路已通。`doctor` 在本机通过不足以确认这条连接。
 7. **试运行第一个任务。** 从配置的 `allowedRoots` 中选一个路径。使用内置默认配置时，选 `%LOCALAPPDATA%\CodexBridge\workspace`。请 ChatGPT「用本机 Codex 在 `<已授权路径>` 中运行 `Write-Output 'BRIDGE-HELLO'`，并报告任务是否完成」。
 
@@ -153,7 +153,7 @@ codex-bridge start --config .\bridge-config.json
 codex-bridge doctor --config .\bridge-config.json
 ```
 
-若此实例尚未保存凭据，先使用同一个 `--config` 运行 `codex-bridge configure`。再使用同一个 `--config` 运行 doctor，核对 `Sandbox`。从配置的 `allowedRoots` 中选择项目路径。
+首次启动时按提示输入凭据。使用同一个 `--config` 运行 doctor，核对 `Sandbox`。从配置的 `allowedRoots` 中选择项目路径。
 
 如需更换已保存的 Tunnel 凭据，运行 `codex-bridge configure`。显式指定配置时沿用同一个 `--config` 路径。配置前先停止该实例。验证成功且临时进程和监听清理后才保存。详见 [Windows 配置](docs/windows-workspace.md#选择工作目录)。
 
@@ -169,7 +169,7 @@ codex-bridge configure --config .\bridge-config.json
 
 用 `codex-bridge status` 检查本机就绪状态，用 `codex-bridge logs` 查看近期启停事件。以同一本机用户身份，使用相同的 `--config` 运行 `codex-bridge stop` 或 `codex-bridge restart`。这两个命令会结束托管的 Bridge、Tunnel 及其子进程，请先完成或核对进行中的任务和审批。
 
-使用 `codex-bridge start --foreground` 做交互排查。在原终端按 Ctrl+C 停止。Ubuntu 后台没有独立人工确认通道，Plan 问答可继续使用。
+普通 `start` 在后台可用时使用后台服务，启动成功后可以关闭终端。Ubuntu 无法使用 systemd 用户服务或 linger 时，会先询问是否改用前台。也可通过 `codex-bridge start --foreground` 主动选择前台。前台运行时请保持终端打开，在原终端按 Ctrl+C 停止。Ubuntu 后台没有独立人工确认通道，Plan 问答可继续使用。
 
 可选自启在 Windows 登录时或 Ubuntu 用户管理器启动时触发。使用 `codex-bridge autostart enable`、`autostart status` 或 `autostart disable` 管理同一实例。Ubuntu 需要用户管理器和 linger。 [Windows 指南](docs/windows-workspace.md#windows-登录自启) · [Ubuntu 指南](docs/ubuntu-workspace.md)
 

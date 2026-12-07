@@ -63,15 +63,20 @@ export async function collectCredentials({ input = process.stdin, output = proce
   }
   if (!input.isTTY || !output.isTTY) throw new LauncherError('credentials-required', 'Use a local terminal or supply both Tunnel environment variables to configure');
   const confirmations = createInterface({ input, output });
+  const cancel = new AbortController();
+  confirmations.once('close', () => cancel.abort());
   try {
-    const answer = await confirmations.question('Confirm use of a dedicated Tunnel or that every other Runtime on this Tunnel has stopped. Type yes to continue: ');
+    const answer = await confirmations.question('Confirm use of a dedicated Tunnel or that every other Runtime on this Tunnel has stopped. Type yes to continue: ', { signal: cancel.signal });
     if (answer !== 'yes') throw new LauncherError('configuration-cancelled');
-    const selected = (await confirmations.question('Tunnel ID: ')).trim();
+    const selected = (await confirmations.question('Tunnel ID: ', { signal: cancel.signal })).trim();
     if (!idPattern.test(selected)) throw new LauncherError('credentials-invalid', 'Check the Tunnel ID format');
     confirmations.close();
     const secret = await readRuntimeKey(input, output);
     if (!valid(selected, secret)) throw new LauncherError('credentials-invalid', 'Check the Runtime Key format');
     return { id: selected, key: secret };
+  } catch (error) {
+    if (cancel.signal.aborted && error.name === 'AbortError') throw new LauncherError('configuration-cancelled');
+    throw error;
   } finally {
     confirmations.close();
   }

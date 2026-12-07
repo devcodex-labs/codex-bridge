@@ -95,7 +95,7 @@ npm install -g @devcodex/codex-bridge
 codex-bridge --version
 ```
 
-For first-time use, follow Quick start below. If this instance already has saved Tunnel credentials, run `codex-bridge start`.
+Run `codex-bridge start` after installation. From a source checkout, use `npm run start` or `node scripts/cli.mjs start`.
 
 The launcher downloads a pinned OpenAI Tunnel Runtime. The Windows and Ubuntu candidates use the same commands and package. See the [Ubuntu guide](docs/en/ubuntu-workspace.md) for systemd requirements and acceptance status.
 
@@ -107,7 +107,7 @@ Run the local commands in PowerShell or an Ubuntu terminal.
 2. **Get the Tunnel ID.** In [Platform Tunnels](https://platform.openai.com/settings/organization/tunnels), create or reuse an authorized Tunnel. Make sure it is associated with the correct Platform organization and target ChatGPT workspace, then copy its `tunnel_id`.
 3. **Create a restricted Runtime API Key.** In that organization's [API keys](https://platform.openai.com/settings/organization/api-keys), create a **Restricted** key with only **Tunnels Read + Use**. The identity behind the key also needs these permissions on the target Tunnel. Do not use an Admin API Key, **Manage** or **All** permissions. This is the Runtime's `CONTROL_PLANE_API_KEY` for authenticating to OpenAI, separate from model API access. Bridge generates a separate local token and protects saved secrets with Windows DPAPI or private Ubuntu files. Enter the Runtime key only at the local interactive prompt. Keep both secrets out of ChatGPT, plugin fields, command lines, screenshots and logs.
 4. **Check the configuration before starting.** Without `--config`, Bridge reads `%LOCALAPPDATA%\CodexBridge\config.json` if it exists. Review its sandbox and `allowedRoots`. If that file is absent and you omit `--config`, Bridge uses the built-in `read-only` sandbox and `%LOCALAPPDATA%\CodexBridge\workspace`.
-5. **Configure and start locally.** Run `codex-bridge configure` and enter the Tunnel ID and Runtime Key. Use a dedicated Tunnel, or confirm all other Runtime processes on the same Tunnel have stopped. Configure verifies the candidate, cleans up the temporary processes and listeners, saves the credentials, and exits. Run `codex-bridge start`, then `codex-bridge status` and `codex-bridge doctor`. For an explicit configuration, use the same `--config` path throughout.
+5. **Start locally.** Run `codex-bridge start`. On first use, confirm you have a dedicated Tunnel or that all other Runtime processes on it have stopped. Enter the Tunnel ID and the Runtime Key, which is masked with `*`. The launcher verifies and saves the credentials, then starts Bridge. Use `codex-bridge status` and `codex-bridge doctor` for local checks. Keep the same `--config` path for each command when using an explicit configuration.
 6. **Add the private plugin and verify the end-to-end connection.** In ChatGPT web, switch to the target workspace and open [Plugins](https://chatgpt.com/plugins). Select **+**, **Add custom MCP server**, then **Tunnel** under **Connection**. Select the matching Tunnel or paste its `tunnel_id` if the form allows it. Choose **No authentication** in the plugin form. The local Runtime adds the `X-Codex-Bridge-Token` header, which Bridge verifies. Review the risk notice, choose **Create as a plugin** if you accept it, install or enable the plugin in the same workspace, and select it in your conversation. Ask ChatGPT to use `codex_query` with `{"method":"bridge/status"}`. A response with `ready: true` confirms the ChatGPT-to-Bridge path. A successful local `doctor` check alone does not establish that connection.
 7. **Try your first task.** Pick a path from `allowedRoots` in your config. With the built-in defaults, use `%LOCALAPPDATA%\CodexBridge\workspace`. Ask, “Use local Codex in `<authorized path>`. Run `Write-Output 'BRIDGE-HELLO'` and report whether the task completed.”
 
@@ -153,7 +153,7 @@ codex-bridge start --config .\bridge-config.json
 codex-bridge doctor --config .\bridge-config.json
 ```
 
-If the instance has no saved credentials, run `codex-bridge configure` with the same `--config` first. Run doctor with the same `--config` and check `Sandbox`. Select the project path from your configured `allowedRoots`.
+On first start, enter the credentials when prompted. Run doctor with the same `--config` and check `Sandbox`. Select the project path from your configured `allowedRoots`.
 
 To replace the saved Tunnel credentials, use `codex-bridge configure`. Pass the same `--config` path when using an explicit file. Stop the instance first. Configure uses a temporary validation endpoint and Runtime, then saves only after cleanup. See [Windows configuration](docs/en/windows-workspace.md#choose-working-directories).
 
@@ -169,7 +169,7 @@ Local readiness and OpenAI Tunnel polling are reported separately. If the requir
 
 Use `codex-bridge status` for local readiness and `codex-bridge logs` for recent lifecycle events. Use `codex-bridge stop` or `codex-bridge restart` with the same `--config` as the same local user. Stop and restart end the managed Bridge, Tunnel and their children. Finish or reconcile active tasks and approvals first.
 
-Use `codex-bridge start --foreground` for interactive troubleshooting. Press Ctrl+C in the original terminal to stop. Ubuntu background services cannot independently confirm human approvals. Plan questions are available separately.
+Normal `start` uses the background service when available. Once startup succeeds, you can close the terminal. Ubuntu prompts before falling back to the foreground when systemd user services or linger are unavailable. Use `codex-bridge start --foreground` to select the foreground explicitly. Keep that terminal open and press Ctrl+C there to stop. Ubuntu background services cannot independently confirm human approvals. Plan questions are available separately.
 
 Optional auto-start starts the instance at Windows sign-in or Ubuntu user-manager startup. Run `codex-bridge autostart enable`, `autostart status` or `autostart disable` with the same configuration path. On Ubuntu, verify the user manager and linger first. [Windows guide](docs/en/windows-workspace.md#start-at-windows-sign-in) · [Ubuntu guide](docs/en/ubuntu-workspace.md)
 

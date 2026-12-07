@@ -4,7 +4,7 @@
 
 ## Run from source
 
-After `npm ci` in the Git checkout, use `npm run config:edit`, `npm run configure` and `npm run start`. The installed command and source scripts share the parser, instance selection and defaults. Use `npm run start -- --foreground` to run in the console. On Ubuntu, background operation uses systemd user services with linger. Windows uses a Job Object and a current-user login trigger. Each instance has a stable configuration selection, a startup snapshot and a separate run ID. [Ubuntu guide](en/ubuntu-workspace.md) · [Windows guide](en/windows-workspace.md)
+After `npm ci` in the Git checkout, use `npm run start`. It provisions missing credentials interactively. Use `npm run config:edit` to edit configuration and `npm run configure` to rotate credentials for a stopped instance. The installed command and source scripts share the parser, instance selection and defaults. Use `npm run start -- --foreground` to run in the console. On Ubuntu, background operation uses systemd user services with linger. Windows uses a Job Object and a current-user login trigger. Each instance has a stable configuration selection, a startup snapshot and a separate run ID. [Ubuntu guide](en/ubuntu-workspace.md) · [Windows guide](en/windows-workspace.md)
 
 ## Collaborative development
 

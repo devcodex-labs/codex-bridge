@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
+import { once } from 'node:events';
 import { createServer } from 'node:net';
 import { link, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
@@ -8,14 +9,16 @@ import path from 'node:path';
 import { PassThrough, Writable } from 'node:stream';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
-import { setImmediate } from 'node:timers/promises';
+import { setImmediate, setTimeout as delay } from 'node:timers/promises';
 import { parseCommand } from '../scripts/cli.mjs';
 import { filteredEnvironment } from '../src/app-server.mjs';
-import { editConfig, loadInstanceConfig, selectInstance } from '../src/launcher/config.mjs';
+import { runCommand } from '../src/launcher/commands.mjs';
+import { editConfig, LauncherError, loadInstanceConfig, selectInstance } from '../src/launcher/config.mjs';
 import { collectCredentials, commitCredentials, savedCredentials, savedToken } from '../src/launcher/credentials.mjs';
 import { platform } from '../src/launcher/platform/index.mjs';
 import { launchRuntime, loopback, pollState, runtimeEnvironment, runtimeSpec } from '../src/launcher/runtime.mjs';
 import { stateDirectory } from '../src/launcher/state.mjs';
+import { configure, ensureState, inspectInstance } from '../src/launcher/supervisor.mjs';
 import { validationEndpoint } from '../src/launcher/validation.mjs';
 
 const bin = fileURLToPath(new URL('../scripts/cli.mjs', import.meta.url));
@@ -306,6 +309,201 @@ test('Runtime Key rejects non-TTY prompts and accepts a complete environment pai
     assert.equal(terminal.input.listenerCount('data'), 0);
   }
 });
+
+async function commandFixture(t, { tty = true, backgroundIssue, existing } = {}) {
+  const cwd = await fixture(t);
+  const dataRoot = path.join(cwd, 'data');
+  const terminal = credentialTerminal(tty, tty);
+  const events = [];
+  const secrets = new Map();
+  const adapter = {
+    async lock() { return () => events.push('unlock'); },
+    async inspectAutostart() { return 'disabled'; },
+    async prerequisites({ allowForeground } = {}) {
+      events.push('background-check');
+      if (backgroundIssue && !allowForeground) throw backgroundIssue;
+      return backgroundIssue;
+    },
+    async protect(value) {
+      const handle = secrets.size;
+      secrets.set(handle, value);
+      return { handle };
+    },
+    async unprotect({ handle }) { return secrets.get(handle); }
+  };
+  let standardOutput = '';
+  const io = { stdin: terminal.input, stderr: terminal.output, stdout: new Writable({
+    write(chunk, encoding, callback) { standardOutput += chunk.toString(); callback(); }
+  }) };
+  const active = { state: 'active', mode: 'manual', config: 'match', bridge: 'ready', tunnel: 'ready', controlPlane: 'connected' };
+  const operations = {
+    inspectInstance: existing ? async () => existing : inspectInstance,
+    async configure(instance, { firstRun, input, output }) {
+      events.push(firstRun ? 'first-run' : 'configure');
+      const candidate = await collectCredentials({ input, output, env: {} });
+      await savedToken(instance, adapter, true);
+      await commitCredentials(instance, adapter, candidate, null);
+      events.push('saved');
+    },
+    async prepareStartup() { events.push('prepared'); return {}; },
+    async startManaged(instance) {
+      assert.ok(await savedCredentials(instance, adapter));
+      events.push('background-start');
+      return active;
+    },
+    async supervise(instance, deployment, mode, runId, { releaseCommands, onReady }) {
+      assert.ok(await savedCredentials(instance, adapter));
+      assert.equal(mode, 'foreground');
+      assert.match(terminal.screen(), /Keep this terminal open.*Ctrl\+C/);
+      await releaseCommands();
+      events.push('foreground-start');
+      onReady('connected');
+      return 0;
+    }
+  };
+  const context = { deployment: { installed: false, build: { state: 'clean' } }, cwd, dataRoot, adapter, io, operations };
+  return { cwd, terminal, events, stdout: () => standardOutput,
+    command: (name = 'start', options = {}) => runCommand({ name, ...options }, context) };
+}
+
+async function waitForPrompt(terminal, prompt) {
+  for (let ticks = 0; ticks < 250; ticks++) {
+    if (terminal.screen().includes(prompt)) return;
+    await delay(20);
+  }
+  assert.fail('Expected the launcher prompt');
+}
+
+async function submitStartupCredentials(terminal) {
+  await waitForPrompt(terminal, 'Type yes to continue: ');
+  const start = await enterTunnelId(terminal, '\r');
+  terminal.input.write(randomBytes(4).toString('hex') + '\r');
+  await setImmediate();
+  assert.equal(terminal.screen().slice(start).startsWith('********\n'), true, 'First-start key must be masked');
+}
+
+test('normal first start verifies and saves credentials before Windows managed background startup', { timeout: 12000 }, async t => {
+  const local = await commandFixture(t);
+  const result = local.command();
+  await submitStartupCredentials(local.terminal);
+  assert.equal(await result, 0);
+  assert.deepEqual(local.events, ['background-check', 'first-run', 'saved', 'prepared', 'background-start', 'unlock']);
+  assert.match(local.terminal.screen(), /running in the background\. You can close this terminal/);
+  assert.match(local.terminal.screen(), /npm run status \| npm run logs \| npm run stop/);
+  assert.equal(JSON.parse(local.stdout()).controlPlane, 'connected');
+  assert.doesNotMatch(local.stdout() + local.terminal.screen(), /chatgpt|connector/i);
+});
+
+test('explicit foreground first start bypasses background checks and keeps the terminal open', { timeout: 12000 }, async t => {
+  const local = await commandFixture(t);
+  const result = local.command('start', { foreground: true });
+  await submitStartupCredentials(local.terminal);
+  assert.equal(await result, 0);
+  assert.deepEqual(local.events, ['first-run', 'saved', 'prepared', 'unlock', 'foreground-start']);
+  assert.match(local.stdout(), /Local Bridge and Tunnel ready.*Keep this terminal open.*Ctrl\+C/);
+  assert.doesNotMatch(local.stdout() + local.terminal.screen(), /chatgpt|connector/i);
+});
+
+test('first-start Ctrl+C during Tunnel confirmation releases the command lock', { timeout: 12000 }, async t => {
+  const local = await commandFixture(t);
+  const rejection = assert.rejects(local.command(), { code: 'configuration-cancelled' });
+  await waitForPrompt(local.terminal, 'Type yes to continue: ');
+  local.terminal.input.write('\x03');
+  await rejection;
+  assert.deepEqual(local.events, ['background-check', 'first-run', 'unlock']);
+  assert.equal(local.terminal.input.isRaw, false);
+});
+
+for (const [code, guidance] of [
+  ['service-manager-unavailable', 'Use a working systemd user session or run start --foreground in a terminal'],
+  ['linger-required', 'Run loginctl enable-linger when authorized or run start --foreground in a terminal']
+]) {
+  test(`Ubuntu start offers foreground on ${code}, Enter accepts, and non-TTY reports the prerequisite`, { timeout: 12000 }, async t => {
+    const backgroundIssue = new LauncherError(code, guidance);
+    const local = await commandFixture(t, { backgroundIssue });
+    const result = local.command();
+    await waitForPrompt(local.terminal, 'Start in the foreground? [Y/n] ');
+    assert.match(local.terminal.screen(), /Keep this terminal open.*Ctrl\+C/);
+    local.terminal.input.write('\r');
+    await submitStartupCredentials(local.terminal);
+    assert.equal(await result, 0);
+    assert.deepEqual(local.events, ['background-check', 'first-run', 'saved', 'prepared', 'unlock', 'foreground-start']);
+
+    const piped = await commandFixture(t, { tty: false, backgroundIssue });
+    await assert.rejects(piped.command(), { code, message: code + ': ' + guidance });
+    assert.deepEqual(piped.events, ['background-check', 'unlock']);
+  });
+}
+
+test('Ubuntu foreground fallback can be declined or cancelled before configuring credentials', { timeout: 12000 }, async t => {
+  const backgroundIssue = new LauncherError('service-manager-unavailable', 'Use a working systemd user session');
+  for (const answer of ['n\r', '\x03']) {
+    const local = await commandFixture(t, { backgroundIssue });
+    const rejection = assert.rejects(local.command(), { code: 'startup-cancelled' });
+    await waitForPrompt(local.terminal, 'Start in the foreground? [Y/n] ');
+    local.terminal.input.write(answer);
+    await rejection;
+    assert.deepEqual(local.events, ['background-check', 'unlock']);
+    assert.equal(local.terminal.input.isRaw, false);
+  }
+});
+
+test('explicit configure refuses an active instance and ends after saving for a stopped instance', { timeout: 12000 }, async t => {
+  const running = await commandFixture(t, { existing: { state: 'active', mode: 'manual' } });
+  await assert.rejects(running.command('configure'), { code: 'instance-busy' });
+  assert.deepEqual(running.events, ['unlock']);
+
+  const stopped = await commandFixture(t);
+  const result = stopped.command('configure');
+  await submitStartupCredentials(stopped.terminal);
+  assert.equal(await result, 0);
+  assert.deepEqual(stopped.events, ['configure', 'saved', 'unlock']);
+  assert.deepEqual(JSON.parse(stopped.stdout()), { credentials: 'verified-and-saved', state: 'stopped' });
+
+  assert.equal(await stopped.command(), 0);
+  assert.deepEqual(stopped.events.slice(3), ['background-check', 'prepared', 'background-start', 'unlock']);
+});
+
+test('local status reports the Tunnel and control plane without a Connector field', async t => {
+  const local = await commandFixture(t);
+  assert.equal(await local.command('status'), 1);
+  const status = JSON.parse(local.stdout());
+  assert.equal(status.tunnel, 'not-ready');
+  assert.equal(status.controlPlane, 'unknown');
+  assert.equal(Object.hasOwn(status, 'chatgpt'), false);
+});
+
+test('local doctor network evidence covers only the Tunnel and control plane', async t => {
+  const local = await commandFixture(t);
+  const configPath = path.join(local.cwd, 'doctor.json');
+  const listener = createServer();
+  listener.listen(0, '127.0.0.1');
+  await once(listener, 'listening');
+  const port = listener.address().port;
+  await new Promise(resolve => listener.close(resolve));
+  await writeFile(configPath, JSON.stringify({ port, codexExecutable: path.join(local.cwd, 'missing-codex') }));
+  assert.equal(await local.command('doctor', { configPath }), 1);
+  assert.deepEqual(JSON.parse(local.stdout()).checks.network, { local: 'not-ready', controlPlane: 'unknown' });
+});
+
+test('Windows first-start validator returns an isolated port failure without saving credentials',
+  { skip: !windows, timeout: 25000 }, async t => {
+    const cwd = await fixture(t);
+    const dataRoot = path.join(cwd, 'data');
+    const server = createServer();
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    t.after(() => server.close());
+    const configPath = path.join(cwd, 'config.json');
+    await writeFile(configPath, JSON.stringify({ port: server.address().port }));
+    const instance = await selectInstance(configPath, cwd, dataRoot);
+    await ensureState(instance);
+    const terminal = credentialTerminal();
+    const rejection = assert.rejects(configure(instance, { firstRun: true, ...terminal }), { code: 'port-conflict' });
+    await submitStartupCredentials(terminal);
+    await rejection;
+    assert.equal(await savedCredentials(instance, platform, true), null);
+  });
 
 test('credential records retain the same token and refuse to replace unreadable state', async t => {
   const root = await fixture(t);

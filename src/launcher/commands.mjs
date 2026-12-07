@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { createInterface } from 'node:readline/promises';
 import { executableVersion, resolveCodexExecutable, pinNativeExecutable } from '../codex-executable.mjs';
 import { filteredEnvironment } from '../app-server.mjs';
 import { digest, LauncherError, editConfig, loadInstanceConfig, selectInstance, startupSnapshot } from './config.mjs';
@@ -11,26 +12,27 @@ import { configure, ensureState, inspectInstance, recentEvents, serviceInput, st
 import { randomUUID } from 'node:crypto';
 import { bridgeVersion } from '../deployment.mjs';
 
-const print = value => process.stdout.write(JSON.stringify(value) + '\n');
 const inactive = status => ['stopped', 'failed'].includes(status.state);
-async function autostartState(instance, deployment) {
-  const state = await platform.inspectAutostart(instance);
+const foregroundNotice = 'Keep this terminal open. Press Ctrl+C here to stop Codex Bridge.';
+
+async function autostartState(instance, deployment, adapter = platform) {
+  const state = await adapter.inspectAutostart(instance);
   if (state !== 'enabled') return state;
   if (!await stateDirectory(instance.directory, instance.dataRoot)) return 'mismatch';
   const input = await readState(path.join(instance.directory, 'autostart-input.json'), { optional: true });
   const expected = await serviceInput(instance, deployment);
   if (!input || ['build', 'node', 'entry', 'instanceId', 'configPath'].some(key => input[key] !== expected[key])) return 'mismatch';
-  await platform.prerequisites();
+  await adapter.prerequisites();
   return 'enabled';
 }
 
-const statusOutput = async (instance, status, deployment) => {
+const statusOutput = async (instance, status, deployment, print, adapter) => {
   const { intent, record, ...output } = status;
-  const autostart = await autostartState(instance, deployment).catch(() => 'unavailable');
+  const autostart = await autostartState(instance, deployment, adapter).catch(() => 'unavailable');
   print({ instanceId: instance.instanceId, approval: 'unavailable', ...output, autostart });
 };
 
-async function doctor(instance, deployment) {
+async function doctor(instance, deployment, print) {
   const checks = {};
   const check = async (name, evaluate, optional = false) => {
     try { checks[name] = { ok: true, detail: await evaluate() }; } catch (error) {
@@ -84,7 +86,7 @@ async function doctor(instance, deployment) {
     if (status.state === 'stopped' || statusReady(status)) return status.state;
     throw new LauncherError('service-unready');
   });
-  checks.network = { local: status.tunnel ?? 'unknown', controlPlane: status.controlPlane ?? 'unknown', chatgpt: 'unverified' };
+  checks.network = { local: status.tunnel ?? 'unknown', controlPlane: status.controlPlane ?? 'unknown' };
   if (process.platform === 'win32' && executable) {
     const { inspectOptionalMcp } = await import('../../scripts/chrome-doctor.mjs');
     checks.optionalMcp = await inspectOptionalMcp(executable).catch(() => ({ inventory: 'unavailable', runtime: 'not-checked' }));
@@ -94,18 +96,60 @@ async function doctor(instance, deployment) {
   return Object.values(checks).some(result => result.ok === false && !result.optional) ? 1 : 0;
 }
 
-export async function runCommand(command, { deployment, cwd }) {
-  const { name, action, configPath, foreground } = command;
-  const instance = await selectInstance(configPath, cwd);
+async function confirmForeground(issue, { stdin, stderr }) {
+  if (!stdin.isTTY || !stderr.isTTY) throw issue;
+  stderr.write('Background startup unavailable (' + issue.message + ').\n' + foregroundNotice + '\n');
+  const prompt = createInterface({ input: stdin, output: stderr });
+  const cancel = new AbortController();
+  prompt.once('close', () => cancel.abort());
+  try {
+    const answer = await prompt.question('Start in the foreground? [Y/n] ', { signal: cancel.signal });
+    if (!['', 'y', 'yes'].includes(answer.trim().toLowerCase())) throw new LauncherError('startup-cancelled');
+  } catch (error) {
+    if (cancel.signal.aborted) throw new LauncherError('startup-cancelled');
+    throw error;
+  } finally { prompt.close(); }
+}
+
+function showBackground({ stderr }, deployment, configPath) {
+  const command = deployment.installed ? 'codex-bridge ' : 'npm run ';
+  const config = configPath === undefined ? '' : deployment.installed ? ' --config PATH' : ' -- --config PATH';
+  stderr.write('Codex Bridge is running in the background. You can close this terminal.\n' +
+    ['status', 'logs', 'stop'].map(action => command + action + config).join(' | ') + '\n');
+}
+
+async function prepareStartup(instance, deployment, restarting, adapter) {
+  const snapshot = await startupSnapshot(instance, deployment, { prepareWorkspace: true });
+  if (restarting) {
+    const [{ checkNativeConfiguration }, native, schema, { createBoundary }] = await Promise.all([
+      import('../index.mjs'), import('../codex-executable.mjs'), import('../protocol.mjs'), import('../boundary.mjs')
+    ]);
+    await checkNativeConfiguration(snapshot, { ...native, ...schema, createBoundary, filteredEnvironment },
+      AbortSignal.timeout(45000)).catch(() => { throw new LauncherError('native-configuration-unverified'); });
+  } else {
+    await executableVersion(snapshot.config.codexExecutable, { cwd: snapshot.config.allowedRoots[0], env: filteredEnvironment() });
+  }
+  await prepareRuntime(instance.dataRoot, adapter);
+  return snapshot;
+}
+
+const launcher = { configure, inspectInstance, prepareStartup, startManaged, supervise };
+
+export async function runCommand(command, { deployment, cwd, dataRoot, adapter = platform, io = process, operations = launcher }) {
+  const { name, action, configPath } = command;
+  let { foreground } = command;
+  const instance = await selectInstance(configPath, cwd, dataRoot);
+  const print = value => io.stdout.write(JSON.stringify(value) + '\n');
+  const showStatus = status => statusOutput(instance, status, deployment, print, adapter);
   if (name === 'config') {
-    await editConfig(instance, platform);
+    await editConfig(instance, adapter);
     return 0;
   }
   if (name === 'status') {
-    const status = await inspectInstance(instance, deployment).catch(() => ({
-      state: 'unknown', bridge: 'unknown', tunnel: 'unknown', controlPlane: 'unknown', config: 'unreadable', chatgpt: 'unverified'
+    const status = await operations.inspectInstance(instance, deployment).catch(() => ({
+      state: 'unknown', bridge: 'unknown', tunnel: 'unknown', controlPlane: 'unknown', config: 'unreadable'
     }));
-    await statusOutput(instance, status, deployment);
+    await showStatus(status);
     return statusReady(status) ? 0 : 1;
   }
   if (name === 'logs') {
@@ -114,10 +158,10 @@ export async function runCommand(command, { deployment, cwd }) {
     print(events.length ? { events } : { events, message: 'No lifecycle events recorded' });
     return 0;
   }
-  if (name === 'doctor') return doctor(instance, deployment);
+  if (name === 'doctor') return doctor(instance, deployment, print);
   if (name === 'autostart' && action === 'status') {
     await stateDirectory(instance.directory, instance.dataRoot);
-    const autostart = await autostartState(instance, deployment).catch(() => 'unavailable');
+    const autostart = await autostartState(instance, deployment, adapter).catch(() => 'unavailable');
     print({ autostart });
     return ['enabled', 'disabled'].includes(autostart) ? 0 : 1;
   }
@@ -127,13 +171,13 @@ export async function runCommand(command, { deployment, cwd }) {
       print({ state: 'stopped' });
       return 0;
     }
-    const registration = await platform.inspectAutostart(instance);
+    const registration = await adapter.inspectAutostart(instance);
     if (registration !== 'disabled') throw new LauncherError('owner-unknown');
     print({ autostart: registration });
     return 0;
   }
   await ensureState(instance);
-  let release = await platform.lock(path.join(instance.directory, 'commands.lock'), name === 'stop' ? 15000 : 1000);
+  let release = await adapter.lock(path.join(instance.directory, 'commands.lock'), name === 'stop' ? 15000 : 1000);
   const unlock = async () => {
     const close = release;
     release = null;
@@ -148,59 +192,70 @@ export async function runCommand(command, { deployment, cwd }) {
     if (name === 'autostart') {
       const enabled = action === 'enable';
       if (enabled) {
-        await savedCredentials(instance, platform);
-        await savedToken(instance, platform);
+        await savedCredentials(instance, adapter);
+        await savedToken(instance, adapter);
         await startupSnapshot(instance, deployment, { prepareWorkspace: true });
       }
-      await platform.setAutostart(instance, enabled, enabled ? await serviceInput(instance, deployment) : undefined);
+      await adapter.setAutostart(instance, enabled, enabled ? await serviceInput(instance, deployment) : undefined);
       print({ autostart: enabled ? 'enabled' : 'disabled' });
       return 0;
     }
-    const status = await inspectInstance(instance, deployment);
+    const status = await operations.inspectInstance(instance, deployment);
     if (name === 'configure') {
       if (!inactive(status)) throw new LauncherError('instance-busy');
-      await configure(instance);
+      await operations.configure(instance, { input: io.stdin, output: io.stderr });
       print({ credentials: 'verified-and-saved', state: 'stopped' });
       return 0;
     }
     if (Object.keys(process.env).some(key => /^(?:CONTROL_PLANE_(?:TUNNEL_ID|API_KEY)|CODEX_BRIDGE_TOKEN)$/i.test(key))) {
-      process.stderr.write('Ignoring Tunnel and loopback-token overrides. Start and restart use saved credentials.\n');
+      io.stderr.write('Ignoring Tunnel and loopback-token overrides. Use configure to supply credentials through the environment.\n');
     }
     if (name === 'start' && !inactive(status)) {
-      await statusOutput(instance, status, deployment);
-      if (!foreground && ['manual', 'autostart'].includes(status.mode) && statusReady(status)) return 0;
+      await showStatus(status);
+      if (!foreground && ['manual', 'autostart'].includes(status.mode) && statusReady(status)) {
+        showBackground(io, deployment, configPath);
+        return 0;
+      }
       if (['mismatch', 'unreadable'].includes(status.config)) throw new LauncherError('configuration-changed', 'Correct the config and run restart');
       return 1;
     }
     if (name === 'restart' && !inactive(status) && !['manual', 'autostart'].includes(status.mode)) {
       throw new LauncherError('instance-busy');
     }
-    await savedCredentials(instance, platform);
-    await savedToken(instance, platform);
-    const snapshot = await startupSnapshot(instance, deployment, { prepareWorkspace: true });
-    if (name === 'restart' && !inactive(status)) {
-      const [{ checkNativeConfiguration }, native, schema, { createBoundary }] = await Promise.all([
-        import('../index.mjs'), import('../codex-executable.mjs'), import('../protocol.mjs'), import('../boundary.mjs')
-      ]);
-      await checkNativeConfiguration(snapshot, { ...native, ...schema, createBoundary, filteredEnvironment },
-        AbortSignal.timeout(45000)).catch(() => { throw new LauncherError('native-configuration-unverified'); });
-    } else {
-      await executableVersion(snapshot.config.codexExecutable, { cwd: snapshot.config.allowedRoots[0], env: filteredEnvironment() });
+    if (!foreground) {
+      const issue = await adapter.prerequisites({ allowForeground: name === 'start' });
+      if (issue) {
+        await confirmForeground(issue, io);
+        foreground = true;
+      }
     }
-    if (!foreground) await platform.prerequisites();
-    await prepareRuntime(instance.dataRoot, platform);
+    if (!await savedCredentials(instance, adapter, name === 'start')) {
+      if (!io.stdin.isTTY || !io.stderr.isTTY) throw new LauncherError('credentials-required',
+        'Run start in a local terminal or use configure with both Tunnel environment variables first');
+      await operations.configure(instance, { firstRun: true, input: io.stdin, output: io.stderr });
+      io.stderr.write('Tunnel credentials verified and saved. Starting Codex Bridge.\n');
+    }
+    await savedToken(instance, adapter);
+    const snapshot = await operations.prepareStartup(instance, deployment, name === 'restart' && !inactive(status), adapter);
     if (name === 'restart' && !inactive(status)) {
       if (status.record?.port !== snapshot.config.port) await portFree(snapshot.config.port);
       if (digest(await startupSnapshot(instance, deployment)) !== digest(snapshot)) throw new LauncherError('configuration-changed');
       await stopManaged(instance);
     }
-    if (foreground) return await supervise(instance, deployment, 'foreground', randomUUID(), { releaseCommands: unlock, planned: snapshot });
-    await statusOutput(instance, await startManaged(instance, deployment, 'manual', snapshot), deployment);
+    if (foreground) {
+      io.stderr.write('Starting Codex Bridge in the foreground. ' + foregroundNotice + '\n');
+      return await operations.supervise(instance, deployment, 'foreground', randomUUID(), {
+        releaseCommands: unlock, planned: snapshot,
+        onReady: state => io.stdout.write('Local Bridge and Tunnel ready. Control plane: ' + state + '. ' + foregroundNotice + '\n')
+      });
+    }
+    await showStatus(await operations.startManaged(instance, deployment, 'manual', snapshot));
+    showBackground(io, deployment, configPath);
     return 0;
   } catch (error) {
     if (name === 'restart') {
-      const final = await inspectInstance(instance, deployment).catch(() => ({ state: 'unknown' }));
-      await statusOutput(instance, final, deployment);
+      const final = await operations.inspectInstance(instance, deployment).catch(() => ({ state: 'unknown' }));
+      await showStatus(final);
     }
     throw error;
   } finally {
