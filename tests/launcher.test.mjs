@@ -956,13 +956,16 @@ test('platform lock keeps ownership after the system lock request exits', { time
   await (await platform.lock(file))();
 });
 
-test('local listener probes require the actual listening process', { timeout: 30000 }, async t => {
+test('local listener probes require the actual listening process', { timeout: 45000 }, async t => {
   const http = createServer(socket => socket.end());
   await new Promise(resolve => http.listen(0, '127.0.0.1', resolve));
   t.after(() => http.close());
+  const { port } = http.address();
   const owner = await platform.identity(process.pid);
-  assert.equal(await platform.listener(owner, http.address().port, owner.image), true);
-  assert.equal(await platform.listener({ ...owner, birth: 'earlier' }, http.address().port, owner.image), false);
+  assert.equal(await platform.listener(owner, port, owner.image), true);
+  assert.equal(await platform.listener({ ...owner, birth: 'earlier' }, port, owner.image), false);
+  await new Promise((resolve, reject) => http.close(error => error ? reject(error) : resolve()));
+  assert.equal(await platform.listener(owner, port, owner.image), false);
 });
 
 test('configuration MCP endpoint authenticates, discovers no tools and rejects task invocations', async t => {

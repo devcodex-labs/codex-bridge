@@ -129,7 +129,12 @@ try {
             $true
         }
         'listener' {
-            $matches = @(Get-NetTCPConnection -State Listen -ErrorAction Stop | Where-Object LocalPort -eq $data.port)
+            try {
+                $matches = @(Get-NetTCPConnection -LocalPort ([uint16]$data.port) -State Listen -ErrorAction Stop)
+            } catch {
+                if ($_.FullyQualifiedErrorId -notmatch '^CmdletizationQuery_NotFound(?:_[A-Za-z]+)?,Get-NetTCPConnection$') { throw }
+                $matches = @()
+            }
             $matches.Count -eq 1 -and $matches[0].LocalAddress -eq '127.0.0.1' -and $matches[0].OwningProcess -eq $data.pid
         }
         'protect' { ConvertFrom-SecureString (ConvertTo-SecureString -String $data.value -AsPlainText -Force) }

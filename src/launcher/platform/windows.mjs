@@ -60,7 +60,7 @@ async function workerIdentity(pid, descriptor) {
 
 async function listener(owner, port, executable) {
   if (!sameProcess(owner, await identity(owner.pid)) || path.relative(executable, owner.image)) return false;
-  return await helper('listener', { pid: owner.pid, port }) && sameProcess(owner, await identity(owner.pid));
+  return await helper('listener', { pid: owner.pid, port }, 15000) && sameProcess(owner, await identity(owner.pid));
 }
 
 async function lock(file, timeout = 0) {
