@@ -4,7 +4,7 @@
 
 Codex Bridge 把 ChatGPT 与本机 Codex 接起来。你可以在同一对话中讨论设计，让 Codex 到仓库里执行，查看实际证据，再决定下一步。目前实际验证的宿主是 ChatGPT。
 
-[安装](#安装) · [首次连接](docs/windows-workspace.md#首次连接) · [协作示例](#示例从设计到审查) · [支持范围](#支持范围与文档) · [npm](https://www.npmjs.com/package/@devcodex/codex-bridge) · [发行版本](https://github.com/devcodex-labs/codex-bridge/releases) · [MIT](LICENSE)
+[安装](#安装) · [首次获取 ID 和密钥](#快速开始) · [协作示例](#示例从设计到审查) · [支持范围](#支持范围与文档) · [npm](https://www.npmjs.com/package/@devcodex/codex-bridge) · [发行版本](https://github.com/devcodex-labs/codex-bridge/releases) · [MIT](LICENSE)
 
 ## 为什么选择 Codex Bridge？
 
@@ -103,10 +103,15 @@ Windows 启动器会在缓存缺失时下载固定版本的 Tunnel Runtime。连
 
 以下步骤使用 Windows 启动器。
 
-1. **启动前核对配置。** 未传入 `--config` 时，若 `%LOCALAPPDATA%\CodexBridge\config.json` 存在，Bridge 会读取它。使用前先核对其沙箱和 `allowedRoots`。文件不存在且未传入 `--config` 时，才使用内建 `read-only` 沙箱和 `%LOCALAPPDATA%\CodexBridge\workspace`。
-2. **配置并启动。** 首次使用时，在本机 PowerShell 运行 `codex-bridge configure`，输入按[首次连接指南](docs/windows-workspace.md#首次连接)获取的 Tunnel ID 和 Runtime API Key。启动器确认凭据已保存后，分别在两个前台控制台按 Ctrl+C 停止 Tunnel 和 Bridge。再运行 `codex-bridge start`，以后台托管方式启动。该实例已有保存的凭据时，可跳过 `configure`。使用独立配置文件时，每条命令均传入相同的 `--config` 路径。
-3. **检查并连接。** 运行 `codex-bridge status` 和 `codex-bridge doctor` 检查本机服务及 Tunnel 连接。在 ChatGPT 中添加或选择私有插件，请它用 `codex_query` 调用 `bridge/status`，确认返回 `ready: true`。这是验证 ChatGPT 能否访问本机 Bridge 的实际检查；本机就绪并不代表 ChatGPT 已连接成功。
-4. **试运行第一个任务。** 从配置的 `allowedRoots` 中选一个路径。使用内置默认配置时，选 `%LOCALAPPDATA%\CodexBridge\workspace`。请 ChatGPT「用本机 Codex 在 `<已授权路径>` 中运行 `Write-Output 'BRIDGE-HELLO'`，并报告任务是否完成」。
+1. **确认组织和工作区权限。** 确认哪个 OpenAI Platform 组织拥有或管理 Tunnel，以及将在哪个 ChatGPT 工作区使用它。创建或编辑 Tunnel 需要 **Tunnels Read + Manage**，运行 Runtime 或在 ChatGPT 中选择 Tunnel 需要 **Tunnels Read + Use**。请 Platform 组织所有者或 RBAC 管理员授予对应权限。能否添加和使用私有自定义 MCP 服务器，还取决于账号开放情况、ChatGPT 工作区权限和安全设置。
+2. **获取 Tunnel ID。** 打开 [Platform Tunnels](https://platform.openai.com/settings/organization/tunnels)，创建或复用已获授权的 Tunnel。确认它关联到正确的 Platform 组织和目标 ChatGPT 工作区，然后复制 `tunnel_id`。
+3. **创建受限 Runtime API Key。** 在对应组织的 [API keys](https://platform.openai.com/settings/organization/api-keys) 创建 **Restricted** 密钥，只授予 **Tunnels Read + Use**。密钥对应的主体也必须对目标 Tunnel 有这些权限。不要使用 Admin API Key、**Manage** 或 **All** 权限。这是 Runtime 向 OpenAI 认证的 `CONTROL_PLANE_API_KEY`，与模型调用的 API Key 用途不同。Windows 启动器默认自动生成本机 `CODEX_BRIDGE_TOKEN`，并用 DPAPI 保护已保存的秘密，无需手工创建本机 token。Runtime 密钥只在本机交互提示中输入。不要把两个密钥放入 ChatGPT、插件表单、命令行、截图或日志。
+4. **启动前核对配置。** 未传入 `--config` 时，若 `%LOCALAPPDATA%\CodexBridge\config.json` 存在，Bridge 会读取它。使用前先核对其沙箱和 `allowedRoots`。文件不存在且未传入 `--config` 时，才使用内建 `read-only` 沙箱和 `%LOCALAPPDATA%\CodexBridge\workspace`。
+5. **在本机配置并启动。** 在本机 PowerShell 运行 `codex-bridge configure`，按提示输入 Tunnel ID 和 Runtime API Key。看到 **Saved Tunnel credentials for this Windows user.** 后，在两个前台控制台分别按 Ctrl+C 停止 Tunnel 和 Bridge。再运行 `codex-bridge start` 启动后台托管实例，并用 `codex-bridge status` 和 `codex-bridge doctor` 检查本机服务及 Tunnel 状态。该实例已有保存的凭据时，可跳过 `configure`。使用独立配置时，全程传入相同的 `--config` 路径。
+6. **添加私有插件并验证端到端连接。** 在 ChatGPT 网页版切换到目标工作区，打开 [Plugins](https://chatgpt.com/plugins)。依次选择 **+**、**Add custom MCP server**，再在 **Connection** 下选择 **Tunnel**。选择对应 Tunnel，或在表单允许时粘贴 `tunnel_id`。插件表单中的认证选择 **No authentication**。本机 Runtime 会附加 `X-Codex-Bridge-Token` 请求头，Bridge 会校验它。阅读风险提示，接受后选择 **Create as a plugin**，在同一工作区安装或启用私有插件，并在对话中选用它。请 ChatGPT 用 `codex_query` 调用 `{"method":"bridge/status"}`。返回 `ready: true` 才确认 ChatGPT 到 Bridge 的链路已通。`doctor` 在本机通过不足以确认这条连接。
+7. **试运行第一个任务。** 从配置的 `allowedRoots` 中选一个路径。使用内置默认配置时，选 `%LOCALAPPDATA%\CodexBridge\workspace`。请 ChatGPT「用本机 Codex 在 `<已授权路径>` 中运行 `Write-Output 'BRIDGE-HELLO'`，并报告任务是否完成」。
+
+**首次连接失败时：** 设置入口缺失或权限不足，请向 Platform 或工作区管理员核对。ChatGPT 找不到 Tunnel 时，检查工作区关联和自己的 **Read + Use** 权限。Runtime 返回 HTTP 403 时，核对受限密钥及其主体对目标 Tunnel 的权限。连接失败时，检查能否出站访问 `api.openai.com:443`、托管实例是否仍在运行，以及 `--config` 路径、插件的 Tunnel 和认证设置是否一致。项目已实测已有私有连接，全新绑定尚未验收。详见 [Windows 首次连接与排错指南](docs/windows-workspace.md#首次连接)。
 
 ## 在 ChatGPT 中使用
 
