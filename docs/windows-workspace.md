@@ -48,6 +48,8 @@ Runtime Key 只在本机 Bridge 的 `start` 或 `configure` 流程中输入。�
 
 ### 管理运行实例
 
+在 ChatGPT 中，长任务可点击卡片上的 **刷新进度** 读取原 Turn。续接时沿用同一项目和任务键，便于 Host 沿用已有 Thread。 [Host 路由和进度](architecture.zh-CN.md#持久任务绑定)
+
 `npm run start` 在后台启动 Bridge 和 Tunnel，核实本机就绪后退出，此时可关闭终端。Windows 需要人工审批时使用当前用户交互桌面的独立确认窗口。用 `npm run start -- --foreground` 在当前终端运行并使用 TTY 确认（安装版为 `codex-bridge start --foreground`）。前台运行请保持终端打开，并在原终端按 Ctrl+C 停止。
 
 源码用 `npm run status`、`npm run logs`、`npm run stop` 和 `npm run restart` 管理运行实例。安装版使用 `codex-bridge` 加相同子命令。每条命令使用同一配置，例如 `npm run status -- --config .\config.json`。找不到托管实例或无法确认本机就绪时，status 返回非零。
@@ -327,4 +329,4 @@ Chrome 检查沿用 N03。临时 npm `_npx` 缓存可能被清理。入口丢失
 
 在源码 checkout 运行 `node scripts/prepare-package.mjs <新暂存目录>`，目标须在 checkout 之外，先在新暂存目录针对固定 npm registry tarball 执行 `npm ci --omit=dev --ignore-scripts --no-audit --no-fund`，再执行 `npm pack --offline --ignore-scripts`。npm 将暂存目录中的生产依赖一并打包。应使用全新隔离前缀离线安装复核候选包。准备脚本按允许清单复制文件，由源码锁逐字节生成 npm-shrinkwrap.json，保留所有解析版本，并生成 package-integrity.json，记录格式、版本、构建基线及每个包文件的 SHA-256。正式构建基线为干净且核验过的版本提交。相同文件可复现同一份清单。包内匹配与外部来源证明独立，本地包身份仍将来源标为不可验证。npm 的来源证明与本地匹配独立。
 
-安装版核对包内锁定依赖的名称、版本和解析路径。缺失、不一致或布局无法核实会停止启动，由用户通过 npm 修复。核验覆盖清单中的包文件与锁定 bundle 的依赖名称、版本和解析路径，对依赖文件级篡改有已知限制。匹配包返回 `package-match`、`source: unverified`、`commit: null`。清单内基线是标签，外部来源需独立核验。doctor 区分 package-match 和 Git clean，并继续核对运行与预期包身份、原生身份和 Tunnel 实际就绪。用户数据仍使用现有根目录及固定 Tunnel Runtime 缓存/初始化流程。升级或卸载前由用户择机停止对应进程，再使用 npm 标准升级或卸载，保留 %LOCALAPPDATA%/CodexBridge、选定配置和产物。R10 实测了隔离 Windows 离线安装及 shim、单独的只读解包运行（合成回环模型）和隔离卸载（保留合成用户数据）。这些试次不证明最新包全局运行或真实旧版升级。其他操作系统暂无本安装启动器支持。
+安装版核对包内锁定依赖的名称、版本和解析路径。缺失、不一致或布局无法核实会停止启动，由用户通过 npm 修复。核验覆盖清单中的包文件与锁定 bundle 的依赖名称、版本和解析路径，对依赖文件级篡改有已知限制。匹配包返回 `package-match`、`source: unverified`、`commit: null`。清单内基线是标签，外部来源需独立核验。doctor 区分 package-match 和 Git clean，并继续核对运行与预期包身份、原生身份和 Tunnel 实际就绪。用户数据仍使用现有根目录及固定 Tunnel Runtime 缓存/初始化流程。升级或卸载前由用户择机停止对应进程，再使用 npm 标准升级或卸载，保留 %LOCALAPPDATA%/CodexBridge、选定配置和产物。R10 实测了隔离 Windows 离线安装及 shim、单独的只读解包运行（合成回环模型）和隔离卸载（保留合成用户数据）。这些试次不证明最新包全局运行或真实旧版升级。Ubuntu 启动器及其前提见 [Ubuntu 指南](ubuntu-workspace.md)。

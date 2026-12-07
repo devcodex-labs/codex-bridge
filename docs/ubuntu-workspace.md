@@ -2,7 +2,7 @@
 
 [English](en/ubuntu-workspace.md) · [支持矩阵](support-matrix.zh-CN.md)
 
-跨平台候选以 Ubuntu Server 和 Desktop 22.04、24.04 LTS 为目标。目标 Ubuntu Server 的后台服务、最后一个 SSH 会话注销后持续运行及 ChatGPT Connector 仍需真机验收。
+启动器面向 Ubuntu Server 和 Desktop 22.04、24.04 LTS。后台服务取决于本机 systemd 用户管理器和 linger 设置。自动回归测试无法确认某一主机在最后一个 SSH 会话注销后持续运行，或连通 ChatGPT。
 
 ## 环境要求
 
@@ -36,6 +36,8 @@ Business 由管理员或所有者创建和发布。Enterprise/Edu 的管理员�
 [完整连接与排错指南](windows-workspace.md#首次连接) · [OpenAI 自定义 MCP 帮助](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt) · [Secure MCP Tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels)
 
 ## 配置与服务命令
+
+连接 ChatGPT 后，长任务可点击卡片上的 **刷新进度** 读取同一 Turn。续接任务时使用原项目和任务键。 [Host 路由和进度](architecture.zh-CN.md#持久任务绑定)
 
 默认配置为 `~/.local/share/CodexBridge/config.json`。文件缺失时使用专用 `workspace/` 和只读策略。`npm run config:edit` 支持单个本机 `VISUAL` 或 `EDITOR` 可执行文件，也会查找可用终端编辑器。使用高级模板时，将 `allowedRoots` 换成真实绝对目录。每个 Thread 的工作目录必须精确匹配一项。`danger-full-access` 授予当前用户的文件及网络访问能力。
 

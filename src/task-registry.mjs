@@ -1,0 +1,140 @@
+import path from 'node:path';
+import { z } from 'zod';
+import { BridgeRequestError, localPath } from './boundary.mjs';
+import { platform } from './launcher/platform/index.mjs';
+import { readState, replaceState, stateDirectory } from './launcher/state.mjs';
+
+const limit = 1024;
+const bytes = 4 * 1024 * 1024;
+const slug = '[A-Za-z0-9][A-Za-z0-9._-]*';
+const projectId = z.string().max(128).regex(new RegExp('^' + slug + '(?:/' + slug + ')?$'));
+const taskKey = z.string().max(128).regex(new RegExp('^' + slug + '$'));
+const cwd = z.string().min(1).max(4096).regex(/^[^\u0000-\u001f\u007f]+$/u);
+const nativeId = z.uuid();
+const revision = z.number().int().min(1).max(Number.MAX_SAFE_INTEGER);
+const status = z.enum(['active', 'idle', 'blocked', 'completed']);
+const action = z.enum(['lookup', 'bind', 'update', 'archive']);
+const relatedThreadIds = z.array(nativeId).max(8);
+const scope = { projectId, taskKey, cwd };
+const binding = { threadId: nativeId, expectedRevision: revision };
+const schemas = {
+  lookup: z.strictObject({ action: z.literal('lookup'), ...scope }),
+  bind: z.strictObject({ action: z.literal('bind'), ...scope, expectedEpoch: nativeId, threadId: nativeId,
+    lastTurnId: nativeId.optional(), status: status.optional(), relatedThreadIds: relatedThreadIds.optional() }),
+  update: z.strictObject({ action: z.literal('update'), ...scope, ...binding,
+    lastTurnId: nativeId.optional(), status: status.optional() }),
+  archive: z.strictObject({ action: z.literal('archive'), ...scope, ...binding })
+};
+export const taskRegistryInput = z.strictObject({ action, ...scope, threadId: nativeId.optional(),
+  expectedEpoch: nativeId.optional(), expectedRevision: revision.optional(),
+  lastTurnId: nativeId.optional(), status: status.optional(), relatedThreadIds: relatedThreadIds.optional()
+}, { error: 'Invalid task registry fields' });
+
+const recordSchema = z.strictObject({ ...scope, threadId: nativeId, lastTurnId: nativeId.nullable(),
+  status: z.enum([...status.options, 'archived']), revision,
+  createdAt: z.iso.datetime(), updatedAt: z.iso.datetime(), archivedAt: z.iso.datetime().nullable(),
+  relatedThreadIds
+});
+const fileSchema = z.strictObject({ version: z.literal(1), records: z.array(recordSchema).max(limit) });
+const recordKey = (project, task) => JSON.stringify([project, task]);
+const conflict = reason => ({ state: 'conflict', reason });
+const invalid = () => new BridgeRequestError('Invalid task registry parameters', 'registryInvalid');
+const unavailable = () => new BridgeRequestError('Task registry storage is unavailable', 'registryUnavailable');
+
+export function createTaskRegistry({ dataRoot, directory, sanitize }) {
+  localPath(dataRoot);
+  const root = path.join(dataRoot, 'task-registry');
+  const file = path.join(root, 'bindings.json');
+  const lock = path.join(root, 'bindings.lock');
+  const containsSecret = value => {
+    if (typeof value === 'string') return /(?:^|[/\\])(?:sk-|tunnel_)/i.test(value) || sanitize(value) !== value;
+    if (value && typeof value === 'object') return Object.values(value).some(containsSecret);
+    return false;
+  };
+  const validRelated = (ids, threadId) => new Set(ids).size === ids.length && !ids.includes(threadId);
+
+  async function read() {
+    const data = await readState(file, { optional: true, limit: bytes });
+    if (data === null) return [];
+    const parsed = fileSchema.safeParse(data);
+    if (!parsed.success || containsSecret(data)) throw unavailable();
+    const records = parsed.data.records;
+    const tasks = new Set(), projectsAtPath = new Set();
+    for (const row of records) {
+      const task = recordKey(row.projectId, row.taskKey), atPath = recordKey(row.cwd, row.taskKey);
+      if (tasks.has(task) || projectsAtPath.has(atPath) || !validRelated(row.relatedThreadIds, row.threadId) ||
+          (row.status === 'archived') !== (row.archivedAt !== null)) throw unavailable();
+      tasks.add(task);
+      projectsAtPath.add(atPath);
+    }
+    return records;
+  }
+
+  async function save(records) {
+    const value = { version: 1, records };
+    if (records.length > limit || Buffer.byteLength(JSON.stringify(value) + '\n') > bytes) {
+      throw new BridgeRequestError('Task registry capacity reached', 'registryFull');
+    }
+    await replaceState(file, value);
+  }
+
+  async function apply(args, assertAdmission) {
+    const parsed = Object.hasOwn(schemas, args?.action) && schemas[args.action].safeParse(args);
+    if (!parsed?.success || containsSecret(parsed.data)) throw invalid();
+    const { action, projectId, taskKey, threadId, expectedRevision, lastTurnId, status, relatedThreadIds = [] } = parsed.data;
+    if ((action === 'update' && lastTurnId === undefined && status === undefined) ||
+        !validRelated(relatedThreadIds, threadId)) throw invalid();
+    let cwd;
+    try { cwd = await directory(parsed.data.cwd); } catch { return conflict('cwd-not-authorized'); }
+    if (containsSecret(cwd)) throw invalid();
+    const bindingScope = { expectedEpoch: parsed.data.expectedEpoch, threadId, cwd };
+    if (action === 'bind') assertAdmission(bindingScope);
+
+    let release;
+    try {
+      if (!await stateDirectory(dataRoot, dataRoot)) throw unavailable();
+      if (!await stateDirectory(root, dataRoot, action !== 'lookup')) return { state: 'notFound' };
+      if (action !== 'lookup') {
+        release = await platform.lock(lock, 5000);
+        if (!await stateDirectory(root, dataRoot)) throw unavailable();
+      }
+      const records = await read();
+      const index = records.findIndex(row => row.projectId === projectId && row.taskKey === taskKey);
+      const existing = records[index];
+      if (existing && existing.cwd !== cwd) return conflict('cwd-mismatch');
+      if (!existing && records.some(row => row.taskKey === taskKey && row.cwd === cwd)) return conflict('project-mismatch');
+      if (action === 'lookup') return existing ? { state: 'found', binding: existing } : { state: 'notFound' };
+
+      const now = new Date().toISOString();
+      if (action === 'bind') {
+        assertAdmission(bindingScope);
+        if (existing) return existing.threadId === threadId
+          ? { state: 'existing', binding: existing } : conflict('thread-mismatch');
+        const binding = { projectId, taskKey, cwd, threadId, lastTurnId: lastTurnId ?? null,
+          status: status ?? 'idle', revision: 1, createdAt: now, updatedAt: now, archivedAt: null, relatedThreadIds };
+        records.push(binding);
+        await save(records);
+        return { state: 'bound', binding };
+      }
+      if (!existing) return { state: 'notFound' };
+      if (existing.threadId !== threadId) return conflict('thread-mismatch');
+      if (existing.revision !== expectedRevision) return conflict('revision-mismatch');
+      if (existing.status === 'archived') return { state: 'archived', binding: existing };
+      if (existing.revision === Number.MAX_SAFE_INTEGER) throw unavailable();
+      const archived = action === 'archive';
+      const binding = { ...existing, status: archived ? 'archived' : status ?? existing.status, updatedAt: now,
+        revision: existing.revision + 1, archivedAt: archived ? now : null,
+        lastTurnId: lastTurnId ?? existing.lastTurnId };
+      records[index] = binding;
+      await save(records);
+      return { state: archived ? 'archived' : 'updated', binding };
+    } catch (error) {
+      if (error instanceof BridgeRequestError) throw error;
+      if (error.code === 'instance-busy') throw new BridgeRequestError('Task registry is busy; retry lookup', 'registryBusy');
+      throw unavailable();
+    } finally {
+      if (release) await release().catch(() => { throw unavailable(); });
+    }
+  }
+  return apply;
+}

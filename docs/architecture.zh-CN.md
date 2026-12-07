@@ -60,6 +60,12 @@ Chrome MCP 工具由原生 Codex 发现和执行。Bridge 为 Dedicated 和 Head
 
 ## Chat 只读进度
 
+对长任务或耗时不确定的任务，Host 在核实原生 `turn/start` 已接受后立即显示标准 `codex_progress_card`，并在 Turn 继续运行时把控制权交还用户。回执包含原 Thread、Turn 和原生状态，作用域核实后附有开卡提示。派发只等待原生接受回执。回执若为 pending，先用非阻塞读取取回同一回执再开卡。宿主无法渲染 MCP Apps 时，可显示同一作用域内的文本快照。
+
+可见的 **刷新进度** 按钮只用 `codex_progress_read` 读取卡片绑定的 epoch、Thread 和 Turn，并沿用该卡片的续读状态。事件窗口使用 `waitMs: 0`，历史读取有界。可见且受支持的卡片每 60 秒发起一次独立读取，两次读取之间不占用服务端请求或连接。卡片隐藏、终止、关闭或过期后停止自动刷新。有效的终态卡片仍可手动刷新。代次或读取状态失效时显示恢复提示，刷新不会发起任务。
+
+卡片展示已有证据支持的计划、当前阶段、已完成项、下一步、待审批和最近成功查询时间。无法核实阶段时显示等待阶段信息。终态显示可核实的耗时和观察到的命令退出码。测试结果和最终产物由宿主依据核实后的历史或任务结果报告，不能从命令退出码推断。
+
 进度资源在启动时固定，并纳入部署身份。开卡和刷新复用 Bridge 现有的作用域事件与历史读取。Thread 作用域核验通过后固定 epoch、Thread 和请求的 Turn；取得原生证据前，Turn 显示为未核实。一次读取最多推进三页。缺口表示证据已丢失或截断，hasMore 表示还有未读后缀。独立核实的当前 Turn 和挂起请求仍可确定状态和等待原因，可能错过更新时将原生计划标为上次核实版本。打开时呈现已有快照。手动刷新与 60 秒定时刷新共用作用域内的只读工具，且同一时间仅有一个读取。隐藏暂停，恢复可见后若已到期则读取一次；终态、失效或关闭后停止。固定构建的 ChatGPT 进度及终态耗时结果已验收。各客户端的自动定时路径未全面验证，原生 `update_plan` 事件也未独立验证。见[支持矩阵](support-matrix.zh-CN.md)。宿主握手固定父窗口与 origin，关闭卡片时清理计时器和布局观察器。
 
 每次快照最多读三页事件（每页 16 条、24 KiB）、两页 Turn 历史和一页最终结果条目。卡片只展示核实状态、可用耗时、上次成功查询及最多八条真实计划步骤。原始事件及结果摘要保留在作用域内读取协议中。存在未读事件页时，观察到的终态仍属待核实。作用域不匹配立即停止刷新。宿主调用 25 秒超时。
@@ -86,14 +92,31 @@ Bridge 不自建 OS 沙箱、防火墙、网络过滤、提权组件、第二执
 
 ### 调用和观察
 
-1. 使用 `codex_query` 调用 {"method":"`bridge/status`"}，记录就绪状态、Codex 版本、`epoch` 和可用方法。发现工具和读取状态不会新建 Thread。
-2. 通过 `codex_call` 发送当前 `expectedEpoch`、新 `requestKey`、`method: "thread/start"` 和 `params: {cwd: "<authorized directory>"}`。已加载的 Thread 可先以 `thread/read` 和 `includeTurns`: false 读元数据。使用原生 Thread ID 与新 key 执行 `turn/start`。需要写临时文件时，在任务原文注明用户指定位置或 `artifactDirectory`，并让 Codex 验证文件存在。写入仍受本机策略控制。
-3. 用 `codex_receive` 读取指定 Thread 的事件与游标；pending RPC 使用 `rpcId`。检查原生终态和状态。可在后续 Chat 轮次用同一 Thread ID 和游标跟进长 Turn。单次等待最多 30 秒。
+1. 使用 `codex_query` 调用 `{"method":"bridge/status"}`，记录就绪状态、Codex 版本、`epoch` 和可用方法。发现工具和读取状态不会新建 Thread。
+2. 派发前用 `codex_task_registry` 查询显式任务标识，遵循[持久任务绑定](#持久任务绑定)契约。空闲 Thread 上用新的请求 key 执行 `turn/start`。需要写临时文件时，在任务原文注明用户指定的位置或返回的 `artifactDirectory`。写入仍受本机策略控制。
+3. 短任务可同步处理。长任务或时长不确定的任务异步派发，并在原生确认接受后显示进度卡片。RPC 仍为 pending 时，用原 `rpcId`、`epoch` 和 `waitMs: 0` 读取回执，核实 Turn ID 后再开卡。后续用同一 Thread 与 Turn 进行有界读取或刷新卡片。
 4. 遇到 gap、截断或结果未知时，通过原生历史核对。同一 key 的保留仅限本 `epoch`。避免重放未知结果或已过期的写入。查找或恢复未接入 Thread 要求已安装 schema 提供账户作用域字段。
 5. `turn/steer` 需要 `expectedTurnId`，`turn/interrupt` 需要显式 `turnId`。`codex_respond` 需要该 Thread 待处理的句柄和原生决定。回复后检查原生事件或 Turn 状态。
 6. 隔离验收中，受控的原生断连应暂时显示 ready: false，恢复成功后在同一监听地址提供新 `epoch`。查询原生历史后再显式恢复空闲 Thread。验收记录原代、新代、关闭确认与恢复状态。
 
 Bridge 使用一个原生进程承载多个 Thread，通信记录容量有限。[历史验收记录](https://github.com/devcodex-labs/codex-bridge/blob/main/docs/evidence/R2-verification.md)
+
+### 持久任务绑定
+
+Host 为任务指定稳定且显式的 `projectId` 和 `taskKey`。Registry 按这两个字段记录授权且规范化的 `cwd`、原生 Thread UUID、可选的最近 Turn UUID、任务状态、修订号、UTC 时间戳及最多八个相关历史 Thread UUID。任务文字、自然语言相似度、单独的 cwd 和 RPC `requestKey` 都不用于识别任务。
+
+| `codex_task_registry` 操作 | 参数与结果 |
+| --- | --- |
+| `lookup` | 传入 `projectId`、`taskKey` 和 `cwd`。命中返回 `found` 和绑定，归档记录也会返回。键相同但 cwd 不同，返回 `cwd-mismatch`。同一 cwd 的同一任务键已绑定到另一项目，返回 `project-mismatch`。目录未授权时返回 `cwd-not-authorized`。只有成功查明无绑定才返回 `notFound`。 |
+| `bind` | 传入任务标识、cwd、当前 `expectedEpoch` 和已接入的 `threadId`。可选传入 `lastTurnId`、`status` 或 `relatedThreadIds`。仅在键不存在时创建修订 1。同一 Thread 返回原绑定，其他 Thread 会冲突。 |
+| `update` | 传入任务标识、cwd、绑定的 `threadId` 和 `expectedRevision`，并提供 `lastTurnId` 和/或 `status`。任务状态可为 `idle`、`active`、`blocked` 或 `completed`。成功后修订号加一，旧修订号或错误 Thread 会冲突。 |
+| `archive` | 传入任务标识、cwd、绑定的 `threadId` 和 `expectedRevision`。归档后仍可读取原绑定及最近 Turn，状态为 `archived`。归档仅作用于 registry 元数据，不能用同一键绑定替代 Thread。 |
+
+Host 在各派发端之间按任务串行执行查询、新建及绑定。只有 `lookup` 返回 `notFound` 才能用目标 cwd 调用 `thread/start`。在当前 epoch 验证回执后再绑定。若用户明确要求登记已有 Thread，先核实该 Thread 的身份、作用域及接入状态。遇到并发创建且绑定冲突时，保留已绑定的 Thread，报告多建的 Thread 以便核对。
+
+查询返回 `found` 时，对存储的 Thread 调用 `thread/read` 和 `thread/turns/list`。若为 `notLoaded`，用新 RPC 请求 key 只尝试一次 `thread/resume`。恢复失败或结果未知时，停止派发并核对、报告。在同一空闲 Thread 上使用新的 `turn/start`。若是当前匹配的活动 Turn，则用已核实的 `expectedTurnId` 执行 `turn/steer`。绑定冲突、归档、繁忙或存储错误都应阻断自动派发。Registry 操作不新建、恢复、中断、释放或归档原生 Thread。绑定仅用于路由，原生账户和目录授权仍需核实。
+
+Bridge 在用户数据根目录的 `task-registry/bindings.json` 保存最多 1,024 条记录，包含归档记录。跨进程锁串行化变更，原子替换发布完整快照。POSIX 使用私有目录和文件权限，Windows 继承用户数据目录的 ACL。文件位于源码 checkout 之外，仅保存明确的标识和路由元数据。请勿在参数中传入凭据或其他秘密。原生新建与绑定之间没有预留机制。不同主机或 Windows 与 WSL 的独立数据根目录需要由 Host 自行协调。
 
 ### 选择模型、推理强度与协作模式
 
@@ -140,9 +163,9 @@ H04 在本次 ChatGPT 宿主回答了原生问题，同一 Turn 正常完成。�
 
 ### 在 Chat 中跟进 Turn
 
-`turn/start` 成功后，或通过原生历史确认已接入 Thread 中的某个 Turn 后，可按需调用 `codex_progress_card`，传入准确的 `epoch`、`threadId` 和 `turnId`。Turn ID 取自 `turn/start` 或其最终 RPC 回执中的原生 `result.turn.id`。开卡和刷新都是只读操作。开卡后 ID 固定，Turn 以原生证据核验。证据仍在等待或位于后续事件页时，状态显示未知，可手动刷新续读。Chat 或 Work 仍可直接用 `codex_receive`。
+使用已核实的卡片提示或 `turn/start` 最终回执中的准确 `epoch`、`threadId` 和原生 `result.turn.id`。也可稍后为已接入的原生历史中核实的 Turn 开卡。开卡后 ID 固定。证据仍在等待或位于后续事件页时，状态显示未知，可手动刷新续读。Chat 或 Work 可用 `codex_receive` 和 `waitMs: 0` 读取同一作用域。
 
-可选的 `components` 数组按传入顺序展示不同的组件，支持 `status`、`stage`、`plan`、`completed`、`next`、`waiting`、`verification` 和 `updated`。默认顺序为 `status`、`waiting`、`updated`、`plan`。各组件使用同一作用域内的事实。当前阶段来自有效的原生计划。验证组件仅在有证据时展示观察到的原生命令退出码，任务验收仍须独立确认。卡片刷新保留作用域和布局，运行中的卡片在文档报告可见时每 60 秒只读刷新。
+可选的 `components` 数组按传入顺序展示不同的组件，支持 `status`、`stage`、`plan`、`completed`、`next`、`waiting`、`verification` 和 `updated`。默认顺序为 `status`、`stage`、`waiting`、`updated`、`plan`、`verification`。各组件使用同一作用域内的事实，计划展示已完成和待处理步骤。当前阶段来自有效的原生计划。卡片刷新保留作用域和布局。
 
 `codex_progress_read` 可直接提供文字答复所需事实。若文字足够、客户端无法展示卡片，或客户端无法跨消息复用已开卡片，可直接用文字答复。iframe 的实际可见性及跨消息复用取决于客户端，仍待真实宿主验收。
 
@@ -156,11 +179,12 @@ H04 在本次 ChatGPT 宿主回答了原生问题，同一 Turn 正常完成。�
 
 | 工具 | 用途 |
 | --- | --- |
+| `codex_task_registry` | 在用户数据目录查询、绑定、更新或归档显式项目和任务到 Thread 的映射。 |
 | `codex_query` | 读取 `bridge/status` 或作用域内的原生查询。状态不要求 `epoch`，原生查询使用返回的 `expectedEpoch`。 |
 | `codex_call` | 携带 `expectedEpoch`、`requestKey`、method、params 派发允许的原生写入。 |
 | `codex_receive` | 带 `epoch`，选择 `threadId` 和可选事件 `cursor`，或传入 `rpcId`。waitMs 为 0–30,000，轮询不会启动或取消 Turn。 |
 | `codex_respond` | 携带 `epoch`、`threadId`、`requestHandle` 和一个原生 result 或 error 回复。批准需要独立的本机人工确认。 |
-| `codex_progress_card` | 按需打开对应 Turn 的只读卡片，可选择组件及其顺序。 |
+| `codex_progress_card` | 异步派发确认后显示标准卡片，也可稍后打开已核实 Turn 的卡片。 |
 | `codex_progress_read` | 只读查询对应 Turn 的事实，用于文字回复或刷新已开的卡片。 |
 | `codex_approval_card` | 打开待审批卡片并直接显示有界预览。`codex_approval_read` 刷新状态，`codex_approval_submit` 的允许决定须经本机独立确认。 |
 

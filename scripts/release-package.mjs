@@ -296,10 +296,11 @@ async function pack(stage, output, expectedVersion) {
   const changes = matching[0].slice(heading.length).trim();
   assert(changes, 'CHANGELOG entry is empty');
   const notes = '# Codex Bridge v' + expectedVersion + '\n\n' + changes +
-    '\n\nInstall on Windows:\n\n' +
-    '\x60\x60\x60powershell\nnpm install -g ' + packageName + '@' + expectedVersion + '\n\x60\x60\x60\n\n' +
+    '\n\nInstall on Windows or Ubuntu:\n\n' +
+    '\x60\x60\x60sh\nnpm install -g ' + packageName + '@' + expectedVersion + '\n\x60\x60\x60\n\n' +
     'An authorized private ChatGPT Connector and Tunnel are required.\n\n' +
-    '[Windows guide](' + origin + '/blob/v' + expectedVersion + '/docs/en/windows-workspace.md)\n';
+    '[Windows guide](' + origin + '/blob/v' + expectedVersion + '/docs/en/windows-workspace.md) · ' +
+    '[Ubuntu guide](' + origin + '/blob/v' + expectedVersion + '/docs/en/ubuntu-workspace.md)\n';
   await writeFile(path.join(output, 'release-notes.md'), notes, { flag: 'wx' });
   await writeFile(path.join(output, 'THIRD-PARTY-LICENSES.md'), await readFile('docs/release-licenses.md'), { flag: 'wx' });
   await writeFile(path.join(output, 'SHA256SUMS'), sha256(bytes) + '  ' + result.filename + '\n', { flag: 'wx' });

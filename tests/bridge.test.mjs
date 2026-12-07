@@ -716,6 +716,52 @@ async function fixture(t, { sandbox, approvalPolicy, approvalsReviewer, networkA
 
 const progressPosition = ({ cursor, continuation }) => ({ cursor, continuation });
 
+test('task registry admission proof is limited to the live epoch and verified Thread cwd', async t => {
+  const { bridge, connection, a, b, start } = await fixture(t);
+  const scope = { expectedEpoch: 'e', threadId: 'thread-1', cwd: a };
+  assert.throws(() => bridge.assertTaskRegistryAdmission(scope), /verified, admitted Thread/);
+  assert.equal(await start(a), scope.threadId);
+  assert.doesNotThrow(() => bridge.assertTaskRegistryAdmission(scope));
+  assert.throws(() => bridge.assertTaskRegistryAdmission({ ...scope, cwd: b }), /verified, admitted Thread/);
+  assert.throws(() => bridge.assertTaskRegistryAdmission({ ...scope, expectedEpoch: 'old' }), /Stale epoch/);
+  connection.close();
+  assert.throws(() => bridge.assertTaskRegistryAdmission(scope), /Native connection not ready/);
+});
+
+test('asynchronous Turn receipt supplies a card before completion and exact-scope reads never dispatch', async t => {
+  const { bridge, connection, a, call, start } = await fixture(t);
+  const threadId = await start(a);
+  const accepted = await call('turn/start', { threadId, input: turnInput });
+  assert.equal(accepted.state, 'ok');
+  assert.equal(accepted.result.turn.status, 'inProgress');
+  const turnId = accepted.result.turn.id;
+  const scope = { epoch: 'e', threadId, turnId };
+  assert.deepEqual(accepted.card, { view: 'progress', tool: 'codex_progress_card', scope });
+  const received = bridge.receive.bind(bridge);
+  const windows = [];
+  bridge.receive = args => { windows.push(args); return received(args); };
+  const first = await bridge.progress(scope);
+  assert.equal(first.status, 'inProgress');
+  assert.deepEqual(first.scope, scope);
+  const refreshScope = { ...scope, ...(first.continuation && { cursor: first.cursor, continuation: first.continuation }) };
+  const second = await bridge.progress(refreshScope);
+  assert.equal(second.status, 'inProgress');
+  const terminal = { id: turnId, status: 'completed', durationMs: 1250, items: [] };
+  connection.threads.get(threadId).turns = [terminal];
+  connection.threads.get(threadId).status = { type: 'idle' };
+  connection.emit('notification', { method: 'turn/completed', params: { threadId, turn: terminal } });
+  const final = await bridge.progress(scope);
+  assert.equal(final.status, 'completed');
+  assert.equal(final.durationMs, 1250);
+  assert.equal((await bridge.progress(scope)).status, 'completed');
+  await assert.rejects(bridge.progress({ ...scope, epoch: 'retired' }), /Stale epoch/);
+  await assert.rejects(bridge.progress({ ...scope, cursor: 'stale' }), /Progress continuation required/);
+  assert.ok(windows.length >= 4);
+  assert.ok(windows.every(read => read.threadId === threadId && read.epoch === scope.epoch && read.waitMs === 0));
+  assert.deepEqual(connection.history.filter(x => ['thread/start', 'turn/start', 'turn/steer'].includes(x.method)).map(x => x.method),
+    ['thread/start', 'turn/start']);
+});
+
 test('progress requires the exact verified Turn and projects native events without dispatching writes', async t => {
   const nativeProtocol = { ...protocol, events: [...protocol.events, 'turn/plan/updated'],
     notification: (m, p) => protocol.notification(m, p) || m === 'turn/plan/updated' };
@@ -1088,7 +1134,9 @@ test('F01-R02 concurrent history continuations resume the second or smaller page
         ? { data: [{ id: 'large', status: 'completed', extra: 'x'.repeat(140_000) }], nextCursor: null }
         : { data: [{ id: 'different', status: 'completed' }], nextCursor: 'p2' } }) };
     };
-    bridge.waitMs = 15;
+    // The second page is deliberately unresolved. Allow the real filesystem
+    // scope checks to finish before this test's receipt deadline under load.
+    bridge.waitMs = 125;
     const first = await bridge.progress(scope);
     assert.equal(first.status, 'unknown');
     assert.equal(first.state, 'unverified');

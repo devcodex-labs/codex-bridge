@@ -60,6 +60,12 @@ Native `item/tool/requestUserInput` is separately advertised as `bridge/status.r
 
 ## Read-only Chat progress
 
+For long or unknown-duration tasks, the host must show the standard `codex_progress_card` immediately after verified native `turn/start` acceptance, then return control to the user while the Turn runs. The receipt carries the original Thread, Turn and native status, with a scoped card hint when Bridge verifies the binding. Dispatch returns after native acceptance. If the receipt is pending, collect that receipt with a non-blocking read before opening the card. A host without MCP Apps can show a scoped text snapshot.
+
+The visible **Refresh Progress** button reads the exact epoch, Thread and Turn through `codex_progress_read`, using the card's own continuation. Event reads use `waitMs: 0` and history reads are bounded. Visible supported cards can start separate reads every 60 seconds. They hold no server request or stream open between checks. Hidden, terminal, closed and expired cards stop automatic refresh. A valid terminal card remains manually refreshable. An expired epoch or invalid checkpoint displays recovery guidance and cannot launch a new task.
+
+The card shows the available verified plan, current stage, completed and next steps, pending approvals, and last successful check. With no verified stage, it indicates that stage information is pending. Terminal cards show verified elapsed time and observed command exit evidence when available. The host reports test results and final artifacts based on verified history or task results. A command exit code alone cannot establish them.
+
 The progress resource is captured at startup and included in deployment identity. Opening and refreshing use the same scoped event and history reads as other Bridge clients. The card fixes the epoch, Thread and requested Turn once the Thread scope passes verification. It shows the Turn as unverified until native evidence is available. A read can scan up to three retained event pages. An event gap means evidence was lost or truncated, while hasMore marks an unread suffix. Verified current Turn and pending-request evidence can still establish status and waiting. A previously verified plan is marked potentially outdated if updates may have been missed. It renders the existing snapshot on open. Manual refresh and the 60-second timer share one scoped, read-only request path. The timer runs only for a visible, nonterminal card, and a return to visibility refreshes once if due. The fixed-build ChatGPT progress and terminal duration result was accepted. Automatic timer paths across clients and live `update_plan` events remain unverified. See the [support matrix](support-matrix.md). The host handshake pins the parent and origin, and teardown clears timers and the layout observer.
 
 Each snapshot reads up to three event pages of 16 entries (24 KiB per page), up to two Turn history pages, and up to one page of final-result items. The card shows verified status, elapsed time when available, the last successful read, and up to eight actual plan steps. Raw events and result excerpts remain available only through the scoped read protocol. A terminal observation with unread event pages remains provisional. Scope mismatches stop refresh. The host call times out after 25 seconds.
@@ -87,13 +93,30 @@ Bridge does not implement an OS sandbox, firewall, network filter, `elevated` he
 ### Call and observe
 
 1. Call `codex_query` with `{"method":"bridge/status"}` and record readiness, Codex version, epoch, and methods. Discovery and status do not create a Thread.
-2. Call `codex_call` with the current `expectedEpoch`, a fresh `requestKey`, `method: "thread/start"`, and `params: {cwd: "<authorized directory>"}`. For an already loaded Thread, retrieve its metadata with `codex_query`, `method: "thread/read"`, and `params: {threadId: "<native Thread ID>", includeTurns: false}`. Use the native Thread ID and a new key for `turn/start`. When a task needs a temporary file, use the destination specified by the user or include the returned `artifactDirectory` in the task itself, for example “Save the report as `<artifactDirectory>\report.md` and verify it exists.” Existing sandbox and approval settings govern writes.
-3. Read `codex_receive` with the epoch, explicit Thread ID, and its cursor. For a pending RPC, supply its `rpcId` instead. Check the actual native terminal event and status. For long Turns, use the same Thread ID and cursor in a later Chat turn. Each receive waits at most 30 seconds.
+2. Look up the explicit task identity with `codex_task_registry` before dispatch. Follow the [task binding contract](#persistent-task-bindings). For an idle Thread use `turn/start` with a fresh request key. When a task needs a temporary file, pass the user's destination or the returned `artifactDirectory` in the task input. Existing sandbox and approval settings govern writes.
+3. Short tasks may be synchronous. For long or unknown-duration work, dispatch asynchronously and show the [task progress card](#read-only-chat-progress) after native acceptance. For a pending RPC, read its original `rpcId` and epoch with `waitMs: 0`; wait for its verified Turn ID before opening the card. Use a bounded read or the card for later checks and use the exact Thread and Turn again.
 4. On a gap, truncation, or unknown outcome, use scoped native history to reconcile. The request-key retention applies to one epoch. Avoid replaying an unknown or expired write. Previously unseen Threads require installed native account-scoping fields for history and resume.
 5. For an active Turn, `turn/steer` requires its expected ID and `turn/interrupt` requires its explicit ID. `codex_respond` takes a pending Thread-bound handle and a native decision. Check the native event or final Turn state after the reply.
 6. In an isolated acceptance run, confirm that an owned native disconnect temporarily reports `ready: false` and then publishes a fresh epoch on the same listener. Query native history before explicitly resuming an idle Thread. Record the old and new epochs, close confirmation, and recovery status.
 
 The Bridge uses one native process across multiple Threads and retains bounded communication records. See the [acceptance record](https://github.com/devcodex-labs/codex-bridge/blob/main/docs/evidence/R2-verification.md) for the Windows, concurrency, approval, and restart evidence.
+
+### Persistent task bindings
+
+The host assigns a stable, explicit `projectId` and `taskKey`. The registry stores that pair with the authorized canonical `cwd`, a native Thread UUID, an optional last Turn UUID, host task status, revision, UTC timestamps, and up to eight related historical Thread UUIDs. Task text, natural language similarity, cwd alone, and RPC `requestKey` do not identify tasks.
+
+| Action on `codex_task_registry` | Arguments and result |
+| --- | --- |
+| `lookup` | Pass `projectId`, `taskKey` and `cwd`. A match returns `found` and its binding, including archived records. A different cwd for the pair returns `cwd-mismatch`. The same cwd and task key already bound under another project returns `project-mismatch`. An unauthorized cwd returns `cwd-not-authorized`. Only a successful lookup of an absent binding returns `notFound`. |
+| `bind` | Pass the same identity and cwd, the current `expectedEpoch` and an admitted `threadId`. Optionally pass `lastTurnId`, `status` or `relatedThreadIds`. It writes revision 1 only if absent, returns the existing binding on the same Thread, and rejects a different Thread. |
+| `update` | Pass the identity and cwd, the bound `threadId` and `expectedRevision`, plus `lastTurnId` and/or `status`. Valid task statuses are `idle`, `active`, `blocked` and `completed`. The revision increments on success. A stale revision or wrong Thread returns a conflict. |
+| `archive` | Pass the identity and cwd, the bound `threadId` and `expectedRevision`. The binding and last Turn remain readable with status `archived`. Archive affects registry metadata only and does not permit a replacement Thread under that key. |
+
+The host serializes lookup, creation and bind for each task across dispatchers. Only `lookup` returning `notFound` permits `thread/start` with the intended cwd. Bind only after a verified receipt in the current epoch. For an explicitly authorized historical binding, first confirm that existing Thread's identity and scope and ensure it is admitted. If a concurrent creation loses the bind, keep the winning mapping and report the extra Thread for reconciliation.
+
+For `found`, read `thread/read` and `thread/turns/list` for the stored Thread. If it is `notLoaded`, attempt `thread/resume` once with a fresh RPC request key. A failed or unknown resume blocks dispatch until the host reconciles and reports it. Use a new `turn/start` on the same idle Thread or `turn/steer` with the verified `expectedTurnId` of the matching active Turn. A registry conflict, archive, busy error or storage error blocks automatic dispatch. Registry operations do not start, resume, interrupt, release or archive a native Thread. A binding supplies a routing hint and confers no native account or cwd authorization.
+
+The Bridge stores up to 1,024 records, including archives, in `task-registry/bindings.json` under its per-user data root. A cross-process lock serializes changes, and an atomic replacement publishes each complete snapshot. On POSIX the directory and file are private. On Windows the registry inherits the user data directory ACL. The file stays outside the checkout and contains explicit identifiers and routing metadata. Keep credentials and other secrets out of registry arguments. There is no reservation across native creation and bind, and the registry does not coordinate independent machines or Windows and WSL data roots.
 
 ### Choose a model, reasoning effort and mode
 
@@ -140,9 +163,9 @@ The scoped `bridge/userInputUnavailable` event reports a reason such as `unsafeQ
 
 ### Follow a Turn in Chat
 
-After a successful `turn/start`, or once native history has identified a Turn in an admitted Thread, optionally open `codex_progress_card` with its exact `epoch`, `threadId` and `turnId`. Use the native `result.turn.id` from `turn/start` or its finalized RPC receipt. Opening and refreshing are read-only. The card fixes those IDs on open and verifies the Turn from native evidence. When evidence is pending or on a later event page, the card shows an unknown status and can continue with a manual refresh. Chat and Work can keep using `codex_receive` directly.
+Use the exact `epoch`, `threadId` and `turnId` from the verified card hint or native `result.turn.id` in the finalized `turn/start` receipt. A verified Turn in admitted native history can also be opened later. The card fixes those IDs when it opens. When evidence is pending or on a later page, the card shows an unknown status and can continue with a manual refresh. Chat and Work can read the same scope using `codex_receive` with `waitMs: 0`.
 
-The optional `components` array selects and orders distinct IDs: `status`, `stage`, `plan`, `completed`, `next`, `waiting`, `verification`, and `updated`. The default is `status`, `waiting`, `updated`, `plan`. The components draw from the same scoped facts. Only a current native plan can supply a current stage. Verification shows an observed native command exit code when available. Acceptance remains unconfirmed. The card retains its scope and layout during refresh, including its 60-second cadence while the active document reports itself visible.
+The optional `components` array selects and orders distinct IDs: `status`, `stage`, `plan`, `completed`, `next`, `waiting`, `verification`, and `updated`. The default is `status`, `stage`, `waiting`, `updated`, `plan`, `verification`. The components draw from the same scoped facts, and the plan shows completed and upcoming steps. Only a current native plan can supply a current stage. The card retains its scope and layout on refresh.
 
 `codex_progress_read` returns facts without opening a card. Answer in text when that suffices, when the host cannot display the resource, or when the host cannot reuse an open card across messages. Host iframe visibility and cross-message reuse depend on the client and still need live verification.
 
@@ -156,11 +179,12 @@ The card shows the absolute and relative time of the last successful check. Afte
 
 | Tool | Use |
 | --- | --- |
+| `codex_task_registry` | Look up, bind, update, or archive an explicit project/task-to-Thread binding in per-user state. |
 | `codex_query` | Read `bridge/status` or a scoped native query. The status needs no epoch. Native reads use the returned `expectedEpoch`. |
 | `codex_call` | Dispatch an allowed native write with `expectedEpoch`, `requestKey`, `method` and `params`. |
 | `codex_receive` | With `epoch`, choose either `threadId` and optional event `cursor`, or `rpcId`. `waitMs` accepts 0–30,000. Polling never starts or cancels a Turn. |
 | `codex_respond` | Reply with `epoch`, `threadId`, `requestHandle` and one native result or error. Acceptance requires independent local human confirmation. |
-| `codex_progress_card` | Optionally open a scoped read-only card with an ordered component selection. |
+| `codex_progress_card` | Show the standard card after verified asynchronous dispatch or open it later for a verified Turn. |
 | `codex_progress_read` | Read scoped facts for a text response or refresh an open card. |
 | `codex_approval_card` | Open a pending request with a bounded preview. `codex_approval_read` refreshes it, and `codex_approval_submit` requires independent local confirmation for Allow. |
 

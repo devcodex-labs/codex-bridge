@@ -48,8 +48,10 @@
   .controls { display: flex; align-items: center; gap: 4px; }
   #language { width: 72px; min-height: 36px; padding: 2px; border: 0; border-radius: 8px;
     font: inherit; font-size: 11px; color: var(--muted); background: var(--card); }
-  .refresh { display: grid; place-items: center; flex: none; width: 42px; height: 42px; min-height: 42px;
-    padding: 0; background: transparent; border: 0; border-radius: 8px; color: var(--muted); cursor: pointer; }
+  .refresh { display: grid; place-items: center; grid-auto-flow: column; place-content: center; gap: 5px; flex: none; min-height: 42px;
+    padding: 0 8px; background: var(--soft); border: 1px solid var(--line); border-radius: 8px;
+    color: var(--fg); font: inherit; font-size: 12px; cursor: pointer; }
+  .refresh .icon { flex: none; }
   .refresh:enabled:hover, #language:hover { background: var(--hover); }
   button:disabled { opacity: .55; cursor: default; }
   :is(button, select, input, textarea, a):focus-visible { outline: 2px solid var(--blue); outline-offset: 3px; }
@@ -109,7 +111,9 @@
         <option value="zh-CN" lang="zh-CN">简中</option>
         <option value="en" lang="en">English</option>
       </select>
-      <button id="refresh" class="refresh" type="button" aria-label="Refresh" disabled><svg class="icon" aria-hidden="true"><use href="#icon-refresh"></use></svg></button>
+      <button id="refresh" class="refresh" type="button" aria-label="Refresh Progress" disabled>
+        <svg class="icon" aria-hidden="true"><use href="#icon-refresh"></use></svg><span id="refreshLabel">Refresh Progress</span>
+      </button>
     </div>
   </header>
   <div class="components" id="components">
@@ -138,7 +142,7 @@
   <div id="warning" class="notice" hidden><ul id="alerts"></ul><p id="noReplay"></p></div>
 </main>
 <script type="module">
-  const elements = Object.fromEntries(['title', 'status', 'language', 'refresh', 'elapsedLabel', 'elapsed',
+  const elements = Object.fromEntries(['title', 'status', 'language', 'refresh', 'refreshLabel', 'elapsedLabel', 'elapsed',
     'pendingLabel', 'pending', 'metrics', 'elapsedRow', 'pendingRow', 'waitHint', 'warning', 'alerts', 'noReplay',
     'lastRead', 'readAgeWarning', 'autoRefresh', 'planSection', 'planLabel', 'plan', 'planCount', 'planProgress', 'components', 'statusRow',
     'stageSection', 'stageLabel', 'stage', 'completedSection', 'completedLabel', 'completedSteps',
@@ -146,7 +150,7 @@
     .map(id => [id, document.getElementById(id)]));
   const strings = {
     title: ['Task progress', '任务进度'],
-    language: ['Language', '语言'], refresh: ['Refresh', '刷新'],
+    language: ['Language', '语言'], refresh: ['Refresh Progress', '刷新进度'],
     elapsedLabel: ['Elapsed', '耗时'], approx: ['About', '约'], pendingLabel: ['Pending approvals', '待审批'],
     connecting: ['Connecting to Chat…', '正在连接 Chat…'], waiting: ['Waiting for task status…', '正在等待任务状态…'],
     unavailable: ['Task status unavailable', '无法读取任务状态'], hostUnavailable: ['Chat card connection unavailable', '无法连接 Chat 卡片'],
@@ -163,6 +167,7 @@
     refreshFailed: ['Refresh failed', '刷新失败'], expired: ['Card expired', '卡片已失效'],
     planLabel: ['Current plan', '当前计划'], planned: ['Pending', '待处理'],
     stageLabel: ['Current stage', '当前阶段'], completedLabel: ['Completed plan steps', '已完成计划项'],
+    stageUnavailable: ['Waiting for verified stage information.', '等待可核实的阶段信息。'],
     nextLabel: ['Pending plan steps', '待处理计划项'], planOutdated: ['May be outdated', '可能已过时'],
     planPartial: ['Partial list', '部分列表'],
     planCount: ['Plan steps completed', '计划步骤已完成'],
@@ -170,7 +175,8 @@
     exitCode: ['Observed command exit code', '观察到的命令退出码'],
     priorExitCode: ['Earlier observed command exit code', '此前观察到的命令退出码'],
     noVerification: ['No verified execution evidence available.', '暂无可核实的执行证据。'],
-    acceptance: ['Task acceptance is unconfirmed.', '任务验收尚未确认。'],
+    acceptance: ['Task acceptance is unconfirmed. Check test results and final evidence in the conversation.',
+      '任务验收尚未确认。请在会话中核对测试结果和最终证据。'],
     lastRead: ['Last successful check', '最近成功查询'],
     readAgeWarning: ['No successful check for over two minutes. The displayed progress may be outdated.',
       '超过 2 分钟未成功查询，显示的进度可能已过时。'],
@@ -215,7 +221,7 @@
     completed: elements.completedSection, next: elements.nextSection, waiting: elements.waitHint,
     verification: elements.verificationSection, updated: elements.lastRead
   };
-  const defaultLayout = ['status', 'waiting', 'updated', 'plan'];
+  const defaultLayout = ['status', 'stage', 'waiting', 'updated', 'plan', 'verification'];
   let layout = defaultLayout;
   const validLayout = value => Array.isArray(value) && value.length > 0 && value.length <= Object.keys(componentNodes).length &&
     new Set(value).size === value.length && value.every(key => typeof key === 'string' && Object.hasOwn(componentNodes, key));
@@ -294,6 +300,7 @@
     for (const key of ['title', 'elapsedLabel', 'pendingLabel', 'noReplay']) elements[key].textContent = label(key);
     elements.language.value = language;
     elements.language.setAttribute('aria-label', label('language'));
+    elements.refreshLabel.textContent = label('refresh');
     elements.refresh.setAttribute('aria-label', label('refresh'));
     elements.refresh.setAttribute('title', label('refresh'));
     const activeView = view?.status === 'inProgress' && !view.unverified && !view.nativeError &&
@@ -337,10 +344,11 @@
     elements.plan.replaceChildren(...shownPlan.map(({ step, status }) =>
       row(step + ' · ' + label(status === 'pending' ? 'planned' : status))));
     const activeSteps = plan?.filter(step => step.status === 'inProgress');
-    elements.stageSection.hidden = !layout.includes('stage') || stalePlan || view?.planPartial ||
-      view?.status !== 'inProgress' || activeSteps?.length !== 1;
+    const hasStage = !stalePlan && !view?.planPartial && activeSteps?.length === 1;
+    const waitingForStage = activeView && !plan?.length;
+    elements.stageSection.hidden = !layout.includes('stage') || view?.status !== 'inProgress' || (!hasStage && !waitingForStage);
     elements.stageLabel.textContent = label('stageLabel');
-    elements.stage.textContent = elements.stageSection.hidden ? '' : activeSteps[0].step;
+    elements.stage.textContent = elements.stageSection.hidden ? '' : hasStage ? activeSteps[0].step : label('stageUnavailable');
     for (const [key, status] of [['completed', 'completed'], ['next', 'pending']]) {
       const steps = plan?.filter(step => step.status === status) ?? [];
       elements[key + 'Section'].hidden = !layout.includes(key) || shownPlan.length > 0 || !steps.length ||
@@ -354,7 +362,7 @@
     elements.verificationLabel.textContent = label('verificationLabel');
     elements.verification.textContent = proof ? label(!current || proof.prior ? 'priorExitCode' : 'exitCode') + ' ' + proof.exitCode
       : label('noVerification');
-    elements.acceptance.hidden = !proof;
+    elements.acceptance.hidden = !proof && !terminal.has(view?.status);
     elements.acceptance.textContent = label('acceptance');
     const alerts = [...new Set([...issues, ...(view?.notices ?? []).filter(n => caution.has(n)), ...(view?.nativeError ? ['nativeError'] : [])])];
     const warnReplay = display === 'unknown' || alerts.some(k => !['nativeError', 'historyPending', 'conflictingDuration'].includes(k));

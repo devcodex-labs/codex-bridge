@@ -161,10 +161,11 @@ async function main() {
   if (approvalShell && (process.platform !== 'win32' || !path.isAbsolute(approvalShell) ||
       path.basename(approvalShell).toLowerCase() !== 'pwsh.exe')) throw new Error('Invalid local Windows approval helper.');
   if (approvalShell && !approvalHelper) throw new Error('Could not verify the local Windows approval helper at startup.');
-  const [appServer, boundaryModule, bridgeModule, native, mcp, schema, controllerModule] =
+  const [appServer, boundaryModule, bridgeModule, native, mcp, schema, controllerModule, registryModule] =
     await Promise.all([
       import('./app-server.mjs'), import('./boundary.mjs'), import('./bridge.mjs'),
-      import('./codex-executable.mjs'), import('./mcp.mjs'), import('./protocol.mjs'), import('./native-controller.mjs')
+      import('./codex-executable.mjs'), import('./mcp.mjs'), import('./protocol.mjs'), import('./native-controller.mjs'),
+      import('./task-registry.mjs')
     ]).catch(error => {
       if (installed && ['ERR_MODULE_NOT_FOUND', 'MODULE_NOT_FOUND'].includes(error.code)) {
         throw new Error('Could not load installed Bridge dependencies. Reinstall the approved package with npm.');
@@ -177,6 +178,7 @@ async function main() {
   const { NativeIdentityError, resolveCodexExecutable, verifyNativeExecutable } = native;
   const { startMcp } = mcp;
   const { NativeController } = controllerModule;
+  const { createTaskRegistry } = registryModule;
   const browserApproval = productionBrowserApproval(interactive || approvalShell, config.approvalPolicy);
   if (browserApproval.bridgeOptions.browserApprovals && !approvalHtml?.trim()) throw new Error('Cannot read the browser approval resource at startup');
   if (!progressHtml?.trim()) throw new Error('Cannot read the browser progress resource at startup');
@@ -258,7 +260,7 @@ async function main() {
       throw new Error('Could not verify a stable Bridge deployment during startup. Retry after the checkout or install finishes.');
     }
     http = await startMcp({ capture: () => controller.capture(), token, port: config.port,
-      approvalHtml, progressHtml });
+      approvalHtml, progressHtml, taskRegistry: createTaskRegistry({ dataRoot: root, directory: boundary.directory, sanitize }) });
     if (shutdown) { http.close(); http.closeAllConnections(); await shutdown; return; }
     http.on('error', () => {
       process.stderr.write('Bridge loopback listener failed\n');

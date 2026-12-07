@@ -179,6 +179,8 @@ test('MCP progress resource opens and refreshes only through read-only tools', a
   const resource = await client.readResource({ uri: card._meta.ui.resourceUri });
   assert.equal(resource.contents[0].mimeType, 'text/html;profile=mcp-app');
   assert.equal(resource.contents[0].text, progressHtml);
+  assert.match(resource.contents[0].text, /<button id="refresh"[^>]*type="button"[^>]*>[\s\S]*?<span id="refreshLabel">Refresh Progress<\/span>/);
+  assert.match(tools.find(tool => tool.name === 'codex_call').description, /immediately show codex_progress_card/);
   assert.doesNotMatch(resource.contents[0].text, /\bfetch\s*\(|\b(?:WebSocket|XMLHttpRequest|innerHTML|localStorage|indexedDB|codex_approval_submit)\b/);
   const scope = { epoch: 'fixture', threadId: 'thread', turnId: 'turn' };
   for (const args of [{ epoch: scope.epoch, threadId: scope.threadId }, { ...scope, cursor: 'unexpected' },
@@ -195,6 +197,8 @@ test('MCP progress resource opens and refreshes only through read-only tools', a
   assert.deepEqual(textOnly.structuredContent, baseline);
   assert.equal(JSON.parse(textOnly.content[0].text).status, 'inProgress');
   const host = await openProgress(t, undefined, { content: textOnly.content });
+  assert.equal(host.nodes.get('refreshLabel').textContent, '刷新进度');
+  assert.equal(host.nodes.get('refresh').disabled, false);
   const reading = host.click('refresh');
   const message = host.sent.at(-1).message;
   host.receive({ id: message.id, result: await client.callTool(message.params) });
@@ -1336,6 +1340,7 @@ test('progress auto refresh is single-flight, retries on the next tick, pauses h
   const host = await openProgress(t);
   const readRequests = () => host.sent.filter(({ message }) => message.method === 'tools/call').map(({ message }) => message);
   assert.equal(host.timerCount(60000), 1);
+  assert.match(host.nodes.get('stage').textContent, /等待可核实的阶段/);
   assert.match(host.nodes.get('autoRefresh').textContent, /60 秒/);
   host.advanceTime(60000);
   host.expireTimer(60000);
@@ -1352,11 +1357,20 @@ test('progress auto refresh is single-flight, retries on the next tick, pauses h
   assert.equal(readRequests().length, 1);
   host.setVisibility('visible');
   assert.equal(readRequests().length, 2);
-  reply(progressResult({ status: 'completed' }));
+  reply(progressResult({ status: 'completed', verification: { exitCode: 0 } }));
   await uiTick();
   assert.equal(host.nodes.get('status').textContent, '已完成');
+  assert.match(host.nodes.get('verification').textContent, /退出码 0/);
+  assert.match(host.nodes.get('acceptance').textContent, /测试结果和最终证据/);
   assert.equal(host.timerCount(60000), 0);
   assert.equal(host.nodes.get('autoRefresh').hidden, true);
+  host.advanceTime(120000);
+  assert.equal(readRequests().length, 2);
+  const manual = host.click('refresh');
+  assert.equal(readRequests().length, 3);
+  reply(progressResult({ status: 'completed' }));
+  await manual;
+  assert.equal(host.timerCount(60000), 0);
   for (const read of readRequests()) {
     assert.equal(read.params.name, 'codex_progress_read');
     assert.equal(read.params.arguments.threadId, progressScope.threadId);

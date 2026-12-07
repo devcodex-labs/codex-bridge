@@ -2,10 +2,18 @@
 
 ## Unreleased
 
-- Unify the npm and source CLI, verify Tunnel credentials before committing them, and add the Ubuntu systemd user-service candidate. Windows retains DPAPI and Job Object ownership. Ubuntu host and Connector acceptance remain open.
-- 统一 npm 与源码命令。连接凭据经验证与清理后提交。Ubuntu 候选使用 systemd 用户服务，Windows 保留 DPAPI 和 Job Object。Ubuntu 真机与 Connector 验收待完成。
-- Report invalid authorized directories and missing native Codex separately. Offer to install a verified Codex CLI during interactive Linux startup.
-- 分别报告无效授权目录和原生 Codex 缺失。Linux 交互启动时可选择安装经校验的官方 Codex CLI。
+## 1.0.3
+
+- Use the same npm launcher on Windows and Ubuntu. First-time startup and explicit configure verify and save Tunnel credentials, with a masked Runtime Key prompt, then continue into startup. Windows keeps current-user background mode; Ubuntu uses systemd user services or an explicit foreground choice.
+- Diagnose invalid workspace paths and native Codex separately. On Linux, skip Windows shims and broken PATH candidates, verify the actual Volta target, and offer a verified Linux Codex download from an interactive terminal.
+- Keep task-to-Thread bindings across Bridge restarts with create-only binding, revision-checked updates and archive. Hosts look up the task before dispatch and preserve its existing Thread.
+- Require the standard progress card for long asynchronous tasks. Refresh Progress reads the original Turn, including available plan, timing and verified execution evidence.
+- Document npm commands for source checkouts and the ChatGPT Plugins flow for Secure MCP Tunnel.
+- Windows 和 Ubuntu 使用统一的 npm 启动命令。首次启动或显式配置时，Runtime Key 用星号遮罩输入。验证并保存 Tunnel 凭据后继续启动。Windows 保留当前用户后台模式，Ubuntu 使用 systemd 用户服务或经用户确认的前台模式。
+- 分别诊断无效工作目录和原生 Codex。Linux 跳过 Windows shim 和损坏的 PATH 候选，核验 Volta 的真实目标，并可在交互终端下载经校验的 Linux Codex。
+- 持久化任务到 Thread 的绑定。支持只创建绑定、按修订号更新和归档。Host 派发前先查询并沿用已有 Thread。
+- 长任务异步派发后显示标准进度卡片。点击「刷新进度」只读原 Turn，显示可核实的计划、耗时和执行证据。
+- 补齐源码 checkout 的 npm 命令与 ChatGPT Plugins 的 Secure MCP Tunnel 配置示例。
 
 ## 1.0.2
 

@@ -4,6 +4,7 @@ import { bridgeVersion } from './deployment.mjs';
 import { BridgeRequestError } from './boundary.mjs';
 import { nativeCardKind } from './elicitation.mjs';
 import { progressComponents, progressContinuationLimit, progressFacts } from './progress.mjs';
+import { taskRegistryInput } from './task-registry.mjs';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z } from 'zod';
@@ -19,6 +20,15 @@ const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const approvalUi = 'ui://codex-bridge/approval-v4.html';
 const progressUi = 'ui://codex-bridge/progress.html';
 const appMimeType = 'text/html;profile=mcp-app';
+const taskRouting = 'Before dispatching a tracked task, call codex_task_registry lookup with its explicit projectId, taskKey and cwd. ' +
+  'Serialize lookup, native creation and bind across dispatchers for the same task. ' +
+  'Only lookup notFound permits thread/start for that task. Bind after a successful verified thread/start receipt. ' +
+  'Keep an existing binding. Read its Thread and Turn history, and if notLoaded, try thread/resume once. On resume failure or an unknown result, stop and report; never fall through to thread/start. ' +
+  'Use turn/start for new work on the same idle Thread, or turn/steer with the verified active Turn ID. Conflicts, archive and unavailable storage block automatic dispatch.';
+const asyncProgress = 'Short tasks may be handled synchronously. Dispatch long tasks and tasks of unknown duration asynchronously. ' +
+  'On a verified turn/start receipt, immediately show codex_progress_card with the exact epoch, threadId and turnId, then return control to the user. ' +
+  'If native acceptance is pending, retain its RPC receipt and collect it with waitMs: 0 before opening the card. Do not repeatedly long-poll codex_receive. ' +
+  'Refresh Progress takes a read-only snapshot of the same Turn. It never dispatches work. Use a scoped text snapshot if the host cannot render MCP Apps.';
 const instructions = [
   'The host independently analyzes requirements and architecture, questions necessity and scope, reviews sources and judges acceptance from evidence.',
   'Codex performs native local execution, tests and verification, and can assist analysis. Bridge discovers capabilities and relays scoped native facts and interactions.',
@@ -56,8 +66,29 @@ const tools = [
     'For an approval, acceptance requires independent local human confirmation. No persistent or elevated permission grants.',
     z.object({ epoch: id, threadId: id, requestHandle: id, result: params.optional(), error: params.optional() }).strict()]
 ];
-export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml) {
-  const mcp = new McpServer({ name: 'codex-bridge', version: bridgeVersion }, { instructions });
+export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRegistry) {
+  const mcp = new McpServer({ name: 'codex-bridge', version: bridgeVersion }, {
+    instructions: [instructions, ...(taskRegistry ? [taskRouting] : []), ...(progressHtml ? [asyncProgress] : [])].join(' ')
+  });
+  if (taskRegistry) {
+    mcp.registerTool('codex_task_registry', {
+      description: 'Manage one durable task binding using lookup, bind, update, or archive. ' + taskRouting +
+        ' Bind is create-only and requires the current expectedEpoch and an admitted threadId. Update and archive require the bound threadId and expectedRevision. ' +
+        'Update changes lastTurnId and/or status. Archive retains the binding. Use explicit task keys and never include secrets.',
+      inputSchema: taskRegistryInput,
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }
+    }, async args => {
+      try {
+        const result = await taskRegistry(args, scope => bridge.assertTaskRegistryAdmission(scope));
+        return { content: [{ type: 'text', text: JSON.stringify(result) }], structuredContent: result };
+      } catch (e) {
+        const result = { state: 'error', error: e instanceof BridgeRequestError
+          ? { code: e.code, message: e.message }
+          : { code: 'registryUnavailable', message: 'Task registry is unavailable' } };
+        return { isError: true, content: [{ type: 'text', text: JSON.stringify(result) }], structuredContent: result };
+      }
+    });
+  }
   const exposedTools = [...tools];
   if (progressHtml) {
     mcp.registerResource('codex-progress-card', progressUi, { mimeType: appMimeType }, async () => ({
@@ -65,15 +96,16 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml) {
     }));
     exposedTools.push(
       ['codex_progress_card', 'progress', true,
-        'Optionally open a Chat progress card after a successful turn/start or for a known native Turn in an admitted Thread. ' +
+        'Show this standard card immediately after verified asynchronous turn/start acceptance, or open it later for a verified Turn in an admitted Thread. ' +
         'Pass the exact epoch, threadId and turnId. Choose and order component IDs for the user’s intent: status (Turn state and metrics), ' +
         'stage (current native plan step), plan (native plan), completed and next (completed and pending plan steps), ' +
         'waiting (verified native request), verification (native execution evidence), updated (last successful check). ' +
-        'Omit components for the default layout. Read codex_progress_read first when facts are needed. Prefer text if a card is unnecessary or unsupported. ' +
-        'Refresh in an existing card; do not assume that another call can update an earlier host iframe.',
+        'Omit components for the default layout. For long or unknown-duration tasks, show the card before returning control to the user. ' +
+        'Refresh Progress in the existing card uses codex_progress_read. Use a scoped text snapshot if the host cannot render MCP Apps.',
         z.object({ ...progressScope, components: progressLayout.optional() }).strict(), { ui: { resourceUri: progressUi } }],
       ['codex_progress_read', 'progress', true,
-        'Read scoped progress facts without opening a card. Use the exact native Turn scope. ' +
+        'Read a bounded snapshot for the exact native Turn without opening a card or dispatching work. ' +
+        'The card uses this for manual and automatic refresh. Event reads do not long-poll. ' +
         'A provisional terminal state, stale plan, or missing evidence does not establish a current fact. ' +
         'When planPartial is true, treat plan lists as partial and do not infer a unique current stage or complete lists. ' +
         'A native command exit code describes execution only, without test counts or acceptance. Use text when cards are unsupported. ' +
@@ -115,7 +147,10 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml) {
     );
   }
   for (const [name, method, readOnlyHint, description, inputSchema, meta] of exposedTools) {
-    mcp.registerTool(name, { description, inputSchema, ...(meta && { _meta: meta }),
+    const guidance = method === 'call'
+      ? [...(taskRegistry ? [taskRouting] : []), ...(progressHtml ? [asyncProgress] : [])] : [];
+    mcp.registerTool(name, { description: [...guidance, description].join(' '),
+      inputSchema, ...(meta && { _meta: meta }),
       annotations: { readOnlyHint, destructiveHint: !readOnlyHint, idempotentHint: readOnlyHint, openWorldHint: !readOnlyHint } }, async args => {
       try {
         const { components, ...progressArgs } = args;
@@ -161,7 +196,7 @@ async function body(req) {
   return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks, size)));
 }
 // MCP exchanges own only their SDK transport, never the native connection or Thread.
-export async function startMcp({ bridge, capture = () => ({ bridge }), token, port = 8765, approvalHtml, progressHtml, makeServer }) {
+export async function startMcp({ bridge, capture = () => ({ bridge }), token, port = 8765, approvalHtml, progressHtml, taskRegistry, makeServer }) {
   if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{32,128}$/.test(token)) throw new Error('Independent random loopback token required');
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('Invalid port');
   let active = 0;
@@ -184,7 +219,7 @@ export async function startMcp({ bridge, capture = () => ({ bridge }), token, po
       const generation = makeServer ? null : capture();
       const parsed = await body(req);
       if (res.destroyed) return;
-      mcp = makeServer ? makeServer() : buildMcp(generation.bridge, generation.queryStatus, approvalHtml, progressHtml);
+      mcp = makeServer ? makeServer() : buildMcp(generation.bridge, generation.queryStatus, approvalHtml, progressHtml, taskRegistry);
       const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
       await mcp.connect(transport);
       if (res.destroyed) { await mcp.close(); return; }

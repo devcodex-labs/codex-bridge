@@ -784,9 +784,12 @@ export class Bridge {
         }
       }
       const response = { state: 'ok', result: this.sanitize(publicResult(method, result)), ...scope };
-      if (start && !t.isolation && !t.uncertain && t.verifiedTurn === result.turn.id) {
+      if (start && !t.isolation && !t.uncertain &&
+          this.sanitize(prepared.threadId) === prepared.threadId && this.sanitize(result.turn.id) === result.turn.id &&
+          (t.verifiedTurn === result.turn.id || t.completedDuringStart === result.turn.id ||
+            ['completed', 'failed', 'interrupted'].includes(result.turn.status))) {
         response.card = { view: 'progress', tool: 'codex_progress_card',
-          scope: { epoch: this.epoch, threadId: prepared.threadId, turnId: t.verifiedTurn } };
+          scope: { epoch: this.epoch, threadId: prepared.threadId, turnId: result.turn.id } };
       }
       const { tempArtifactsDir } = this.boundary;
       if (tempArtifactsDir !== undefined && (reserved || method === 'thread/read')) {
@@ -796,7 +799,8 @@ export class Bridge {
         if (kind === 'query') return this.#oversizedQuery(method, params, response.result, response.artifactDirectory, originalBytes);
         const artifactDirectory = response.artifactDirectory ?? (tempArtifactsDir !== undefined && prepared.threadId !== undefined ?
           this.sanitize(threadArtifactDirectory(tempArtifactsDir, prepared.threadId)) : undefined);
-        return { ...this.#oversizedWrite(method, prepared, result, artifactDirectory, originalBytes), ...scope };
+        return { ...this.#oversizedWrite(method, prepared, result, artifactDirectory, originalBytes), ...scope,
+          ...(response.card && { card: response.card }) };
       });
       return response;
     } catch (cause) {
@@ -820,6 +824,15 @@ export class Bridge {
       release();
     }
   }
+  assertTaskRegistryAdmission({ expectedEpoch, threadId, cwd }) {
+    this.#check(expectedEpoch);
+    const admission = this.#threads.get(threadId);
+    if (!admission || admission.cwd !== cwd || admission.releasing || admission.releaseUnknown ||
+        admission.uncertain || admission.isolation || !this.boundary.isCurrentDirectory(cwd)) {
+      throw scopeError('Task binding requires a verified, admitted Thread at the selected directory');
+    }
+  }
+
   async query(args, { waitMs, progress } = {}) {
     fields(args, ['method', 'params', 'expectedEpoch']);
     if (args.method === 'bridge/status') {

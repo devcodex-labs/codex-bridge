@@ -98,7 +98,7 @@ codex-bridge --version
 codex-bridge start
 ```
 
-The launcher downloads a pinned OpenAI Tunnel Runtime. The Windows and Ubuntu candidates use the same commands and package. See the [Ubuntu guide](docs/en/ubuntu-workspace.md) for systemd requirements and acceptance status.
+The launcher downloads a pinned OpenAI Tunnel Runtime. Windows and Ubuntu use the same commands and package. See the [Ubuntu guide](docs/en/ubuntu-workspace.md) for systemd and native Codex requirements.
 
 ## Quick start
 
@@ -129,6 +129,8 @@ Business creation and publishing require an admin or owner. Enterprise/Edu admin
 **If setup fails:** For missing settings or permission errors, check with your Platform or workspace admin. If the Tunnel is missing in ChatGPT, check the workspace association and your **Read + Use** access. For a Runtime HTTP 403, check the restricted key and its identity's access to that Tunnel. For connection failures, check outbound HTTPS to `api.openai.com:443`, the running instance, the consistent `--config` path, and the plugin's Tunnel and authentication settings. This project has tested an existing private connection. A fresh binding remains unverified. See the [detailed Windows setup and troubleshooting guide](docs/en/windows-workspace.md#first-connection).
 
 ## Use it from ChatGPT
+
+For work that may take a while, ask ChatGPT to dispatch asynchronously and show the progress card. Use **Refresh Progress** on that card to read the original Turn. When following up, use the same explicit project and task key so the host can look up the existing Thread. [Progress and task routing](docs/architecture.md#persistent-task-bindings)
 
 - **Review a change:** “Look at the uncommitted diff in my project. Flag correctness risks and suggest tests. Leave the files unchanged.”
 - **Develop and test:** “Fix the failing test in my authorized project, then run the relevant test suite and summarize the results.” This requires a writable sandbox.
@@ -213,7 +215,7 @@ Preserve the Bridge data directory (`%LOCALAPPDATA%\CodexBridge` on Windows or `
 
 ## Support and documentation
 
-- Windows has historical Connector and native evidence. Verify the current deployment after a change. The Ubuntu candidate targets 22.04 and 24.04 LTS. See the support matrix for the outstanding service, SSH and Connector acceptance.
+- Windows has historical Connector and native evidence. Ubuntu targets 22.04 and 24.04 LTS. The support matrix distinguishes automated checks from deployment checks on an actual host.
 - Optional browser and desktop tools depend on your Codex environment. Windows MCP has been exercised for launching an app. Full desktop control and resuming a task after a live browser sign-in remain unverified.
 - Remote approval in the card alone is unavailable. Progress timing and Plan behavior can vary by ChatGPT client and native Codex version.
 

@@ -31,7 +31,8 @@ const files = [
   'src/app-server.mjs', 'src/approval.html', 'src/approvals.mjs', 'src/boundary.mjs',
   'src/bridge.mjs', 'src/browser-approval.mjs', 'src/codex-executable.mjs', 'src/deployment.mjs',
   'src/diagnostics.mjs', 'src/elicitation.mjs', 'src/index.mjs', 'src/mcp.mjs',
-  'src/messages.mjs', 'src/native-controller.mjs', 'src/progress.html', 'src/progress.mjs', 'src/protocol.mjs', 'src/user-input.mjs'
+  'src/messages.mjs', 'src/native-controller.mjs', 'src/progress.html', 'src/progress.mjs', 'src/protocol.mjs',
+  'src/task-registry.mjs', 'src/user-input.mjs'
 ];
 const sha256 = data => createHash('sha256').update(data).digest('hex');
 const exec = promisify(execFile);

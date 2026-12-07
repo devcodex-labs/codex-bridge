@@ -98,7 +98,7 @@ codex-bridge --version
 codex-bridge start
 ```
 
-启动器在缓存缺失时下载并校验固定版本的 OpenAI Tunnel Runtime。Windows 与 Ubuntu 候选采用同一包和命令。[Ubuntu 指南](docs/ubuntu-workspace.md)说明 systemd 前提及验收状态。
+启动器在缓存缺失时下载并校验固定版本的 OpenAI Tunnel Runtime。Windows 与 Ubuntu 使用同一包和命令。[Ubuntu 指南](docs/ubuntu-workspace.md)说明 systemd 和原生 Codex 前提。
 
 ## 快速开始
 
@@ -129,6 +129,8 @@ Business 由管理员或所有者创建和发布。Enterprise/Edu 的管理员�
 **首次连接失败时：** 设置入口缺失或权限不足，请向 Platform 或工作区管理员核对。ChatGPT 找不到 Tunnel 时，检查工作区关联和自己的 **Read + Use** 权限。Runtime 返回 HTTP 403 时，核对受限密钥及其主体对目标 Tunnel 的权限。连接失败时，检查能否出站访问 `api.openai.com:443`、托管实例是否仍在运行，以及 `--config` 路径、插件的 Tunnel 和认证设置是否一致。项目已实测已有私有连接，全新绑定尚未验收。详见 [Windows 首次连接与排错指南](docs/windows-workspace.md#首次连接)。
 
 ## 在 ChatGPT 中使用
+
+任务可能耗时较长时，请 ChatGPT 异步派发并显示进度卡片。点击卡片的 **刷新进度** 读取原 Turn。跟进时沿用显式项目与任务键，Host 可按原键查找已有 Thread。 [进度与任务路由](docs/architecture.zh-CN.md#持久任务绑定)
 
 - **审查改动：**「查看我项目中未提交的差异，指出正确性风险并建议测试。保持文件不变。」
 - **开发和测试：**「修复已授权项目中失败的测试，运行相关测试套件并总结结果。」此操作需要可写沙箱。
@@ -213,7 +215,7 @@ npm uninstall -g @devcodex/codex-bridge
 
 ## 支持范围与文档
 
-- Windows 有历史私有 Connector 和原生证据。Ubuntu 候选以 22.04 和 24.04 LTS 为目标，服务、SSH 注销及 Connector 的剩余验收见支持矩阵。
+- Windows 有历史私有 Connector 和原生证据。Ubuntu 以 22.04 和 24.04 LTS 为目标。支持矩阵区分自动化检查与实际部署验证。
 - 可选浏览器和桌面工具取决于本机 Codex 环境。Windows MCP 已实测启动应用；完整桌面控制和真实浏览器登录后的任务续接尚未验证。
 - 审批卡不能单独完成远程批准。进度计时和 Plan 行为可能随 ChatGPT 客户端及原生 Codex 版本而异。
 

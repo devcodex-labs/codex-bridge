@@ -2,7 +2,7 @@
 
 [简体中文](../ubuntu-workspace.md) · [Support matrix](../support-matrix.md)
 
-The cross-platform candidate targets Ubuntu Server and Desktop 22.04 and 24.04 LTS. Background service, last-SSH-session survival and ChatGPT Connector operation require acceptance on a target Ubuntu server.
+This launcher targets Ubuntu Server and Desktop 22.04 and 24.04 LTS. Background service availability depends on the host's systemd user manager and linger configuration. Automated regression tests do not establish last-SSH-session survival or ChatGPT connectivity on a specific host.
 
 ## Requirements
 
@@ -36,6 +36,8 @@ Business creation and publishing require an admin or owner. Enterprise/Edu admin
 [Complete connection and troubleshooting guide](windows-workspace.md#first-connection) · [OpenAI Help on custom MCP servers](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt) · [Secure MCP Tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels)
 
 ## Configuration and service commands
+
+After connecting ChatGPT, use **Refresh Progress** on the card for long tasks to read the same Turn. When continuing a task, use its existing project and task key. [Host routing and progress](../architecture.md#persistent-task-bindings)
 
 The default configuration is `~/.local/share/CodexBridge/config.json`. When absent, Bridge uses a dedicated `workspace/` with read-only policy. `npm run config:edit` opens a single local `VISUAL` or `EDITOR` executable or probes available terminal editors. Review `allowedRoots` in the advanced template and replace the example with actual absolute directories. Each Thread working directory must match one entry exactly. `danger-full-access` grants the local user’s file and network access.
 
