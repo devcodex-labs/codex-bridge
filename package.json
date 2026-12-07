@@ -1,6 +1,6 @@
 {
   "name": "@devcodex/codex-bridge",
-  "description": "Lightweight MCP adapter for the local Codex App Server",
+  "description": "Connect ChatGPT to local Codex for collaborative software development, task execution, and verification.",
   "version": "1.0.2",
   "license": "MIT",
   "repository": {

@@ -2,11 +2,58 @@
 
 [English](README.md) · [Windows 指南](docs/windows-workspace.md) · [支持矩阵](docs/support-matrix.zh-CN.md)
 
-Codex Bridge 采用跨平台 Node.js 核心，是采用 MIT 许可证的开源协作开发工具。你可以用 ChatGPT 讨论需求、规划和审查，让本机 Codex 读取真实仓库、运行命令、修改代码并执行测试。
+Codex Bridge 是通用 AI 助手与本机 Codex 之间的开发协作桥梁。你可以在 ChatGPT 中讨论需求、推敲方案并作出决定，再让本机 Codex 到已授权的仓库里执行。命令输出、测试结果和任务状态会回到同一对话，供你审查和决定下一步。
 
-**连接 ChatGPT 前请确认：** 你的 OpenAI Platform 组织和 ChatGPT 工作区具备使用私有 Secure MCP Tunnel 的权限。若从零开始，请按[首次连接指南](docs/windows-workspace.md#首次连接)获取 Tunnel ID 和受限 Runtime API Key，并配置私有插件。在非 Windows 平台运行核心时，请按[源码手动配置](docs/architecture.zh-CN.md#在非-windows-平台从源码运行核心)完成本机启动。
+如果一项开发工作需要反复讨论、实现和验证，你无需在不同窗口之间来回复制提示和结果。可以沿用原生 Codex 会话追问进展、补做测试，也可以另开会话独立审查。目前实际验证的宿主是 ChatGPT。在哪里做规划、实现和审查，由你根据任务选择。
 
-**连接方式：** ChatGPT ↔ 私有 Connector 和 Tunnel ↔ Bridge ↔ 本机 Codex App Server。共享连接由一位可信操作者管理。Codex 和操作系统负责执行、原生审批和沙箱。Bridge 转发限定作用域的请求和结果，不另设智能体循环、执行引擎或 OS 沙箱。
+## 可以做什么
+
+- **在现有仓库中工作。** 让本机 Codex 在原生权限范围内查看代码、实现变更和运行测试，并在证据可用时回读真实任务状态、命令输出和测试结果。
+- **跟进和续接原生任务。** 新建或续接 Codex 会话和任务轮次，选择本机 Codex 支持的模型、推理强度和协作模式，并在 ChatGPT 中回答受支持的原生 Plan 提问。进度卡片可以刷新任务状态，在原生耗时可用时显示耗时。刷新行为取决于宿主和客户端。
+- **分开实现和审查。** 可以请宿主分别使用不同的 Codex 会话做开发和独立验证。如何分工由宿主或用户决定，Bridge 负责转发作用域内的请求和结果。
+- **在 Windows 后台运行。** 托管启动器提供状态查询、日志和可选的登录后自启。受支持的原生审批请求会转发，需要人工确认时仍须在本机独立确认。
+
+## 与其他 Codex 使用方式的区别
+
+| 如果你使用… | Bridge 适合的场景 |
+| --- | --- |
+| Codex CLI、App 或 IDE 集成 | 这些是直接使用 Codex 的界面。Bridge 适合在 ChatGPT 中继续当前对话，同时调用本机 Codex。 |
+| Codex 原生远程访问或云端执行 | 原生远程访问用于跨设备使用 Codex，云端执行在托管环境中运行任务。Bridge 通过已授权的私有连接，把 ChatGPT 中的任务交给你自己电脑上的 Codex App Server。 |
+| SSH 或远程桌面 | 它们提供通用的终端或桌面访问。Bridge 提供作用域内的 Codex 任务、会话和执行证据。 |
+| 文件或命令类 MCP 服务 | 这类服务提供具体的文件或命令工具。Bridge 对接 Codex 原生会话、任务轮次、请求和状态。 |
+| Codex MCP、SDK 或 App Server | 它们是构建客户端与自动化的原生接口。Bridge 使用 App Server，把私有 MCP 宿主接到本机 Codex。 |
+
+## 工作流程
+
+你负责作决定，ChatGPT 可以协助规划和审查，本机 Codex 在仓库中执行。看完结果后，可以在同一对话中要求补充证据或调整方向。
+
+```mermaid
+flowchart TD
+    User["用户：提出需求并作出决定"] --> Host["ChatGPT：讨论、规划和派发"]
+    Host --> Bridge["Bridge：转发作用域内的请求和结果"]
+    Bridge --> Codex["本机 Codex：在仓库中执行和测试"]
+    Codex -->|输出、状态和测试证据| Bridge
+    Bridge --> Review["ChatGPT：审查结果或发起独立验证"]
+    Review --> User
+    Review -->|可选：用另一 Codex 会话验证| Bridge
+```
+
+连接面向单一可信操作者。私有 Connector 在 ChatGPT 工作区内授权，官方 Tunnel Runtime 连接本机 Bridge MCP 端点，Bridge 通过 stdio 与 Codex App Server 通信。执行权限和审批由原生 Codex 与操作系统控制。
+
+```mermaid
+flowchart TD
+    subgraph Hosted["已授权的 ChatGPT 工作区与 OpenAI 服务"]
+        Chat["ChatGPT 与私有 MCP Connector"] <--> Tunnel["OpenAI Secure MCP Tunnel"]
+    end
+    subgraph Local["本机及当前用户权限范围"]
+        Runtime["官方 Tunnel Runtime"] <-->|回环 MCP| MCP["Bridge MCP 端点"]
+        MCP <-->|stdio 上的 JSON-RPC| App["Codex App Server"]
+        App <--> Tools["Codex 原生工具与本机工作区"]
+    end
+    Tunnel <-->|已授权的 Tunnel 连接| Runtime
+```
+
+Bridge 不实现 Agent Loop、执行引擎、远程桌面或独立文件系统沙箱。`allowedRoots` 校验请求的工作目录，Codex 能做什么由原生沙箱和审批决定。连接需要符合条件的 ChatGPT 工作区与 Platform 组织、使用私有自定义 MCP 插件的权限，以及已获授权的 Secure MCP Tunnel。参见[首次连接指南](docs/windows-workspace.md#首次连接)。
 
 ## 环境要求
 
