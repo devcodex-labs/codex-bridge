@@ -7,6 +7,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { executableDigest } from '../codex-executable.mjs';
 import { LauncherError } from './config.mjs';
+import { waitChild } from './platform/common.mjs';
 import { readState, stateDirectory } from './state.mjs';
 
 export const runtimeVersion = '0.0.21';
@@ -124,14 +125,16 @@ export async function launchRuntime(spec, run, port, credentials, token) {
   const health = path.join(run, 'health-url');
   const headers = 'X-Codex-Bridge-Token: env:CODEX_BRIDGE_TOKEN';
   const started = Date.now();
+  // CreateProcess limits the working directory even when absolute file paths
+  // can be longer. The pinned executable's cache is shallower than the run.
   const child = spawn(spec.executable, [
     'run', '--config=' + profile, '--control-plane.base-url=' + officialEndpoint,
     '--mcp.server-url=channel=main,url=http://127.0.0.1:' + port + '/mcp',
     '--control-plane.api-key=env:CONTROL_PLANE_API_KEY', '--mcp.extra-headers=' + headers,
     '--mcp.discovery-extra-headers=' + headers, '--mcp.oauth-discovery=disabled',
     '--health.listen-addr=127.0.0.1:0', '--health.url-file=' + health
-  ], { env: runtimeEnvironment(run, credentials, token), cwd: run, stdio: 'ignore', windowsHide: true });
-  return { child, started };
+  ], { env: runtimeEnvironment(run, credentials, token), cwd: spec.directory, stdio: 'ignore', windowsHide: true });
+  return { child, started, done: waitChild(child) };
 }
 
 export function loopback(port, endpoint, { token, body, limit = 65536 } = {}) {

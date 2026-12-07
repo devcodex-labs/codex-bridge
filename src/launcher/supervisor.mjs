@@ -170,10 +170,13 @@ function stopSignals() {
   } };
 }
 
-async function childProcess(child, parent) {
-  const done = waitChild(child);
+async function childProcess(child, parent, done = waitChild(child)) {
   const tracked = { child, done, exited: false };
   void done.then(() => { tracked.exited = true; });
+  if (!child.pid) {
+    await done;
+    throw new LauncherError('child-spawn-failed');
+  }
   const owner = await platform.identity(child.pid).catch(() => null);
   if (!owner || owner.parent !== parent.pid || owner.user !== parent.user ||
       (process.platform === 'linux' && owner.cgroup !== parent.cgroup)) {
@@ -252,7 +255,7 @@ export async function configure(instance) {
       if (hello.result?.serverInfo?.name !== 'codex-bridge-connection-validation' ||
           tools.result?.tools?.length !== 0 || !call.error) throw new LauncherError('validation-endpoint-unverified');
       const launched = await launchRuntime(spec, run, config.port, candidate, token);
-      runtime = await childProcess(launched.child, record.owner);
+      runtime = await childProcess(launched.child, record.owner, launched.done);
       record.tunnel = runtime.owner;
       record.tunnelStarted = launched.started;
       await update(instance, record, 'configuring');
@@ -346,7 +349,7 @@ export async function supervise(instance, deployment, mode, runId, { releaseComm
       return await bridgeProbe(record, token, record.node) === 'ready';
     }, Date.now() + 45000, signals, requestedStop);
     const launched = await launchRuntime(spec, run, record.port, credentials, token);
-    runtime = await childProcess(launched.child, record.owner);
+    runtime = await childProcess(launched.child, record.owner, launched.done);
     record.tunnel = runtime.owner;
     record.tunnelStarted = launched.started;
     await update(instance, record, 'starting');

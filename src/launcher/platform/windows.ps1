@@ -4,17 +4,25 @@ $ErrorActionPreference = 'Stop'
 function Process-Identity([int]$ProcessId) {
     $process = Get-Process -Id $ProcessId -ErrorAction SilentlyContinue
     if (!$process) { return $null }
-    $cim = Get-CimInstance Win32_Process -Filter "ProcessId = $ProcessId"
-    if (!$cim -or !$process.Path) { throw 'Process identity unknown' }
-    $owner = Invoke-CimMethod -InputObject $cim -MethodName GetOwnerSid
-    if ($owner.ReturnValue -ne 0) { throw 'Process owner unknown' }
-    @{
-        pid = $ProcessId
-        parent = [int]$cim.ParentProcessId
-        birth = [string]$process.StartTime.ToUniversalTime().Ticks
-        image = $process.Path
-        user = $owner.Sid
-    }
+    try {
+        $null = $process.Handle
+        if ($process.HasExited) { return $null }
+        $cim = Get-CimInstance Win32_Process -Filter "ProcessId = $ProcessId"
+        if (!$cim -or !$process.Path) { throw 'Process identity unknown' }
+        $owner = Invoke-CimMethod -InputObject $cim -MethodName GetOwnerSid
+        if ($process.HasExited) { return $null }
+        if ($owner.ReturnValue -ne 0) { throw 'Process owner unknown' }
+        @{
+            pid = $ProcessId
+            parent = [int]$cim.ParentProcessId
+            birth = [string]$process.StartTime.ToUniversalTime().Ticks
+            image = $process.Path
+            user = $owner.Sid
+        }
+    } catch {
+        if (!(Get-Process -Id $ProcessId -ErrorAction SilentlyContinue)) { return $null }
+        throw
+    } finally { $process.Dispose() }
 }
 
 function Worker-Command([string]$Descriptor) {
@@ -105,7 +113,10 @@ try {
         'identity' { Process-Identity ([int]$data.pid) }
         'worker-identity' {
             $observed = Process-Identity ([int]$data.pid)
-            if ($observed -and !(Test-Worker $data.pid $data.path)) { throw 'Unknown worker' }
+            if ($observed -and !(Test-Worker $data.pid $data.path)) {
+                if (Process-Identity ([int]$data.pid)) { throw 'Unknown worker' }
+                $observed = $null
+            }
             $observed
         }
         'attach-job' {
