@@ -102,18 +102,31 @@ test('an incomplete collaboration schema cannot expose either Plan entry point',
   }
 });
 
-test('only approved real project/worktree paths, not arbitrary subdirectories or symlink escapes', async t => {
+test('configured roots authorize descendants without authorizing siblings or links outside the roots', async t => {
   const { boundary, a, outside, root } = await fixture(t);
-  const sub = join(a, 'sub'); await mkdir(sub);
-  const alias = join(root, 'alias'); await symlink(outside, alias, 'junction');
+  const sub = join(a, 'projects', 'vextjs');
+  const sibling = join(root, 'project-private');
+  await mkdir(sub, { recursive: true });
+  await mkdir(sibling);
+  const alias = join(a, 'alias'); await symlink(outside, alias, 'junction');
   assert.equal(await boundary.directory(a), a);
-  await assert.rejects(boundary.directory(outside), /not authorized/);
-  await assert.rejects(boundary.directory(sub), /not authorized/);
-  await assert.rejects(boundary.directory(alias), /not authorized/);
-  const link = join(root, 'good'); await symlink(a, link, 'junction');
-  assert.equal(await boundary.directory(link), a);
+  assert.equal(await boundary.directory(sub), sub);
+  assert.equal(boundary.isCurrentDirectory(sub), true);
+  assert.equal((await boundary.prepare('call', 'thread/start', { cwd: sub })).cwd, sub);
+  assert.deepEqual(await boundary.prepare('query', 'thread/list', { cwd: sub }), { cwd: sub, currentAccountOnly: true });
+  const entries = [{ id: 'root', cwd: a }, { id: 'child', cwd: sub }];
+  assert.deepEqual(await boundary.filterResult('thread/list', { cwd: sub }, { data: entries }), { data: [entries[1]] });
+  for (const denied of [root, outside, sibling, alias]) {
+    await assert.rejects(boundary.directory(denied), { code: 'scopeRejected' });
+    assert.equal(boundary.isCurrentDirectory(denied), false);
+  }
+  const link = join(a, 'good'); await symlink(sub, link, 'junction');
+  assert.equal(await boundary.directory(link), sub);
   await rm(link); await symlink(outside, link, 'junction');
-  await assert.rejects(boundary.directory(link), /not authorized/);
+  await assert.rejects(boundary.directory(link), { code: 'scopeRejected' });
+  await rm(sub, { recursive: true }); await symlink(outside, sub, 'junction');
+  assert.equal(boundary.isCurrentDirectory(sub), false);
+  await assert.rejects(boundary.prepare('call', 'thread/start', { cwd: sub }), { code: 'scopeRejected' });
 });
 
 test('Windows syntax rejects UNC, device, drive-relative, ADS and ambiguous paths', () => {

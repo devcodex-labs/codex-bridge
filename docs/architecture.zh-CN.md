@@ -32,7 +32,7 @@ flowchart LR
 
 ## 作用域、策略与方法
 
-Bridge 将精确 canonical `cwd` 与本机配置的根目录核对。未接入的 Thread 使用原生当前账户历史范围核验，已加载列表取原生已加载 ID 和 Bridge 接入范围的交集。请求和回执使用从已安装可执行文件生成的 schema 校验。方法同时需要 Bridge 允许与 schema 支持。账户登录、配置写入、直接 shell 和文件系统操作，以及删除或归档历史均不在工具范围内。
+Bridge 将 `cwd` 解析为实际目录，再核对它是否为本机配置的根目录或其子目录。未接入的 Thread 使用原生当前账户历史范围核验，已加载列表取原生已加载 ID 和 Bridge 接入范围的交集。请求和回执使用从已安装可执行文件生成的 schema 校验。方法同时需要 Bridge 允许与 schema 支持。账户登录、配置写入、直接 shell 和文件系统操作，以及删除或归档历史均不在工具范围内。
 
 原生读取方法是 `thread/list`、`thread/read`、`thread/loaded/list`、`thread/turns/list`、`thread/items/list`、`model/list`，以及受支持时的 `collaborationMode/list` 和 `thread/goal/get`。原生写入方法是 `thread/start`、`thread/resume`、`thread/unsubscribe`、`turn/start`、`turn/steer`、`turn/interrupt`。状态和审批工具由 Bridge 提供，实际可用原生方法以运行实例的 `bridge/status` 为准。
 
@@ -192,7 +192,7 @@ H04 在本次 ChatGPT 宿主回答了原生问题，同一 Turn 正常完成。�
 
 ### 信任边界和公开诊断
 
-同一私有 Connector 中的 Chat 共享一个可信本机操作者。Thread ID、Turn ID 和游标负责路由。`allowedRoots` 使用解析后的精确会话 `cwd`，不提供逐 Chat 身份隔离或独立的文件系统限制。原生 Codex 执行任务沙箱：`read-only` 限制写入，`workspace-write` 使用原生工作区权限和本机网络开关，`danger-full-access` 按本机用户文件权限与联网能力运行。新建和恢复固定本机策略，回执不匹配时拒绝接入。Windows 联网效果由原生沙箱决定，隔离的 0.169.1 `unelevated` 探针在网络开关两种值时均访问到受控回环端点。[Windows 沙箱](https://learn.chatgpt.com/docs/windows/windows-sandbox)
+同一私有 Connector 中的 Chat 共享一个可信本机操作者。Thread ID、Turn ID 和游标负责路由。`allowedRoots` 允许会话使用配置的根目录及其实际子目录。Chat 共享操作者权限，任务的文件系统边界由原生沙箱决定。原生 Codex 执行任务沙箱：`read-only` 限制写入，`workspace-write` 使用原生工作区权限和本机网络开关，`danger-full-access` 按本机用户文件权限与联网能力运行。新建和恢复固定本机策略，回执不匹配时拒绝接入。Windows 联网效果由原生沙箱决定，隔离的 0.169.1 `unelevated` 探针在网络开关两种值时均访问到受控回环端点。[Windows 沙箱](https://learn.chatgpt.com/docs/windows/windows-sandbox)
 
 历史发现在原生 currentAccountOnly 与精确 `cwd` 内。未接入 ID 在支持时按 ID 查询一次，旧 schema 最多查十页、每页一百。原生默认筛选可能省略归档或非交互历史。`thread/loaded/list` 仅返回原生已加载与 Bridge 已接入的交集。安装 schema 支持 account/updated.reason=workspaceRoutingReady 且内部 account/read 快照确认 ChatGPT authMode、匹配的 planType、非空 userId 时保留当前 `epoch`。已核实过的 userId 必须保持一致；核验最多五秒且关闭 token 刷新。其余或无法核实的账户更新使旧游标、缓存读取和审批失效，让自有 App Server 在新 `epoch` 恢复；已派发写入需在本机核对。账户管理、配置写入、删除归档、直接 shell 与文件系统 RPC 不在允许列表。
 

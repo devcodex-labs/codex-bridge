@@ -127,7 +127,7 @@ The data root and canonical configuration path identify the instance. The port b
 
 Use the installed npm CLI or the source launcher from a maintainer checkout. Source deployments retain Git identity checks. See [package identity and isolated acceptance](#npm-package-and-maintainer-builds-windows).
 
-Add 1–32 existing absolute directories to `allowedRoots`. Both `workspace-write` and `danger-full-access` require this explicit list. Supply an exact resolved directory as `params.cwd` for `thread/start` or `thread/list`. For example, if the only entry is `D:/Worker`, use `D:/Worker` as the Thread’s `cwd`. To use `D:/Worker/codex-bridge` as a separate `cwd`, explicitly authorize it. The list controls Thread working directories only. In `danger-full-access`, Codex uses the current Windows user’s filesystem and network permissions, including access outside the listed directories.
+Add 1–32 existing absolute directories to `allowedRoots`. Both `workspace-write` and `danger-full-access` require this explicit list. Pass the desired absolute directory as `params.cwd` for `thread/start` or `thread/list`. For example, `D:/Worker` authorizes both `D:/Worker` and `D:/Worker/vextjs` as working directories. A junction or symbolic link is allowed only if its target resolves under an authorized root. The list controls Thread working directories only. In `danger-full-access`, Codex uses the current Windows user’s filesystem and network permissions, including access outside the listed directories.
 
 ```json
 {
@@ -177,7 +177,7 @@ For a write check, authorize just one project.
 }
 ```
 
-For full access, authorize the exact working directory and pass the same `cwd` to the Thread. Omit workspace-write options in this mode.
+For full access, pass a working directory inside an authorized root or the root itself as the Thread’s `cwd`. Omit workspace-write options in this mode.
 
 ```json
 {
@@ -188,7 +188,7 @@ For full access, authorize the exact working directory and pass the same `cwd` t
 
 ## Trust boundary and safe diagnostics
 
-One trusted local operator owns the Bridge and shared private connector. Thread and Turn IDs, cursors and approval handles route requests within that connection. `allowedRoots` checks an exact canonical Thread cwd. Codex and Windows enforce task filesystem and network policy. The Bridge pins local policy on starts and resumes and rejects mismatching receipts. There is no per-Chat identity isolation. In the isolated Windows 0.169.1 `unelevated` probe, the controlled loopback endpoint was reachable at both network flag values. This observation does not establish external HTTPS, DNS, TCP or `elevated` backend enforcement. [Native Windows sandbox](https://learn.chatgpt.com/docs/windows/windows-sandbox)
+One trusted local operator owns the Bridge and shared private connector. Thread and Turn IDs, cursors and approval handles route requests within that connection. `allowedRoots` checks that the resolved Thread working directory is a listed root or a descendant. Codex and Windows enforce task filesystem and network policy. The Bridge pins local policy on starts and resumes and rejects mismatching receipts. There is no per-Chat identity isolation. In the isolated Windows 0.169.1 `unelevated` probe, the controlled loopback endpoint was reachable at both network flag values. This observation does not establish external HTTPS, DNS, TCP or `elevated` backend enforcement. [Native Windows sandbox](https://learn.chatgpt.com/docs/windows/windows-sandbox)
 
 Native history discovery uses currentAccountOnly plus exact cwd. Unadmitted IDs are checked by ID when supported, otherwise across at most ten pages of 100. Native defaults can omit archived or non-interactive history. `thread/loaded/list` intersects native loaded IDs with Bridge admissions. With an installed schema supporting account/updated.reason=workspaceRoutingReady, Bridge keeps its `epoch` only if internal account/read corroborates the ChatGPT authMode, matching planType and a nonempty userId matching any previously verified identity in the epoch. Token refresh is disabled and verification has a five-second budget. Other or unverifiable account updates invalidate old cursors, cached reads and approvals and let the owned App Server recover into a new epoch. Reconcile dispatched writes locally. Codex owns login, logout and account management.
 
@@ -278,7 +278,7 @@ The harmless H05 command produced no human approval request. Positive local TTY 
 1. Stop the old instance with its current configuration. Use `codex-bridge stop` for managed mode or press Ctrl+C in the original foreground terminal. Save the new configuration and run `codex-bridge start` again.
 2. Verify Authorized directories and its sandbox label in the Bridge terminal.
 3. From ChatGPT, query `bridge/status` for ready: true and the new epoch. `tempArtifactsDir` shows the configured root or null, and `workspace-write` also reports workspaceWrite.networkAccess.
-4. Run a scoped `thread/list` query for the authorized exact directory. An empty result.data means no matching visible records.
+4. Run a scoped `thread/list` query with the selected working directory. An empty result.data means no matching visible records.
 
 ```json
 {

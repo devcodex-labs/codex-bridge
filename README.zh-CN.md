@@ -173,7 +173,7 @@ codex-bridge config edit
 
 编辑器会保留已有文件。缺少文件时会创建高级模板，采用 `danger-full-access`、`on-request`、`auto_review` 和 `high`。**启动前请核对并调整。** 高级模板见 [config.example.json](config.example.json)。
 
-- 将 `allowedRoots` 设为已存在的绝对项目目录。Bridge 校验精确的规范工作目录。文件和网络权限由原生沙箱决定。
+- 将 `allowedRoots` 设为已存在的绝对目录。Thread 可以使用列表中的根目录，或实际路径位于其中的子目录。文件和网络权限由原生沙箱决定。
 - 仅检查代码时用 `read-only`。按原生工作区规则修改时用 `workspace-write`。只有明确需要授予当前用户的文件和网络访问能力时才用 `danger-full-access`。
 - 新会话默认使用 `high` 推理强度。仅在原生 Codex 支持时显式设为 `xhigh`。
 

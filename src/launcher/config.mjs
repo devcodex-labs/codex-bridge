@@ -158,7 +158,7 @@ async function editTarget(instance) {
       if (instance.isDefault) await mkdir(instance.dataRoot, { recursive: true, mode: 0o700 });
       file = await open(instance.configPath, 'wx', 0o600);
       await file.writeFile(JSON.stringify(config, null, 2) + '\n');
-      process.stderr.write('Created an advanced template. Replace allowedRoots with existing absolute working directories. Each Thread cwd must match exactly. danger-full-access grants the current user’s file and network permissions.\n');
+      process.stderr.write('Created an advanced template. Replace allowedRoots with existing absolute directories. Threads can use a listed root or a directory that resolves inside it. danger-full-access grants the current user’s file and network permissions.\n');
     } catch (error) {
       if (error.code !== 'EEXIST') throw error;
     } finally {

@@ -90,7 +90,6 @@ function turnSettings(params, supportsMode) {
     model, ...(effort !== undefined && { reasoning_effort: effort }), developer_instructions: null
   } } };
 }
-// Deliberately authorize exact existing project/worktree directories, never path prefixes.
 // Windows device/UNC/drive-relative/ADS paths are not accepted in V1.
 export function localPath(value, platform = process.platform) {
   text(value, 4096);
@@ -140,17 +139,21 @@ export async function createBoundary({ allowedRoots, nativeFields, sandbox = 're
   if (defaultReasoningEffort !== undefined && !nativeFields.get('thread/start')?.has('config')) {
     fail('Installed protocol does not support defaultReasoningEffort');
   }
-  const roots = new Set(await Promise.all(allowedRoots.map(canonicalDirectory)));
+  const roots = Object.freeze([...new Set(await Promise.all(allowedRoots.map(canonicalDirectory)))]);
+  function isAllowedDirectory(canonical) {
+    // Both paths are canonical. Include the separator so a sibling with the same prefix cannot match.
+    return roots.some(root => canonical === root || canonical.startsWith(root.endsWith(path.sep) ? root : root + path.sep));
+  }
   async function directory(value) {
     let canonical;
     try { canonical = await canonicalDirectory(value); } catch { fail('Directory not authorized', 'scopeRejected'); }
-    if (!roots.has(canonical)) fail('Directory not authorized', 'scopeRejected');
+    if (!isAllowedDirectory(canonical)) fail('Directory not authorized', 'scopeRejected');
     return canonical;
   }
   function isCurrentDirectory(cwd) {
-    if (!roots.has(cwd)) return false;
     try {
-      return localPath(realpathSync.native(cwd)) === cwd && statSync(cwd).isDirectory();
+      const canonical = localPath(realpathSync.native(localPath(cwd)));
+      return canonical === cwd && isAllowedDirectory(canonical) && statSync(cwd).isDirectory();
     } catch { return false; }
   }
   async function scope(thread, expectedId) {
@@ -278,6 +281,6 @@ export async function createBoundary({ allowedRoots, nativeFields, sandbox = 're
     }
     return result;
   }
-  return { directory, isCurrentDirectory, scope, prepare, filterResult, roots: Object.freeze([...roots]), sandbox, sandboxType,
+  return { directory, isCurrentDirectory, scope, prepare, filterResult, roots, sandbox, sandboxType,
     approvalPolicy, approvalsReviewer, networkAccess, defaultModel, defaultReasoningEffort, tempArtifactsDir, methods };
 }

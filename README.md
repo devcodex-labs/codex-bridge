@@ -173,7 +173,7 @@ codex-bridge config edit
 
 The editor preserves existing files. If the file is missing, it creates an advanced template with `danger-full-access`, `on-request`, `auto_review`, and `high`. **Review and adjust it before starting.** See [config.example.json](config.example.json) for the advanced template.
 
-- Set `allowedRoots` to existing absolute project directories. Bridge matches the exact canonical working directory. The native sandbox sets filesystem and network permissions.
+- Set `allowedRoots` to existing absolute directories. A Thread can use a listed root or a directory whose resolved path is inside it. The native sandbox sets filesystem and network permissions.
 - Choose `read-only` for inspection, `workspace-write` for edits under native workspace rules, or `danger-full-access` only when you intend to grant the local user's file and network access.
 - New sessions default to `high` reasoning effort. Set `xhigh` explicitly only where native Codex supports it.
 

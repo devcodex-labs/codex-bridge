@@ -123,7 +123,7 @@ codex mcp add --env CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS=1 chrome_headless -- $n
 
 首次使用 [Windows 安装指南](../README.zh-CN.md#安装)时，可以省略配置文件。Bridge 会创建 `%LOCALAPPDATA%\CodexBridge\workspace` 作为测试目录，并以 `read-only` 启动。Bridge 窗口的 `Authorized directories (read-only)` 一行会显示实际路径。
 
-使用真实项目时，把 `allowedRoots` 设为 1 到 32 个已存在的绝对目录。`workspace-write` 和 `danger-full-access` 都要求显式列出目录。调用 `thread/start` 或 `thread/list` 时，通过 `params.cwd` 传入列表中解析后的精确目录。例如只授权 `D:/Worker` 时，Thread 的 `cwd` 应使用 `D:/Worker`。要把 `D:/Worker/codex-bridge` 用作独立的 `cwd`，须单独授权。这份列表只限制会话工作目录的选择。`danger-full-access` 下，Codex 可使用当前 Windows 用户的文件和网络权限，包括访问列表之外的目录。
+使用真实项目时，把 `allowedRoots` 设为 1 到 32 个已存在的绝对目录。`workspace-write` 和 `danger-full-access` 都要求显式列出目录。调用 `thread/start` 或 `thread/list` 时，通过 `params.cwd` 传入要使用的绝对目录。例如只授权 `D:/Worker` 时，`D:/Worker` 和 `D:/Worker/vextjs` 都可以作为工作目录。目录联接和符号链接按实际目标检查，目标必须位于授权根目录内。这份列表只限制会话工作目录的选择。`danger-full-access` 下，Codex 可使用当前 Windows 用户的文件和网络权限，包括访问列表之外的目录。
 
 ```json
 {
@@ -200,7 +200,7 @@ codex mcp add --env CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS=1 chrome_headless -- $n
 
 ## 信任边界与安全诊断
 
-单个可信的本机操作者拥有 Bridge 和共享的私有连接。Thread ID、Turn ID、游标与审批句柄用于关联请求，不提供逐 Chat 的身份或权限隔离。`allowedRoots` 校验的是会话的精确 canonical cwd。任务的文件与网络权限由 Codex 原生 sandbox 执行。read-only 限制任务写入，workspace-write 使用原生工作区权限与本机网络开关，full access 使用本机用户的文件权限与联网能力。新建与恢复使用固定的本机策略，原生回执与策略不符时 Bridge 拒绝接入。隔离的 0.169.1 Windows `unelevated` 探针中，网络开关为开、关时均访问到了受控回环端点。该探针不证明外部 HTTPS、DNS、TCP 或 elevated 后端的隔离效果。[原生 Windows 沙箱说明](https://learn.chatgpt.com/docs/windows/windows-sandbox)
+单个可信的本机操作者拥有 Bridge 和共享的私有连接。Thread ID、Turn ID、游标与审批句柄用于关联请求，不提供逐 Chat 的身份或权限隔离。`allowedRoots` 核对会话的实际工作目录是否为授权根目录或其子目录。任务的文件与网络权限由 Codex 原生 sandbox 执行。read-only 限制任务写入，workspace-write 使用原生工作区权限与本机网络开关，full access 使用本机用户的文件权限与联网能力。新建与恢复使用固定的本机策略，原生回执与策略不符时 Bridge 拒绝接入。隔离的 0.169.1 Windows `unelevated` 探针中，网络开关为开、关时均访问到了受控回环端点。该探针不证明外部 HTTPS、DNS、TCP 或 elevated 后端的隔离效果。[原生 Windows 沙箱说明](https://learn.chatgpt.com/docs/windows/windows-sandbox)
 
 历史发现按原生 `currentAccountOnly` 和精确 cwd 过滤。尚未接入的 Thread 需要在该原生列表中核验 ID。支持按 ID 查找时只查一次，旧 schema 最多查十页、每页一百，原生默认筛选可能省略已归档或非交互历史。`thread/loaded/list` 只返回原生已加载 ID 和 Bridge 已接入 ID 的交集。安装 schema 明确支持 `account/updated.reason=workspaceRoutingReady` 且内部 account/read 快照核对 ChatGPT authMode、匹配的 planType 和非空 userId 时，Bridge 保留当前 epoch 和已接入会话。同一 epoch 已核验过的 userId 必须继续匹配。核验最多等待五秒，关闭主动刷新 token。其他或无法核验的账户更新使旧游标、缓存读取和审批句柄失效，再由自有 App Server 恢复路径建立新 epoch。账户登录、登出及管理仍由本机 Codex 负责。已派发且结果不明的写入须本机核对，避免重放。
 
