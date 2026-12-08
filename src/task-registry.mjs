@@ -10,27 +10,30 @@ const slug = '[A-Za-z0-9][A-Za-z0-9._-]*';
 const projectId = z.string().max(128).regex(new RegExp('^' + slug + '(?:/' + slug + ')?$'));
 const taskKey = z.string().max(128).regex(new RegExp('^' + slug + '$'));
 const cwd = z.string().min(1).max(4096).regex(/^[^\u0000-\u001f\u007f]+$/u);
+export const deviceIdentifier = z.string().regex(/^[a-f0-9]{64}$/);
+export const taskIdentity = { projectId, taskKey };
 const nativeId = z.uuid();
 const revision = z.number().int().min(1).max(Number.MAX_SAFE_INTEGER);
 const status = z.enum(['active', 'idle', 'blocked', 'completed']);
 const action = z.enum(['lookup', 'bind', 'update', 'archive']);
 const relatedThreadIds = z.array(nativeId).max(8);
-const scope = { projectId, taskKey, cwd };
+const scope = { ...taskIdentity, cwd };
 const binding = { threadId: nativeId, expectedRevision: revision };
 const schemas = {
-  lookup: z.strictObject({ action: z.literal('lookup'), ...scope }),
+  lookup: z.strictObject({ action: z.literal('lookup'), ...taskIdentity, cwd: cwd.optional() }),
   bind: z.strictObject({ action: z.literal('bind'), ...scope, expectedEpoch: nativeId, threadId: nativeId,
     lastTurnId: nativeId.optional(), status: status.optional(), relatedThreadIds: relatedThreadIds.optional() }),
   update: z.strictObject({ action: z.literal('update'), ...scope, ...binding,
     lastTurnId: nativeId.optional(), status: status.optional() }),
   archive: z.strictObject({ action: z.literal('archive'), ...scope, ...binding })
 };
-export const taskRegistryInput = z.strictObject({ action, ...scope, threadId: nativeId.optional(),
+export const taskRegistryInput = z.strictObject({ action, ...taskIdentity, cwd: cwd.optional(),
+  expectedDeviceId: deviceIdentifier.optional(), threadId: nativeId.optional(),
   expectedEpoch: nativeId.optional(), expectedRevision: revision.optional(),
   lastTurnId: nativeId.optional(), status: status.optional(), relatedThreadIds: relatedThreadIds.optional()
 }, { error: 'Invalid task registry fields' });
 
-const recordSchema = z.strictObject({ ...scope, threadId: nativeId, lastTurnId: nativeId.nullable(),
+const recordSchema = z.strictObject({ ...scope, deviceId: deviceIdentifier.optional(), threadId: nativeId, lastTurnId: nativeId.nullable(),
   status: z.enum([...status.options, 'archived']), revision,
   createdAt: z.iso.datetime(), updatedAt: z.iso.datetime(), archivedAt: z.iso.datetime().nullable(),
   relatedThreadIds
@@ -41,7 +44,7 @@ const conflict = reason => ({ state: 'conflict', reason });
 const invalid = () => new BridgeRequestError('Invalid task registry parameters', 'registryInvalid');
 const unavailable = () => new BridgeRequestError('Task registry storage is unavailable', 'registryUnavailable');
 
-export function createTaskRegistry({ dataRoot, directory, sanitize }) {
+export function createTaskRegistry({ dataRoot, directory, sanitize, deviceId }) {
   localPath(dataRoot);
   const root = path.join(dataRoot, 'task-registry');
   const file = path.join(root, 'bindings.json');
@@ -85,7 +88,9 @@ export function createTaskRegistry({ dataRoot, directory, sanitize }) {
     if ((action === 'update' && lastTurnId === undefined && status === undefined) ||
         !validRelated(relatedThreadIds, threadId)) throw invalid();
     let cwd;
-    try { cwd = await directory(parsed.data.cwd); } catch { return conflict('cwd-not-authorized'); }
+    if (parsed.data.cwd !== undefined) {
+      try { cwd = await directory(parsed.data.cwd); } catch { return conflict('cwd-not-authorized'); }
+    }
     if (containsSecret(cwd)) throw invalid();
     const bindingScope = { expectedEpoch: parsed.data.expectedEpoch, threadId, cwd };
     if (action === 'bind') assertAdmission(bindingScope);
@@ -101,16 +106,36 @@ export function createTaskRegistry({ dataRoot, directory, sanitize }) {
       const records = await read();
       const index = records.findIndex(row => row.projectId === projectId && row.taskKey === taskKey);
       const existing = records[index];
-      if (existing && existing.cwd !== cwd) return conflict('cwd-mismatch');
+      if (existing?.deviceId && existing.deviceId !== deviceId) {
+        return { ...conflict('device-mismatch'), deviceId: existing.deviceId };
+      }
+      if (action === 'lookup' && cwd === undefined && existing) {
+        try {
+          if (await directory(existing.cwd) !== existing.cwd) return conflict('cwd-not-authorized');
+        } catch { return conflict('cwd-not-authorized'); }
+      }
+      if (cwd !== undefined && existing && existing.cwd !== cwd) return conflict('cwd-mismatch');
       if (!existing && records.some(row => row.taskKey === taskKey && row.cwd === cwd)) return conflict('project-mismatch');
-      if (action === 'lookup') return existing ? { state: 'found', binding: existing } : { state: 'notFound' };
+      if (action === 'lookup') {
+        if (existing) return { state: 'found', binding: existing };
+        if (cwd !== undefined) return { state: 'notFound' };
+        const directories = new Set(records.filter(row => row.projectId === projectId && row.status !== 'archived' &&
+          (!row.deviceId || row.deviceId === deviceId)).map(row => row.cwd));
+        if (directories.size === 1) {
+          const projectCwd = directories.values().next().value;
+          try {
+            if (await directory(projectCwd) === projectCwd) return { state: 'notFound', projectCwd };
+          } catch { /* An old project directory is only a routing hint while authorized. */ }
+        }
+        return { state: 'notFound' };
+      }
 
       const now = new Date().toISOString();
       if (action === 'bind') {
         assertAdmission(bindingScope);
         if (existing) return existing.threadId === threadId
           ? { state: 'existing', binding: existing } : conflict('thread-mismatch');
-        const binding = { projectId, taskKey, cwd, threadId, lastTurnId: lastTurnId ?? null,
+        const binding = { projectId, taskKey, cwd, ...(deviceId && { deviceId }), threadId, lastTurnId: lastTurnId ?? null,
           status: status ?? 'idle', revision: 1, createdAt: now, updatedAt: now, archivedAt: null, relatedThreadIds };
         records.push(binding);
         await save(records);

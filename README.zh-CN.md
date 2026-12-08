@@ -127,6 +127,14 @@ Business 由管理员或所有者创建和发布。Enterprise/Edu 的管理员�
 
 **首次连接失败时：** 设置入口缺失或权限不足，请向 Platform 或工作区管理员核对。ChatGPT 找不到 Tunnel 时，检查工作区关联和自己的 **Read + Use** 权限。Runtime 返回 HTTP 403 时，核对受限密钥及其主体对目标 Tunnel 的权限。连接失败时，检查能否出站访问 `api.openai.com:443`、托管实例是否仍在运行，以及 `--config` 路径、插件的 Tunnel 和认证设置是否一致。项目已实测已有私有连接，全新绑定尚未验收。详见 [Windows 首次连接与排错指南](docs/windows-workspace.md#首次连接)。
 
+### 使用多台设备
+
+每台设备使用独立的 Secure MCP Tunnel 和私有 ChatGPT 插件。给插件取容易识别的名字，例如 **Windows Bridge** 和 **Ubuntu Bridge**。每条 Tunnel 只运行一个 Bridge Runtime。多台设备共用同一条 Tunnel 时，前后请求可能到达不同的 Bridge 实例。
+
+在能访问各设备插件的对话中，让 ChatGPT 为任务选择设备。只有一台设备匹配，或只有一台设备有该项目已核验的历史目录时，可以自动选择。若仍有多个候选，宿主可以显示设备和目录供你选择。已有任务沿用原设备和 Thread。设备离线时，等它恢复后再续接。
+
+如果当前对话只能访问一个插件，请在 ChatGPT 中选中目标设备的插件。路由工具使用宿主实际可调用的插件。 [多设备派发](docs/architecture.zh-CN.md#多设备派发)
+
 ## 在 ChatGPT 中使用
 
 任务可能耗时较长时，请 ChatGPT 异步派发并显示进度卡片。点击卡片的 **刷新进度** 读取原 Turn。跟进时沿用显式项目与任务键，Host 可按原键查找已有 Thread。 [进度与任务路由](docs/architecture.zh-CN.md#持久任务绑定)

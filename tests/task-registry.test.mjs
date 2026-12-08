@@ -7,10 +7,11 @@ import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { createBoundary } from '../src/boundary.mjs';
 import { createSanitizer } from '../src/bridge.mjs';
-import { buildMcp } from '../src/mcp.mjs';
+import { buildMcp, startMcp } from '../src/mcp.mjs';
 import { createTaskRegistry } from '../src/task-registry.mjs';
 
 const windows = process.platform === 'win32';
@@ -158,4 +159,96 @@ test('MCP exposes one registry schema, requires admission for bind, and keeps se
   assert.equal(JSON.stringify(corrupt).includes(f.secret), false);
   await writeFile(f.file, 'false');
   assert.equal((await call({ ...f.key, action: 'lookup' })).structuredContent.error.code, 'registryUnavailable');
+});
+
+test('two device connectors select a compatible device, ask on ambiguity and keep the original Thread', async t => {
+  const first = await fixture(t), second = await fixture(t);
+  const task = { projectId: first.key.projectId, taskKey: first.key.taskKey };
+  async function connector(f, deviceId, epoch) {
+    const boundary = await createBoundary({ allowedRoots: [f.cwd], nativeFields: new Map() });
+    const sanitize = createSanitizer([f.secret]);
+    const registry = createTaskRegistry({ dataRoot: f.dataRoot, directory: boundary.directory, sanitize, deviceId });
+    let calls = 0;
+    const bridge = {
+      query: async () => ({ epoch, state: 'ok', result: { ready: true } }),
+      call: async () => { calls++; return { state: 'ok' }; },
+      assertTaskRegistryAdmission: f.assertAdmission
+    };
+    const token = randomBytes(32).toString('base64url');
+    const server = await startMcp({ bridge, token, port: 0, taskRegistry: registry,
+      deviceRouting: { deviceId, directory: boundary.directory, defaultCwd: f.cwd, sanitize } });
+    const client = new Client({ name: 'device-routing-fixture', version: '0.0.0' });
+    t.after(async () => {
+      await client.close();
+      await new Promise(resolve => { server.close(resolve); server.closeAllConnections(); });
+    });
+    await client.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${server.address().port}/mcp`), {
+      requestInit: { headers: { 'X-Codex-Bridge-Token': token } }
+    }));
+    const tool = (name, args) => client.callTool({ name, arguments: args }).then(reply => reply.structuredContent);
+    return { tool, deviceId, epoch, probe: args => tool('codex_device_probe', args), calls: () => calls };
+  }
+  const a = await connector(first, 'a'.repeat(64), fixtureEpoch);
+  const b = await connector(second, 'b'.repeat(64), randomUUID());
+  const select = (candidates, args = {}) => a.tool('codex_device_select', { candidates, ...args });
+  const q = await a.tool('codex_query', { method: 'bridge/status' });
+  assert.equal(q.result.deviceId, a.deviceId);
+
+  const [atA, outsideB] = await Promise.all([a.probe({ cwd: first.cwd, task }), b.probe({ cwd: first.cwd, task })]);
+  assert.equal(outsideB.cwd, null);
+  assert.deepEqual(await select([atA, outsideB], { task }), {
+    state: 'selected', deviceId: a.deviceId, epoch: a.epoch, cwd: first.cwd
+  });
+  const atB = await b.probe({ task });
+  assert.deepEqual(await select([atA, atB], { task }), { state: 'needsSelection', choices: [
+    { deviceId: a.deviceId, cwd: first.cwd }, { deviceId: b.deviceId, cwd: second.cwd }
+  ] });
+  assert.equal((await select([atA, atB], { task, chosenDeviceId: b.deviceId })).deviceId, b.deviceId);
+  assert.equal((await select([atA, { ready: false }], { task })).reason, 'task-ownership-unknown');
+  assert.equal((await select([atA, atA], { task })).reason, 'duplicate-device');
+  assert.equal(await access(first.dir).then(() => 'created', e => e.code), 'ENOENT');
+
+  // A new registry entry persists its device. A known task stays on the same Thread.
+  const bind = await a.tool('codex_task_registry', { ...first.args, expectedDeviceId: a.deviceId });
+  assert.equal(bind.binding.deviceId, a.deviceId);
+  const bound = await a.probe({ cwd: first.other, task });
+  assert.equal(bound.cwd, null);
+  assert.deepEqual(await select([bound, atB], { task }), {
+    state: 'selected', deviceId: a.deviceId, epoch: a.epoch, cwd: first.cwd, threadId: first.args.threadId
+  });
+  assert.equal((await select([bound, atB], { task, chosenDeviceId: b.deviceId })).reason, 'task-bound-to-another-device');
+  assert.equal((await select([atB, { ready: false }], { task, boundDeviceId: a.deviceId })).reason, 'bound-device-unavailable');
+  const copiedBinding = { ...atB, task: { ...task, binding: { ...bound.task.binding, cwd: second.cwd, threadId: randomUUID() } } };
+  assert.equal((await select([bound, copiedBinding], { task })).reason, 'confirm-original-task-device');
+  assert.equal((await select([bound, copiedBinding], { task, boundDeviceId: a.deviceId })).threadId, first.args.threadId);
+  const newTask = { ...task, taskKey: 'new-task' };
+  const projectDevices = await Promise.all([a.probe({ task: newTask }), b.probe({ task: newTask })]);
+  assert.equal(projectDevices[0].projectMatch, true);
+  assert.equal((await select(projectDevices, { task: newTask })).deviceId, a.deviceId);
+  const request = { method: 'turn/start', params: { threadId: first.args.threadId },
+    expectedDeviceId: a.deviceId, expectedEpoch: a.epoch, requestKey: 'one-turn' };
+  assert.equal((await b.tool('codex_call', request)).error.code, 'scopeRejected');
+  assert.equal(b.calls(), 0);
+  assert.equal((await a.tool('codex_call', request)).state, 'ok');
+  assert.equal(a.calls(), 1);
+});
+
+test('directory-free lookup finds legacy bindings and reports a different recorded owner', async t => {
+  const f = await fixture(t);
+  const task = { projectId: f.key.projectId, taskKey: f.key.taskKey };
+  await f.apply(f.args);
+  const sanitize = createSanitizer();
+  const directory = cwd => Promise.resolve(cwd);
+  const deviceId = 'a'.repeat(64);
+  const registry = createTaskRegistry({ dataRoot: f.dataRoot, directory, sanitize, deviceId });
+  const legacy = await registry({ ...task, action: 'lookup' });
+  assert.equal(legacy.state, 'found');
+  assert.equal(legacy.binding.threadId, f.args.threadId);
+  assert.equal(Object.hasOwn(legacy.binding, 'deviceId'), false);
+  const anotherTask = { ...f.args, taskKey: 'task-b' };
+  await registry(anotherTask, f.assertAdmission);
+  const foreign = createTaskRegistry({ dataRoot: f.dataRoot, directory, sanitize, deviceId: 'b'.repeat(64) });
+  assert.deepEqual(await foreign({ projectId: task.projectId, taskKey: 'task-b', action: 'lookup' }), {
+    state: 'conflict', reason: 'device-mismatch', deviceId
+  });
 });

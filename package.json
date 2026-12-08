@@ -75,6 +75,7 @@
     "src/browser-approval.mjs",
     "src/codex-executable.mjs",
     "src/deployment.mjs",
+    "src/device-routing.mjs",
     "src/diagnostics.mjs",
     "src/elicitation.mjs",
     "src/index.mjs",

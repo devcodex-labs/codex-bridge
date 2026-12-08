@@ -154,9 +154,9 @@ async function main() {
     process.once('disconnect', reject);
     signal.addEventListener('abort', reject, { once: true });
   });
-  const { file, root, token, instanceId, runId, snapshotHash, approvalShell } = input ?? {};
+  const { file, root, token, instanceId, runId, snapshotHash, approvalShell, deviceId } = input ?? {};
   if (!tokenPattern.test(token ?? '') || !instancePattern.test(instanceId ?? '') || !runPattern.test(runId ?? '') ||
-      typeof root !== 'string' || typeof file !== 'string' ||
+      (deviceId !== undefined && !instancePattern.test(deviceId)) || typeof root !== 'string' || typeof file !== 'string' ||
       path.relative(file, path.join(root, 'instances', instanceId, 'runs', runId, 'snapshot.json')) ||
       !await stateDirectory(path.dirname(file), root)) throw new Error('Invalid local Bridge startup request');
   const snapshot = await readState(file);
@@ -270,7 +270,8 @@ async function main() {
       throw new Error('Could not verify a stable Bridge deployment during startup. Retry after the checkout or install finishes.');
     }
     http = await startMcp({ capture: () => controller.capture(), token, port: config.port,
-      approvalHtml, progressHtml, taskRegistry: createTaskRegistry({ dataRoot: root, directory: boundary.directory, sanitize }) });
+      approvalHtml, progressHtml, taskRegistry: createTaskRegistry({ dataRoot: root, directory: boundary.directory, sanitize, deviceId }),
+      deviceRouting: deviceId && { deviceId, directory: boundary.directory, defaultCwd: boundary.roots[0], sanitize } });
     if (shutdown) { http.close(); http.closeAllConnections(); await shutdown; return; }
     http.on('error', () => {
       process.stderr.write('Bridge loopback listener failed\n');

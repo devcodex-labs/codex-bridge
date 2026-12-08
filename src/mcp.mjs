@@ -4,7 +4,8 @@ import { bridgeVersion } from './deployment.mjs';
 import { BridgeRequestError } from './boundary.mjs';
 import { nativeCardKind } from './elicitation.mjs';
 import { progressComponents, progressContinuationLimit, progressFacts } from './progress.mjs';
-import { taskRegistryInput } from './task-registry.mjs';
+import { deviceIdentifier, taskRegistryInput } from './task-registry.mjs';
+import { deviceProbeInput, deviceSelectInput, probeDevice, selectDevice } from './device-routing.mjs';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z } from 'zod';
@@ -20,6 +21,12 @@ const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const approvalUi = 'ui://codex-bridge/approval-v4.html';
 const progressUi = 'ui://codex-bridge/progress.html';
 const appMimeType = 'text/html;profile=mcp-app';
+const deviceGuidance = 'With multiple Bridge connectors, each device must use a separate Tunnel. Before dispatch, call codex_device_probe on each configured connector and pass its results to codex_device_select. ' +
+  'Keep the mapping from each deviceId to its connector. Include unreachable configured devices as ready:false; do not infer a missing task binding from a failed probe. ' +
+  'On needsSelection, show the device names from the connectors and the candidate directories, then ask the user to choose. For a tracked task, use the same projectId and taskKey in every probe. ' +
+  'If asked to confirm the original task device, pass boundDeviceId only after the user identifies that original binding. ' +
+  'Keep a known task on its original device and Thread. Always use the selected connector, deviceId as expectedDeviceId and its current epoch for native writes. ' +
+  'On a stale epoch, probe again and reconcile any unknown write before retrying. An old card, approval or Turn receipt must stay on its original device.';
 const taskRouting = 'Before dispatching a tracked task, call codex_task_registry lookup with its explicit projectId, taskKey and cwd. ' +
   'Serialize lookup, native creation and bind across dispatchers for the same task. ' +
   'Only lookup notFound permits thread/start for that task. Bind after a successful verified thread/start receipt. ' +
@@ -46,7 +53,7 @@ const tools = [
     'If thread/goal/get is listed, read Goal metadata using an admitted threadId and current epoch. ' +
     'thread/read defaults to metadata only and can include the read-only artifactDirectory. ' +
     'Page native history with thread/turns/list or thread/items/list. For a partial result, follow recovery using the original native page position.',
-    z.object({ method: id, params: params.optional(), expectedEpoch: id.optional() }).strict()],
+    z.object({ method: id, params: params.optional(), expectedEpoch: id.optional(), expectedDeviceId: deviceIdentifier.optional() }).strict()],
   ['codex_call', 'call', false,
     'Execute an allowed native request. Use an explicit epoch and unique requestKey. Accepted write receipts are retained for 30 minutes after completion. Reconcile an expired or unknown write before taking another action. ' +
     'Browser MCP tools run inside native Codex when available. Bridge does not invoke them directly. ' +
@@ -56,7 +63,7 @@ const tools = [
     'Plan is a collaboration mode. If collaborationMode/list is available, set turn/start collaborationMode to {mode: "plan", settings: {model, reasoning_effort}}. ' +
     'Top-level model and effort fill missing settings. Values supplied in both places must match. Explicit mode "default" resets Plan. Codex supplies the built-in developer instructions. ' +
     'Turn input is forwarded as supplied. For tasks that need temporary files, specify the user’s destination or use artifactDirectory in the task itself. Existing write permissions apply.',
-    z.object({ method: id, params, expectedEpoch: id, requestKey: z.string().min(1).max(128) }).strict()],
+    z.object({ method: id, params, expectedEpoch: id, expectedDeviceId: deviceIdentifier.optional(), requestKey: z.string().min(1).max(128) }).strict()],
   ['codex_receive', 'receive', true,
     'Read one Thread event window or an RPC receipt. A pending RPC can be polled with the same ID. If a query receipt expired, retry the scoped read. Polling never starts or cancels a Turn. ' +
     'For item/tool/requestUserInput in pendingRequests, show the questions and available options to the person and wait for explicit answers. Never guess an answer or ask for credentials. ' +
@@ -66,10 +73,34 @@ const tools = [
     'For an approval, acceptance requires independent local human confirmation. No persistent or elevated permission grants.',
     z.object({ epoch: id, threadId: id, requestHandle: id, result: params.optional(), error: params.optional() }).strict()]
 ];
-export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRegistry) {
+export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRegistry, deviceRouting) {
   const mcp = new McpServer({ name: 'codex-bridge', version: bridgeVersion }, {
-    instructions: [instructions, ...(taskRegistry ? [taskRouting] : []), ...(progressHtml ? [asyncProgress] : [])].join(' ')
+    instructions: [instructions, ...(deviceRouting ? [deviceGuidance] : []), ...(taskRegistry ? [taskRouting] : []),
+      ...(progressHtml ? [asyncProgress] : [])].join(' ')
   });
+  const envelope = result => ({ content: [{ type: 'text', text: JSON.stringify(result) }], structuredContent: result });
+  function checkDevice(expectedDeviceId) {
+    if (expectedDeviceId !== undefined && expectedDeviceId !== deviceRouting?.deviceId) {
+      throw new BridgeRequestError('Selected Bridge device does not match this connector', 'scopeRejected');
+    }
+  }
+  const readStatus = args => queryStatus ? queryStatus(args) : bridge.query(args);
+  if (deviceRouting) {
+    const annotations = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
+    mcp.registerTool('codex_device_probe', {
+      description: 'Read this connector’s device identity, current epoch, authorized working directory and optional task binding. ' +
+        'Omit cwd to check a verified directory from project history or the first allowed root. Pass a task identity to look for its original binding independently of the requested directory.',
+      inputSchema: deviceProbeInput, annotations
+    }, async args => envelope(await probeDevice(args, {
+      ...deviceRouting, taskRegistry, readStatus: () => readStatus({ method: 'bridge/status' })
+    })));
+    mcp.registerTool('codex_device_select', {
+      description: 'Select a device from current codex_device_probe results or return choices or a blocking reason. ' +
+        'Supply every configured connector, including unreachable devices as {ready:false}. ' +
+        'Pass boundDeviceId only for a known existing task and chosenDeviceId only for an explicit user choice. This tool starts no work.',
+      inputSchema: deviceSelectInput, annotations
+    }, args => envelope(selectDevice(args)));
+  }
   if (taskRegistry) {
     mcp.registerTool('codex_task_registry', {
       description: 'Manage one durable task binding using lookup, bind, update, or archive. ' + taskRouting +
@@ -79,8 +110,9 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }
     }, async args => {
       try {
-        const result = await taskRegistry(args, scope => bridge.assertTaskRegistryAdmission(scope));
-        return { content: [{ type: 'text', text: JSON.stringify(result) }], structuredContent: result };
+        const { expectedDeviceId, ...request } = args;
+        checkDevice(expectedDeviceId);
+        return envelope(await taskRegistry(request, scope => bridge.assertTaskRegistryAdmission(scope)));
       } catch (e) {
         const result = { state: 'error', error: e instanceof BridgeRequestError
           ? { code: e.code, message: e.message }
@@ -148,14 +180,16 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
   }
   for (const [name, method, readOnlyHint, description, inputSchema, meta] of exposedTools) {
     const guidance = method === 'call'
-      ? [...(taskRegistry ? [taskRouting] : []), ...(progressHtml ? [asyncProgress] : [])] : [];
+      ? [...(deviceRouting ? [deviceGuidance] : []), ...(taskRegistry ? [taskRouting] : []), ...(progressHtml ? [asyncProgress] : [])] : [];
     mcp.registerTool(name, { description: [...guidance, description].join(' '),
       inputSchema, ...(meta && { _meta: meta }),
       annotations: { readOnlyHint, destructiveHint: !readOnlyHint, idempotentHint: readOnlyHint, openWorldHint: !readOnlyHint } }, async args => {
       try {
-        const { components, ...progressArgs } = args;
-        let result = await (queryStatus && method === 'query' && args.method === 'bridge/status'
-          ? queryStatus(args) : bridge[method](method === 'progress' ? progressArgs : args));
+        const { components, expectedDeviceId, ...request } = args;
+        checkDevice(expectedDeviceId);
+        const isStatus = method === 'query' && request.method === 'bridge/status';
+        let result = await (isStatus ? readStatus(request) : bridge[method](request));
+        if (isStatus && deviceRouting) result = { ...result, result: { ...result.result, deviceId: deviceRouting.deviceId } };
         if (method === 'progress') result = { ...progressFacts(result), ...(components && { components }) };
         if (method === 'receive' && Array.isArray(result.pendingRequests)) {
           const cards = result.pendingRequests.flatMap(request => {
@@ -196,7 +230,7 @@ async function body(req) {
   return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks, size)));
 }
 // MCP exchanges own only their SDK transport, never the native connection or Thread.
-export async function startMcp({ bridge, capture = () => ({ bridge }), token, port = 8765, approvalHtml, progressHtml, taskRegistry, makeServer }) {
+export async function startMcp({ bridge, capture = () => ({ bridge }), token, port = 8765, approvalHtml, progressHtml, taskRegistry, deviceRouting, makeServer }) {
   if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{32,128}$/.test(token)) throw new Error('Independent random loopback token required');
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('Invalid port');
   let active = 0;
@@ -219,7 +253,7 @@ export async function startMcp({ bridge, capture = () => ({ bridge }), token, po
       const generation = makeServer ? null : capture();
       const parsed = await body(req);
       if (res.destroyed) return;
-      mcp = makeServer ? makeServer() : buildMcp(generation.bridge, generation.queryStatus, approvalHtml, progressHtml, taskRegistry);
+      mcp = makeServer ? makeServer() : buildMcp(generation.bridge, generation.queryStatus, approvalHtml, progressHtml, taskRegistry, deviceRouting);
       const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
       await mcp.connect(transport);
       if (res.destroyed) { await mcp.close(); return; }

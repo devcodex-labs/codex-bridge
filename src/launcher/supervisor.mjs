@@ -384,7 +384,8 @@ export async function supervise(instance, deployment, mode, runId, { releaseComm
     await update(instance, record, 'starting');
     // Read proxy values from the live supervisor environment, never from a saved descriptor or snapshot.
     const nativeProxy = snapshot.config.nativeAppServerProxy === false ? undefined : proxyEnvironment();
-    child.send({ file: snapshotFile, root: instance.dataRoot, token, instanceId: instance.instanceId, runId, nativeProxy,
+    const deviceId = digest(['codex-bridge-device-v1', credentials.id]);
+    child.send({ file: snapshotFile, root: instance.dataRoot, token, instanceId: instance.instanceId, runId, nativeProxy, deviceId,
       snapshotHash: record.snapshotHash, approvalShell: managed ? await platform.approvalShell?.() : undefined }, () => {});
     await waitFor(async () => {
       if (core.exited) throw new LauncherError('bridge-exited');

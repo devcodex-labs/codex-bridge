@@ -127,6 +127,14 @@ Business creation and publishing require an admin or owner. Enterprise/Edu admin
 
 **If setup fails:** For missing settings or permission errors, check with your Platform or workspace admin. If the Tunnel is missing in ChatGPT, check the workspace association and your **Read + Use** access. For a Runtime HTTP 403, check the restricted key and its identity's access to that Tunnel. For connection failures, check outbound HTTPS to `api.openai.com:443`, the running instance, the consistent `--config` path, and the plugin's Tunnel and authentication settings. This project has tested an existing private connection. A fresh binding remains unverified. See the [detailed Windows setup and troubleshooting guide](docs/en/windows-workspace.md#first-connection).
 
+### Use multiple devices
+
+Create a separate Secure MCP Tunnel and private ChatGPT connector for each device. Give each connector a recognizable name, such as **Bridge on Windows** or **Bridge on Ubuntu**. Run one Bridge Runtime per Tunnel. Using the same Tunnel on different devices can send successive requests to different Bridge instances.
+
+In a conversation that can access the device connectors, ask ChatGPT to pick the device for a task. The host can automatically use the only matching device or the only device with a verified directory from that project's history. If several devices still qualify, the host can show their names and directories and ask which to use. An existing task stays on its original device and Thread. If that device is offline, resume there once it is available.
+
+If a conversation can access only one connector, select the intended connector in ChatGPT. The routing tools use the connectors the host can call. [Multi-device dispatch](docs/architecture.md#multi-device-dispatch)
+
 ## Use it from ChatGPT
 
 For work that may take a while, ask ChatGPT to dispatch asynchronously and show the progress card. Use **Refresh Progress** on that card to read the original Turn. When following up, use the same explicit project and task key so the host can look up the existing Thread. [Progress and task routing](docs/architecture.md#persistent-task-bindings)

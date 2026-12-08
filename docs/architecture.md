@@ -101,6 +101,16 @@ Bridge does not implement an OS sandbox, firewall, network filter, `elevated` he
 
 The Bridge uses one native process across multiple Threads and retains bounded communication records. See the [acceptance record](https://github.com/devcodex-labs/codex-bridge/blob/main/docs/evidence/R2-verification.md) for the Windows, concurrency, approval, and restart evidence.
 
+### Multi-device dispatch
+
+Each device uses a separate Tunnel and connector. The Bridge derives `deviceId` from its configured Tunnel ID and reports it in `bridge/status`. It stays the same after restarting with the same Tunnel. The host maps these device IDs to the connectors it can access.
+
+1. Call `codex_device_probe` on each configured connector. Use the same `projectId` and `taskKey` when routing a tracked task. A probe looks for the original Thread binding independently of the proposed directory. Provide a known absolute `cwd` for that device when applicable. Without one, the probe checks the single authorized directory observed in that project's active bindings, if available, or the first configured root. Represent an unreachable configured connector as `{ready:false}`.
+2. Pass the observations and task identity to `codex_device_select`. For an existing task, use its bound device and Thread. Provide `boundDeviceId` when the original device is known. For a new task, an explicitly chosen eligible device, a single eligible device, or a unique verified project match resolves the selection. A `needsSelection` response gives the user candidates to choose from. If several devices report a binding for the same task, ask which binding is the original before using `boundDeviceId`. An unreachable owner, unknown binding state, or conflicting identities can block dispatch. An unreachable registry cannot establish that a tracked task is new.
+3. Use the selected connector, `expectedDeviceId`, and current `expectedEpoch` for dispatch. Pass the selected directory explicitly to `thread/start`. Keep task registry operations on the same device. After a stale epoch, probe that connector again. Reconcile an unknown write before another dispatch. The host serializes routing, creation and binding for the same task across its dispatchers.
+
+The routing tools use observations supplied by the host. Each Bridge continues to validate its own directory, epoch and native Thread. Existing registry records without a device ID remain readable on their storage device. New bindings record the owning device.
+
 ### Persistent task bindings
 
 The host assigns a stable, explicit `projectId` and `taskKey`. The registry stores that pair with the authorized canonical `cwd`, a native Thread UUID, an optional last Turn UUID, host task status, revision, UTC timestamps, and up to eight related historical Thread UUIDs. Task text, natural language similarity, cwd alone, and RPC `requestKey` do not identify tasks.
@@ -180,6 +190,8 @@ The card shows the absolute and relative time of the last successful check. Afte
 | Tool | Use |
 | --- | --- |
 | `codex_task_registry` | Look up, bind, update, or archive an explicit project/task-to-Thread binding in per-user state. |
+| `codex_device_probe` | Read the device identity, readiness, directory and optional existing task binding on this connector. |
+| `codex_device_select` | Select a device from host-supplied observations, offer choices, or report a blocking reason. |
 | `codex_query` | Read `bridge/status` or a scoped native query. The status needs no epoch. Native reads use the returned `expectedEpoch`. |
 | `codex_call` | Dispatch an allowed native write with `expectedEpoch`, `requestKey`, `method` and `params`. |
 | `codex_receive` | With `epoch`, choose either `threadId` and optional event `cursor`, or `rpcId`. `waitMs` accepts 0–30,000. Polling never starts or cancels a Turn. |

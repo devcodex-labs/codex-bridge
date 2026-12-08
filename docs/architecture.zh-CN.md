@@ -101,6 +101,16 @@ Bridge 不自建 OS 沙箱、防火墙、网络过滤、提权组件、第二执
 
 Bridge 使用一个原生进程承载多个 Thread，通信记录容量有限。[历史验收记录](https://github.com/devcodex-labs/codex-bridge/blob/main/docs/evidence/R2-verification.md)
 
+### 多设备派发
+
+每台设备使用独立的 Tunnel 和插件。Bridge 根据配置的 Tunnel ID 派生 `deviceId`，使用同一条 Tunnel 重启时保持该身份，可通过 `bridge/status` 获取。宿主保存设备身份与可访问插件的对应关系。
+
+1. 在各个已配置的插件上调用 `codex_device_probe`。跟踪同一任务时使用相同的 `projectId` 和 `taskKey`。探测已有任务时独立查询原 Thread 绑定。若已知某台设备的绝对工作目录，可传入 `cwd`。省略时优先核对该项目活跃绑定中唯一且仍获授权的目录，否则核对第一个授权根目录。不可达的插件用 `{ready:false}` 表示。
+2. 将探测结果和任务标识传给 `codex_device_select`。有任务绑定时使用原设备和 Thread。已知原设备时传入 `boundDeviceId`。新任务在用户已明确选择有效设备、只有一台设备可用、或只有一台设备有已核验的项目目录时，可以自动选定。返回 `needsSelection` 时向用户展示候选项。同一任务在多台设备上都有绑定时，请用户确认原绑定后再传入 `boundDeviceId`。设备离线、任务归属无法确认或设备身份重复时可能阻止派发。插件探测失败时，任务归属仍然未知。
+3. 通过选中的插件，携带 `expectedDeviceId` 和当前 `expectedEpoch` 派发。新建 Thread 时显式传入选中的目录，任务登记继续在同一设备上执行。收到过期 epoch 时重新探测原插件，结果未知的写入先查历史。宿主按任务串行执行选择、新建和绑定。
+
+路由工具读取宿主提供的探测结果。各 Bridge 继续校验本机目录、epoch 和原生 Thread。旧登记记录可以在原存储设备上读取；新绑定保存所属设备。
+
 ### 持久任务绑定
 
 Host 为任务指定稳定且显式的 `projectId` 和 `taskKey`。Registry 按这两个字段记录授权且规范化的 `cwd`、原生 Thread UUID、可选的最近 Turn UUID、任务状态、修订号、UTC 时间戳及最多八个相关历史 Thread UUID。任务文字、自然语言相似度、单独的 cwd 和 RPC `requestKey` 都不用于识别任务。
@@ -180,6 +190,8 @@ H04 在本次 ChatGPT 宿主回答了原生问题，同一 Turn 正常完成。�
 | 工具 | 用途 |
 | --- | --- |
 | `codex_task_registry` | 在用户数据目录查询、绑定、更新或归档显式项目和任务到 Thread 的映射。 |
+| `codex_device_probe` | 读取当前插件对应的设备身份、就绪状态、目录和选填的已有任务绑定。 |
+| `codex_device_select` | 根据宿主提供的探测结果选择设备、返回候选项或说明阻塞原因。 |
 | `codex_query` | 读取 `bridge/status` 或作用域内的原生查询。状态不要求 `epoch`，原生查询使用返回的 `expectedEpoch`。 |
 | `codex_call` | 携带 `expectedEpoch`、`requestKey`、method、params 派发允许的原生写入。 |
 | `codex_receive` | 带 `epoch`，选择 `threadId` 和可选事件 `cursor`，或传入 `rpcId`。waitMs 为 0–30,000，轮询不会启动或取消 Turn。 |
