@@ -764,6 +764,17 @@ test('V2 progress separates questions and approvals and does not infer a wait fr
   }
 });
 
+test('progress card shows the local login command and HTTP status for failed Codex authentication', async t => {
+  const host = await openProgress(t, undefined, progressResult({ status: 'failed', nativeError: true,
+    nativeErrorDetails: { reason: 'authenticationRequired', httpStatusCode: 401, message: 'private-detail' } }));
+  const warning = host.nodes.get('alerts').textContent;
+  assert.match(warning, /未登录/);
+  assert.match(warning, /codex login --device-auth/);
+  assert.match(warning, /HTTP 401/);
+  assert.doesNotMatch(warning, /private-detail/);
+  host.hide();
+});
+
 function uiDetailResult(approvalCard) {
   return { structuredContent: approvalCard };
 }

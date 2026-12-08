@@ -19,7 +19,7 @@ export const progressComponents = Object.freeze([
 export function progressFacts(view) {
   const facts = {};
   for (const key of ['state', 'scope', 'status', 'pendingApprovals', 'waiting', 'plan',
-    'planStale', 'planPartial', 'verification', 'cursor', 'continuation', 'nativeError', 'terminalUnconfirmed']) {
+    'planStale', 'planPartial', 'verification', 'cursor', 'continuation', 'nativeError', 'nativeErrorDetails', 'terminalUnconfirmed']) {
     if (own(view, key)) facts[key] = view[key];
   }
   if (view.terminalUnconfirmed && terminal.has(view.status)) {
@@ -117,6 +117,7 @@ function turnEvidence(turn, view, notices) {
       observeDuration(turn, view, notices);
     }
     view.nativeError ||= turn.status === 'failed' || !!turn.error;
+    if (turn.status === 'failed' && turn.error?.reason) view.nativeErrorDetails = turn.error;
     if (Array.isArray(turn.items)) {
       view.result ??= finalMessage(turn.items.findLast(item => finalMessage(item)));
     }
@@ -158,6 +159,7 @@ function eventEvidence(page, scope, view, notices) {
       }
     } else if (method === 'error') {
       view.nativeError = true;
+      if (params.willRetry === false && params.error?.reason) view.nativeErrorDetails ??= params.error;
       event = { kind: 'nativeError' };
     }
     if (event) {
@@ -234,6 +236,10 @@ export async function readProgress(scope, cursor, reads, resume) {
   let page = await readWindow(eventCursor);
   const view = { state: 'ready', scope, status: 'unknown', events: [], cursor: page.nextCursor };
   if (resume?.startedAt !== undefined) view.startedAt = resume.startedAt;
+  if (resume?.nativeErrorDetails) {
+    view.nativeError = true;
+    view.nativeErrorDetails = resume.nativeErrorDetails;
+  }
   const notices = new Set();
   if (resume?.conflict) notices.add('conflictingStatus');
   if (resume?.durationConflict) notices.add('conflictingDuration');
@@ -301,6 +307,7 @@ export async function readProgress(scope, cursor, reads, resume) {
   const terminalGap = resume?.terminalGap === true || (scanningTerminal && lostEvents);
   const provisional = terminal.has(view.status) && (page.hasMore || terminalGap);
   const conflict = notices.has('conflictingStatus');
+  if (conflict || view.status === 'completed' || view.status === 'interrupted') delete view.nativeErrorDetails;
   if (!verified) {
     if (!cursor && !page.hasMore && !pending) return { state: 'unavailable', notices: [...notices] };
     view.state = 'unverified';
@@ -308,6 +315,7 @@ export async function readProgress(scope, cursor, reads, resume) {
   if (reads.seal && typeof view.cursor === 'string') {
     const checkpoint = { eventCursor: view.cursor, ...pending };
     if (view.startedAt !== undefined && !terminal.has(view.status)) checkpoint.startedAt = view.startedAt;
+    if (view.nativeErrorDetails) checkpoint.nativeErrorDetails = view.nativeErrorDetails;
     if (terminal.has(view.status)) checkpoint.terminal = { status: view.status, durationMs: view.durationMs,
       durationSource: view.durationSource, error: view.nativeError === true };
     if (notices.has('conflictingDuration')) checkpoint.durationConflict = true;

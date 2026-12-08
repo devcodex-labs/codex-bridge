@@ -1,6 +1,44 @@
 import { approvalFiles, notificationMethods } from './protocol.mjs';
 import { userInputRequest } from './user-input.mjs';
 
+const errorMessages = {
+  authenticationRequired: 'Codex CLI is not signed in or its credentials were rejected. On the Bridge machine, run `codex login --device-auth`, then try again.',
+  accessDenied: 'The model provider denied access. Check that the account or API key can use the requested model.',
+  rateLimitExceeded: 'The model provider is rate limiting requests. Wait before starting another turn.',
+  usageLimitExceeded: 'Codex reached a usage or spending limit. Check the limits for the account or project.',
+  contextWindowExceeded: 'The conversation is too large for this model. Start a new thread with less context.',
+  modelNotFound: 'The requested model is unavailable. Check the configured model and the account’s model access.',
+  serviceUnavailable: 'The model service is unavailable. Try again later.',
+  connectionFailed: 'Codex could not complete its connection to the model service. Check network or proxy settings on the Bridge machine.',
+  sandboxError: 'Codex reported a sandbox error. Check the sandbox settings and the local Codex session.'
+};
+const errorReasons = new Map([
+  ['unauthorized', 'authenticationRequired'], ['rateLimitExceeded', 'rateLimitExceeded'],
+  ['usageLimitExceeded', 'usageLimitExceeded'], ['sessionBudgetExceeded', 'usageLimitExceeded'],
+  ['apiKeySpendLimitExceeded', 'usageLimitExceeded'], ['projectSpendLimitExceeded', 'usageLimitExceeded'],
+  ['organizationSpendLimitExceeded', 'usageLimitExceeded'], ['contextWindowExceeded', 'contextWindowExceeded'],
+  ['modelNotFound', 'modelNotFound'], ['serverOverloaded', 'serviceUnavailable'],
+  ['internalServerError', 'serviceUnavailable'], ['sandboxError', 'sandboxError']
+]);
+const connectionErrors = ['httpConnectionFailed', 'responseStreamConnectionFailed',
+  'responseStreamDisconnected', 'responseTooManyFailedAttempts'];
+const statusReasons = new Map([[401, 'authenticationRequired'], [403, 'accessDenied'], [429, 'rateLimitExceeded']]);
+const authMessage = /^(?:not logged in\b|not signed in\b|(?:codex(?: cli)? is |you are )not (?:logged|signed) in\b|missing bearer or basic authentication in header\b|could not parse your authentication token\b|your access token could not be refreshed\b|unexpected status 401\b)/i;
+
+// Native messages and additionalDetails can contain URLs and credentials. Use
+// them only to recognize known error signatures, never as public output.
+export function nativeErrorDetails(native) {
+  const info = native?.codexErrorInfo;
+  const connection = info && typeof info === 'object' && connectionErrors.find(key => Object.hasOwn(info, key));
+  const status = connection ? info[connection]?.httpStatusCode : undefined;
+  const httpStatusCode = Number.isSafeInteger(status) && status >= 100 && status <= 599 ? status : undefined;
+  let reason = errorReasons.get(info) ?? statusReasons.get(httpStatusCode);
+  if (!reason && [native?.message, native?.additionalDetails].some(value =>
+    typeof value === 'string' && authMessage.test(value.trimStart()))) reason = 'authenticationRequired';
+  if (!reason && connection) reason = httpStatusCode >= 500 ? 'serviceUnavailable' : 'connectionFailed';
+  if (reason) return { reason, message: errorMessages[reason], ...(httpStatusCode !== undefined && { httpStatusCode }) };
+}
+
 const stages = Object.freeze({
   'invalid-native-frame': 'transport-read',
   'native-frame-too-large': 'transport-read',

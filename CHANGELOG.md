@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Show actionable Codex errors in progress, events and history, including how to sign in again when authentication fails.
+- 在进度卡片、事件和历史记录中显示可操作的 Codex 错误提示。认证失败时说明如何重新登录。
+
 ## 1.0.6
 
 - Route work across devices with dedicated Tunnels. Select an eligible device automatically when the choice is clear, and preserve the original device and Thread when resuming a task.

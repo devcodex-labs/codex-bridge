@@ -803,6 +803,51 @@ test('asynchronous Turn receipt supplies a card before completion and exact-scop
     ['thread/start', 'turn/start']);
 });
 
+test('Codex authentication errors remain actionable in events, history, and progress', async t => {
+  const { bridge, connection, a, call, start } = await fixture(t);
+  const threadId = await start(a);
+  const { result: { turn: { id: turnId } } } = await call('turn/start', { threadId, input: turnInput });
+  const scope = { epoch: 'e', threadId, turnId };
+  const privateUrl = 'https://private.example.invalid/codex?token=keep-this-private';
+  const message = 'unexpected status 401 Unauthorized: Could not parse your authentication token. Please try signing in again.';
+  const nativeError = { message: 'Reconnecting... 2/5', codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 401 } },
+    additionalDetails: privateUrl };
+  connection.emit('notification', { method: 'error', params: { threadId, turnId, willRetry: true, error: nativeError } });
+  assert.equal((await bridge.progress(scope)).nativeErrorDetails, undefined);
+
+  const error = { message: message + ' ' + privateUrl,
+    codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 401 } }, additionalDetails: privateUrl };
+  const turn = { id: turnId, status: 'failed', items: [], error };
+  Object.assign(connection.threads.get(threadId), { status: { type: 'idle' }, turns: [turn] });
+  connection.emit('notification', { method: 'error', params: { threadId, turnId, willRetry: false, error } });
+  connection.emit('notification', { method: 'turn/completed', params: { threadId, turn } });
+
+  const history = await bridge.query({ expectedEpoch: 'e', method: 'thread/turns/list', params: { threadId } });
+  const events = await bridge.receive({ epoch: 'e', threadId, detail: 'all', waitMs: 0 });
+  const errors = events.messages.filter(entry => entry.message.method === 'error');
+  assert.deepEqual(errors.map(entry => entry.message.params.willRetry), [true, false]);
+  const publicError = history.result.data[0].error;
+  assert.equal(publicError.reason, 'authenticationRequired');
+  assert.equal(publicError.httpStatusCode, 401);
+  assert.match(publicError.message, /codex login --device-auth/);
+  assert.deepEqual(errors.map(entry => entry.message.params.error), [publicError, publicError]);
+
+  const progress = await bridge.progress(scope);
+  assert.equal(progress.status, 'failed');
+  assert.deepEqual(progress.nativeErrorDetails, publicError);
+  const next = await bridge.progress({ ...scope, ...progressPosition(progress) });
+  assert.deepEqual(next.nativeErrorDetails, publicError);
+
+  connection.historyError = { code: -32000, message: message + ' ' + privateUrl };
+  const rpc = await bridge.query({ expectedEpoch: 'e', method: 'thread/read', params: { threadId, includeTurns: true } });
+  assert.equal(rpc.error.code, -32000);
+  assert.equal(rpc.error.reason, 'authenticationRequired');
+  assert.match(rpc.error.message, /codex login --device-auth/);
+  for (const response of [history, events, progress, next, rpc]) {
+    assert.ok(!JSON.stringify(response).includes(privateUrl));
+  }
+});
+
 test('progress requires the exact verified Turn and projects native events without dispatching writes', async t => {
   const nativeProtocol = { ...protocol, events: [...protocol.events, 'turn/plan/updated'],
     notification: (m, p) => protocol.notification(m, p) || m === 'turn/plan/updated' };

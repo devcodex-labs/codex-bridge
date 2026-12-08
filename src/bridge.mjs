@@ -7,7 +7,7 @@ import { BridgeRequestError, queryMethods, callMethods, localCommandCwd } from '
 import { nativeCardKind, validApprovalContent } from './elicitation.mjs';
 import { userInputRequest } from './user-input.mjs';
 import { NativeCapacityError, NativeWriteSkipped } from './app-server.mjs';
-import { nativeFault } from './diagnostics.mjs';
+import { nativeErrorDetails, nativeFault } from './diagnostics.mjs';
 import { progressContinuations, readProgress } from './progress.mjs';
 import { goalNotifications } from './protocol.mjs';
 
@@ -68,7 +68,8 @@ const nativeError = (r, stage) => ({
   state: 'error',
   error: { category: 'nativeError', ...(stage && { stage }),
     ...(Number.isSafeInteger(r?.error.code) && { code: r.error.code }),
-    message: r ? 'Native request failed' : 'Native Thread scope could not be verified' }
+    message: r ? 'Native request failed' : 'Native Thread scope could not be verified',
+    ...(r && nativeErrorDetails({ message: r.error.message, codexErrorInfo: r.error.data?.codexErrorInfo })) }
 });
 class NativePreflightError extends Error {
   constructor(reply) {
@@ -80,7 +81,9 @@ const unknownWrite = () => ({ state: 'unknown', error: {
   message: 'Native result or scope could not be verified. Reconcile with scoped native history or the local Codex session before any new action. Do not replay the write.'
 } });
 const nativePageMethods = new Set(['thread/list', 'thread/loaded/list', 'thread/turns/list', 'thread/items/list', 'model/list']);
-const turnError = { message: 'Native turn error' };
+const publicTurnError = error => nativeErrorDetails(error) ?? {
+  message: 'Codex reported a task error. Open the local Codex session on the Bridge machine for details.'
+};
 const pick = (source, keys) => Object.fromEntries(keys.filter(key => Object.hasOwn(source, key)).map(key => [key, source[key]]));
 const goalStatuses = new Set(['active', 'paused', 'blocked', 'usageLimited', 'budgetLimited', 'complete']);
 
@@ -113,7 +116,7 @@ function publicItem(item) {
 const publicTurn = turn => turn && {
   ...turn,
   ...(Array.isArray(turn.items) && { items: turn.items.map(publicItem) }),
-  ...(turn.error != null && { error: turnError })
+  ...(turn.error != null && { error: publicTurnError(turn.error) })
 };
 const publicThread = thread => Array.isArray(thread?.turns) ? { ...thread, turns: thread.turns.map(publicTurn) } : thread;
 function publicResult(method, result) {
@@ -144,7 +147,7 @@ function publicNotification({ method, params: p }) {
       item: publicItem(p.item) } };
   }
   if (method === 'item/mcpToolCall/progress') return { method, params: pick(p, ['threadId', 'turnId', 'itemId']) };
-  if (method === 'error') return { method, params: { ...pick(p, ['threadId', 'turnId', 'willRetry']), error: turnError } };
+  if (method === 'error') return { method, params: { ...pick(p, ['threadId', 'turnId', 'willRetry']), error: publicTurnError(p.error) } };
   if (method === 'turn/started' || method === 'turn/completed') return { method, params: { ...p, turn: publicTurn(p.turn) } };
   if (method === 'thread/started') return { method, params: { ...p, thread: publicThread(p.thread) } };
   if (['item/fileChange/patchUpdated', 'item/fileChange/outputDelta', 'turn/diff/updated',

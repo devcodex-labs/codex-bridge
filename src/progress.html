@@ -185,7 +185,8 @@
     inputHint: ['Return to this conversation to answer the native question.', '请回到当前会话回答原生问题。'],
     approvalHint: ['Return to this conversation to review the pending request.', '请回到当前会话核对待审批请求。'],
     noReplay: ['Status could not be confirmed. Do not dispatch the task again. Refresh and try again.', '状态无法确认，请勿重复派发；刷新后再试。'],
-    nativeError: ['Codex reported a task error.', 'Codex 报告任务出现错误。'],
+    nativeError: ['Codex reported a task error. Open the local Codex session on the Bridge machine for details.',
+      'Codex 执行出错。请在运行 Bridge 的设备上打开本地 Codex 会话查看详情。'],
     gap: ['The event window has a gap.', '事件窗口存在缺口。'],
     eventTruncated: ['Some event details were truncated.', '部分事件详情已截断。'],
     historyPending: ['A native history query is pending. Wait and refresh manually.', '原生历史查询仍在等待。稍后手动刷新。'],
@@ -206,6 +207,25 @@
     rpcParameters: ['The host rejected the refresh parameters.', '宿主拒绝了刷新参数。'],
     rpcFailed: ['The host could not perform the refresh request.', '宿主无法执行刷新请求。'],
     timedOut: ['The read timed out. Refresh manually to try again.', '读取超时。可手动刷新重试。']
+  };
+  const errorLabels = {
+    authenticationRequired: ['Codex CLI is not signed in or its credentials were rejected. Run codex login --device-auth on the Bridge machine, then try again.',
+      'Codex CLI 未登录或凭据已被拒绝。请在运行 Bridge 的设备上执行 codex login --device-auth，登录后重试。'],
+    accessDenied: ['The model provider denied access. Check model access for the account or API key.',
+      '模型服务拒绝访问。请检查当前账号或 API 密钥是否有权使用该模型。'],
+    rateLimitExceeded: ['The model provider is rate limiting requests. Wait before starting another turn.',
+      '模型服务限制了请求速率。请稍后再开始新任务。'],
+    usageLimitExceeded: ['Check the usage or spending limits for the account or project.',
+      'Codex 已达到用量或支出上限。请检查账号或项目的额度。'],
+    contextWindowExceeded: ['The conversation is too large for this model. Start a new thread with less context.',
+      '会话超出了模型的上下文上限。请用更少的上下文开启新会话。'],
+    modelNotFound: ['The requested model is unavailable. Check the model configuration and account access.',
+      '请求的模型不可用。请检查模型配置和账号的模型访问权限。'],
+    serviceUnavailable: ['The model service is unavailable. Try again later.', '模型服务暂时不可用。请稍后重试。'],
+    connectionFailed: ['Check the network or proxy settings on the Bridge machine.',
+      'Codex 无法完成与模型服务的连接。请检查运行 Bridge 的设备上的网络或代理设置。'],
+    sandboxError: ['Codex reported a sandbox error. Check the sandbox settings and the local Codex session.',
+      'Codex 遇到沙箱错误。请检查沙箱设置和本地 Codex 会话。']
   };
   const terminal = new Set(['completed', 'failed', 'interrupted']);
   const statuses = new Set(['unknown', 'inProgress', ...terminal]);
@@ -242,6 +262,12 @@
       data.terminalUnconfirmed === true && data.status === 'unknown' && terminal.has(data.provisionalTerminal));
   const number = value => Number.isSafeInteger(value) && value >= 0;
   const label = key => strings[key][language === 'zh-CN' ? 1 : 0];
+  function taskErrorLabel(details) {
+    if (!details) return label('nativeError');
+    const { reason, httpStatusCode } = details;
+    const detail = errorLabels[reason][language === 'zh-CN' ? 1 : 0];
+    return detail + (number(httpStatusCode) && httpStatusCode >= 100 && httpStatusCode <= 599 ? ` (HTTP ${httpStatusCode})` : '');
+  }
   function locale(value) {
     if (typeof value !== 'string' || !value) return undefined;
     try { return new Intl.Locale(value).language === 'zh' ? 'zh-CN' : 'en'; } catch { return undefined; }
@@ -368,7 +394,7 @@
     const warnReplay = display === 'unknown' || alerts.some(k => !['nativeError', 'historyPending', 'conflictingDuration'].includes(k));
     elements.warning.hidden = !alerts.length && !warnReplay;
     elements.warning.setAttribute('data-tone', view?.nativeError ? 'danger' : '');
-    elements.alerts.replaceChildren(...alerts.map(k => row(label(k))));
+    elements.alerts.replaceChildren(...alerts.map(k => row(k === 'nativeError' ? taskErrorLabel(view?.nativeErrorDetails) : label(k))));
     elements.alerts.hidden = !alerts.length;
     elements.noReplay.hidden = !warnReplay;
     scheduleClock();
@@ -463,12 +489,16 @@
       }
     }
     if (notices.has('conflictingStatus') || notices.has('conflictingDuration')) durationMs = durationSource = undefined;
+    const details = data.nativeErrorDetails;
+    const nativeErrorDetails = record(details) && typeof details.reason === 'string' && Object.hasOwn(errorLabels, details.reason)
+      ? details : undefined;
     view = { status, observedTerminal, plan, planStale, planPartial, verification, unverified: data.state === 'unverified' || provisional, notices: [...notices],
       durationMs, durationSource,
       pendingApprovals: data.pendingApprovals,
       elapsedBase: confirmed && status === 'inProgress' && !data.nativeError && number(data.elapsedMsAtRead)
         ? data.elapsedMsAtRead : undefined,
       nativeError: view?.nativeError || data.nativeError === true,
+      nativeErrorDetails,
       waiting: ['userInput', 'form', 'url'].includes(data.waiting) ||
         (data.waiting === 'approval' && number(data.pendingApprovals) && data.pendingApprovals > 0) ? data.waiting : undefined };
     issues = [];
