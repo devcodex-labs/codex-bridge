@@ -25,6 +25,7 @@ const deviceGuidance = 'With multiple Bridge connectors, each device must use a 
   'Keep the mapping from each deviceId to its connector. Include unreachable configured devices as ready:false; do not infer a missing task binding from a failed probe. ' +
   'On needsSelection, show the device names from the connectors and the candidate directories, then ask the user to choose. For a tracked task, use the same projectId and taskKey in every probe. ' +
   'If asked to confirm the original task device, pass boundDeviceId only after the user identifies that original binding. ' +
+  'Pass boundThreadId with a known original device and Thread to block a changed binding. ' +
   'Keep a known task on its original device and Thread. Always use the selected connector, deviceId as expectedDeviceId and its current epoch for native writes. ' +
   'On a stale epoch, probe again and reconcile any unknown write before retrying. An old card, approval or Turn receipt must stay on its original device.';
 const taskRouting = 'Before dispatching a tracked task, call codex_task_registry lookup with its explicit projectId, taskKey and cwd. ' +

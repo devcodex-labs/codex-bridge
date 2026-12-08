@@ -221,6 +221,10 @@ test('two device connectors select a compatible device, ask on ambiguity and kee
   const copiedBinding = { ...atB, task: { ...task, binding: { ...bound.task.binding, cwd: second.cwd, threadId: randomUUID() } } };
   assert.equal((await select([bound, copiedBinding], { task })).reason, 'confirm-original-task-device');
   assert.equal((await select([bound, copiedBinding], { task, boundDeviceId: a.deviceId })).threadId, first.args.threadId);
+  assert.equal((await select([bound, atB], { task, boundDeviceId: a.deviceId, boundThreadId: first.args.threadId })).threadId,
+    first.args.threadId);
+  assert.equal((await select([bound, atB], { task, boundDeviceId: a.deviceId, boundThreadId: randomUUID() })).reason,
+    'task-thread-mismatch');
   const newTask = { ...task, taskKey: 'new-task' };
   const projectDevices = await Promise.all([a.probe({ task: newTask }), b.probe({ task: newTask })]);
   assert.equal(projectDevices[0].projectMatch, true);

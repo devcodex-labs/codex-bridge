@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+## 1.0.6
+
+- Route work across devices with dedicated Tunnels. Select an eligible device automatically when the choice is clear, and preserve the original device and Thread when resuming a task.
+- Allow Thread working directories beneath configured roots after resolving their real paths.
+- Use the installed Codex Bridge CLI in the English and Chinese READMEs and platform guides.
+- 支持使用独立 Tunnel 在多台设备间派发任务。能确定设备时自动选择，续接时保留原设备和 Thread。
+- Thread 可使用授权根目录的下级目录，Bridge 按实际路径核对目录归属。
+- 中英文 README 和平台指南统一使用安装版 Codex Bridge 命令。
+
 ## 1.0.5
 
 - Forward credential-free proxies to Codex task shells by default when the sandbox allows networking. Preserve `NODE_EXTRA_CA_CERTS` for Node.js HTTPS clients and keep authenticated proxies scoped to the opted-in App Server.

@@ -16,8 +16,10 @@ const candidate = z.strictObject({ deviceId: deviceIdentifier.optional(), epoch:
 
 export const deviceProbeInput = z.strictObject({ cwd: cwd.optional(), task: task.optional() });
 export const deviceSelectInput = z.strictObject({ candidates: z.array(candidate).min(1).max(16),
-  task: task.optional(), chosenDeviceId: deviceIdentifier.optional(), boundDeviceId: deviceIdentifier.optional() })
-  .refine(value => !value.boundDeviceId || Boolean(value.task), 'A bound device requires a task identity');
+  task: task.optional(), chosenDeviceId: deviceIdentifier.optional(), boundDeviceId: deviceIdentifier.optional(),
+  boundThreadId: z.uuid().optional() })
+  .refine(value => !value.boundDeviceId || Boolean(value.task), 'A bound device requires a task identity')
+  .refine(value => !value.boundThreadId || Boolean(value.boundDeviceId), 'A bound Thread requires its device');
 
 export async function probeDevice(args, context) {
   const { deviceId, readStatus, directory, defaultCwd, taskRegistry, sanitize } = context;
@@ -58,7 +60,7 @@ function selected(device, binding) {
     ...(binding && { threadId: binding.threadId }) };
 }
 
-export function selectDevice({ candidates, task, chosenDeviceId, boundDeviceId }) {
+export function selectDevice({ candidates, task, chosenDeviceId, boundDeviceId, boundThreadId }) {
   const identities = candidates.map(device => device.deviceId).filter(Boolean);
   if (new Set(identities).size !== identities.length) return blocked('duplicate-device');
   const observed = candidates.map(device => ({ device, binding: task && device.task?.projectId === task.projectId &&
@@ -80,6 +82,7 @@ export function selectDevice({ candidates, task, chosenDeviceId, boundDeviceId }
     const match = observed.find(({ device }) => device.deviceId === owner);
     if (!match?.device.ready || match.binding?.state !== 'bound') return blocked('bound-device-unavailable');
     if (match.binding.archived) return blocked('task-archived');
+    if (boundThreadId && match.binding.threadId !== boundThreadId) return blocked('task-thread-mismatch');
     return selected(match.device, match.binding);
   }
 
