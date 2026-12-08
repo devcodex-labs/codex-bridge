@@ -8,17 +8,21 @@
 
 Windows 11 上使用 PowerShell 7.2+、带 npm 的 Node.js 22.13+ 和已登录的本机 Codex CLI。启动器固定使用 Tunnel Runtime-only v0.0.21。项目已用该版本实测已有的授权私有连接。以下步骤依据官方文档编写，项目尚未验收全新绑定。
 
+在 PowerShell 中执行 `npm install -g @devcodex/codex-bridge`，再用 `codex-bridge --version` 核对版本。下文使用安装后的 `codex-bridge` 命令。
+
+从源码运行时，将 Git 加入 PATH，在仓库根目录执行 `npm ci`，再用 `node scripts/cli.mjs` 加下文相同的子命令和参数，例如 `node scripts/cli.mjs start`。
+
 ### 首次连接
 
 1. **核对访问权限。** 选定拥有或管理 Tunnel 的 OpenAI Platform 组织，以及将使用它的 ChatGPT 工作区。创建或编辑 Tunnel 需要 Platform 组织所有者或 RBAC 管理员授予 **Tunnels Read + Manage**。运行 Runtime 或在 ChatGPT 选择 Tunnel 需要 **Tunnels Read + Use**。添加和使用自定义 MCP 服务器另受 ChatGPT 工作区权限约束。功能是否可用取决于账号开放情况、权限和工作区安全设置。 [Secure MCP Tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels) · [Platform 权限](https://developers.openai.com/api/docs/guides/rbac)
 2. **获取 Tunnel ID 和 Runtime API Key。** 在 [Platform Tunnels](https://platform.openai.com/settings/organization/tunnels) 创建或复用已获授权的 Tunnel。关联拥有或管理它的 Platform 组织和目标 ChatGPT 工作区，然后复制 `tunnel_id`。在对应组织的 [API keys](https://platform.openai.com/settings/organization/api-keys) 创建 **Restricted** 运行密钥，授予 **Tunnels Read + Use**。密钥对应的主体也需要对目标 Tunnel 有这些权限。Runtime 配置中不要使用 Admin API Key、**Manage** 或不受限的 **All** 权限。 [官方首次设置指南](https://github.com/openai/tunnel-client/blob/master/docs/onboarding.md) · [Tunnel 角色和密钥](https://github.com/openai/tunnel-client/blob/master/docs/permissions.md#creating-keys)
-3. **在本机配置、启动并检查。** 在本机 PowerShell 按下表操作。从源码运行时，将 Git 加入 PATH，在仓库根目录先执行 `npm ci`。源码无需全局安装 Bridge。仅通过 npm 安装发布包的用户使用安装版命令。
+3. **在本机配置、启动并检查。** 在本机 PowerShell 按下表操作。
 
-   | 步骤 | 源码 checkout | npm 安装版 |
-   | --- | --- | --- |
-   | 托管启动 | `npm run start` | `codex-bridge start` |
-   | 查看状态 | `npm run status` | `codex-bridge status` |
-   | 本机诊断 | `npm run doctor` | `codex-bridge doctor` |
+   | 步骤 | 命令 |
+   | --- | --- |
+   | 托管启动 | `codex-bridge start` |
+   | 查看状态 | `codex-bridge status` |
+   | 本机诊断 | `codex-bridge doctor` |
 
    首次启动时，在本机输入 Tunnel ID 和以 `*` 遮罩显示的 Key。使用独立 Tunnel，或确认同一 Tunnel 的其他 Runtime 均已停止。启动器等待成功轮询并确认临时 Runtime 归属，清理临时进程及监听后保存凭据，再启动 Bridge。使用 `--config` 时请全程选择同一文件。
 
@@ -44,21 +48,21 @@ Runtime Key 只在本机 Bridge 的 `start` 或 `configure` 流程中输入。�
 - **ChatGPT 中找不到 Tunnel：** 确认已切换至目标工作区，Platform Tunnels 已列出该工作区关联，且创建插件的操作者有 **Read + Use**。只有 Platform 组织关联时，工作区列表可能为空。如果企业组织与工作区无法通过现有设置完成关联，请联系 OpenAI 客户团队，询问经审核的关联方式。 [Secure MCP Tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels#associate-tunnels-with-the-right-organizations-and-workspaces)
 - **连接或工具发现失败：** 凭据未保存时，检查 Tunnel ID、Runtime 密钥权限，以及默认控制平面是否可出站访问 `api.openai.com:443`。若 `doctor` 失败，先看本机组件和 Runtime 的诊断结果。若它通过但 `bridge/status` 失败，确认托管实例仍在运行，私有插件在目标工作区已启用，Tunnel ID 和认证选项与上述步骤一致。恢复连接后刷新插件工具。`doctor` 通过只说明本机检查通过。
 
-更换凭据前先核对任务和审批，停止对应实例，再运行 `npm run configure`（安装版为 `codex-bridge configure`）。命令验证并保存新凭据，随后后台启动。凭据提交前失败会保留现有凭据。提交结果未知时先核实持久记录。非交互时，通过本机环境提供完整的 `CONTROL_PLANE_TUNNEL_ID` 与 `CONTROL_PLANE_API_KEY` 对。后续启动、重启和登录自启使用保存的凭据。
+更换凭据前先核对任务和审批，停止对应实例，再运行 `codex-bridge configure`。命令验证并保存新凭据，随后后台启动。凭据提交前失败会保留现有凭据。提交结果未知时先核实持久记录。非交互时，通过本机环境提供完整的 `CONTROL_PLANE_TUNNEL_ID` 与 `CONTROL_PLANE_API_KEY` 对。后续启动、重启和登录自启使用保存的凭据。
 
 ### 管理运行实例
 
 在 ChatGPT 中，长任务可点击卡片上的 **刷新进度** 读取原 Turn。续接时沿用同一项目和任务键，便于 Host 沿用已有 Thread。 [Host 路由和进度](architecture.zh-CN.md#持久任务绑定)
 
-`npm run start` 在后台启动 Bridge 和 Tunnel，核实本机就绪后退出，此时可关闭终端。Windows 需要人工审批时使用当前用户交互桌面的独立确认窗口。用 `npm run start -- --foreground` 在当前终端运行并使用 TTY 确认（安装版为 `codex-bridge start --foreground`）。前台运行请保持终端打开，并在原终端按 Ctrl+C 停止。
+`codex-bridge start` 在后台启动 Bridge 和 Tunnel，核实本机就绪后退出，此时可关闭终端。Windows 需要人工审批时使用当前用户交互桌面的独立确认窗口。用 `codex-bridge start --foreground` 在当前终端运行并使用 TTY 确认。前台运行请保持终端打开，并在原终端按 Ctrl+C 停止。
 
-源码用 `npm run status`、`npm run logs`、`npm run stop` 和 `npm run restart` 管理运行实例。安装版使用 `codex-bridge` 加相同子命令。每条命令使用同一配置，例如 `npm run status -- --config .\config.json`。找不到托管实例或无法确认本机就绪时，status 返回非零。
+用 `codex-bridge status`、`codex-bridge logs`、`codex-bridge stop` 和 `codex-bridge restart` 管理运行实例。每条命令使用同一配置，例如 `codex-bridge status --config .\config.json`。找不到托管实例或无法确认本机就绪时，status 返回非零。
 
 停止或重启会结束托管进程组，请先核对任务及审批。启动期间若在有限等待内无法核实实例归属，命令会失败，可查询状态后重试。托管模式不会接管现有 Bridge 监听。子进程异常退出时，启动器会清理自身进程组，清理后可再次启动。每个实例保留最多 120 条脱敏生命周期事件。组件检查用 `doctor`，需要控制台输出时使用前台模式。
 
 ### Windows 登录自启
 
-自启默认关闭。源码用 `npm run autostart -- status`、`npm run autostart -- enable` 和 `npm run autostart -- disable`。安装版使用 `codex-bridge autostart` 后接对应操作。若使用显式配置，请在操作后附上启动时相同的 `--config <路径>`。先在本机用 `npm run configure`（安装版为 `codex-bridge configure`）保存 Tunnel 凭据。任务使用这些受 DPAPI 保护的凭据，无需在任务中保存密钥，也不依赖临时凭据环境变量。
+自启默认关闭。用 `codex-bridge autostart status`、`codex-bridge autostart enable` 和 `codex-bridge autostart disable` 管理自启。若使用显式配置，请在操作后附上启动时相同的 `--config <路径>`。先在本机用 `codex-bridge configure` 保存 Tunnel 凭据。任务使用这些受 DPAPI 保护的凭据，无需在任务中保存密钥，也不依赖临时凭据环境变量。
 
 任务在当前用户登录 Windows 后以普通权限运行，本机审批仍在该用户的交互桌面上进行。启用只注册任务，禁用只取消注册。`stop` 会保留下次登录时的自启注册。普通 `status` 分别显示本机就绪情况和任务注册状态。请在 ChatGPT 中单独确认 Connector 连通性。
 
@@ -72,7 +76,7 @@ Runtime Key 只在本机 Bridge 的 `start` 或 `configure` 流程中输入。�
 
 在 Windows 交互会话中，登录启动可在轮询确认后、约 30 秒仍未连接时、发生明确拒绝或连接恢复时显示短提示。提示按每次启动去重并自动关闭。提示不可用时，请查看 `status`、`doctor` 及有界的 `logs` 记录。
 
-在另一个 Windows 终端运行 `codex-bridge doctor`（npm 安装版）或在源码仓库根目录运行 `npm run doctor`。它依次检查原生 Codex CLI 版本、Bridge 的本机认证和 App Server 状态，以及 Tunnel Runtime 本机 `/readyz`。运行中的 Bridge 会显示已加载的沙箱、默认模型和推理等级。所有检查通过时退出码为 `0`，检查失败或出现部署身份告警时为 `1`。
+在另一个 Windows 终端运行 `codex-bridge doctor`。它依次检查原生 Codex CLI 版本、Bridge 的本机认证和 App Server 状态，以及 Tunnel Runtime 本机 `/readyz`。运行中的 Bridge 会显示已加载的沙箱、默认模型和推理等级。所有检查通过时退出码为 `0`，检查失败或出现部署身份告警时为 `1`。
 
 若本机检查通过但工具调用失败，用 ChatGPT 的 `bridge/status` 验证连接。诊断命令执行只读探测，无需输入凭据。
 
@@ -96,7 +100,7 @@ Runtime Key 只在本机 Bridge 的 `start` 或 `configure` 流程中输入。�
 
 ## 可选 Chrome MCP
 
-`npm run doctor` 的浏览器部分在本机只读执行 `codex mcp list --json`，报告标准条目缺失、禁用、冲突或已配置，以及可识别的本地入口是否存在。检查包版本，并核对 npm lock 中是否记录预期 registry 地址和完整性字段。它不认证已安装文件。条目与文件存在不代表原生已发现工具或浏览器健康。浏览器诊断不影响核心 doctor 退出码或 Bridge 启动。临时 npm 缓存中的入口可能失效。
+`codex-bridge doctor` 的浏览器部分在本机只读执行 `codex mcp list --json`，报告标准条目缺失、禁用、冲突或已配置，以及可识别的本地入口是否存在。检查包版本，并核对 npm lock 中是否记录预期 registry 地址和完整性字段。它不认证已安装文件。条目与文件存在不代表原生已发现工具或浏览器健康。浏览器诊断不影响核心 doctor 退出码或 Bridge 启动。临时 npm 缓存中的入口可能失效。
 
 复用匹配的已有配置，包括用户自行管理的 `http://127.0.0.1:9222` Dedicated 附着方式。doctor 不连接该端口，无法核实它的 profile。保留禁用或自定义的同名条目。只有条目缺失时才考虑下面的预览。先准备已批准的本地 **chrome-devtools-mcp 1.14.0**，从已安装包的 manifest 取 bin 的绝对路径，避免依赖临时 npm 缓存。专用 profile 可沿用 `%LOCALAPPDATA%\CodexBridge\chrome-dedicated` 的目录约定，须与个人 Chrome 分开。隔离 POC 使用 Node 24.22.2 和 Chrome 158.0.8127.91，其他版本组合仍须核实。
 
@@ -130,9 +134,9 @@ codex mcp add --env CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS=1 chrome_headless -- $n
 
 `config.example.json` 是高级模板，启用 `danger-full-access`，配置符合条件的请求自动审查，以及新会话的模型和推理等级。使用前，必须把 `allowedRoots` 中的 `C:/path/to/your/workspace` 替换为已存在的绝对工作目录。将 `tempArtifactsDir` 改成本机绝对路径，或删除该字段。省略 `codexExecutable` 时，启动器会自动查找。将填写后的模板复制到 `%LOCALAPPDATA%\CodexBridge\config.json`，或显式选择该文件。
 
-在 Windows 源码仓库根目录运行 `npm run config:edit`（安装版为 `codex-bridge config edit`），即可用记事本打开 `%LOCALAPPDATA%\CodexBridge\config.json`。源码命令用 `npm run config:edit -- --config <path>` 编辑其他文件（安装版在命令后加 `--config <path>`），相对路径以调用目录解析。选中的文件不存在时，命令会复制安装包中的高级模板，并提示在启动 Bridge 前替换工作目录占位符。已有文件保留原内容，JSON 语法无效时会提示并允许在记事本中修复。记事本编辑仅支持 Windows。Tunnel 凭据通过 `npm run configure`（安装版为 `codex-bridge configure`）设置。
+运行 `codex-bridge config edit`，即可用记事本打开 `%LOCALAPPDATA%\CodexBridge\config.json`。用 `codex-bridge config edit --config <path>` 编辑其他文件，相对路径以调用目录解析。选中的文件不存在时，命令会复制安装包中的高级模板，并提示在启动 Bridge 前替换工作目录占位符。已有文件保留原内容，JSON 语法无效时会提示并允许在记事本中修复。记事本编辑仅支持 Windows。Tunnel 凭据通过 `codex-bridge configure`设置。
 
-在仓库根使用 `npm run start -- --config .\config.json` 和 `npm run doctor -- --config .\config.json`，显式选用仓库根的个人配置。省略该参数时只查 `%LOCALAPPDATA%\CodexBridge\config.json`，该文件不存在时使用内建只读默认值。显式路径缺失或选中的文件无效时启动失败。相对配置路径以调用目录解析，项目目录和自定义产物路径仍须为绝对路径。
+用 `codex-bridge start --config .\config.json` 和 `codex-bridge doctor --config .\config.json`，显式选用当前目录的个人配置。省略该参数时只查 `%LOCALAPPDATA%\CodexBridge\config.json`，该文件不存在时使用内建只读默认值。显式路径缺失或选中的文件无效时启动失败。相对配置路径以调用目录解析，项目目录和自定义产物路径仍须为绝对路径。
 
 用户数据根与规范配置路径决定实例，端口属于启动快照。配置发生变化时，status 报告不一致，start 保持原服务。用 restart 应用有效配置。JSON 损坏时，stop 和 autostart disable 仍可管理已验证的自有对象。
 
@@ -240,7 +244,7 @@ Windows 上使用 `workspace-write` 时，先在 Codex 原生配置中启用[受
 
 卡片优先使用 MCP Apps 初始化返回的宿主 locale，否则使用浏览器语言，非中文使用英文。可在 English 与简体中文间切换，当前请求、原生内容、表单输入和审批状态保持原样，无须重新加载。
 
-1. 停止旧实例后，在仓库根目录运行 `npm run start`。Bridge 沿用现有沙箱和审批人设置。`auto_review` 继续自动处理符合条件的请求。`approvalPolicy: never` 时关闭网页审批。启动器和手工入口均拒绝已停用的 `--web-approvals` 参数。
+1. 停止旧实例后，使用原配置运行 `codex-bridge start`。Bridge 沿用现有沙箱和审批人设置。`auto_review` 继续自动处理符合条件的请求。`approvalPolicy: never` 时关闭网页审批。启动器和手工入口均拒绝已停用的 `--web-approvals` 参数。
 2. 部署更新后刷新 ChatGPT 私有插件。通过 `bridge/status` 核对 `browserApprovals: true`，确认 `codex_approval_card` 和 `codex_interaction_card` 使用 `ui://codex-bridge/approval-v4.html`，并核对 `codex_approval_read` 已注册。
 3. 启动一项会触发原生审批的任务。ChatGPT 调用 `codex_receive` 获取待审批请求，再用对应的 epoch、Thread ID 和句柄调用 `codex_approval_card`。
 4. 在卡片核对预览后点击「批准一次」，再在本机 Windows 桌面核对原生详情。托管模式下，在弹窗键入确认指令并点击 **Allow**。前台模式下，在 Bridge 控制台键入确认。关闭、取消、超时或本机确认通道不可用均不会批准。若原请求仍待处理，可以再次发起确认。
@@ -291,7 +295,7 @@ H05 无副作用命令未产生人工审批，H07 本机 TTY 正向验收并入 
 
 ## 生效和验证
 
-1. 按原配置停止旧实例。托管模式用 `npm run stop`，前台模式在原终端按 Ctrl+C。保存新配置后重新执行 `npm run start`。
+1. 按原配置停止旧实例。托管模式用 `codex-bridge stop`，前台模式在原终端按 Ctrl+C。保存新配置后重新执行 `codex-bridge start`。
 2. 检查 Bridge 窗口中的 `Authorized directories`，确认目录和括号内显示的沙箱模式。
 3. 在 ChatGPT 中用 `codex_query` 调用 `bridge/status`，确认 `ready: true` 和已配置的字段。`tempArtifactsDir` 显示临时产物根目录，省略时为 `null`。`workspace-write` 还会显示 `workspaceWrite.networkAccess`。后续请求使用新的 `epoch`。
 4. 用 `codex_query` 调用 `thread/list`，在 `params.cwd` 中传入该目录，核对返回的历史会话。空的 `result.data` 表示该目录下没有可见的匹配记录。
@@ -314,7 +318,7 @@ H05 无副作用命令未产生人工审批，H07 本机 TTY 正向验收并入 
 
 Windows 源码版需要 PowerShell 7.2+、Node.js 22.13+、npm、已安装并可用的 Codex CLI。通过私有 ChatGPT Connector 访问还需要授权的 Secure MCP Tunnel。Chrome 浏览器、Chrome DevTools MCP 和 Windows MCP 是可选能力，诊断失败不会改变核心 doctor 的退出判定。
 
-`npm run doctor` 分别显示 Tunnel 固定版本的缓存摘要、本机进程路径证据和本机 `/readyz`。缓存可能缺失、匹配、不匹配或未知；就绪要求 IPv4 回环 TCP 监听者在请求前后保持相同 PID 和启动时间，并核对实际可执行路径、固定缓存摘要及进程启动范围。归属有歧义或证据无从读取时，就绪状态未知。HTTP 200 本身不足以证明就绪。只读 Connector 请求用于单独核对远端连通性。缓存或摘要异常时，先核对已批准的 Runtime 及对应手工处置。doctor 不会下载、修复或重启。
+`codex-bridge doctor` 分别显示 Tunnel 固定版本的缓存摘要、本机进程路径证据和本机 `/readyz`。缓存可能缺失、匹配、不匹配或未知；就绪要求 IPv4 回环 TCP 监听者在请求前后保持相同 PID 和启动时间，并核对实际可执行路径、固定缓存摘要及进程启动范围。归属有歧义或证据无从读取时，就绪状态未知。HTTP 200 本身不足以证明就绪。只读 Connector 请求用于单独核对远端连通性。缓存或摘要异常时，先核对已批准的 Runtime 及对应手工处置。doctor 不会下载、修复或重启。
 
 Chrome 检查沿用 N03。临时 npm `_npx` 缓存可能被清理。入口丢失时，从用户已批准的固定版本安装选择持久入口，保留现有条目与 Dedicated 专用 profile。Windows MCP 只读取 native CLI 的配置清单和可识别的本机 uv 包元数据。裸命令的解析只反映诊断进程的 PATH；自定义入口或缺少对应证据时，版本保持未知。优先核对用户原有安装和启动环境，再决定是否手工指定绝对路径。本机可见的版本和缓存元数据不能认证软件供应链，也不能证明实际工具调用可用。
 
