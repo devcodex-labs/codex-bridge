@@ -88,27 +88,26 @@ Bridge 不实现 Agent Loop、执行引擎、远程桌面或独立文件系统�
 
 ## 安装
 
-**源码 checkout（Windows 或 Ubuntu）。** 在仓库根目录运行 `npm ci`，后续使用下文的 `npm run` 命令。源码可直接运行 Bridge，无需全局安装。
-
-**已发布的 npm 包。** 如需独立的 `codex-bridge` 命令，可安装 [npm 包](https://www.npmjs.com/package/@devcodex/codex-bridge)。
+在 PowerShell 或 Ubuntu 终端安装 [npm 包](https://www.npmjs.com/package/@devcodex/codex-bridge)。
 
 ```powershell
 npm install -g @devcodex/codex-bridge
 codex-bridge --version
-codex-bridge start
 ```
+
+**从源码运行。** 在仓库根目录执行 `npm ci`。使用 `node scripts/cli.mjs` 加上下文相同的子命令和参数，例如 `node scripts/cli.mjs start`。
 
 启动器在缓存缺失时下载并校验固定版本的 OpenAI Tunnel Runtime。Windows 与 Ubuntu 使用同一包和命令。[Ubuntu 指南](docs/ubuntu-workspace.md)说明 systemd 和原生 Codex 前提。
 
 ## 快速开始
 
-在本机 PowerShell 或 Ubuntu 终端进入仓库根目录。尚未安装锁定依赖时先运行 `npm ci`，再执行以下源码命令。
+以下步骤使用已安装的 `codex-bridge` 命令。
 
 1. **确认组织和工作区权限。** 确认哪个 OpenAI Platform 组织拥有或管理 Tunnel，以及将在哪个 ChatGPT 工作区使用它。创建或编辑 Tunnel 需要 **Tunnels Read + Manage**，运行 Runtime 或在 ChatGPT 中选择 Tunnel 需要 **Tunnels Read + Use**。请 Platform 组织所有者或 RBAC 管理员授予对应权限。能否添加和使用私有自定义 MCP 服务器，还取决于账号开放情况、ChatGPT 工作区权限和安全设置。
 2. **获取 Tunnel ID。** 打开 [Platform Tunnels](https://platform.openai.com/settings/organization/tunnels)，创建或复用已获授权的 Tunnel。确认它关联到正确的 Platform 组织和目标 ChatGPT 工作区，然后复制 `tunnel_id`。
 3. **创建受限 Runtime API Key。** 在对应组织的 [API keys](https://platform.openai.com/settings/organization/api-keys) 创建 **Restricted** 密钥，只授予 **Tunnels Read + Use**。密钥对应的主体也必须对目标 Tunnel 有这些权限。不要使用 Admin API Key、**Manage** 或 **All** 权限。这是 Runtime 向 OpenAI 认证的 `CONTROL_PLANE_API_KEY`，与模型调用的 API Key 用途不同。Bridge 自动生成独立的本机 `CODEX_BRIDGE_TOKEN`，并使用 Windows DPAPI 或 Ubuntu 私有文件权限保护已保存的秘密，无需手工创建本机 token。Runtime 密钥只在本机交互提示中输入。不要把两个密钥放入 ChatGPT、插件表单、命令行、截图或日志。
 4. **启动前核对配置。** 若默认 `config.json` 已存在，核对它的沙箱和 `allowedRoots`。Windows 数据目录为 `%LOCALAPPDATA%\CodexBridge`，Ubuntu 为 `~/.local/share/CodexBridge`。默认文件不存在且未传入 `--config` 时，Bridge 使用内建 `read-only` 策略和数据目录下的 `workspace/`。
-5. **在本机启动。** 执行 `npm run start`。没有已保存的凭据时，确认使用独立 Tunnel，或确认同一 Tunnel 的其他 Runtime 均已停止。输入 Tunnel ID 和用 `*` 遮罩显示的 Runtime Key。Bridge 验证 Tunnel、清理临时验证资源，保存凭据后继续启动。`npm run configure` 可显式设置或更换已停止实例的凭据，之后同样会启动。用 `npm run status` 和 `npm run doctor` 检查本机状态。
+5. **在本机启动。** 执行 `codex-bridge start`。没有已保存的凭据时，确认使用独立 Tunnel，或确认同一 Tunnel 的其他 Runtime 均已停止。输入 Tunnel ID 和用 `*` 遮罩显示的 Runtime Key。Bridge 验证 Tunnel、清理临时验证资源，保存凭据后继续启动。`codex-bridge configure` 可显式设置或更换已停止实例的凭据，之后同样会启动。用 `codex-bridge status` 和 `codex-bridge doctor` 检查本机状态。
 6. **添加并验证私有插件。** 按下文的[在 ChatGPT 中连接 Codex Bridge](#在-chatgpt-中连接-codex-bridge)操作。
 7. **试运行第一个任务。** 从 `allowedRoots` 中选择路径，或使用默认的 `workspace/` 目录。请 ChatGPT 用本机 Codex 在该目录运行 Windows 的 `Write-Output 'BRIDGE-HELLO'` 或 Ubuntu 的 `printf '%s\n' BRIDGE-HELLO`，并报告任务是否完成。
 
@@ -118,7 +117,7 @@ codex-bridge start
 
 1. Bridge 运行后，选择 **+** → **Add custom MCP server**。名称示例为 **Codex Bridge (private)**，描述示例为「在已授权的项目目录使用本机 Codex」。
 2. 将 **Connection** 设为 **Tunnel**。选择已获授权的 Secure MCP Tunnel，或在 Tunnel 字段填入实际 `tunnel_id`（`tunnel_<your-id>` 是占位符）。认证选 **No authentication**。Runtime 为工具发现和调用附加 `X-Codex-Bridge-Token`，本机 Bridge 会校验。
-3. 阅读并接受风险提示后，选择 **Create as a plugin**。检查工具，并按工作区要求启用插件。打开新对话，选用该插件，或在支持时通过 `@` 提及它。请 ChatGPT 用 `codex_query` 调用 `{"method":"bridge/status"}`，预期返回 `ready: true`。本机 `npm run doctor` 通过不能验证 ChatGPT 连接。
+3. 阅读并接受风险提示后，选择 **Create as a plugin**。检查工具，并按工作区要求启用插件。打开新对话，选用该插件，或在支持时通过 `@` 提及它。请 ChatGPT 用 `codex_query` 调用 `{"method":"bridge/status"}`，预期返回 `ready: true`。本机 `codex-bridge doctor` 通过不能验证 ChatGPT 连接。
 
 Runtime Key 只在本机 Bridge 的 `start` 或 `configure` 流程中输入，避免填入 ChatGPT、发送到聊天或放入截图。ChatGPT 中使用 Tunnel 字段，本机 Bridge 保持回环监听。不要在 ChatGPT 填 localhost URL 或开放公网端口。
 
@@ -164,12 +163,12 @@ Business 由管理员或所有者创建和发布。Enterprise/Edu 的管理员�
 
 ## 配置自己的项目
 
-执行 `npm run config:edit`。Windows 使用记事本。Ubuntu 使用 `VISUAL`、`EDITOR` 指定的本机编辑器或可用的终端编辑器。
+执行 `codex-bridge config edit`。Windows 使用记事本。Ubuntu 使用 `VISUAL`、`EDITOR` 指定的本机编辑器或可用的终端编辑器。
 
 未指定配置时，命令打开当前平台的默认 `config.json`。
 
 ```powershell
-npm run config:edit
+codex-bridge config edit
 ```
 
 编辑器会保留已有文件。缺少文件时会创建高级模板，采用 `danger-full-access`、`on-request`、`auto_review` 和 `high`。**启动前请核对并调整。** 高级模板见 [config.example.json](config.example.json)。
@@ -183,35 +182,35 @@ npm run config:edit
 使用独立配置文件时，全程使用同一个 `--config` 路径。相对路径从调用目录解析。先打开并核对所选文件。
 
 ```powershell
-npm run config:edit -- --config .\bridge-config.json
+codex-bridge config edit --config .\bridge-config.json
 ```
 
 核对并保存配置后再启动。在另一个 PowerShell 中从同一目录运行 doctor。
 
 ```powershell
-npm run start -- --config .\bridge-config.json
-npm run doctor -- --config .\bridge-config.json
+codex-bridge start --config .\bridge-config.json
+codex-bridge doctor --config .\bridge-config.json
 ```
 
-首次启动时按提示输入凭据。使用同一个 `--config` 运行 `npm run doctor`，核对沙箱，并从配置的 `allowedRoots` 中选择项目路径。Ubuntu shell 使用相应的路径写法，例如 `npm run status -- --config ./bridge-config.json`。
+首次启动时按提示输入凭据。使用同一个 `--config` 运行 `codex-bridge doctor`，核对沙箱，并从配置的 `allowedRoots` 中选择项目路径。Ubuntu shell 使用相应的路径写法，例如 `codex-bridge status --config ./bridge-config.json`。
 
-用 `npm run configure` 设置或更换 Tunnel 凭据并启动 Bridge。若实例正在运行，先检查任务和审批，再停止实例。显式指定配置时沿用同一个 `--config` 路径。验证成功并清理临时进程和监听后，命令保存凭据并继续启动。详见 [Windows 配置](docs/windows-workspace.md#选择工作目录)。
+用 `codex-bridge configure` 设置或更换 Tunnel 凭据并启动 Bridge。若实例正在运行，先检查任务和审批，再停止实例。显式指定配置时沿用同一个 `--config` 路径。验证成功并清理临时进程和监听后，命令保存凭据并继续启动。详见 [Windows 配置](docs/windows-workspace.md#选择工作目录)。
 
 例如，使用独立配置文件更换凭据：
 
 ```powershell
-npm run configure -- --config .\bridge-config.json
+codex-bridge configure --config .\bridge-config.json
 ```
 
 ## 停止、升级或卸载
 
-本机就绪与 OpenAI Tunnel 轮询状态分别显示。若暂时无法连接所需的 OpenAI 服务，请检查网络，并运行 `npm run status` 或 `npm run doctor`。Runtime 会重试临时轮询失败。若 OpenAI 拒绝轮询，请核对 Tunnel 访问权限，再用 `npm run configure` 更换凭据。
+本机就绪与 OpenAI Tunnel 轮询状态分别显示。若暂时无法连接所需的 OpenAI 服务，请检查网络，并运行 `codex-bridge status` 或 `codex-bridge doctor`。Runtime 会重试临时轮询失败。若 OpenAI 拒绝轮询，请核对 Tunnel 访问权限，再用 `codex-bridge configure` 更换凭据。
 
-用 `npm run status` 检查本机就绪状态，用 `npm run logs` 查看近期启停事件。以同一本机用户身份，使用相同的 `--config` 运行 `npm run stop` 或 `npm run restart`。这两个命令会结束托管的 Bridge、Tunnel 及其子进程，请先完成或核对进行中的任务和审批。
+用 `codex-bridge status` 检查本机就绪状态，用 `codex-bridge logs` 查看近期启停事件。以同一本机用户身份，使用相同的 `--config` 运行 `codex-bridge stop` 或 `codex-bridge restart`。这两个命令会结束托管的 Bridge、Tunnel 及其子进程，请先完成或核对进行中的任务和审批。
 
-`npm run start` 和 `npm run configure` 默认使用托管后台模式。后台启动成功后可以关闭终端。Ubuntu 无法使用 systemd 用户服务或 linger 时，交互命令会询问是否改用前台，按 Enter 同意。非交互启动会报告缺少的条件。也可通过 `npm run start -- --foreground` 主动选择前台。前台运行时请保持终端打开，在原终端按 Ctrl+C 停止。Ubuntu 后台没有独立人工确认通道，Plan 问答可继续使用。
+`codex-bridge start` 和 `codex-bridge configure` 默认使用托管后台模式。后台启动成功后可以关闭终端。Ubuntu 无法使用 systemd 用户服务或 linger 时，交互命令会询问是否改用前台，按 Enter 同意。非交互启动会报告缺少的条件。也可通过 `codex-bridge start --foreground` 主动选择前台。前台运行时请保持终端打开，在原终端按 Ctrl+C 停止。Ubuntu 后台没有独立人工确认通道，Plan 问答可继续使用。
 
-可选自启在 Windows 登录时或 Ubuntu 用户管理器启动时触发。用 `npm run autostart -- status`、`npm run autostart -- enable` 或 `npm run autostart -- disable` 管理同一实例。Ubuntu 需要用户管理器和 linger。 [Windows 指南](docs/windows-workspace.md#windows-登录自启) · [Ubuntu 指南](docs/ubuntu-workspace.md)
+可选自启在 Windows 登录时或 Ubuntu 用户管理器启动时触发。用 `codex-bridge autostart status`、`codex-bridge autostart enable` 或 `codex-bridge autostart disable` 管理同一实例。Ubuntu 需要用户管理器和 linger。 [Windows 指南](docs/windows-workspace.md#windows-登录自启) · [Ubuntu 指南](docs/ubuntu-workspace.md)
 
 搬移、升级或卸载前，请先完成进行中的任务，取消已启用的自启并停止托管实例。使用默认配置的 npm 安装版可按以下步骤升级：
 
@@ -224,7 +223,7 @@ codex-bridge start
 codex-bridge doctor
 ```
 
-使用独立配置文件时，每条 Bridge 命令均附上原有 `--config` 路径。需要自启时，可再次运行 `codex-bridge autostart enable`。从源码版切换到 npm 安装版时，先在原仓库目录用 `npm run autostart -- disable` 和 `npm run stop`（使用原配置）取消自启并停止旧实例，再启动安装版。
+使用独立配置文件时，每条 Bridge 命令均附上原有 `--config` 路径。需要自启时，可再次运行 `codex-bridge autostart enable`。从源码版切换到 npm 安装版时，先在原仓库目录用 `node scripts/cli.mjs autostart disable` 和 `node scripts/cli.mjs stop`（使用原配置）取消自启并停止旧实例，再启动安装版。
 
 卸载 npm 安装版：
 
