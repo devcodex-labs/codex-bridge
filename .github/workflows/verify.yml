@@ -63,3 +63,31 @@ jobs:
           }
           node --test --test-name-pattern 'installed native executable|installed Codex non-experimental schema' tests/startup.test.mjs tests/bridge.test.mjs
           exit $LASTEXITCODE
+      - name: Ubuntu native App Server smoke
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          native_root=$(mktemp -d "$RUNNER_TEMP/bridge-codex.XXXXXX")
+          smoke_home=$(mktemp -d "$HOME/bridge-smoke-home.XXXXXX")
+          mkdir "$smoke_home/codex"
+          npm install --global --prefix "$native_root" --ignore-scripts --no-audit --no-fund @openai/codex@0.172.0
+          executables=$(find "$native_root" -type f -path '*/vendor/*/bin/codex')
+          mapfile -t binaries <<< "$executables"
+          if [[ ${#binaries[@]} -ne 1 || ! -x ${binaries[0]} || ! -x "$native_root/bin/codex" ]]; then
+            echo 'Expected exactly one native Codex executable and the official npm shim'
+            exit 1
+          fi
+          isolated() {
+            env -i PATH="$native_root/bin:$PATH" HOME="$smoke_home" CODEX_HOME="$smoke_home/codex" \
+              BRIDGE_TEST_CODEX_EXECUTABLE="${binaries[0]}" BRIDGE_APPROVAL_SCHEMA_EXECUTABLE="${binaries[0]}" "$@"
+          }
+          doctor_exit=0
+          doctor=$(isolated node scripts/cli.mjs doctor) || doctor_exit=$?
+          printf '%s\n' "$doctor"
+          printf '%s\n' "$doctor" | node -e '
+            const { checks } = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+            if (process.argv[1] !== "1" || checks.native.detail !== "codex-cli 0.172.0" ||
+                checks.service.detail !== "stopped" || checks.credentials.ok !== false) {
+              throw new Error("Doctor must report the real Codex, the stopped instance, and missing credentials.");
+            }' "$doctor_exit"
+          isolated node --test --test-name-pattern 'installed native executable|installed Codex non-experimental schema' tests/startup.test.mjs tests/bridge.test.mjs

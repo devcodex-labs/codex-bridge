@@ -43,7 +43,7 @@ async function nativeProtocol(executable, cwd, { filteredEnvironment, pinNativeE
 export async function checkNativeConfiguration(snapshot, modules, signal, proxySource = process.env) {
   const { config } = snapshot;
   const { codexExecutable: executable, allowedRoots, sandbox, approvalPolicy, approvalsReviewer,
-    networkAccess, defaultModel, defaultReasoningEffort, tempArtifactsDir, threadReleaseThreshold } = config;
+    networkAccess, defaultModel, defaultReasoningEffort, tempArtifactsDir } = config;
   const cwd = await realpath(allowedRoots[0]);
   const { pinned, protocol } = await nativeProtocol(executable, cwd, modules, signal);
   if (pinned.sha256 !== snapshot.nativeHash) throw new Error('Native executable changed before startup');
@@ -231,7 +231,8 @@ async function main() {
     },
     verifyIdentity: signal => verifyNativeExecutable(executable, pinned, { signal }),
     makeBridge: connection => new Bridge({ connection, protocol, boundary, idKey, confirmLocal,
-      ...browserApproval.bridgeOptions, sanitize, nativeProxyVariables, codexVersion: pinned.version, threadReleaseThreshold, deviceId,
+      ...browserApproval.bridgeOptions, sanitize, nativeProxyVariables, codexVersion: pinned.version,
+      threadReleaseThreshold: config.threadReleaseThreshold, deviceId,
       build: { ...build, instanceId, runId, snapshotHash }, nativeIdentity }),
     validateInitialization: protocol.initialization,
     reportDisconnect: diagnostic => process.stderr.write(`Native App Server disconnected (${diagnostic.reason}) ${JSON.stringify(diagnostic)}\n`)

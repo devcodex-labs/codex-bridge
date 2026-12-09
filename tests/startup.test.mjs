@@ -740,11 +740,11 @@ test('native executable identity rejects changed bytes and a missing executable'
 const nativeExecutable = process.env.BRIDGE_TEST_CODEX_EXECUTABLE;
 const nativeCases = [
   { sandbox: 'read-only' },
-  { sandbox: 'danger-full-access', approvalsReviewer: 'auto_review' },
+  { sandbox: 'danger-full-access', approvalsReviewer: 'auto_review', threadReleaseThreshold: 7 },
   { sandbox: 'workspace-write', networkAccess: false, approvalPolicy: 'never' },
   { sandbox: 'workspace-write', networkAccess: true, approvalPolicy: 'on-request', defaultModel: 'gpt-6.2-astra', defaultReasoningEffort: 'high' }
 ];
-for (const { sandbox, networkAccess, approvalPolicy, approvalsReviewer, defaultModel, defaultReasoningEffort } of nativeCases) {
+for (const { sandbox, networkAccess, approvalPolicy, approvalsReviewer, defaultModel, defaultReasoningEffort, threadReleaseThreshold } of nativeCases) {
   const description = networkAccess === undefined ? sandbox : `${sandbox} with network ${networkAccess ? 'on' : 'off'}`;
   test(`installed native executable checks ${description} without starting a model Turn`, { skip: !nativeExecutable, timeout: 90000 }, async t => {
     const root = await realpath(await mkdtemp(join(process.platform === 'win32' ? tmpdir() : homedir(), 'bridge-native-smoke-')));
@@ -788,7 +788,7 @@ for (const { sandbox, networkAccess, approvalPolicy, approvalsReviewer, defaultM
     const tempArtifactsDir = sandbox === 'danger-full-access' ? join(root, 'temporary artifacts') : undefined;
     await writeFile(config, JSON.stringify({
       port, codexExecutable: nativeExecutable, ...(sandbox === 'read-only' ? {} : { sandbox, allowedRoots: [cwd] }),
-      approvalPolicy, approvalsReviewer, workspaceWrite, defaultModel, defaultReasoningEffort, tempArtifactsDir
+      approvalPolicy, approvalsReviewer, workspaceWrite, defaultModel, defaultReasoningEffort, tempArtifactsDir, threadReleaseThreshold
     }));
     bridge = await launch(config, root);
     await waitUntilReady(bridge);
@@ -800,6 +800,7 @@ for (const { sandbox, networkAccess, approvalPolicy, approvalsReviewer, defaultM
     const status = await call('codex_query', { method: 'bridge/status' });
     assert.equal(status.result.ready, true);
     assert.equal(status.result.userInput, true);
+    assert.equal(status.result.rpcCapacity.threads.releaseThreshold, threadReleaseThreshold ?? 32);
     assert.equal(status.result.sandbox, sandbox);
     assert.equal(status.result.approvalPolicy, approvalPolicy ?? 'on-request');
     assert.equal(status.result.approvalsReviewer, approvalsReviewer ?? 'user');
