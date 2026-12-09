@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Thread resources</title>
+<style>body{font:system-ui;color:CanvasText;background:Canvas;margin:12px;overflow-wrap:anywhere}button,input,select{margin:3px}ul{padding-left:20px}label{display:block}[hidden]{display:none}</style>
+<h1>Thread resources</h1>
+<p id="status" role="status">Connecting to host</p>
+<fieldset id="browse" disabled>
+  <legend>Find Threads</legend>
+  <input id="search" aria-label="Search name, directory or ID" placeholder="Name, directory or ID" maxlength="256">
+  <input id="cwd" aria-label="Exact directory" placeholder="Exact directory" maxlength="4096">
+  <select id="state" aria-label="Thread state"><option value="">Any state</option><option>idleCandidate</option><option>active</option><option>blocked</option></select>
+  <select id="idle" aria-label="Idle for at least"><option value="">Any idle time</option><option>24h</option><option>3d</option><option>7d</option></select>
+  <button id="find">Find</button><button id="page">Next page</button>
+  <div id="select"><button id="pageSelect">Select this page</button><button id="all">Select all matches</button><button id="clear">Clear</button>
+    <button data-oldest="10">Oldest 10</button><button data-oldest="50">Oldest 50</button><button data-oldest="100">Oldest 100</button>
+    <button id="preview">Preview release</button></div>
+  <p id="selection"></p><ul id="rows"></ul>
+</fieldset>
+<section id="plan" hidden>
+  <h2>Fixed release preview</h2><p id="summary"></p>
+  <p>Release affects other Chats on this Bridge. History and task bindings remain available. Release does not cancel a Turn or undo file changes.</p>
+  <button id="confirm">Confirm and release</button><button id="stop">Stop sending</button>
+  <button id="details">Read details</button><button id="detailsNext">Next details page</button><ul id="results"></ul>
+</section>
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  const version = '2026-01-26';
+  let origin, scope, pending, batch, list, detailCursor, filter = {}, sequence = 0, closed = false, running = false, locked = false;
+  let mode = 'ids', oldest = 0, selectionVersion = 0, previewVersion;
+  const chosen = new Map(), excluded = new Set();
+  const send = message => parent.postMessage({ jsonrpc: '2.0', ...message }, origin && origin !== 'null' ? origin : '*');
+  const status = message => { $('status').textContent = message; };
+  const record = value => value && typeof value === 'object' && !Array.isArray(value);
+  function rpc(method, params) {
+    if (closed || pending) throw new Error('A request is already in progress or the card is closed');
+    return new Promise((resolve, reject) => {
+      const id = ++sequence;
+      const timer = setTimeout(() => {
+        pending = undefined;
+        reject(new Error('Outcome unknown after 25 seconds. Check the preview using the host before continuing.'));
+      }, 25000);
+      pending = { id, timer, resolve, reject };
+      send({ id, method, params });
+    });
+  }
+  async function call(action, params = {}) {
+    const { result } = await rpc('tools/call', { name: 'codex_thread_resources', arguments: { ...scope, request: { action, ...params } } });
+    const data = result?.structuredContent;
+    if (result?.isError || data?.state === 'error') throw new Error(data?.error?.message || 'Request rejected');
+    if (data?.epoch !== scope.epoch || data?.deviceId !== scope.expectedDeviceId) throw new Error('Scope changed. Open a new resource card.');
+    return data;
+  }
+  function renderSelection() {
+    $('selection').textContent = mode === 'matching' ? `All matches with ${excluded.size} exclusions` : mode === 'oldest' ?
+      `Oldest ${oldest} idle candidates` : `${chosen.size} selected`;
+  }
+  function renderPage(data) {
+    list = data;
+    $('page').disabled = !list.nextCursor;
+    $('select').hidden = !list.canRelease;
+    $('rows').replaceChildren();
+    for (const row of list.items) {
+      const item = document.createElement('li');
+      const label = document.createElement('label');
+      const check = document.createElement('input');
+      check.type = 'checkbox';
+      check.disabled = !list.canRelease || row.status !== 'idleCandidate' || mode === 'oldest';
+      check.checked = row.status === 'idleCandidate' && (mode === 'matching' ? !excluded.has(row.threadId) : chosen.has(row.threadId));
+      check.addEventListener('change', event => {
+        if (!event.isTrusted || locked) return;
+        const set = mode === 'matching' ? excluded : chosen;
+        if (mode === 'ids' && check.checked) chosen.set(row.threadId, row.generation);
+        else if (check.checked === (mode === 'ids')) excluded.add(row.threadId);
+        else set.delete(row.threadId);
+        invalidate();
+      });
+      label.append(check, ` ${row.name || row.threadId} · ${row.cwd} · ${row.blockedReason || row.status}`);
+      item.append(label); $('rows').append(item);
+    }
+    renderSelection();
+    status(`${list.total} Threads in scope`);
+  }
+  function invalidate() {
+    selectionVersion++;
+    $('confirm').disabled = true;
+    renderSelection();
+  }
+  function renderBatch(data) {
+    batch = data;
+    $('plan').hidden = false;
+    $('summary').textContent = `${data.selected} selected · ${Object.entries(data.counts).map(([key, value]) => `${key} ${value}`).join(' · ')}`;
+    $('confirm').disabled = data.confirmed || data.stopped || previewVersion !== selectionVersion;
+    if (data.stopped) running = false;
+  }
+  async function showDetails(cursor) {
+    const data = await call('inspect', { preview: batch.preview, ...(cursor && { cursor }) });
+    renderBatch(data);
+    detailCursor = data.nextCursor;
+    $('detailsNext').disabled = !detailCursor;
+    $('results').replaceChildren(...data.items.map(row => {
+      const item = document.createElement('li');
+      item.textContent = `${row.index + 1} · ${row.threadId || ''} ${row.cwd || ''} · ${row.state}${row.receipt?.error ? ` · ${row.receipt.error.code || 'rejected'}` : ''}`;
+      return item;
+    }));
+  }
+  function on(id, execute) {
+    $(id).addEventListener('click', async event => {
+      if (!event.isTrusted || !scope || closed || locked) return;
+      locked = $('browse').disabled = true;
+      try { await execute(); } catch (error) { running = false; status(error.message); }
+      finally { locked = false; $('browse').disabled = closed || batch?.confirmed && !batch.stopped && batch.next < batch.selected; }
+    });
+  }
+  on('find', async () => {
+    filter = Object.fromEntries([['search', 'search'], ['cwd', 'cwd'], ['status', 'state'], ['idle', 'idle']]
+      .map(([key, id]) => [key, $(id).value]).filter(([, value]) => value));
+    mode = 'ids'; chosen.clear(); excluded.clear(); invalidate();
+    renderPage(await call('list', { filter }));
+  });
+  on('page', async () => { if (list.nextCursor) renderPage(await call('list', { filter, cursor: list.nextCursor })); });
+  on('pageSelect', () => {
+    if (mode === 'oldest') mode = 'ids';
+    for (const row of list.items) if (row.status === 'idleCandidate') {
+      if (mode === 'matching') excluded.delete(row.threadId); else chosen.set(row.threadId, row.generation);
+    }
+    renderPage(list); invalidate();
+  });
+  on('all', () => { mode = 'matching'; excluded.clear(); renderPage(list); invalidate(); });
+  on('clear', () => { mode = 'ids'; chosen.clear(); renderPage(list); invalidate(); });
+  for (const button of document.querySelectorAll('[data-oldest]')) {
+    button.addEventListener('click', event => {
+      if (!event.isTrusted || locked || closed) return;
+      mode = 'oldest'; oldest = Number(button.dataset.oldest); renderPage(list); invalidate();
+    });
+  }
+  on('preview', async () => {
+    if (batch && !batch.confirmed) await call('stop', { preview: batch.preview });
+    const selection = mode === 'matching' ? { kind: mode, except: [...excluded] } : mode === 'oldest' ?
+      { kind: mode, count: oldest } : { kind: mode, targets: [...chosen].map(([threadId, generation]) => ({ threadId, generation })) };
+    const snapshot = await call('preview', { filter, selection });
+    previewVersion = selectionVersion;
+    renderBatch(snapshot);
+    await showDetails();
+  });
+  on('details', () => showDetails());
+  on('detailsNext', () => { if (detailCursor) return showDetails(detailCursor); });
+  on('confirm', async () => {
+    if (previewVersion !== selectionVersion || batch.confirmed || batch.stopped) return;
+    running = true;
+    renderBatch(await call('confirm', { preview: batch.preview }));
+    while (running && !closed && batch.next < batch.selected) {
+      const next = batch.next;
+      renderBatch(await call('next', { preview: batch.preview, index: next }));
+      while (running && !closed && batch.counts.inFlight) {
+        await new Promise(resolve => setTimeout(resolve, 800));
+        if (running && !closed) renderBatch(await call('inspect', { preview: batch.preview, limit: 1 }));
+      }
+    }
+    running = false;
+    if (!closed && batch.next < batch.selected && !batch.stopped) renderBatch(await call('stop', { preview: batch.preview }));
+    if (!closed) await showDetails();
+  });
+  $('stop').addEventListener('click', async event => {
+    if (!event.isTrusted || !batch || closed) return;
+    running = false;
+    status('Stopped sending. An issued request may still finish.');
+    if (!locked) {
+      locked = true;
+      try { renderBatch(await call('stop', { preview: batch.preview })); }
+      catch (error) { status(error.message); }
+      finally { locked = false; $('browse').disabled = closed; }
+    }
+  });
+  if (parent === window) { status('Open this card in an MCP Apps host.'); return; }
+  window.addEventListener('message', event => {
+    const data = event.data;
+    if (closed || event.source !== parent || data?.jsonrpc !== '2.0' || (origin !== undefined && event.origin !== origin)) return;
+    if (origin !== undefined && data.method === 'ui/resource-teardown' && ['string', 'number'].includes(typeof data.id)) {
+      running = false; closed = true; $('browse').disabled = true; $('plan').hidden = true;
+      if (pending) { clearTimeout(pending.timer); pending.reject(new Error('Card closed; issued work may still finish')); pending = undefined; }
+      send({ id: data.id, result: {} });
+    } else if (origin !== undefined && data.method === 'ui/notifications/tool-result' && !scope) {
+      const result = data.params?.structuredContent;
+      if (!Array.isArray(result?.items) || typeof result.epoch !== 'string' || typeof result.deviceId !== 'string') return;
+      scope = { epoch: result.epoch, expectedDeviceId: result.deviceId };
+      renderPage(result); $('browse').disabled = false;
+    } else if (!data.method && pending && data.id === pending.id) {
+      const request = pending;
+      pending = undefined;
+      clearTimeout(request.timer);
+      if (data.error || !record(data.result)) request.reject(new Error('Host rejected or could not verify the request'));
+      else request.resolve({ result: data.result, origin: event.origin });
+    }
+  });
+  rpc('ui/initialize', { protocolVersion: version, appInfo: { name: 'Thread resources', version: '1' }, appCapabilities: {} })
+    .then(reply => {
+      if (reply.result.protocolVersion !== version || !record(reply.result.hostInfo) || !record(reply.result.hostCapabilities)) throw new Error('Unsupported MCP Apps handshake');
+      origin = reply.origin;
+      send({ method: 'ui/notifications/initialized' });
+    }).catch(error => status(`${error.message}. Ask the host for a text preview.`));
+})();
+</script>
+</html>

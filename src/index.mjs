@@ -43,7 +43,7 @@ async function nativeProtocol(executable, cwd, { filteredEnvironment, pinNativeE
 export async function checkNativeConfiguration(snapshot, modules, signal, proxySource = process.env) {
   const { config } = snapshot;
   const { codexExecutable: executable, allowedRoots, sandbox, approvalPolicy, approvalsReviewer,
-    networkAccess, defaultModel, defaultReasoningEffort, tempArtifactsDir } = config;
+    networkAccess, defaultModel, defaultReasoningEffort, tempArtifactsDir, threadReleaseThreshold } = config;
   const cwd = await realpath(allowedRoots[0]);
   const { pinned, protocol } = await nativeProtocol(executable, cwd, modules, signal);
   if (pinned.sha256 !== snapshot.nativeHash) throw new Error('Native executable changed before startup');
@@ -147,7 +147,7 @@ async function main() {
     return;
   }
   if (args.length || !process.send) throw new Error('Usage: codex-bridge start or codex-bridge start --foreground');
-  const { build, approvalHtml, progressHtml, approvalHelper, installed } = await requireDeployment();
+  const { build, approvalHtml, progressHtml, admissionsHtml, approvalHelper, installed } = await requireDeployment();
   const signal = AbortSignal.timeout(10000);
   const input = await new Promise((resolve, reject) => {
     process.once('message', resolve);
@@ -231,7 +231,7 @@ async function main() {
     },
     verifyIdentity: signal => verifyNativeExecutable(executable, pinned, { signal }),
     makeBridge: connection => new Bridge({ connection, protocol, boundary, idKey, confirmLocal,
-      ...browserApproval.bridgeOptions, sanitize, nativeProxyVariables, codexVersion: pinned.version,
+      ...browserApproval.bridgeOptions, sanitize, nativeProxyVariables, codexVersion: pinned.version, threadReleaseThreshold,
       build: { ...build, instanceId, runId, snapshotHash }, nativeIdentity }),
     validateInitialization: protocol.initialization,
     reportDisconnect: diagnostic => process.stderr.write(`Native App Server disconnected (${diagnostic.reason}) ${JSON.stringify(diagnostic)}\n`)
@@ -266,11 +266,11 @@ async function main() {
     if (shutdown) { await shutdown; return; }
     const verified = await readDeployment(undefined, { installed });
     if (JSON.stringify(verified.build) !== JSON.stringify(build) || verified.approvalHtml !== approvalHtml ||
-        verified.progressHtml !== progressHtml) {
+        verified.progressHtml !== progressHtml || verified.admissionsHtml !== admissionsHtml) {
       throw new Error('Could not verify a stable Bridge deployment during startup. Retry after the checkout or install finishes.');
     }
     http = await startMcp({ capture: () => controller.capture(), token, port: config.port,
-      approvalHtml, progressHtml, taskRegistry: createTaskRegistry({ dataRoot: root, directory: boundary.directory, sanitize, deviceId }),
+      approvalHtml, progressHtml, admissionsHtml, taskRegistry: createTaskRegistry({ dataRoot: root, directory: boundary.directory, sanitize, deviceId }),
       deviceRouting: deviceId && { deviceId, directory: boundary.directory, defaultCwd: boundary.roots[0], sanitize } });
     if (shutdown) { http.close(); http.closeAllConnections(); await shutdown; return; }
     http.on('error', () => {

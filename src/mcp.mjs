@@ -6,6 +6,7 @@ import { nativeCardKind } from './elicitation.mjs';
 import { progressComponents, progressContinuationLimit, progressFacts } from './progress.mjs';
 import { deviceIdentifier, taskRegistryInput } from './task-registry.mjs';
 import { deviceProbeInput, deviceSelectInput, probeDevice, selectDevice } from './device-routing.mjs';
+import { admissionList, releaseAction } from './thread-resources.mjs';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z } from 'zod';
@@ -42,6 +43,7 @@ const instructions = [
   'The host independently analyzes requirements and architecture, questions necessity and scope, reviews sources and judges acceptance from evidence.',
   'Codex performs native local execution, tests and verification, and can assist analysis. Bridge discovers capabilities and relays scoped native facts and interactions.',
   'Continue within the user’s authorized scope without asking again at each step. For a real decision, prefer host-provided choice buttons that name the action, target and scope of authorization, with text as a fallback. Simple or single-device tasks need no choice card.',
+  'When Thread resources are available, open them on request. If status suggests release, mention the option without interrupting work or releasing anything automatically.',
   'Choose by user intent. Simple tasks can run directly in Default. Plan is native planning, Goal is a persistent Thread-level objective, and Review is native code review.',
   'Use only methods advertised by bridge/status. Goal metadata may be read when available. Bridge does not expose Goal mutations or native Review dispatch.',
   'For browser tasks, ask native Codex to use chrome_dedicated by default, or chrome_headless for explicitly requested isolated work without human interaction. Respect the user’s explicit browser choice. If unavailable, report the limitation and ask before switching profiles. Do not select a personal profile by default or assume shared login or per-Thread isolation. Native Codex selects the actual MCP tools. Leave desktop interaction and credential entry to the appropriate user-authorized surface.',
@@ -66,7 +68,7 @@ const tools = [
     'Plan is a collaboration mode. If collaborationMode/list is available, set turn/start collaborationMode to {mode: "plan", settings: {model, reasoning_effort}}. ' +
     'Top-level model and effort fill missing settings. Values supplied in both places must match. Explicit mode "default" resets Plan. Codex supplies the built-in developer instructions. ' +
     'Turn input is forwarded as supplied. For tasks that need temporary files, specify the user’s destination or use artifactDirectory in the task itself. Existing write permissions apply.',
-    z.object({ method: id, params, expectedEpoch: id, expectedDeviceId: deviceIdentifier.optional(), requestKey: z.string().min(1).max(128) }).strict()],
+    z.object({ method: id, params, expectedEpoch: id, expectedDeviceId: deviceIdentifier.optional(), expectedAdmissionGeneration: id.optional(), requestKey: z.string().min(1).max(128) }).strict()],
   ['codex_receive', 'receive', true,
     'Read one Thread event window or an RPC receipt. A pending RPC can be polled with the same ID. If a query receipt expired, retry the scoped read. Polling never starts or cancels a Turn. ' +
     'When cards or pendingRequests are returned, prefer the existing scoped native question or approval card when available. Otherwise present the request in text and follow its native confirmation flow. Wait for explicit answers, never ask for credentials, and never bypass local approval. ' +
@@ -76,7 +78,7 @@ const tools = [
     'For an approval, acceptance requires independent local human confirmation. No persistent or elevated permission grants.',
     z.object({ epoch: id, threadId: id, requestHandle: id, result: params.optional(), error: params.optional() }).strict()]
 ];
-export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRegistry, deviceRouting) {
+export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRegistry, deviceRouting, admissionsHtml) {
   const mcp = new McpServer({ name: 'codex-bridge', version: bridgeVersion }, {
     instructions: [instructions, ...(deviceRouting ? [deviceGuidance] : []), ...(taskRegistry ? [taskRouting] : []),
       ...(progressHtml ? [asyncProgress] : [])].join(' ')
@@ -127,6 +129,32 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
     });
   }
   const exposedTools = [...tools];
+  if (admissionsHtml && deviceRouting) {
+    const resourceUri = 'ui://codex-bridge/thread-admissions.html';
+    mcp.registerResource('codex-thread-admissions', resourceUri, { mimeType: appMimeType }, async () => ({
+      contents: [{ uri: resourceUri, mimeType: appMimeType, text: admissionsHtml }]
+    }));
+    const scope = { epoch: id, expectedDeviceId: deviceIdentifier };
+    const wrap = handler => async ({ epoch, expectedDeviceId, request }) => {
+      try {
+        checkDevice(expectedDeviceId);
+        return envelope({ ...await handler(epoch, request), epoch, deviceId: expectedDeviceId });
+      } catch (cause) {
+        return { ...envelope({ state: 'error', error: { code: cause instanceof BridgeRequestError ? cause.code : 'requestRejected',
+          message: cause instanceof BridgeRequestError ? cause.message : 'Thread resource request failed' } }), isError: true };
+      }
+    };
+    const list = async (epoch, params) => (await bridge.query({ method: 'bridge/thread_admissions', expectedEpoch: epoch, params })).result;
+    mcp.registerTool('codex_thread_admissions_card', {
+      description: 'Open the local Thread resource list on the exact device and epoch. Viewing changes no admissions.',
+      inputSchema: z.strictObject(scope), annotations: { readOnlyHint: true }, _meta: { ui: { resourceUri } }
+    }, wrap(epoch => list(epoch, {})));
+    mcp.registerTool('codex_thread_resources', {
+      description: 'List scoped admissions or manage a fixed release preview. Confirm once only after explaining its exact selection and that releases affect other Chats without deleting history, cancelling work, or undoing files. Send one next index at a time. Stop further sends on request, and inspect any outstanding item. Unknown outcomes require reconciliation. If the card is unavailable, present the same preview, confirmation and results in text.',
+      inputSchema: z.strictObject({ ...scope, request: z.union([admissionList.extend({ action: z.literal('list') }), releaseAction]) }),
+      _meta: { ui: { visibility: ['model', 'app'] } }
+    }, wrap((epoch, { action, ...request }) => action === 'list' ? list(epoch, request) : bridge.releaseResource({ epoch, action, ...request })));
+  }
   if (progressHtml) {
     mcp.registerResource('codex-progress-card', progressUi, { mimeType: appMimeType }, async () => ({
       contents: [{ uri: progressUi, mimeType: appMimeType, text: progressHtml }]
@@ -191,6 +219,9 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
       annotations: { readOnlyHint, destructiveHint: !readOnlyHint, idempotentHint: readOnlyHint, openWorldHint: !readOnlyHint } }, async args => {
       try {
         const { components, expectedDeviceId, ...request } = args;
+        if (method === 'query' && request.method === 'bridge/thread_admissions' && expectedDeviceId === undefined) {
+          throw new BridgeRequestError('Thread admissions require the expected device identity', 'scopeRejected');
+        }
         checkDevice(expectedDeviceId);
         const isStatus = method === 'query' && request.method === 'bridge/status';
         let result = await (isStatus ? readStatus(request) : bridge[method](request));
@@ -235,7 +266,7 @@ async function body(req) {
   return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks, size)));
 }
 // MCP exchanges own only their SDK transport, never the native connection or Thread.
-export async function startMcp({ bridge, capture = () => ({ bridge }), token, port = 8765, approvalHtml, progressHtml, taskRegistry, deviceRouting, makeServer }) {
+export async function startMcp({ bridge, capture = () => ({ bridge }), token, port = 8765, approvalHtml, progressHtml, admissionsHtml, taskRegistry, deviceRouting, makeServer }) {
   if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{32,128}$/.test(token)) throw new Error('Independent random loopback token required');
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('Invalid port');
   let active = 0;
@@ -258,7 +289,7 @@ export async function startMcp({ bridge, capture = () => ({ bridge }), token, po
       const generation = makeServer ? null : capture();
       const parsed = await body(req);
       if (res.destroyed) return;
-      mcp = makeServer ? makeServer() : buildMcp(generation.bridge, generation.queryStatus, approvalHtml, progressHtml, taskRegistry, deviceRouting);
+      mcp = makeServer ? makeServer() : buildMcp(generation.bridge, generation.queryStatus, approvalHtml, progressHtml, taskRegistry, deviceRouting, admissionsHtml);
       const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
       await mcp.connect(transport);
       if (res.destroyed) { await mcp.close(); return; }

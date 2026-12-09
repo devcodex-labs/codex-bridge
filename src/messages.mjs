@@ -56,7 +56,7 @@ export class RpcLedger {
       pendingQueries: this.#queryPending, pendingQueryLimit: this.queryPendingCapacity,
       writes: this.#writes.size, writeLimit: this.capacity, associationMs: this.associationMs };
   }
-  submit({ epoch, requestKey, method, params, progress }, run, onDisconnect) {
+  submit({ epoch, requestKey, method, params, progress, writeScope, beforeNew }, run, onDisconnect) {
     this.#check(epoch);
     if (this.#closed) fail('Native connection closed');
     this.#prune();
@@ -68,12 +68,13 @@ export class RpcLedger {
     if (progress && (!query || !['thread/turns/list', 'thread/items/list'].includes(method))) {
       fail('Invalid progress history query', 'scopeRejected');
     }
-    const fingerprint = !query || progress ? fingerprintOf(method, params) : undefined;
+    const fingerprint = !query || progress ? fingerprintOf(method, writeScope === undefined ? params : { params, writeScope }) : undefined;
     if (!query && this.#keys.has(requestKey)) {
       const existing = this.#writes.get(this.#keys.get(requestKey));
       if (existing.fingerprint !== fingerprint) fail('Request key conflict');
       return existing.id;
     }
+    beforeNew?.();
     if (query) {
       if (progress) {
         const existing = [...this.#queries.values()].find(r => sameProgressScope(r.progress, progress) &&
@@ -257,20 +258,36 @@ export class ThreadEvents {
   #earlyGap = false;
   #closed = false;
   #waiters = 0;
-  constructor(epoch, { maxThreads = 32, maxEvents = 256, maxBytes = 256 * 1024 } = {}) {
+  #early = new Set();
+  #content = new Set();
+  #bytes = 0;
+  #order = 0;
+  constructor(epoch, { maxThreads = 32, maxEvents = 256, maxBytes = 256 * 1024,
+    contentBudget = 32 * 1024 * 1024, active = () => false } = {}) {
     this.epoch = epoch;
     this.maxThreads = bound(maxThreads, 1, 128);
     this.maxEvents = bound(maxEvents, 1, 4096);
     this.maxBytes = bound(maxBytes, 512, 1024 * 1024);
+    this.contentBudget = bound(contentBudget, 512, 32 * 1024 * 1024);
+    this.active = active;
   }
-  #get(id) {
+  #delete(id) {
+    const t = this.#threads.get(id);
+    if (!t) return;
+    this.#bytes -= t.bytes;
+    this.#early.delete(id);
+    this.#content.delete(id);
+    this.#threads.delete(id);
+    for (const wake of t.waiters) wake();
+  }
+  #get(id, admitted = false) {
     if (!this.#threads.has(id)) {
-      if (this.#threads.size >= this.maxThreads) {
-        const early = [...this.#threads].find(([, t]) => !t.admitted);
-        if (!early) return null;
-        this.#threads.delete(early[0]); this.#earlyGap = true;
+      if (!admitted && this.#early.size >= this.maxThreads) {
+        this.#delete(this.#early.values().next().value);
+        this.#earlyGap = true;
       }
-      this.#threads.set(id, { admitted: false, generation: randomUUID(), sequence: 0, entries: [], bytes: 0,
+      if (!admitted) this.#early.add(id);
+      this.#threads.set(id, { admitted, generation: randomUUID(), sequence: 0, entries: [], bytes: 0,
         lost: this.#earlyGap, gapAt: 0, waiters: new Set() });
     }
     return this.#threads.get(id);
@@ -278,16 +295,41 @@ export class ThreadEvents {
   admit(id, { retainEarly = true } = {}) {
     if (this.#closed) fail('Native connection closed');
     if (typeof id !== 'string' || !id || id.length > 512) fail('Invalid thread ID');
-    if (!retainEarly && !this.has(id)) this.#threads.delete(id);
-    const t = this.#get(id); if (!t) fail('Thread event capacity exhausted');
+    if (!retainEarly && !this.has(id)) this.#delete(id);
+    const t = this.#get(id, true);
     t.admitted = true;
+    this.#early.delete(id);
+    return t.generation;
   }
+  generation(id) { return this.#threads.get(id)?.admitted ? this.#threads.get(id).generation : undefined; }
+  get usage() { return { bytes: this.#bytes, budget: this.contentBudget, earlyWindows: this.#early.size }; }
   get windowCount() { return this.#threads.size; }
   release(id) {
     const t = this.#threads.get(id);
     if (!t?.admitted) return;
-    this.#threads.delete(id);
+    this.#delete(id);
+  }
+  #drop(id, t) {
+    const { bytes } = t.entries.shift();
+    t.bytes -= bytes;
+    this.#bytes -= bytes;
+    t.lost = true;
+    if (!t.entries.length) this.#content.delete(id);
     for (const wake of t.waiters) wake();
+  }
+  #trim() {
+    while (this.#bytes > this.contentBudget) {
+      let victim, order = Infinity, priority = Infinity;
+      for (const id of this.#content) {
+        const t = this.#threads.get(id);
+        const rank = !t.admitted ? 0 : this.active(id) ? 2 : 1;
+        const first = t.entries[0].order;
+        if (rank < priority || (rank === priority && first < order)) {
+          victim = id; order = first; priority = rank;
+        }
+      }
+      this.#drop(victim, this.#threads.get(victim));
+    }
   }
   has(id) { return this.#threads.get(id)?.admitted === true; }
   append(message, { gap = false } = {}) {
@@ -302,11 +344,14 @@ export class ThreadEvents {
       entry = truncatedEvent({ ...entry, originalBytes: size(message) }, id, this.maxBytes / 2);
     }
     const bytes = size(entry);
-    t.entries.push({ entry, bytes }); t.bytes += bytes;
+    t.entries.push({ entry, bytes, order: ++this.#order }); t.bytes += bytes;
+    this.#bytes += bytes;
+    this.#content.add(id);
     if (gap) t.gapAt = sequence;
     while (t.entries.length > this.maxEvents || t.bytes > this.maxBytes) {
-      t.bytes -= t.entries.shift().bytes; t.lost = true;
+      this.#drop(id, t);
     }
+    this.#trim();
     for (const wake of t.waiters) wake();
     return true;
   }

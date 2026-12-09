@@ -135,7 +135,8 @@ function turnEvidence(turn, view, notices) {
 function eventEvidence(page, scope, view, notices) {
   let verified = false;
   const windowGap = (page.windowGap ?? page.gap) === true;
-  let terminalGap = terminal.has(view.status) && windowGap;
+  const windowTerminalGap = terminal.has(view.status) && page.windowGap === true;
+  let terminalGap = terminal.has(view.status) && windowGap && !windowTerminalGap;
   if (windowGap) notices.add('gap');
   for (const entry of page.messages) {
     const { method, params } = entry.message ?? {};
@@ -192,7 +193,7 @@ function eventEvidence(page, scope, view, notices) {
     }
   }
   view.events = view.events.slice(-8);
-  return { verified, terminalGap };
+  return { verified, terminalGap, windowTerminalGap };
 }
 
 function historyPage(receipt, notices) {
@@ -279,11 +280,13 @@ export async function readProgress(scope, cursor, reads, resume) {
   }
   let verified = !!resume?.terminal || resume?.conflict === true;
   let terminalGap = resume?.terminalGap === true;
+  let historyGap = resume?.historyGap === true;
   const cursors = new Set([eventCursor]);
   // A gap is lost or truncated evidence. hasMore is a bounded unread suffix.
   for (let count = 0; ; count++) {
     if (page.threadFault) notices.add('threadFault');
     const evidence = eventEvidence(page, scope, view, notices);
+    historyGap ||= evidence.windowTerminalGap;
     verified ||= evidence.verified;
     terminalGap ||= evidence.terminalGap;
     view.cursor = page.nextCursor;
@@ -311,11 +314,13 @@ export async function readProgress(scope, cursor, reads, resume) {
     if (receipt.state === 'pending') pending = { method, params: { ...params }, remaining, rpcId: receipt.rpcId };
     return receipt;
   } };
-  if (resume?.method === turns || (!resume?.method && !terminal.has(view.status) && !notices.has('conflictingStatus') && !reads.active())) {
-    const turn = await historyTurn(scope, history, notices, resume);
+  const reconcile = historyGap && !page.hasMore && !notices.has('threadFault') && !notices.has('conflictingStatus');
+  if (resume?.method === turns || reconcile || (!resume?.method && !terminal.has(view.status) && !notices.has('conflictingStatus') && !reads.active())) {
+    const turn = await historyTurn(scope, history, notices, resume?.method === turns ? resume : undefined);
     if (turn) {
       verified = true;
       turnEvidence(turn, view, notices);
+      if (reconcile && terminal.has(turn.status)) historyGap = false;
     }
   }
   if (reads.active()) {
@@ -329,7 +334,7 @@ export async function readProgress(scope, cursor, reads, resume) {
   // Admission can be isolated while awaiting history after the last event page.
   if (reads.isolated?.()) notices.add('threadFault');
   const threadFault = notices.has('threadFault');
-  const provisional = terminal.has(view.status) && (page.hasMore || terminalGap);
+  const provisional = terminal.has(view.status) && (page.hasMore || terminalGap || historyGap);
   const conflict = notices.has('conflictingStatus');
   if (verified && !provisional && !conflict && !threadFault) {
     if (view.status === 'completed') view.nativeError = false;
@@ -348,7 +353,7 @@ export async function readProgress(scope, cursor, reads, resume) {
     else if (view.nativeError === true && !view.nativeErrorDetails) checkpoint.nativeError = true;
     if (notices.has('conflictingDuration')) checkpoint.durationConflict = true;
     if (view.plan) Object.assign(checkpoint, { plan: view.plan, planPartial: view.planPartial, planUncertain });
-    if (provisional || conflict) Object.assign(checkpoint, { provisional, conflict, terminalGap });
+    if (provisional || conflict) Object.assign(checkpoint, { provisional, conflict, terminalGap, ...(historyGap && { historyGap }) });
     // Every exposed cursor is inseparable from its signed, Turn-bound checkpoint.
     const nextCursor = 'progress:' + createHash('sha256').update(JSON.stringify([scope, checkpoint])).digest('base64url');
     const continuation = reads.seal(nextCursor, checkpoint);

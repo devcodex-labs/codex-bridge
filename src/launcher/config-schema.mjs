@@ -2,7 +2,7 @@ import { constants } from 'node:fs';
 import { lstat, open, realpath } from 'node:fs/promises';
 import path from 'node:path';
 
-const configFields = new Set(['host', 'port', 'allowedRoots', 'codexExecutable', 'sandbox', 'approvalPolicy', 'approvalsReviewer', 'workspaceWrite', 'defaultModel', 'defaultReasoningEffort', 'tempArtifactsDir', 'nativeAppServerProxy']);
+const configFields = new Set(['host', 'port', 'allowedRoots', 'codexExecutable', 'sandbox', 'approvalPolicy', 'approvalsReviewer', 'workspaceWrite', 'defaultModel', 'defaultReasoningEffort', 'tempArtifactsDir', 'nativeAppServerProxy', 'threadReleaseThreshold']);
 
 export async function readConfig(file, optional) {
   let config, resolved, handle;
@@ -38,7 +38,10 @@ export async function readConfig(file, optional) {
   if (unknownField !== undefined) throw new Error(`Invalid local Bridge configuration field: ${JSON.stringify(unknownField)}`);
   const { host = '127.0.0.1', port = 8765, allowedRoots, codexExecutable, sandbox = 'read-only',
     approvalPolicy, approvalsReviewer, workspaceWrite, defaultModel, defaultReasoningEffort = 'high', tempArtifactsDir,
-    nativeAppServerProxy } = config;
+    nativeAppServerProxy, threadReleaseThreshold = 32 } = config;
+  if (!Number.isSafeInteger(threadReleaseThreshold) || threadReleaseThreshold < 1) {
+    throw new Error('Invalid threadReleaseThreshold; expected a positive safe integer');
+  }
   if (host !== '127.0.0.1' || !Number.isInteger(port) || port < 1 || port > 65535) {
     throw new Error('Bridge requires the IPv4 loopback address and a valid port');
   }
@@ -89,7 +92,7 @@ export async function readConfig(file, optional) {
       throw new Error('Invalid local tempArtifactsDir; expected an absolute local directory path');
     }
   }
-  return { resolved, port, allowedRoots, codexExecutable, sandbox, approvalPolicy, approvalsReviewer,
+  return { resolved, port, allowedRoots, codexExecutable, sandbox, approvalPolicy, approvalsReviewer, threadReleaseThreshold,
     networkAccess: workspaceWrite?.networkAccess ?? false, defaultModel, defaultReasoningEffort, tempArtifactsDir: artifactsDirectory,
     ...(nativeAppServerProxy !== undefined && { nativeAppServerProxy }) };
 }

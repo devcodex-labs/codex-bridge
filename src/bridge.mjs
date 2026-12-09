@@ -10,12 +10,19 @@ import { NativeCapacityError, NativeWriteSkipped } from './app-server.mjs';
 import { nativeErrorDetails, nativeFault } from './diagnostics.mjs';
 import { progressContinuations, readProgress } from './progress.mjs';
 import { goalNotifications } from './protocol.mjs';
+import { admissionList, matchesAdmission, releaseAction, resourceInput, ThreadResources } from './thread-resources.mjs';
 
 const object = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const rpcError = (code, message) => ({ state: 'error', error: { code, message } });
 const error = message => rpcError('requestRejected', message);
 const scopeError = message => new BridgeRequestError(message, 'scopeRejected');
 const unsubscribeMethod = 'thread/unsubscribe';
+const admissionRiskLimit = 32;
+const cacheBudget = 32 * 1024 * 1024;
+const earlyTurnSlots = 32;
+const earlyTurnBytes = 64 * 1024;
+// Reserve a separate sub-budget for early payloads and their bounded gap indexes.
+const earlyCacheBudget = 3 * 1024 * 1024;
 const releaseStatuses = new Set(['notLoaded', 'notSubscribed', 'unsubscribed']);
 const notificationTurnId = ({ method, params }) =>
   method === 'turn/started' || method === 'turn/completed' ? params?.turn?.id : params?.turnId;
@@ -162,21 +169,25 @@ export class Bridge {
   #threads = new Map(); #starts = 0; #resuming = new Set();
   #unconfirmedStarts = 0;
   #unconfirmedResumes = new Set();
+  #earlyTurns = new Set();
   #scoped = new Map();
   #progressContinuations = progressContinuations();
   #releaseEnabled;
   #releasedThreads;
+  #threadResources;
   #accountScopeChanged = false;
   #accountRouting;
   #accountUserId;
   #startupAccountRouting;
   constructor({ connection, protocol, boundary, idKey, confirmLocal, browserApprovals = false, sanitize = createSanitizer(),
     codexVersion = 'unknown', build = { state: 'unknown' }, nativeIdentity = null, nativeProxyVariables = [],
-    waitMs = 15000, rpcLedgerOptions }) {
+    waitMs = 15000, rpcLedgerOptions, threadReleaseThreshold = 32 }) {
     Object.assign(this, { connection, protocol, boundary, sanitize, codexVersion, build, nativeIdentity,
-      nativeProxyVariables, waitMs, epoch: connection.epoch, browserApprovals });
+      nativeProxyVariables, waitMs, epoch: connection.epoch, browserApprovals, threadReleaseThreshold });
     this.ledger = new RpcLedger(this.epoch, rpcLedgerOptions);
-    this.events = new ThreadEvents(this.epoch);
+    this.events = new ThreadEvents(this.epoch, { contentBudget: cacheBudget - earlyCacheBudget,
+      active: id => { const t = this.#threads.get(id); return !!(t?.active || t?.starting); } });
+    this.#threadResources = new ThreadResources(this.epoch);
     if (protocol.supportsStartupWorkspaceRouting) this.#startupAccountRouting = { notification: Promise.withResolvers() };
     this.#releaseEnabled = boundary.methods.includes(unsubscribeMethod);
     if (this.#releaseEnabled) this.#releasedThreads = new ReleasedThreads();
@@ -210,16 +221,26 @@ export class Bridge {
         if (accepted && t && this.#threads.get(m.params.threadId) === t && !t.isolation &&
             (!isUserInput || t.verifiedTurn === m.params.turnId) &&
             (!t.releaseRisk || (!!t.active && t.active === m.params.turnId))) {
+          t.lastBridgeActivityAt = Date.now();
+          t.activityVersion++;
           this.events.append({ source: 'bridge', method: 'bridge/pendingRequest', params: { threadId: m.params.threadId } });
         }
       }).catch(() => connection.close('native-request-ingest-failed', { method: m.method }));
     });
     connection.on('notification', m => this.#receiveNotification(m));
-    connection.on('disconnected', reason => { this.pending.disconnect(); this.ledger.disconnect(reason); this.events.disconnect(); });
+    connection.on('disconnected', reason => {
+      this.pending.disconnect(); this.ledger.disconnect(reason); this.#threadResources.disconnect(reason); this.events.disconnect();
+    });
   }
   #checkAccountScope() {
     if (this.#accountScopeChanged) throw scopeError('Native account scope changed');
     if (this.#accountRouting) throw new BridgeRequestError('Native account scope is being verified');
+  }
+  #eventCacheUsage() {
+    const events = this.events.usage;
+    const earlyTurnBytes = [...this.#earlyTurns].reduce((total, early) => total + early.bytes, 0);
+    return { bytes: events.bytes + earlyTurnBytes, budget: cacheBudget, windowBytes: events.bytes,
+      windowBudget: events.budget, earlyTurnBytes, earlyTurnBudget: earlyCacheBudget, earlyWindows: events.earlyWindows };
   }
   #check(epoch) {
     if (epoch !== this.epoch) throw scopeError('Stale epoch');
@@ -336,6 +357,11 @@ export class Bridge {
       if (t?.starting && !t.isolation) t.completedDuringStart = p.turn.id;
     }
     if (t?.isolation) return;
+    if (t && (m.method === 'turn/started' || m.method === 'turn/completed' || p.turnId && p.turnId === t.active)) {
+      t.lastBridgeActivityAt = Date.now();
+      t.activityVersion++;
+    }
+    if (t && m.method === 'thread/name/updated' && typeof p.threadName === 'string') t.name = this.sanitize(p.threadName).slice(0, 256);
     if (t && m.method === 'turn/started') {
       if (t.starting) t.active = identifier(p.turn?.id);
       else if (t.active !== p.turn?.id) {
@@ -463,7 +489,7 @@ export class Bridge {
     const early = t.earlyTurn;
     if (early) {
       const bytes = Buffer.byteLength(JSON.stringify(m));
-      if (early.messages.length < 32 && early.bytes + bytes <= 64 * 1024) {
+      if (early.messages.length < 32 && early.bytes + bytes <= earlyTurnBytes) {
         early.messages.push(m);
         early.bytes += bytes;
       } else {
@@ -581,8 +607,10 @@ export class Bridge {
     if (method === 'thread/resume' && this.#unconfirmedStarts > 0) throw new Error('Unconfirmed native Thread start');
     if (this.#threads.has(id)) throw new Error('Thread already admitted');
     const releaseRisk = method === 'thread/resume' ? this.#releasedThreads?.risk(id) : undefined;
-    this.events.admit(id, { retainEarly: !releaseRisk });
-    this.#threads.set(id, { cwd, releaseRisk, active: null, starting: false, completedDuringStart: null, uncertain: false, writeWaits: new Set() });
+    const generation = this.events.admit(id, { retainEarly: !releaseRisk });
+    this.#threads.set(id, { cwd, generation, releaseRisk, lastBridgeActivityAt: Date.now(), activityVersion: 0,
+      ...(typeof thread.name === 'string' && { name: this.sanitize(thread.name).slice(0, 256) }),
+      active: null, starting: false, completedDuringStart: null, uncertain: false, writeWaits: new Set() });
     return releaseRisk;
   }
   #canRelease(id, thread) {
@@ -632,7 +660,7 @@ export class Bridge {
       ...(!threadWrite && { threadId, ...(method === 'turn/interrupt' && { turnId }) }),
       ...(artifactDirectory !== undefined && { artifactDirectory }), recovery: 'Use scoped native history for details.' };
   }
-  async #run(kind, method, params, { signal, markDispatched, onExpire, onOversize }) {
+  async #run(kind, method, params, { signal, markDispatched, onExpire, onOversize }, writeGuard) {
     let prepared, t, writeThread, meta, resumeId, reserved = false, start = false, dispatched = false;
     let scopedId, admission, releaseId, transaction;
     const goalRead = method === 'thread/goal/get';
@@ -644,7 +672,9 @@ export class Bridge {
       if (resumeId) { this.#resuming.delete(resumeId); resumeId = undefined; }
       if (start) {
         t.starting = false;
+        this.#earlyTurns.delete(t.earlyTurn);
         t.earlyTurn = undefined;
+        t.earlyUnavailable = false;
         start = false;
         // A verified receipt has already bound its matching questions. Drop any that remain staged.
         this.pending.confirmUserInputTurn(prepared.threadId);
@@ -693,6 +723,7 @@ export class Bridge {
     });
     try {
       prepared = await this.boundary.prepare(kind, method, params, async id => {
+        writeGuard?.();
         admission = this.#threads.get(id);
         if (goalRead && (!admission || admission.releasing || admission.releaseUnknown)) throw scopeError('Thread not admitted');
         if (kind === 'call') writeThread = admission;
@@ -728,8 +759,8 @@ export class Bridge {
         if (method === 'thread/resume' && this.#unconfirmedResumes.has(prepared.threadId)) {
           return rpcError('threadUncertain', 'A previous resume was dispatched without a verified receipt. Reconcile in the local Codex session.');
         }
-        if (this.#threads.size + this.#starts + this.#unconfirmedStarts + this.#unconfirmedResumes.size >= 32) {
-          return rpcError('threadCapacity', 'Thread communication capacity exhausted before dispatch. Reconcile any unconfirmed Threads locally.');
+        if (this.#starts + this.#unconfirmedStarts + this.#unconfirmedResumes.size >= admissionRiskLimit) {
+          return rpcError('admissionRiskBusy', 'Too many pending or unconfirmed admissions. Reconcile any unconfirmed Threads locally.');
         }
         if (method === 'thread/resume') {
           if (this.#threads.has(prepared.threadId) || this.#resuming.has(prepared.threadId)) return error('Thread already admitted or resuming');
@@ -744,11 +775,15 @@ export class Bridge {
         if (method === 'turn/start') {
           if (t.starting || t.active || meta.thread.status?.type !== 'idle') return error('Thread is not idle');
           t.starting = true; t.completedDuringStart = null; start = true;
-          if (t.releaseRisk) t.earlyTurn = { messages: [], bytes: 0, discarded: new Map() };
+          if (t.releaseRisk && this.#earlyTurns.size < earlyTurnSlots) {
+            t.earlyTurn = { messages: [], bytes: 0, discarded: new Map() };
+            this.#earlyTurns.add(t.earlyTurn);
+          } else if (t.releaseRisk) t.earlyUnavailable = true;
         } else if (meta.thread.status?.type !== 'active' || t.active !== (prepared.expectedTurnId ?? prepared.turnId)) return error('Turn is not active on this connection');
       }
       const beforeWrite = kind === 'call' ? () => {
         // The scoped slot and release lock cover metadata, queued dispatch and receipt processing.
+        if (writeGuard && !writeGuard(true)) return false;
         if (transaction) {
           if (transaction.conflict || admission.releasing !== transaction || !this.#canRelease(releaseId, admission)) return false;
           transaction.dispatched = true;
@@ -757,6 +792,7 @@ export class Bridge {
         if (t && (this.#threads.get(prepared.threadId) !== t || t.uncertain ||
             (start ? !t.starting || t.active : t.active !== (prepared.expectedTurnId ?? prepared.turnId)))) return false;
         dispatched = true;
+        if (t) { t.lastBridgeActivityAt = Date.now(); t.activityVersion++; }
         markDispatched(unknownReceipt);
         return true;
       } : undefined;
@@ -789,6 +825,7 @@ export class Bridge {
         })) throw new Error('Native Turn scope mismatch');
         if (t.earlyTurn) {
           const early = t.earlyTurn;
+          this.#earlyTurns.delete(early);
           t.earlyTurn = undefined;
           t.active = id;
           this.pending.fileTurnStarted(prepared.threadId, id);
@@ -806,6 +843,10 @@ export class Bridge {
           if (this.pending.list(prepared.threadId).length) this.events.append({ source: 'bridge', method: 'bridge/pendingRequest',
             params: { threadId: prepared.threadId } });
           if ((globalOverflow || discarded?.completed) && t.completedDuringStart !== id) t.uncertain = true;
+        }
+        if (t.earlyUnavailable) {
+          this.events.append({ source: 'bridge', method: 'bridge/eventGap', params: { threadId: prepared.threadId, turnId: id } }, { gap: true });
+          if (turn.status === 'inProgress') t.uncertain = true;
         }
         if (turn.status === 'inProgress' && t.completedDuringStart !== id) {
           t.active = id;
@@ -867,6 +908,97 @@ export class Bridge {
     }
   }
 
+  #admissionRows(filter) {
+    const now = Date.now();
+    const directories = new Map();
+    const rows = [];
+    for (const [threadId, thread] of this.#threads) {
+      const { cwd, generation, name, lastBridgeActivityAt, activityVersion } = thread;
+      if (cwd.length > 4096 || this.sanitize(cwd) !== cwd || this.sanitize(threadId) !== threadId) continue;
+      if (!directories.has(cwd)) directories.set(cwd, this.boundary.isCurrentDirectory(cwd));
+      if (!directories.get(cwd)) continue;
+      const idle = !thread.releasing && !thread.releaseUnknown && this.#canRelease(threadId, thread);
+      const status = thread.active || thread.starting ? 'active' : idle ? 'idleCandidate' : 'blocked';
+      const blockedReason = thread.isolation ? 'isolated' : thread.releaseUnknown || thread.uncertain ? 'uncertain' :
+        thread.releasing ? 'releasing' : status === 'active' ? 'active' : idle ? null : 'pendingWork';
+      const row = { threadId, cwd, generation, ...(name && { name }), status, blockedReason, lastBridgeActivityAt, activityVersion };
+      if (matchesAdmission(row, filter, now)) rows.push(row);
+    }
+    return rows.sort((a, b) => (a.lastBridgeActivityAt ?? Infinity) - (b.lastBridgeActivityAt ?? Infinity) ||
+      (a.threadId < b.threadId ? -1 : Number(a.threadId !== b.threadId)));
+  }
+  async releaseResource({ epoch, ...params }) {
+    if (this.#accountRouting) await this.verifyAccountRouting();
+    if (epoch !== this.epoch) throw scopeError('Stale epoch');
+    this.#checkAccountScope();
+    if (!this.#releaseEnabled) throw new BridgeRequestError('Only viewing is supported on this connection');
+    const request = resourceInput(releaseAction, params);
+    const store = this.#threadResources;
+    if (request.action === 'preview') {
+      this.#check(epoch);
+      return store.summary(store.create(this.#admissionRows(request.filter), request));
+    }
+    const batch = store.get(request.preview);
+    if (request.action === 'inspect') {
+      if (batch.steps[batch.next]?.state === 'inFlight' && !batch.busy) await this.#collectRelease(batch, batch.steps[batch.next]);
+      this.#checkAccountScope();
+      const rows = batch.steps.map(({ row, state, receipt }, index) => this.boundary.isCurrentDirectory(row.cwd)
+        ? { index, ...row, state, ...(receipt && { receipt }) } : { index, state });
+      return { ...store.summary(batch), ...store.page(rows, request, [batch.id, request.limit]) };
+    }
+    if (request.action === 'stop') store.stop(batch);
+    if (request.action === 'confirm') { this.#check(epoch); store.confirm(batch); }
+    if (request.action === 'next') {
+      if (!batch.confirmed || request.index > batch.next || request.index >= batch.steps.length) {
+        throw new BridgeRequestError('Confirm the preview and request its current item');
+      }
+      const step = batch.steps[request.index];
+      if (request.index === batch.next && !batch.busy) {
+        if (step.state === 'inFlight') await this.#collectRelease(batch, step);
+        else if (!batch.stopped && batch.expires > Date.now()) {
+          this.#check(epoch);
+          const { threadId, generation, activityVersion, cwd } = step.row;
+          const current = thread => !batch.stopped && thread.cwd === cwd && thread.activityVersion === activityVersion &&
+            this.#canRelease(threadId, thread) && matchesAdmission({ ...thread, threadId, status: 'idleCandidate' }, batch.filter, Date.now());
+          if (!this.#threads.has(threadId) || this.#threads.get(threadId).generation !== generation || !current(this.#threads.get(threadId)) ||
+              !this.boundary.isCurrentDirectory(cwd)) {
+            step.state = 'skipped'; batch.next++;
+          } else {
+            batch.busy = true;
+            step.state = 'inFlight';
+            try {
+              const receipt = await this.#write({ method: unsubscribeMethod, params: { threadId }, requestKey: step.requestKey },
+                generation, batch.ledger, current, [batch.id, generation]);
+              this.#settleRelease(batch, step, receipt);
+            } catch (cause) {
+              if (cause?.code === 'scopeRejected' && !this.#accountScopeChanged) { step.state = 'skipped'; batch.next++; }
+              else { step.state = 'unknown'; batch.next++; store.stop(batch); }
+            } finally { batch.busy = false; }
+          }
+        }
+      }
+    }
+    this.#checkAccountScope();
+    return store.summary(batch);
+  }
+  async #collectRelease(batch, step) {
+    if (!step.rpcId) return;
+    batch.busy = true;
+    try {
+      const receipt = await batch.ledger.receive({ epoch: this.epoch, rpcId: step.rpcId, waitMs: 0 });
+      this.#settleRelease(batch, step, receipt);
+    } finally { batch.busy = false; }
+  }
+  #settleRelease(batch, step, receipt) {
+    step.rpcId = receipt.rpcId;
+    if (receipt.state === 'pending') return;
+    step.receipt = receipt;
+    step.state = receipt.state === 'ok' ? 'success' : receipt.state === 'unknown' ? 'unknown' :
+      ['threadBusy', 'scopeRejected'].includes(receipt.error?.code) ? 'skipped' : 'failed';
+    batch.next++;
+    if (step.state === 'unknown') this.#threadResources.stop(batch);
+  }
+
   async query(args, { waitMs, progress } = {}) {
     fields(args, ['method', 'params', 'expectedEpoch']);
     if (args.method === 'bridge/status') {
@@ -881,7 +1013,9 @@ export class Bridge {
         rpcCapacity: { ledger: this.ledger.usage, native: this.connection.rpcCapacity ?? null, eventWindows: this.events.windowCount,
           ...(this.#releasedThreads && { releasedThreads: this.#releasedThreads.usage }),
           threads: { admitted: this.#threads.size, opening: this.#starts, unconfirmedStarts: this.#unconfirmedStarts,
-            unconfirmedResumes: this.#unconfirmedResumes.size, limit: 32 } },
+          unconfirmedResumes: this.#unconfirmedResumes.size, limit: null, releaseThreshold: this.threadReleaseThreshold,
+          releaseSuggested: this.#threads.size >= this.threadReleaseThreshold, admissionRiskLimit },
+          eventCache: this.#eventCacheUsage() },
         sandbox, approvalPolicy, approvalsReviewer, browserApprovals: this.browserApprovals,
         defaultModel: defaultModel ?? null, defaultReasoningEffort: defaultReasoningEffort ?? null,
         tempArtifactsDir: this.sanitize(tempArtifactsDir ?? null),
@@ -890,6 +1024,14 @@ export class Bridge {
     }
     if (this.#accountRouting) await this.verifyAccountRouting();
     this.#check(args.expectedEpoch);
+    if (args.method === 'bridge/thread_admissions') {
+      const request = resourceInput(admissionList, args.params ?? {});
+      const rows = this.#admissionRows(request.filter);
+      const counts = { idleCandidate: 0, active: 0, blocked: 0 };
+      for (const row of rows) counts[row.status]++;
+      return { epoch: this.epoch, state: 'ok', result: { canRelease: this.#releaseEnabled,
+        counts, ...this.#threadResources.page(rows, request, [request.filter, request.limit]) } };
+    }
     if (!queryMethods.includes(args.method) || !this.boundary.methods.includes(args.method)) throw new BridgeRequestError('Method not allowed');
     const params = args.params ?? {};
     return this.#submit({ epoch: this.epoch, method: args.method, params, progress },
@@ -898,19 +1040,30 @@ export class Bridge {
         : 'Native connection closed before the read could be verified. Get the current epoch from bridge/status before retrying.'), waitMs);
   }
   async call(args) {
-    fields(args, ['method', 'params', 'expectedEpoch', 'requestKey']);
+    fields(args, ['method', 'params', 'expectedEpoch', 'requestKey', 'expectedAdmissionGeneration']);
     if (this.#accountRouting) await this.verifyAccountRouting();
     this.#check(args.expectedEpoch);
     identifier(args.requestKey);
     if (!callMethods.includes(args.method) || !this.boundary.methods.includes(args.method)) throw new BridgeRequestError('Method not allowed');
-    return this.#submit({ epoch: this.epoch, requestKey: args.requestKey, method: args.method, params: args.params },
-      context => this.#run('call', args.method, args.params, context), dispatched => dispatched ? unknownWrite()
-        : error('Native connection closed before the write was dispatched'));
+    const generation = args.expectedAdmissionGeneration === undefined ? undefined : identifier(args.expectedAdmissionGeneration);
+    if (generation !== undefined && (args.method === 'thread/start' || args.method === 'thread/resume')) throw scopeError('Admission generation requires an existing Thread');
+    return this.#write(args, generation);
   }
-  async #submit(args, run, onDisconnect, waitMs = this.waitMs) {
+  #write(args, generation, ledger = this.ledger, current = () => true, writeScope = generation) {
+    const guard = generation === undefined ? undefined : (dispatch = false) => {
+      const thread = this.#threads.get(args.params?.threadId);
+      if (thread?.generation === generation && this.boundary.isCurrentDirectory(thread.cwd) && current(thread)) return true;
+      if (dispatch) return false;
+      throw scopeError('Thread admission or selection changed');
+    };
+    return this.#submit({ epoch: this.epoch, requestKey: args.requestKey, method: args.method, params: args.params,
+      beforeNew: guard, writeScope }, context => this.#run('call', args.method, args.params, context, guard),
+    dispatched => dispatched ? unknownWrite() : error('Native connection closed before the write was dispatched'), this.waitMs, ledger);
+  }
+  async #submit(args, run, onDisconnect, waitMs = this.waitMs, ledger = this.ledger) {
     try {
-      const id = this.ledger.submit(args, run, onDisconnect);
-      const receipt = await this.ledger.receive({ epoch: this.epoch, rpcId: id, waitMs }, { returnPendingAtCapacity: true });
+      const id = ledger.submit(args, run, onDisconnect);
+      const receipt = await ledger.receive({ epoch: this.epoch, rpcId: id, waitMs }, { returnPendingAtCapacity: true });
       if (this.#accountRouting) await this.verifyAccountRouting();
       if (this.#accountScopeChanged && args.requestKey !== undefined &&
           (receipt.state !== 'error' || (receipt.error?.category === 'nativeError' && receipt.error.stage !== 'preflight'))) {

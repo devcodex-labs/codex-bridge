@@ -102,6 +102,8 @@
     "src/progress.mjs",
     "src/protocol.mjs",
     "src/task-registry.mjs",
+    "src/thread-admissions.html",
+    "src/thread-resources.mjs",
     "src/user-input.mjs"
   ]
 }

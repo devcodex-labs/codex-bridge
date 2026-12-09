@@ -422,10 +422,12 @@ test('Thread long poll is scoped and disconnect cancels waits without consuming 
   events.disconnect(); await assert.rejects(pending, /closed/);
 });
 
-test('early Thread capacity eviction is visible as gap, admitted buffers not evicted', () => {
+test('early identity eviction is visible as a gap and does not restrict admission', () => {
   const events = new ThreadEvents('e', { maxThreads: 1 });
   events.append(note('a', 1)); events.append(note('b', 1)); events.admit('a');
   assert.equal(events.read({ epoch: 'e', threadId: 'a' }).gap, true);
-  assert.equal(events.append(note('b', 2)), false);
-  assert.throws(() => events.admit('b'), /capacity/);
+  assert.equal(events.append(note('b', 2)), true);
+  events.admit('b');
+  assert.equal(events.has('a'), true);
+  assert.equal(events.has('b'), true);
 });

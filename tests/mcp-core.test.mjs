@@ -153,6 +153,31 @@ test('MCP Apps card resource and UI-only submit tool are available in browser mo
   assert.deepEqual(seen, accepted);
 });
 
+test('Thread resources card and host fallback require the exact Connector identity', async t => {
+  const seen = [];
+  const bridge = {
+    query: async args => { seen.push(args); return { state: 'ok', result: { items: [], total: 0, canRelease: false } }; },
+    releaseResource: async args => { seen.push(args); return { stopped: true }; }
+  };
+  const deviceId = 'a'.repeat(64), token = randomBytes(32).toString('base64url');
+  const admissionsHtml = await readFile(new URL('../src/thread-admissions.html', import.meta.url), 'utf8');
+  assert.doesNotThrow(() => new Function(admissionsHtml.match(/<script>([\s\S]+)<\/script>/)[1]));
+  const http = await startMcp({ bridge, token, port: 0, admissionsHtml, deviceRouting: { deviceId } });
+  const client = new Client({ name: 'thread-resource-fixture', version: '1' });
+  t.after(async () => { await client.close(); await new Promise(resolve => http.close(resolve)); });
+  await client.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${http.address().port}/mcp`), {
+    requestInit: { headers: { 'x-codex-bridge-token': token } }
+  }));
+  const tool = (name, arguments_) => client.callTool({ name, arguments: arguments_ });
+  const card = 'codex_thread_admissions_card', scope = { epoch: 'fixture', expectedDeviceId: deviceId };
+  assert.equal((await tool(card, { ...scope, expectedDeviceId: 'b'.repeat(64) })).isError, true);
+  assert.equal((await tool('codex_query', { method: 'bridge/thread_admissions', expectedEpoch: 'fixture' })).isError, true);
+  assert.deepEqual(seen, []);
+  assert.equal((await tool(card, scope)).structuredContent.deviceId, deviceId);
+  assert.equal((await tool('codex_thread_resources', { ...scope, request: { action: 'list' } })).structuredContent.canRelease, false);
+  assert.equal((await client.readResource({ uri: 'ui://codex-bridge/thread-admissions.html' })).contents[0].text, admissionsHtml);
+});
+
 test('MCP progress resource opens and refreshes only through read-only tools', async t => {
   const token = randomBytes(32).toString('base64url');
   const seen = [];

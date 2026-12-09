@@ -386,14 +386,20 @@ test('R01-F01 a turnless elicitation cannot inherit an early or unobserved Turn'
   assert.deepEqual(bridge.pending.list(threadId), []);
 });
 
-test('A1.3 explicit release permits more than 32 sequential admissions', async t => {
-  const { bridge, connection, a, call } = await fixture(t, { nativeProtocol: releaseProtocol() });
+test('A1.3 threshold advises release without blocking admissions', async t => {
+  const { bridge, connection, a, call } = await fixture(t, { nativeProtocol: releaseProtocol(), rpcLedgerOptions: { capacity: 300 } });
   const attempts = [];
-  for (let n = 0; n < 33; n++) attempts.push(await call('thread/start', { cwd: a }));
+  for (let n = 1; n <= 200; n++) {
+    attempts.push(await call('thread/start', { cwd: a }));
+    if ([31, 32, 33, 129, 200].includes(n)) {
+      const threads = (await bridge.query({ method: 'bridge/status' })).result.rpcCapacity.threads;
+      assert.equal(threads.admitted, n);
+      assert.equal(threads.releaseSuggested, n >= 32);
+      assert.equal(threads.limit, null);
+    }
+  }
   const admitted = attempts.filter(response => response.state === 'ok');
-  assert.equal(admitted.length, 32);
-  assert.equal(attempts.filter(response => response.error?.code === 'threadCapacity').length, 1);
-  t.diagnostic('Fixed capacity fixture dispatched 32 sequential starts and rejected the 33rd');
+  assert.equal(admitted.length, 200);
   const firstId = admitted[0].result.thread.id;
   assert.equal((await call(unsubscribeMethod, { threadId: firstId })).result.status, 'unsubscribed');
   for (let i = 0; i < 34; i++) {
@@ -401,16 +407,51 @@ test('A1.3 explicit release permits more than 32 sequential admissions', async t
     assert.equal(opened.state, 'ok');
     assert.equal((await call(unsubscribeMethod, { threadId: opened.result.thread.id })).state, 'ok');
   }
-  assert.equal((await bridge.query({ method: 'bridge/status' })).result.rpcCapacity.threads.admitted, 31);
+  assert.equal((await bridge.query({ method: 'bridge/status' })).result.rpcCapacity.threads.admitted, 199);
   assert.equal(connection.history.filter(x => x.method === unsubscribeMethod).length, 35);
 });
 
-test('A1.3 33 concurrent admission attempts still respect the 32 Thread bound', async t => {
+test('A1.3 33 concurrent admission attempts respect the 32 outstanding risk slots', async t => {
   const { a, call, connection } = await fixture(t, { nativeProtocol: releaseProtocol() });
   const outcomes = await Promise.all(Array.from({ length: 33 }, () => call('thread/start', { cwd: a })));
   assert.equal(outcomes.filter(response => response.state === 'ok').length, 32);
-  assert.equal(outcomes.filter(response => response.error?.code === 'threadCapacity').length, 1);
+  assert.equal(outcomes.filter(response => response.error?.code === 'admissionRiskBusy').length, 1);
   assert.equal(connection.history.filter(rpc => rpc.method === 'thread/start').length, 32);
+});
+
+test('fixed release preview releases 1000 idle Threads independently of the saturated ordinary write pool', { timeout: 60000 }, async t => {
+  const { bridge, connection, a, start, call } = await fixture(t, { nativeProtocol: releaseProtocol() });
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  for (let i = 0; i < 1000; i++) {
+    if ([248, 496, 744].includes(i)) now += 30 * 60000 + 1;
+    assert.ok(await start(a));
+  }
+  const list = async params => (await bridge.query({ method: 'bridge/thread_admissions', expectedEpoch: 'e', params })).result;
+  const page1 = await list({});
+  assert.equal(page1.total, 1000);
+  assert.equal(page1.items.length, 20);
+  assert.equal((await list({ cursor: page1.nextCursor })).items.length, 20);
+  await assert.rejects(list({ cursor: page1.nextCursor, filter: { idle: '3d' } }), /list changed/);
+  const manage = (action, fields) => bridge.releaseResource({ epoch: 'e', action, ...fields });
+  const batch = await manage('preview', { selection: { kind: 'matching' } });
+  assert.equal(batch.selected, 1000);
+  assert.equal((await manage('inspect', { preview: batch.preview })).items.length, 20);
+  await assert.rejects(manage('next', { preview: batch.preview, index: 0 }), /Confirm/);
+  await manage('confirm', { preview: batch.preview });
+  now += 6 * 60000;
+  const usage = bridge.ledger.usage;
+  assert.equal(usage.writes, 256);
+  assert.equal((await call('thread/start', { cwd: a })).error.code, 'rpcBusy');
+  const step = index => manage('next', { preview: batch.preview, index });
+  await Promise.all([step(0), step(0)]);
+  await step(0);
+  let result;
+  for (let i = 1; i < 1000; i++) result = await step(i);
+  assert.equal(result.counts.success, 1000);
+  assert.equal(connection.history.filter(entry => entry.method === unsubscribeMethod).length, 1000);
+  assert.equal(bridge.ledger.usage.writes, 256);
+  assert.equal((await list({})).total, 0);
 });
 
 test('A1.3 release receipt, old keys, cursors and approvals stay bound to their admission', async t => {
@@ -464,6 +505,86 @@ test('A1.3 release receipt, old keys, cursors and approvals stay bound to their 
   assert.equal((await poll(id)).messages.length, 0);
   assert.equal((await poll(other, otherSnapshot.nextCursor)).gap, false);
   assert.equal((await bridge.query({ method: 'bridge/status' })).result.rpcCapacity.eventWindows, 2);
+});
+
+test('old admission keys can recover original receipts but cannot dispatch on a resumed generation', async t => {
+  const { bridge, connection, start, call, a } = await fixture(t, { nativeProtocol: releaseProtocol() });
+  const threadId = await start(a);
+  const generation = async () => (await bridge.query({ method: 'bridge/thread_admissions', expectedEpoch: 'e' })).result.items[0].generation;
+  const old = await generation();
+  const request = { method: unsubscribeMethod, expectedEpoch: 'e', params: { threadId }, expectedAdmissionGeneration: old, requestKey: 'generation-test' };
+  const receipt = await bridge.call(request);
+  assert.equal(receipt.state, 'ok');
+  assert.equal((await call('thread/resume', { threadId })).state, 'ok');
+  const current = await generation();
+  assert.notEqual(old, current);
+  assert.deepEqual(await bridge.call(request), receipt);
+  await assert.rejects(bridge.call({ ...request, requestKey: 'old-card-new-key' }), /admission or selection changed/);
+  await assert.rejects(bridge.call({ ...request, expectedAdmissionGeneration: current }), /key conflict/);
+  await assert.rejects(bridge.releaseResource({ epoch: 'e', action: 'preview', selection: { kind: 'ids', targets: [{ threadId, generation: old }] } }), /changed/);
+  assert.equal(connection.history.filter(entry => entry.method === unsubscribeMethod).length, 1);
+});
+
+test('fixed release preview skips new activity, keeps denials, and stops after a disconnected item', async t => {
+  const { bridge, connection, start, call, a } = await fixture(t, { nativeProtocol: releaseProtocol() });
+  for (let i = 0; i < 4; i++) await start(a);
+  const { result: { items } } = await bridge.query({ method: 'bridge/thread_admissions', expectedEpoch: 'e' });
+  const [changed, denied, lost, unsent] = items.map(row => row.threadId);
+  const manage = (action, fields) => bridge.releaseResource({ epoch: 'e', action, ...fields });
+  const { preview } = await manage('preview', { selection: { kind: 'matching' } });
+  await manage('confirm', { preview });
+  const turn = await call('turn/start', { threadId: changed, input: turnInput });
+  connection.complete(changed, turn.result.turn.id);
+  const onWire = Promise.withResolvers();
+  const send = connection.request.bind(connection);
+  t.mock.method(connection, 'request', (method, params, guard, lane) => {
+    const original = send(method, params, guard, lane);
+    if (method !== unsubscribeMethod) return original;
+    if (params.threadId === denied) return { promise: original.promise.then(() => ({ error: { code: -32000, message: 'fixture denied' } })) };
+    if (params.threadId === lost) {
+      onWire.resolve();
+      return { promise: new Promise(() => {}) };
+    }
+    assert.fail('Unexpected release dispatch');
+  });
+  assert.equal((await manage('next', { preview, index: 0 })).counts.skipped, 1);
+  assert.equal((await manage('next', { preview, index: 1 })).counts.failed, 1);
+  const pending = manage('next', { preview, index: 2 });
+  await onWire.promise;
+  connection.close('fixture disconnect');
+  await pending;
+  const report = await manage('inspect', { preview });
+  assert.equal(report.stopped, true);
+  assert.deepEqual(report.items.map(row => [row.threadId, row.state]),
+    [[changed, 'skipped'], [denied, 'failed'], [lost, 'unknown'], [unsent, 'unsent']]);
+  assert.ok(report.items[2].receipt.rpcId);
+});
+
+test('a signed terminal checkpoint with globally evicted events reconciles through bounded native history', async t => {
+  const { bridge, connection, a, call, start } = await fixture(t);
+  const threadId = await start(a);
+  const { result: { turn: { id: turnId } } } = await call('turn/start', { threadId, input: turnInput });
+  const scope = { epoch: 'e', threadId, turnId };
+  const open = await bridge.progress(scope);
+  connection.emit('notification', { method: 'error', params: { threadId, turnId, willRetry: false,
+    error: { message: 'fixture error', codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 503 } } } } });
+  connection.complete(threadId, turnId);
+  for (let i = 0; i < 51; i++) connection.emit('notification', { method: 'item/completed', params: { threadId, turnId,
+    item: { type: 'commandExecution', status: 'completed' } } });
+  const provisional = await bridge.progress({ ...scope, ...progressPosition(open) });
+  assert.equal(provisional.nativeErrorDetails.httpStatusCode, 503);
+  assert.equal(provisional.terminalUnconfirmed, true);
+  const other = await start(a);
+  bridge.events.contentBudget = 512;
+  for (let i = 0; i < 12; i++) bridge.events.append({ method: 'thread/name/updated', params: { threadId: other, threadName: 'x'.repeat(100) } });
+  connection.threads.get(threadId).turns = [{ id: turnId, status: 'failed', items: [] }];
+  const resumed = await bridge.progress({ ...scope, ...progressPosition(provisional) });
+  assert.ok(resumed.notices.includes('gap'));
+  assert.ok(resumed.notices.includes('conflictingStatus'));
+  assert.equal(resumed.status, 'unknown');
+  assert.equal(resumed.nativeErrorDetails.httpStatusCode, 503);
+  assert.equal(connection.history.filter(entry => entry.method === 'thread/turns/list' && entry.p.threadId === threadId).length, 1);
+  assert.equal(connection.history.filter(entry => entry.method === 'turn/start').length, 1);
 });
 
 test('A1.3 scoped reads, native activity and unresolved approval replies prevent release', async t => {
@@ -4215,7 +4336,8 @@ test('A1.2 expired resume preflight ignores late account pages and retains no op
   late({ data: [], nextCursor: 'fixture-next-page' });
   await new Promise(resolve => setImmediate(resolve));
   const { threads } = (await status()).result.rpcCapacity;
-  assert.deepEqual(threads, { admitted: 2, opening: 0, unconfirmedStarts: 0, unconfirmedResumes: 0, limit: 32 });
+  assert.deepEqual(threads, { admitted: 2, opening: 0, unconfirmedStarts: 0, unconfirmedResumes: 0, limit: null,
+    releaseThreshold: 32, releaseSuggested: false, admissionRiskLimit: 32 });
   assert.equal(writes.filter(rpc => rpc.method === 'thread/list').length, 1);
   assert.equal(writes.filter(rpc => rpc.method === 'thread/resume').length, 0);
   assert.equal((await call('thread/resume', { threadId }, 'verified-new-attempt')).state, 'ok');
@@ -4243,15 +4365,16 @@ test('A1.2 unknown native start and resume charge admission until epoch retireme
   assert.equal((await call('thread/resume', { threadId: saved }, 'no-unsafe-resume')).error.code, 'threadUncertain');
   await assert.rejects(poll(saved), /not admitted/);
   assert.equal(writes.filter(rpc => rpc.method === 'thread/resume').length, 1);
-  for (let n = 0; n < 29; n++) {
+  for (let n = 0; n < 31; n++) {
     const response = await lost('thread/start', { cwd }, `lost-start-${n}`);
     assert.equal(response.threadId, undefined);
   }
   const { threads } = (await status()).result.rpcCapacity;
-  assert.deepEqual(threads, { admitted: 2, opening: 0, unconfirmedStarts: 29, unconfirmedResumes: 1, limit: 32 });
+  assert.deepEqual(threads, { admitted: 2, opening: 0, unconfirmedStarts: 31, unconfirmedResumes: 1, limit: null,
+    releaseThreshold: 32, releaseSuggested: false, admissionRiskLimit: 32 });
   assert.equal(connection.rpcCapacity.abandoned, 0);
-  assert.equal((await call('thread/start', { cwd }, 'beyond-admission')).error.code, 'threadCapacity');
-  assert.equal(writes.filter(rpc => rpc.method === 'thread/start').length, 31);
+  assert.equal((await call('thread/start', { cwd }, 'beyond-admission')).error.code, 'admissionRiskBusy');
+  assert.equal(writes.filter(rpc => rpc.method === 'thread/start').length, 33);
   await assert.rejects(poll('thread-5'), /not admitted/);
   assert.equal((await call('turn/steer', { threadId: b, expectedTurnId: turnB, input: turnInput })).state, 'ok');
 });
@@ -4276,7 +4399,8 @@ test('A1.2 an unidentified start fences a concurrent resume before admission', a
   startReply();
   await assert.rejects(poll(saved), /not admitted/);
   assert.deepEqual((await status()).result.rpcCapacity.threads,
-    { admitted: 2, opening: 0, unconfirmedStarts: 1, unconfirmedResumes: 1, limit: 32 });
+    { admitted: 2, opening: 0, unconfirmedStarts: 1, unconfirmedResumes: 1, limit: null,
+      releaseThreshold: 32, releaseSuggested: false, admissionRiskLimit: 32 });
 });
 
 test('bounded history reports a large event gap in its own Thread and preserves dispatch facts on an unverified frame', async t => {
