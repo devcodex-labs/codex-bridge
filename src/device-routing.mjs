@@ -94,8 +94,8 @@ export function selectDevice({ candidates, task, chosenDeviceId, boundDeviceId, 
 
   if (task && observed.some(({ device, binding }) => {
     if (binding?.state === 'notFound') return false;
-    // A bound observation without a device ID still prevents new task creation.
-    return !explicitNewTask || device.deviceId === chosenDeviceId || binding?.state === 'bound';
+    // An anonymous connector cannot be ruled out as the task owner.
+    return !explicitNewTask || !device.deviceId || device.deviceId === chosenDeviceId || binding?.state === 'bound';
   })) return blocked('task-ownership-unknown');
   const available = candidates.filter(device => device.ready && device.cwd);
   if (chosenDeviceId) {

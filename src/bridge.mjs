@@ -978,6 +978,7 @@ export class Bridge {
         checkBinding();
         return this.ledger.receiveProgress({ epoch, ...history }, progress);
       },
+      isolated: () => { checkBinding(); return !!admission.isolation; },
       seal: (cursor, history) => this.#progressContinuations.seal(scope, cursor, history),
       supports: (method, field) => this.boundary.methods.includes(method) &&
         (field === undefined || this.protocol.fields.get(method)?.has(field)),
@@ -985,11 +986,6 @@ export class Bridge {
         !admission.releasing && !admission.uncertain && admission.active === turnId && admission.verifiedTurn === turnId
     }, resume);
     checkBinding();
-    if (admission?.isolation) {
-      if (!view.notices.includes('threadFault')) view.notices.push('threadFault');
-      if (view.status === 'inProgress') view.status = 'unknown';
-      delete view.waiting;
-    }
     return view;
   }
   async #checkApprovalScope({ epoch, threadId, requestHandle }) {

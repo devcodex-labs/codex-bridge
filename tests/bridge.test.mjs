@@ -1328,6 +1328,41 @@ test('progress keeps native errors across provisional completion until the event
   }
 });
 
+test('progress preserves errors when a Thread is isolated while reading completed Turn history', { timeout: 10000 }, async t => {
+  const nativeProtocol = { ...protocol, notification: (method, params) =>
+    protocol.notification(method, params) && (method !== 'item/completed' || params.item !== undefined) };
+  const { bridge, connection, a, call, start } = await fixture(t, { nativeProtocol });
+  const threadId = await start(a);
+  const { result: { turn: { id: turnId } } } = await call('turn/start', { threadId, input: turnInput });
+  const scope = { epoch: 'e', threadId, turnId };
+  const opened = await bridge.progress(scope);
+  const reached = Promise.withResolvers(), history = Promise.withResolvers();
+  const original = connection.request.bind(connection);
+  t.mock.method(connection, 'request', (method, params, guard, lane) => {
+    if (method !== 'thread/items/list') return original(method, params, guard, lane);
+    reached.resolve(params.turnId);
+    return { promise: history.promise };
+  });
+  connection.emit('notification', { method: 'error', params: { threadId, turnId, willRetry: false,
+    error: { message: 'fixture provider error', codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 503 } } } } });
+  connection.complete(threadId, turnId);
+
+  const reading = bridge.progress({ ...scope, ...progressPosition(opened) });
+  assert.equal(await reached.promise, turnId);
+  connection.emit('notification', { method: 'item/completed', params: { threadId, turnId } });
+  history.resolve({ result: { data: [], nextCursor: null } });
+
+  const snapshot = await reading;
+  assert.equal(typeof snapshot.continuation, 'string');
+  const resumed = await bridge.progress({ ...scope, ...progressPosition(snapshot) });
+  assert.deepEqual(resumed.events, []);
+  for (const view of [snapshot, resumed]) assert.ok(view.notices.includes('threadFault'));
+  const errorState = ({ status, nativeError, nativeErrorDetails }) =>
+    [status, nativeError, nativeErrorDetails?.reason, nativeErrorDetails?.httpStatusCode];
+  const expected = ['unknown', true, 'serviceUnavailable', 503];
+  assert.deepEqual([errorState(snapshot), errorState(resumed)], [expected, expected]);
+});
+
 test('progress keeps errors when a later page loses events after a completed Turn', async t => {
   const { bridge, connection, a, call, start } = await fixture(t);
   const { read } = await progressSdk(t, bridge);

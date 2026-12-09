@@ -326,10 +326,12 @@ export async function readProgress(scope, cursor, reads, resume) {
     const result = await historyResult(scope, history, notices, resume?.method === items ? resume : undefined);
     view.result ??= result;
   }
-  if (!terminal.has(view.status)) delete view.result;
+  // Admission can be isolated while awaiting history after the last event page.
+  if (reads.isolated?.()) notices.add('threadFault');
+  const threadFault = notices.has('threadFault');
   const provisional = terminal.has(view.status) && (page.hasMore || terminalGap);
   const conflict = notices.has('conflictingStatus');
-  if (verified && !provisional && !conflict && !notices.has('threadFault')) {
+  if (verified && !provisional && !conflict && !threadFault) {
     if (view.status === 'completed') view.nativeError = false;
     if (view.status === 'completed' || view.status === 'interrupted') delete view.nativeErrorDetails;
   }
@@ -358,10 +360,13 @@ export async function readProgress(scope, cursor, reads, resume) {
       notices.add('historyUnavailable');
     }
   }
+  // Keep terminal evidence in the checkpoint without reporting isolated success.
+  if (threadFault && (view.status === 'completed' || view.status === 'inProgress')) view.status = 'unknown';
+  if (!terminal.has(view.status)) delete view.result;
   const pendingHere = (reads.pending?.() ?? page.pendingRequests)
     .filter(({ params }) => params?.threadId === threadId && params?.turnId === turnId);
   view.pendingApprovals = pendingHere.filter(request => nativeCardKind(request) === 'approval').length;
-  if (view.state === 'ready' && view.status === 'inProgress' && reads.active() && !view.nativeError && !notices.has('threadFault')) {
+  if (view.state === 'ready' && view.status === 'inProgress' && reads.active() && !view.nativeError && !threadFault) {
     const waiting = pendingHere.map(request => nativeCardKind(request) === 'question'
       ? (request.params.isBlocking === true ? 'userInput' : undefined) : nativeCardKind(request));
     view.waiting = ['userInput', 'form', 'url', 'approval'].find(kind => waiting.includes(kind));

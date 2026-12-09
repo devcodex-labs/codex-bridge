@@ -210,11 +210,14 @@ test('two device connectors select a compatible device, ask on ambiguity and kee
   const unknownBinding = { ...task, binding: { state: 'unknown' } };
   const unknownA = { ...atA, task: unknownBinding };
   const offlineB = { ...atB, ready: false, task: unknownBinding };
-  for (const other of [offlineB, { ...offlineB, ready: true }, { ready: false }]) {
+  for (const other of [offlineB, { ...offlineB, ready: true }]) {
     assert.deepEqual(await select([atA, other], explicitNew), {
       state: 'selected', deviceId: a.deviceId, epoch: a.epoch, cwd: first.cwd
     });
   }
+  const anonymousCandidates = [{ ready: false }, { ready: false, task: unknownBinding }];
+  assert.deepEqual(await Promise.all(anonymousCandidates.map(other => select([atA, other], explicitNew))),
+    anonymousCandidates.map(() => ({ state: 'blocked', reason: 'task-ownership-unknown' })));
   assert.equal((await select([unknownA, atB], explicitNew)).reason, 'task-ownership-unknown');
   assert.equal((await select([atA, offlineB], { ...explicitNew, chosenDeviceId: b.deviceId })).reason, 'task-ownership-unknown');
   assert.equal((await select([atA, offlineB], { task, chosenDeviceId: a.deviceId })).reason, 'task-ownership-unknown');
