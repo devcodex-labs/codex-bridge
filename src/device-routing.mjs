@@ -70,7 +70,14 @@ export function selectDevice({ candidates, task, chosenDeviceId, boundDeviceId, 
   if (new Set(identities).size !== identities.length) return blocked('duplicate-device');
   const observed = candidates.map(device => ({ device, binding: task && device.task?.projectId === task.projectId &&
     device.task?.taskKey === task.taskKey ? device.task.binding : undefined }));
-  const explicitNewTask = newTask === true && Boolean(task && chosenDeviceId);
+  if (newTask && (!task || !chosenDeviceId || boundDeviceId || boundThreadId)) {
+    return blocked('invalid-new-task-routing');
+  }
+  // An owner without an identity cannot be resumed, but a reported binding still blocks creation.
+  if (newTask) {
+    const anonymousBinding = observed.find(({ device, binding }) => !device.deviceId && binding?.state === 'bound');
+    if (anonymousBinding) return blocked(anonymousBinding.binding.archived ? 'task-archived' : 'task-already-bound');
+  }
   const owners = new Set(observed.flatMap(({ device, binding }) => {
     if (binding?.state === 'bound') return device.deviceId ? [device.deviceId] : [];
     return binding?.state === 'foreign' || binding?.state === 'boundUnavailable' ? [binding.deviceId] : [];
@@ -78,6 +85,7 @@ export function selectDevice({ candidates, task, chosenDeviceId, boundDeviceId, 
 
   if (boundDeviceId || owners.size) {
     if (!boundDeviceId && owners.size > 1) {
+      if (newTask) return blocked('conflicting-task-bindings');
       const choices = observed.flatMap(({ device, binding }) => device.deviceId && binding?.state === 'bound' && !binding.archived
         ? [{ deviceId: device.deviceId, cwd: binding.cwd, ready: device.ready }] : []);
       return choices.length > 1 ? { state: 'needsSelection', reason: 'confirm-original-task-device', choices }
@@ -89,14 +97,18 @@ export function selectDevice({ candidates, task, chosenDeviceId, boundDeviceId, 
     if (!match?.device.ready || match.binding?.state !== 'bound') return blocked('bound-device-unavailable');
     if (match.binding.archived) return blocked('task-archived');
     if (boundThreadId && match.binding.threadId !== boundThreadId) return blocked('task-thread-mismatch');
-    return explicitNewTask ? blocked('task-already-bound') : selected(match.device, match.binding);
+    return newTask ? blocked('task-already-bound') : selected(match.device, match.binding);
   }
 
-  if (task && observed.some(({ device, binding }) => {
-    if (binding?.state === 'notFound') return false;
-    // An anonymous connector cannot be ruled out as the task owner.
-    return !explicitNewTask || !device.deviceId || device.deviceId === chosenDeviceId || binding?.state === 'bound';
-  })) return blocked('task-ownership-unknown');
+  if (newTask) {
+    const target = observed.find(({ device }) => device.deviceId === chosenDeviceId);
+    if (!target?.device.ready || !target.device.cwd) return blocked('chosen-device-unavailable');
+    if (target.binding?.state !== 'notFound') return blocked('task-ownership-unknown');
+    // Unknown observations on other devices do not establish a binding or block a genuinely new task.
+    return selected(target.device);
+  }
+
+  if (task && observed.some(({ binding }) => binding?.state !== 'notFound')) return blocked('task-ownership-unknown');
   const available = candidates.filter(device => device.ready && device.cwd);
   if (chosenDeviceId) {
     const match = available.find(device => device.deviceId === chosenDeviceId);

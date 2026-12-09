@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { access, chmod, link, mkdir, mkdtemp, readFile, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { access, chmod, link, mkdir, mkdtemp, readFile, realpath, rename, rm, rmdir, stat, symlink, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -137,7 +137,7 @@ test('MCP exposes one registry schema, requires admission for bind, and keeps se
   const registryTool = tools.find(tool => tool.name === 'codex_task_registry');
   assert.deepEqual(registryTool.inputSchema.properties.action.enum, ['lookup', 'bind', 'update', 'archive']);
   assert.equal(registryTool.inputSchema.additionalProperties, false);
-  assert.match(client.getInstructions(), /Only lookup notFound permits thread\/start/);
+  assert.match(client.getInstructions(), /Only lookup notFound on the selected device for the exact task and cwd permits thread\/start/);
   assert.match(tools.find(tool => tool.name === 'codex_call').description, /never fall through to thread\/start/);
   const call = args => client.callTool({ name: 'codex_task_registry', arguments: args });
   const denied = await call({ ...f.args, threadId: randomUUID() });
@@ -169,10 +169,26 @@ test('two device connectors select a compatible device, ask on ambiguity and kee
     const sanitize = createSanitizer([f.secret]);
     const registry = createTaskRegistry({ dataRoot: f.dataRoot, directory: boundary.directory, sanitize, deviceId });
     let calls = 0;
+    let ready = true;
+    // Native RPC is a stub; transport, tool schemas, boundary and registry are real.
     const bridge = {
-      query: async () => ({ epoch, state: 'ok', result: { ready: true } }),
-      call: async () => { calls++; return { state: 'ok' }; },
-      assertTaskRegistryAdmission: f.assertAdmission
+      query: async () => ({ epoch, state: 'ok', result: { ready } }),
+      call: async ({ method, params, expectedEpoch, requestKey }) => {
+        calls++;
+        if (method === 'thread/start') {
+          assert.equal(expectedEpoch, epoch);
+          assert.equal(params.cwd, f.cwd);
+          assert.ok(requestKey);
+          const threadId = randomUUID();
+          f.admitted.add(threadId);
+          return { state: 'ok', epoch, result: { thread: { id: threadId, cwd: params.cwd } } };
+        }
+        return { state: 'ok' };
+      },
+      assertTaskRegistryAdmission: scope => {
+        assert.equal(scope.expectedEpoch, epoch);
+        f.assertAdmission({ ...scope, expectedEpoch: fixtureEpoch });
+      }
     };
     const token = randomBytes(32).toString('base64url');
     const server = await startMcp({ bridge, token, port: 0, taskRegistry: registry,
@@ -186,7 +202,8 @@ test('two device connectors select a compatible device, ask on ambiguity and kee
       requestInit: { headers: { 'X-Codex-Bridge-Token': token } }
     }));
     const tool = (name, args) => client.callTool({ name, arguments: args }).then(reply => reply.structuredContent);
-    return { tool, deviceId, epoch, probe: args => tool('codex_device_probe', args), calls: () => calls };
+    return { tool, deviceId, epoch, probe: args => tool('codex_device_probe', args), calls: () => calls,
+      setReady: value => { ready = value; }, listTools: () => client.listTools(), instructions: () => client.getInstructions() };
   }
   const a = await connector(first, 'a'.repeat(64), fixtureEpoch);
   const b = await connector(second, 'b'.repeat(64), randomUUID());
@@ -215,18 +232,57 @@ test('two device connectors select a compatible device, ask on ambiguity and kee
       state: 'selected', deviceId: a.deviceId, epoch: a.epoch, cwd: first.cwd
     });
   }
-  const anonymousCandidates = [{ ready: false }, { ready: false, task: unknownBinding }];
-  assert.deepEqual(await Promise.all(anonymousCandidates.map(other => select([atA, other], explicitNew))),
-    anonymousCandidates.map(() => ({ state: 'blocked', reason: 'task-ownership-unknown' })));
+  // T01/T02: either device works with the other offline, including a failed probe represented as ready:false.
+  for (const [target, targetCwd, other] of [[a, first.cwd, b], [b, second.cwd, a]]) {
+    other.setReady(false);
+    const offline = await other.probe({ task });
+    assert.equal(offline.ready, false);
+    const targetProbe = await target.probe({ task });
+    const selection = { task, chosenDeviceId: target.deviceId, newTask: true };
+    const result = { state: 'selected', deviceId: target.deviceId, epoch: target.epoch, cwd: targetCwd };
+    assert.deepEqual(await select([offline, targetProbe], selection), result);
+    assert.deepEqual(await select([{ ready: false }, targetProbe], selection), result);
+    other.setReady(true);
+  }
+  // T03/T04: anonymity and unknown remote ownership are not evidence of an existing binding.
+  const anonymousCandidates = [{ ready: false }, { ready: false, task: unknownBinding },
+    { ready: false, task: atB.task }];
+  for (const other of anonymousCandidates) {
+    assert.deepEqual(await select([atA, other], explicitNew), {
+      state: 'selected', deviceId: a.deviceId, epoch: a.epoch, cwd: first.cwd
+    });
+  }
   assert.equal((await select([unknownA, atB], explicitNew)).reason, 'task-ownership-unknown');
-  assert.equal((await select([atA, offlineB], { ...explicitNew, chosenDeviceId: b.deviceId })).reason, 'task-ownership-unknown');
+  // T06/T07/T08: target readiness, authorization and same-task absence are all required.
+  assert.equal((await select([atA, offlineB], { ...explicitNew, chosenDeviceId: b.deviceId })).reason, 'chosen-device-unavailable');
+  assert.equal((await select([atA, outsideB], { ...explicitNew, chosenDeviceId: b.deviceId })).reason, 'chosen-device-unavailable');
+  const wrongTaskAtA = await a.probe({ task: { ...task, taskKey: 'different-task' } });
+  assert.equal((await select([wrongTaskAtA, atB], explicitNew)).reason, 'task-ownership-unknown');
   assert.equal((await select([atA, offlineB], { task, chosenDeviceId: a.deviceId })).reason, 'task-ownership-unknown');
-  assert.equal((await select([atA, offlineB], { task, newTask: true })).reason, 'task-ownership-unknown');
+  // T12: unknown historical ownership is not eligible for fallback.
+  assert.equal((await select([atA, { ready: false }], { task, chosenDeviceId: a.deviceId })).reason, 'task-ownership-unknown');
+  // T16: newTask is never interpreted as a legacy route or a continuation.
+  for (const args of [{ task, newTask: true }, { chosenDeviceId: a.deviceId, newTask: true },
+    { ...explicitNew, boundDeviceId: a.deviceId },
+    { ...explicitNew, boundDeviceId: a.deviceId, boundThreadId: first.args.threadId }]) {
+    assert.deepEqual(await select([atA, atB], args), { state: 'blocked', reason: 'invalid-new-task-routing' });
+  }
   assert.equal((await select([atA, atA], explicitNew)).reason, 'duplicate-device');
   for (const candidates of [[atB], [{ ...atA, ready: false }, atB], [{ ...atA, cwd: null }, atB]]) {
     assert.equal((await select(candidates, explicitNew)).reason, 'chosen-device-unavailable');
   }
   assert.equal(await access(first.dir).then(() => 'created', e => e.code), 'ENOENT');
+  assert.equal(a.calls() + b.calls(), 0);
+  await mkdir(first.dir, { mode: 0o700 });
+  await writeFile(first.file, 'false', { mode: 0o600 });
+  try {
+    const registryUnavailable = await a.probe({ task });
+    assert.deepEqual(registryUnavailable.task.binding, { state: 'unknown' });
+    assert.equal((await select([registryUnavailable, atB], explicitNew)).reason, 'task-ownership-unknown');
+  } finally {
+    await rm(first.file);
+    await rmdir(first.dir);
+  }
 
   // A new registry entry persists its device. A known task stays on the same Thread.
   const bind = await a.tool('codex_task_registry', { ...first.args, expectedDeviceId: a.deviceId });
@@ -241,14 +297,28 @@ test('two device connectors select a compatible device, ask on ambiguity and kee
   assert.equal((await select([bound, atB], explicitNew)).reason, 'task-already-bound');
   const foreign = { ...atB, task: { ...task, binding: { state: 'foreign', deviceId: a.deviceId } } };
   assert.equal((await select([atA, foreign], explicitNew)).reason, 'bound-device-unavailable');
-  assert.equal((await select([atB, { ready: false, task: bound.task }], {
-    ...explicitNew, chosenDeviceId: b.deviceId
-  })).reason, 'task-ownership-unknown');
+  // T09: anonymous observations explicitly reporting a binding still block.
+  for (const reported of [bound.task.binding, { state: 'foreign', deviceId: a.deviceId },
+    { state: 'boundUnavailable', deviceId: a.deviceId }]) {
+    const reason = reported.state === 'bound' ? 'task-already-bound' : 'task-bound-to-another-device';
+    assert.deepEqual(await select([atB, { ready: false, task: { ...task, binding: reported } }], {
+      ...explicitNew, chosenDeviceId: b.deviceId
+    }), { state: 'blocked', reason });
+  }
   const archived = { ...bound, task: { ...task, binding: { ...bound.task.binding, archived: true } } };
   assert.equal((await select([archived, atB], explicitNew)).reason, 'task-archived');
   assert.equal((await select([atB, { ready: false }], { task, boundDeviceId: a.deviceId })).reason, 'bound-device-unavailable');
+  a.setReady(false);
+  const offlineOwner = await a.probe({ task });
+  assert.equal(offlineOwner.ready, false);
+  assert.equal((await select([atB, offlineOwner], { task, boundDeviceId: a.deviceId, boundThreadId: first.args.threadId })).reason,
+    'bound-device-unavailable');
+  a.setReady(true);
   const copiedBinding = { ...atB, task: { ...task, binding: { ...bound.task.binding, cwd: second.cwd, threadId: randomUUID() } } };
   assert.equal((await select([bound, copiedBinding], { task })).reason, 'confirm-original-task-device');
+  assert.equal((await select([bound, copiedBinding], explicitNew)).reason, 'conflicting-task-bindings');
+  const anonymousArchive = { ready: false, task: archived.task };
+  assert.equal((await select([atB, anonymousArchive], { ...explicitNew, chosenDeviceId: b.deviceId })).reason, 'task-archived');
   assert.equal((await select([bound, copiedBinding], { task, boundDeviceId: a.deviceId })).threadId, first.args.threadId);
   assert.equal((await select([bound, atB], { task, boundDeviceId: a.deviceId, boundThreadId: first.args.threadId })).threadId,
     first.args.threadId);
@@ -283,6 +353,42 @@ test('two device connectors select a compatible device, ask on ambiguity and kee
   assert.equal(b.calls(), 0);
   assert.equal((await a.tool('codex_call', request)).state, 'ok');
   assert.equal(a.calls(), 1);
+
+  const { tools } = await a.listTools();
+  assert.match(a.instructions(), /Never mark a historical task or an unknown dispatch outcome as new/);
+  assert.match(tools.find(tool => tool.name === 'codex_device_select').description, /Unknown observations on other devices do not block this route/);
+  assert.match(tools.find(tool => tool.name === 'codex_call').description, /Only lookup notFound on the selected device/);
+
+  // T05: eight independent tasks use one device choice, with four dispatches in flight at once.
+  b.setReady(false);
+  async function dispatch(i) {
+    const identity = { ...task, taskKey: 'independent-' + i };
+    const observations = [await a.probe({ task: identity }), { ready: false }];
+    const route = await select(observations, { task: identity, chosenDeviceId: a.deviceId, newTask: true });
+    assert.deepEqual(route, { state: 'selected', deviceId: a.deviceId, epoch: a.epoch, cwd: first.cwd });
+    const scope = { expectedDeviceId: route.deviceId, expectedEpoch: route.epoch };
+    const key = { ...identity, cwd: route.cwd };
+    const lookup = await a.tool('codex_task_registry', { action: 'lookup', ...key, expectedDeviceId: route.deviceId });
+    assert.equal(lookup.state, 'notFound');
+    const receipt = await a.tool('codex_call', { ...scope, method: 'thread/start',
+      params: { cwd: route.cwd }, requestKey: 'independent-start-' + i });
+    assert.equal(receipt.state, 'ok');
+    assert.equal(receipt.epoch, route.epoch);
+    assert.equal(receipt.result.thread.cwd, route.cwd);
+    const { id: threadId } = receipt.result.thread;
+    const result = await a.tool('codex_task_registry', { ...scope, ...key, action: 'bind', threadId });
+    assert.equal(result.state, 'bound');
+    assert.equal(result.binding.deviceId, a.deviceId);
+    const confirmed = await a.tool('codex_task_registry', { ...key, action: 'lookup' });
+    assert.equal(confirmed.binding.threadId, threadId);
+    return threadId;
+  }
+  const ids = [];
+  for (let i = 0; i < 4; i++) ids.push(await dispatch(i));
+  ids.push(...await Promise.all([4, 5, 6, 7].map(dispatch)));
+  assert.equal(new Set(ids).size, 8);
+  assert.equal(a.calls(), 9);
+  assert.equal(b.calls(), 0);
 });
 
 test('directory-free lookup finds legacy bindings and reports a different recorded owner', async t => {
