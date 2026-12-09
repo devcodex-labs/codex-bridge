@@ -1,0 +1,49 @@
+# AGENTS.md
+
+## Project purpose
+Codex Bridge is a lightweight bridge between AI hosts and a local Codex execution environment. It exposes scoped MCP tools/resources, connects to the local Codex App Server, and returns native execution state and results. Keep it a bridge, not an agent platform.
+
+## Responsibility boundaries
+
+### AI host
+The AI host (such as ChatGPT) owns user-intent understanding, requirements and task breakdown, device/connector choice, deciding how many native Threads to use, assigning development/review/verification roles, ordering and coordinating work, cross-session context handoff, evidence synthesis, and final acceptance. Bridge exposes reliable primitives; it does not orchestrate workflows or decide business outcomes.
+
+### Codex CLI
+Codex CLI owns its executable and runtime, user login and authentication, `CODEX_HOME` and CLI configuration, and the native App Server launch entry point. Bridge locates, validates, launches, and diagnoses the CLI. On supported Linux systems, interactive `start` and `configure` can offer to download, verify, and install a pinned official Codex CLI release into Bridge's user data directory when the CLI is missing. Installation requires user confirmation. On other platforms, Bridge uses an existing CLI or a configured executable. Bridge must not implement the CLI, Codex account OAuth, or model inference. It must not collect, manage, or replace Codex user credentials.
+
+### Codex App Server and native runtime
+Codex owns native Thread/Turn lifecycle, model/provider calls and inference, Plan and native collaboration modes, native events, command/file/MCP tool execution, and native user-input and approval protocols. Bridge must use supported, schema-validated native APIs and adapt their results; do not recreate or impersonate native capabilities.
+
+### Operating system and native sandbox
+Codex and the operating system enforce actual process, filesystem, network, and sandbox restrictions. Bridge validates request boundaries such as allowedRoots, canonical cwd, Thread, epoch, requestKey and native policy receipts. Bridge does not implement an OS sandbox, firewall, network filter, or privilege-escalation system.
+
+### Codex Bridge
+Bridge owns its local MCP server, tools, resources and MCP Apps contracts; lifecycle supervision for the local Codex App Server process and local Tunnel Runtime; protection of Bridge's own local Tunnel credentials; device identity and multi-device routing; request/epoch/Thread/directory scope validation; idempotent RPC receipts and recovery; the lightweight local Task Registry (one primary native Thread per task); native-event projection into progress, user-input and approval interactions; and safe, redacted diagnostics.
+
+Bridge does not own Codex login credentials, model inference, external MCP provider implementations, browser automation engines, Git workflow decisions, task orchestration, or final acceptance.
+
+### Tunnel, external MCP and host UI
+Bridge manages the local Tunnel Runtime lifecycle and its local credentials. The upstream hosted Tunnel/Connector service and remote access authorization belong to the platform provider. Each device uses its own Tunnel; local registries are not automatically shared, and native Threads do not migrate between machines.
+External MCP providers implement their own services. Browser automation is executed by Codex through configured browser MCP tools; Bridge is not a browser agent. Git commands are executed by Codex in the local workspace; Bridge does not decide branch, merge, or release policy.
+Bridge provides MCP Apps resources and interaction contracts; the host renders them. Client support must be verified per host and must not be assumed universal.
+
+## Engineering rules
+- Read the current source, relevant tests, and applicable docs before changing behavior. Treat the current main branch as the source of truth.
+- Prefer Codex native capabilities and existing project code. Make the smallest change that solves the confirmed need.
+- Do not add dependencies, databases, a central Hub, distributed locks, Agent Runtime, Workflow Engine, DAGs, role DSLs, or an admin UI without a demonstrated requirement and explicit approval.
+- Keep single-device use simple; multi-device support must not add unnecessary steps to single-device users.
+- Keep Task Registry lightweight. It binds task identifiers to native Threads; it is not a workflow scheduler or cross-device database.
+- Distinguish static checks, unit/integration tests, CI, isolated native tests, and real host acceptance. Never report one as another.
+- Redact tokens, API keys, cookies, credentials and sensitive log content. Unknown native write outcomes must be reconciled before retry; never blindly replay them.
+- Preserve native approval policy and required local human confirmation. Do not expose arbitrary RPC, shell, or filesystem access.
+- When user-facing documentation has English and Chinese counterparts, update both together when behavior changes. AGENTS.md is internal developer guidance and does not require a translated copy. Update support claims only when evidence exists.
+
+## Development workflow
+- Maintainers work directly on main. Do not create a develop branch, require PRs, or introduce a two-branch review workflow for maintainer changes.
+- Before editing, verify the branch and worktree; preserve unrelated user changes.
+- Run tests appropriate to the change, inspect the diff, and run git diff --check. Then commit and push main when authorized.
+- External contributors may still submit PRs targeting main.
+- Do not run unrelated full test suites just to satisfy process.
+
+## Operations requiring separate approval
+Publishing a release, npm publish, creating or moving a release tag, restarting the production Bridge, or changing production runtime configuration/credentials requires separate user authorization. Ordinary source edits and targeted tests do not imply that authorization.
