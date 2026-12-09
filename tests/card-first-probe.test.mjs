@@ -1,0 +1,81 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { runInNewContext } from 'node:vm';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import pkg from '../package.json' with { type: 'json' };
+import { actions, buildProbe, version } from './fixtures/card-first-probe.mjs';
+
+test('Card First probe resources and wire behavior without an HTTP listener', async t => {
+  assert.ok(pkg.files.every(path => !/^(tests|\*|\.)/.test(path)));
+  const mcp = buildProbe();
+  const client = new Client({ name: 'local-test', version: '1' });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  t.after(async () => { await client.close(); await mcp.close(); });
+  await mcp.connect(serverTransport);
+  await client.connect(clientTransport);
+  const { tools } = await client.listTools();
+  assert.deepEqual(tools.map(tool => tool.name).sort(), ['r3_probe_echo', 'r3_probe_open', 'r3_probe_second']);
+  assert.ok(tools.every(tool => tool.annotations.readOnlyHint));
+  const renderers = tools.filter(tool => tool._meta?.ui?.resourceUri);
+  assert.equal(renderers.length, 2);
+  const html = async name => (await client.readResource({ uri: renderers.find(tool => tool.name === name)._meta.ui.resourceUri })).contents[0].text;
+  assert.match(await html('r3_probe_second'), /<h1>R3 second iframe<\/h1>/);
+  assert.equal((await client.callTool(actions.second[1])).content[0].text, 'SECOND');
+  assert.equal((await client.callTool(actions.echo[1])).content[0].text, 'ECHO');
+  assert.equal((await client.callTool(actions.deny[1])).isError, true);
+
+  const status = {}, buttons = [], sent = [];
+  for (const id of Object.keys(actions)) buttons.push({ id, addEventListener(_, listener) { this.click = listener; } });
+  let receive, timeout;
+  const parent = { postMessage: (data, target) => sent.push({ data, target }) };
+  const origin = 'https://test.invalid';
+  const deliver = (data, sender = origin) => receive({ source: parent, origin: sender, data: { jsonrpc: '2.0', ...data } });
+  const script = (await html('r3_probe_open')).match(/<script>([\s\S]+)<\/script>/)[1];
+  runInNewContext(script, {
+    parent, window: { addEventListener: (_, cb) => { receive = cb; } },
+    document: { querySelector: () => status, querySelectorAll: () => buttons },
+    setTimeout: (cb, ms) => { assert.equal(ms, 25_000); timeout = cb; }, clearTimeout: () => { timeout = undefined; }
+  });
+  const click = (id, isTrusted = true) => buttons.find(button => button.id === id).click({ isTrusted });
+  assert.equal(sent[0].data.params.protocolVersion, version);
+  click('message');
+  assert.equal(sent.length, 1);
+  deliver({ id: 1, result: { protocolVersion: version, hostInfo: { name: 'host', version: '1' }, hostCapabilities: {} } });
+  assert.equal(sent[1].data.method, 'ui/notifications/initialized');
+  click('message', false);
+  assert.equal(sent.length, 2);
+  const reply = result => deliver({ id: sent.at(-1).data.id, result });
+  click('message');
+  assert.equal(sent.at(-1).target, origin);
+  assert.equal(sent.at(-1).data.params.role, 'user');
+  assert.equal(sent.at(-1).data.params.content[0].type, 'text');
+  click('message');
+  assert.equal(sent.length, 3);
+  deliver({ id: 2, result: {} }, 'https://other.invalid');
+  assert.equal(status.textContent, 'Waiting for host');
+  reply({ isError: true });
+  assert.match(status.textContent, /Rejected/);
+  click('echo');
+  reply({ content: [{ type: 'text', text: 'ECHO' }] });
+  assert.match(status.textContent, /in this card/);
+  click('context');
+  assert.equal(sent.at(-1).data.method, 'ui/update-model-context');
+  reply({});
+  click('second');
+  reply({ content: [{ type: 'text', text: 'SECOND' }] });
+  assert.match(status.textContent, /separate iframe/);
+  click('timeout');
+  const count = sent.length;
+  timeout();
+  reply({ content: [{ type: 'text', text: 'ECHO' }] });
+  assert.match(status.textContent, /Unknown outcome/);
+  assert.equal(sent.length, count);
+  click('echo');
+  deliver({ id: 'close', method: 'ui/resource-teardown' });
+  assert.equal(sent.at(-1).data.id, 'close');
+  assert.equal(status.textContent, 'Closed');
+  assert.equal(timeout, undefined);
+  click('echo');
+  assert.equal(sent.length, count + 2);
+});

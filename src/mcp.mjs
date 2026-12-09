@@ -41,11 +41,12 @@ const asyncProgress = 'Short tasks may be handled synchronously. Dispatch long t
 const instructions = [
   'The host independently analyzes requirements and architecture, questions necessity and scope, reviews sources and judges acceptance from evidence.',
   'Codex performs native local execution, tests and verification, and can assist analysis. Bridge discovers capabilities and relays scoped native facts and interactions.',
+  'Continue within the user’s authorized scope without asking again at each step. For a real decision, prefer host-provided choice buttons that name the action, target and scope of authorization, with text as a fallback. Simple or single-device tasks need no choice card.',
   'Choose by user intent. Simple tasks can run directly in Default. Plan is native planning, Goal is a persistent Thread-level objective, and Review is native code review.',
   'Use only methods advertised by bridge/status. Goal metadata may be read when available. Bridge does not expose Goal mutations or native Review dispatch.',
   'For browser tasks, ask native Codex to use chrome_dedicated by default, or chrome_headless for explicitly requested isolated work without human interaction. Respect the user’s explicit browser choice. If unavailable, report the limitation and ask before switching profiles. Do not select a personal profile by default or assume shared login or per-Thread isolation. Native Codex selects the actual MCP tools. Leave desktop interaction and credential entry to the appropriate user-authorized surface.',
   'Prefer continuing an existing Thread or Turn. Reconcile unknown writes before taking further action, respect native user confirmation, and report only verified outcomes.',
-  'A native Review can supply evidence for independent source review and acceptance decisions.'
+  'The host decides next steps, including commit, push or release, within the user’s authorization. Native completion is execution evidence. The host judges acceptance independently, and native Review can supply evidence.'
 ].join(' ');
 const tools = [
   ['codex_query', 'query', true,
@@ -68,7 +69,7 @@ const tools = [
     z.object({ method: id, params, expectedEpoch: id, expectedDeviceId: deviceIdentifier.optional(), requestKey: z.string().min(1).max(128) }).strict()],
   ['codex_receive', 'receive', true,
     'Read one Thread event window or an RPC receipt. A pending RPC can be polled with the same ID. If a query receipt expired, retry the scoped read. Polling never starts or cancels a Turn. ' +
-    'For item/tool/requestUserInput in pendingRequests, show the questions and available options to the person and wait for explicit answers. Never guess an answer or ask for credentials. ' +
+    'When cards or pendingRequests are returned, prefer the existing scoped native question or approval card when available. Otherwise present the request in text and follow its native confirmation flow. Wait for explicit answers, never ask for credentials, and never bypass local approval. ' +
     'A verified blocking question has expiresAt: null. If bridge/userInputUnavailable appears, explain the reason and check the native Turn state.',
     z.object({ epoch: id, threadId: id.optional(), rpcId: id.optional(), cursor: id.optional(), waitMs: z.number().int().min(0).max(30000).optional(), limit: z.number().int().min(1).max(100).optional(), detail: z.enum(['key', 'all']).optional() }).strict()],
   ['codex_respond', 'respond', false, 'Reply to one pending native request. For item/tool/requestUserInput, send result.answers keyed by the exact question IDs with {answers: ["exact option label"]}, only after the person explicitly answers. Never infer a choice or pass secrets. ' +
