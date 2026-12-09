@@ -231,7 +231,7 @@ async function main() {
     },
     verifyIdentity: signal => verifyNativeExecutable(executable, pinned, { signal }),
     makeBridge: connection => new Bridge({ connection, protocol, boundary, idKey, confirmLocal,
-      ...browserApproval.bridgeOptions, sanitize, nativeProxyVariables, codexVersion: pinned.version, threadReleaseThreshold,
+      ...browserApproval.bridgeOptions, sanitize, nativeProxyVariables, codexVersion: pinned.version, threadReleaseThreshold, deviceId,
       build: { ...build, instanceId, runId, snapshotHash }, nativeIdentity }),
     validateInitialization: protocol.initialization,
     reportDisconnect: diagnostic => process.stderr.write(`Native App Server disconnected (${diagnostic.reason}) ${JSON.stringify(diagnostic)}\n`)

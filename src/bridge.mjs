@@ -181,9 +181,9 @@ export class Bridge {
   #startupAccountRouting;
   constructor({ connection, protocol, boundary, idKey, confirmLocal, browserApprovals = false, sanitize = createSanitizer(),
     codexVersion = 'unknown', build = { state: 'unknown' }, nativeIdentity = null, nativeProxyVariables = [],
-    waitMs = 15000, rpcLedgerOptions, threadReleaseThreshold = 32 }) {
+    waitMs = 15000, rpcLedgerOptions, threadReleaseThreshold = 32, deviceId }) {
     Object.assign(this, { connection, protocol, boundary, sanitize, codexVersion, build, nativeIdentity,
-      nativeProxyVariables, waitMs, epoch: connection.epoch, browserApprovals, threadReleaseThreshold });
+      nativeProxyVariables, waitMs, epoch: connection.epoch, browserApprovals, threadReleaseThreshold, deviceId });
     this.ledger = new RpcLedger(this.epoch, rpcLedgerOptions);
     this.events = new ThreadEvents(this.epoch, { contentBudget: cacheBudget - earlyCacheBudget,
       active: id => { const t = this.#threads.get(id); return !!(t?.active || t?.starting); } });
@@ -864,7 +864,8 @@ export class Bridge {
           (t.verifiedTurn === result.turn.id || t.completedDuringStart === result.turn.id ||
             ['completed', 'failed', 'interrupted'].includes(result.turn.status))) {
         response.card = { view: 'progress', tool: 'codex_progress_card',
-          scope: { epoch: this.epoch, threadId: prepared.threadId, turnId: result.turn.id } };
+          scope: { epoch: this.epoch, threadId: prepared.threadId, turnId: result.turn.id,
+            ...(this.deviceId && { expectedDeviceId: this.deviceId, expectedAdmissionGeneration: t.generation }) } };
       }
       const { tempArtifactsDir } = this.boundary;
       if (tempArtifactsDir !== undefined && (reserved || method === 'thread/read')) {
@@ -1103,23 +1104,26 @@ export class Bridge {
     return { ...r, ...eventScope(t.releaseRisk), pendingRequests, threadFault: t.isolation ?? null };
   }
   async progress(args) {
-    fields(args, ['epoch', 'threadId', 'turnId', 'cursor', 'continuation']);
+    fields(args, ['epoch', 'threadId', 'turnId', 'cursor', 'continuation', 'expectedAdmissionGeneration']);
     const scope = { epoch: identifier(args.epoch), threadId: identifier(args.threadId), turnId: identifier(args.turnId) };
     const { epoch, threadId, turnId } = scope;
     if (epoch !== this.epoch) throw scopeError('Stale epoch');
     if (args.cursor !== undefined && args.continuation === undefined) {
       throw scopeError('Progress continuation required');
     }
-    const resume = args.continuation === undefined ? undefined : this.#progressContinuations.open(args.continuation, scope, args.cursor);
-    if (args.continuation !== undefined && typeof resume?.eventCursor !== 'string') throw scopeError('Invalid progress continuation');
     const admission = this.#threads.get(threadId);
-    const progress = { admission, turnId, fromReceipt: resume?.rpcId };
     const checkBinding = () => {
       this.#check(epoch);
-      if (!admission || this.#threads.get(threadId) !== admission || admission.releasing || admission.releaseUnknown) {
+      if (!admission || this.#threads.get(threadId) !== admission || admission.releasing || admission.releaseUnknown ||
+          (args.expectedAdmissionGeneration !== undefined && args.expectedAdmissionGeneration !== admission.generation)) {
         throw scopeError('Thread admission changed');
       }
     };
+    checkBinding();
+    const admissionScope = { ...scope, admissionGeneration: admission.generation, ...(this.deviceId && { deviceId: this.deviceId }) };
+    const resume = args.continuation === undefined ? undefined : this.#progressContinuations.open(args.continuation, admissionScope, args.cursor);
+    if (args.continuation !== undefined && typeof resume?.eventCursor !== 'string') throw scopeError('Invalid progress continuation');
+    const progress = { admission, turnId, fromReceipt: resume?.rpcId };
     const view = await readProgress(scope, args.cursor, {
       receive: options => this.receive(options),
       pending: () => { checkBinding(); return this.pending.list(threadId); },
@@ -1132,14 +1136,14 @@ export class Bridge {
         return this.ledger.receiveProgress({ epoch, ...history }, progress);
       },
       isolated: () => { checkBinding(); return !!admission.isolation; },
-      seal: (cursor, history) => this.#progressContinuations.seal(scope, cursor, history),
+      seal: (cursor, history) => this.#progressContinuations.seal(admissionScope, cursor, history),
       supports: (method, field) => this.boundary.methods.includes(method) &&
         (field === undefined || this.protocol.fields.get(method)?.has(field)),
       active: () => !!admission && this.#threads.get(threadId) === admission && !admission.isolation &&
         !admission.releasing && !admission.uncertain && admission.active === turnId && admission.verifiedTurn === turnId
     }, resume);
     checkBinding();
-    return view;
+    return { ...view, ...(this.deviceId && { deviceId: this.deviceId, admissionGeneration: admission.generation }) };
   }
   async #checkApprovalScope({ epoch, threadId, requestHandle }) {
     if (epoch !== this.epoch || this.#accountScopeChanged) return false;

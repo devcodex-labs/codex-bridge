@@ -525,6 +525,25 @@ test('old admission keys can recover original receipts but cannot dispatch on a 
   assert.equal(connection.history.filter(entry => entry.method === unsubscribeMethod).length, 1);
 });
 
+test('progress generation rejects an old card even on a cursor-free read after re-admission', async t => {
+  const deviceId = 'a'.repeat(64);
+  const { bridge, connection, start, call, a } = await fixture(t, { nativeProtocol: releaseProtocol(), deviceId });
+  const threadId = await start(a);
+  const accepted = await call('turn/start', { threadId, input: turnInput });
+  const { expectedDeviceId, expectedAdmissionGeneration, ...scope } = accepted.card.scope;
+  assert.equal(expectedDeviceId, deviceId);
+  connection.complete(threadId, scope.turnId);
+  connection.threads.get(threadId).turns = [{ id: scope.turnId, status: 'completed', items: [] }];
+  const old = await bridge.progress({ ...scope, expectedAdmissionGeneration });
+  assert.equal(old.admissionGeneration, expectedAdmissionGeneration);
+  assert.equal(old.deviceId, deviceId);
+  assert.equal((await call(unsubscribeMethod, { threadId })).state, 'ok');
+  assert.equal((await call('thread/resume', { threadId })).state, 'ok');
+  await assert.rejects(bridge.progress({ ...scope, expectedAdmissionGeneration }), /admission changed/);
+  await assert.rejects(bridge.progress({ ...scope, ...progressPosition(old) }), { code: 'scopeRejected' });
+  assert.notEqual((await bridge.progress(scope)).admissionGeneration, old.admissionGeneration);
+});
+
 test('fixed release preview skips new activity, keeps denials, and stops after a disconnected item', async t => {
   const { bridge, connection, start, call, a } = await fixture(t, { nativeProtocol: releaseProtocol() });
   for (let i = 0; i < 4; i++) await start(a);

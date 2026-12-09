@@ -16,6 +16,7 @@ const params = z.record(z.string(), z.unknown());
 const approvalScope = { epoch: id, threadId: id, requestHandle: id };
 const questionScope = { ...approvalScope, turnId: id };
 const progressScope = { epoch: id, threadId: id, turnId: id };
+const progressBinding = { expectedDeviceId: deviceIdentifier.optional(), expectedAdmissionGeneration: id.optional() };
 const progressLayout = z.array(z.enum(progressComponents)).min(1).max(progressComponents.length)
   .refine(components => new Set(components).size === components.length, 'Use each component at most once');
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
@@ -38,7 +39,11 @@ const taskRouting = 'Before dispatching a tracked task, call codex_task_registry
 const asyncProgress = 'Short tasks may be handled synchronously. Dispatch long tasks and tasks of unknown duration asynchronously. ' +
   'On a verified turn/start receipt, immediately show codex_progress_card with the exact epoch, threadId and turnId, then return control to the user. ' +
   'If native acceptance is pending, retain its RPC receipt and collect it with waitMs: 0 before opening the card. Do not repeatedly long-poll codex_receive. ' +
-  'Refresh Progress takes a read-only snapshot of the same Turn. It never dispatches work. Use a scoped text snapshot if the host cannot render MCP Apps.';
+  'Refresh Progress takes a read-only snapshot of the same Turn. It never dispatches work. Use a scoped text snapshot if the host cannot render MCP Apps. ' +
+  'A progress card message is a user intent, not a native receipt. Use its original Connector and check epoch, Thread, Turn and admission generation with codex_progress_read before acting. ' +
+  'For supplement and interrupt, verify the active Turn and authorization before a scoped turn/steer or turn/interrupt; pass the expected device and generation. ' +
+  'For handlePending, fetch scoped codex_receive, verify the same Turn and requestHandle, and let the person choose if multiple native requests match. Keep local approval requirements. ' +
+  'For inspect, viewResult and inspectFailure, use scoped native history without starting work. After interruption, inspect first and use a new turn/start in the same idle Thread only when authorized. For nextStep, verify the evidence and ask the person if a decision is needed. For a Git decision verify the project, branch and authorization; native completion does not establish acceptance.';
 const instructions = [
   'The host independently analyzes requirements and architecture, questions necessity and scope, reviews sources and judges acceptance from evidence.',
   'Codex performs native local execution, tests and verification, and can assist analysis. Bridge discovers capabilities and relays scoped native facts and interactions.',
@@ -167,7 +172,7 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
         'waiting (verified native request), verification (native execution evidence), updated (last successful check). ' +
         'Omit components for the default layout. For long or unknown-duration tasks, show the card before returning control to the user. ' +
         'Refresh Progress in the existing card uses codex_progress_read. Use a scoped text snapshot if the host cannot render MCP Apps.',
-        z.object({ ...progressScope, components: progressLayout.optional() }).strict(), { ui: { resourceUri: progressUi } }],
+        z.object({ ...progressScope, ...progressBinding, components: progressLayout.optional() }).strict(), { ui: { resourceUri: progressUi } }],
       ['codex_progress_read', 'progress', true,
         'Read a bounded snapshot for the exact native Turn without opening a card or dispatching work. ' +
         'The card uses this for manual and automatic refresh. Event reads do not long-poll. ' +
@@ -176,7 +181,7 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
         'A native command exit code describes execution only, without test counts or acceptance. Use text when cards are unsupported. ' +
         'For a follow-up read, pass the cursor and signed continuation from the same progress response and Turn. ' +
         'Event cursors from codex_receive are not accepted. Start a fresh read with only the Turn scope when the pair is unavailable.',
-        z.object({ ...progressScope, cursor: id.optional(),
+        z.object({ ...progressScope, ...progressBinding, cursor: id.optional(),
           continuation: z.string().min(1).max(progressContinuationLimit).optional() }).strict(), { ui: { visibility: ['model', 'app'] } }]
     );
   }
@@ -221,6 +226,9 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
         const { components, expectedDeviceId, ...request } = args;
         if (method === 'query' && request.method === 'bridge/thread_admissions' && expectedDeviceId === undefined) {
           throw new BridgeRequestError('Thread admissions require the expected device identity', 'scopeRejected');
+        }
+        if (method === 'progress' && request.expectedAdmissionGeneration !== undefined && expectedDeviceId === undefined) {
+          throw new BridgeRequestError('Progress generation requires the expected device identity', 'scopeRejected');
         }
         checkDevice(expectedDeviceId);
         const isStatus = method === 'query' && request.method === 'bridge/status';

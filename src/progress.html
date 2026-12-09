@@ -139,6 +139,19 @@
   </div>
   <p id="readAgeWarning" hidden></p>
   <p id="autoRefresh" hidden></p>
+  <section id="actionArea" class="rule" hidden>
+    <p id="actionStatus" role="status"></p>
+    <textarea id="supplementText" maxlength="2000" rows="3" hidden></textarea>
+    <button id="supplement" type="button" hidden></button>
+    <button id="interrupt" type="button" hidden></button>
+    <button id="interruptConfirm" type="button" hidden></button>
+    <button id="handlePending" type="button" hidden></button>
+    <button id="viewResult" type="button" hidden></button>
+    <button id="nextStep" type="button" hidden></button>
+    <button id="continueTask" type="button" hidden></button>
+    <button id="inspectFailure" type="button" hidden></button>
+    <button id="inspect" type="button" hidden></button>
+  </section>
   <div id="warning" class="notice" hidden><ul id="alerts"></ul><p id="noReplay"></p></div>
 </main>
 <script type="module">
@@ -187,6 +200,18 @@
     noReplay: ['Status could not be confirmed. Do not dispatch the task again. Refresh and try again.', '状态无法确认，请勿重复派发；刷新后再试。'],
     nativeError: ['Codex reported a task error. Open the local Codex session on the Bridge machine for details.',
       'Codex 执行出错。请在运行 Bridge 的设备上打开本地 Codex 会话查看详情。'],
+    supplement: ['Send additional instruction', '发送补充指令'],
+    interrupt: ['Request interruption', '请求中断'],
+    interruptConfirm: ['Confirm interruption (files stay changed)', '确认中断（保留文件改动）'],
+    handlePending: ['Review pending request', '查看待处理请求'],
+    viewResult: ['View result', '查看结果'], nextStep: ['Review the next step', '核对下一步'],
+    continueTask: ['Inspect and continue in this Thread', '核对后续接原 Thread'],
+    inspectFailure: ['Inspect failure', '核对失败原因'], inspect: ['Inspect state without starting work', '只读核对状态'],
+    actionFallback: ['Use this conversation to ask the host for the desired action.', '请在当前会话中向宿主说明要执行的操作。'],
+    actionSending: ['Sending request to host', '正在向宿主发送请求'],
+    actionAccepted: ['Host received the intent. Check the conversation for native acceptance and completion.', '宿主已收到意图。请在对话中核对原生接受和完成状态。'],
+    actionRejected: ['Host rejected the request. Use this conversation to continue.', '宿主拒绝了请求。请在当前会话中继续。'],
+    actionUnknown: ['Delivery is unknown. Check the conversation before trying again.', '送达状态未知。再次操作前请核对当前会话。'],
     gap: ['The event window has a gap.', '事件窗口存在缺口。'],
     eventTruncated: ['Some event details were truncated.', '部分事件详情已截断。'],
     historyPending: ['A native history query is pending. Wait and refresh manually.', '原生历史查询仍在等待。稍后手动刷新。'],
@@ -198,7 +223,7 @@
     stale: ['This card has expired. Check the task in the conversation before opening a new card.', '此卡片已失效。请核对会话中的任务后再打开新卡片。'],
     continuationExpired: ['The history read expired. Check the task before opening a new card.', '历史读取已过期。请核对任务后再打开新卡片。'],
     cursorInvalid: ['The refresh state has expired. Check the conversation before opening a new card.', '刷新状态已失效。请核对会话记录后再打开新卡片。'],
-    scopeChanged: ['The response could not be matched to this task. Check the conversation.', '无法确认刷新结果属于此任务。请核对会话记录。'],
+    scopeChanged: ['The card no longer matches this admission. Verify the scope in the conversation and open a new card.', '此卡片与当前接入不再匹配。请在会话中核对作用域后重新开卡。'],
     disconnected: ['Native connection is unavailable.', '原生连接不可用。'],
     readFailed: ['Refresh returned no verified snapshot. Any displayed details are from earlier reads.', '刷新未取得已核实的快照。已显示内容来自此前读取。'],
     invalidResponse: ['The refresh response has an invalid format or conflicting contents.', '刷新响应格式或内容无效。'],
@@ -250,10 +275,12 @@
   const id = value => typeof value === 'string' && value.length > 0 && value.length <= 512;
   const validScope = value => record(value) && Object.keys(value).length === scopeKeys.length && scopeKeys.every(key => id(value[key]));
   const sameScope = value => validScope(value) && scopeKeys.every(key => value[key] === scope[key]);
+  const validBinding = data => (data.deviceId === undefined && data.admissionGeneration === undefined) ||
+    (typeof data.deviceId === 'string' && /^[a-f0-9]{64}$/.test(data.deviceId) && id(data.admissionGeneration));
   const validContinuation = data => (data.cursor === undefined && data.continuation === undefined) ||
     (id(data.cursor) && typeof data.continuation === 'string' && data.continuation.length <= 16 * 1024 &&
       /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{43}$/.test(data.continuation));
-  const snapshot = data => validScope(data?.scope) &&
+  const snapshot = data => validScope(data?.scope) && validBinding(data) &&
     (data.state === 'ready' && statuses.has(data.status) || data.state === 'unverified' && data.status === 'unknown') &&
     !Object.hasOwn(data, 'error') && validContinuation(data) &&
     (data.notices === undefined || Array.isArray(data.notices) && data.notices.every(notice => typeof notice === 'string')) &&
@@ -278,6 +305,10 @@
   const protocolVersion = '2026-01-26';
   let hostOrigin, initialized = false, closed = false, blocked = false, busy = false;
   let sequence = 0, request, observer, scope, cursor, continuation;
+  let binding, hostCapabilities, interruptArmed = false, actionStatus;
+  const actionNames = ['supplement', 'interrupt', 'interruptConfirm', 'handlePending', 'viewResult', 'nextStep', 'continueTask', 'inspectFailure', 'inspect'];
+  const actionNodes = Object.fromEntries([...actionNames, 'actionArea', 'actionStatus', 'supplementText']
+    .map(key => [key, document.getElementById(key)]));
   let screen = 'connecting', view, issues = [], lastRead, lastReadTick;
   const waitLabels = { userInput: ['waitingForInput', 'inputHint'], approval: ['waitingForApproval', 'approvalHint'],
     form: ['waitingForForm', 'formHint'], url: ['waitingForAuthorization', 'urlHint'] };
@@ -348,6 +379,7 @@
       elements.pendingRow.hidden = !activeView || !number(view.pendingApprovals) || view.pendingApprovals === 0;
     }
     shownOutdated = readIsOld();
+    renderActions();
     renderClock();
     elements.autoRefresh.hidden = !activeView || !canRefreshAutomatically();
     elements.autoRefresh.textContent = label('autoRefresh');
@@ -399,6 +431,60 @@
     elements.noReplay.hidden = !warnReplay;
     scheduleClock();
   }
+  function availableActions() {
+    if (!scope || !view || closed || blocked) return [];
+    if (view.unverified || view.status === 'unknown' || issues.length || readIsOld() ||
+        view.notices.includes('threadFault') || view.notices.includes('conflictingStatus')) return ['inspect'];
+    if (view.status === 'inProgress' && view.waiting) return ['handlePending'];
+    if (view.status === 'inProgress' && !view.nativeError) return ['supplement', 'interrupt'];
+    if (view.status === 'completed') return ['viewResult', ...(view.plan?.some(step => step.status === 'pending') && !view.planStale && !view.planPartial ? ['nextStep'] : [])];
+    if (view.status === 'interrupted') return ['continueTask'];
+    return ['inspectFailure'];
+  }
+  function renderActions() {
+    if (!actionNodes.actionArea) return;
+    const actions = availableActions();
+    const supported = binding && record(hostCapabilities?.message?.text);
+    if (!actions.includes('interrupt')) interruptArmed = false;
+    actionNodes.actionArea.hidden = !actions.length;
+    actionNodes.actionStatus.textContent = actionStatus ? label(actionStatus) : supported ? '' : label('actionFallback');
+    for (const name of actionNames) {
+      const button = actionNodes[name];
+      button.textContent = label(name);
+      button.hidden = !supported || (name === 'interruptConfirm' ? !interruptArmed : !actions.includes(name));
+      button.disabled = busy || ['actionSending', 'actionUnknown'].includes(actionStatus);
+    }
+    actionNodes.supplementText.hidden = actionNodes.supplement.hidden;
+    actionNodes.supplementText.setAttribute('aria-label', label('supplement'));
+  }
+  async function sendIntent(name) {
+    if (busy || closed || blocked || !binding || !record(hostCapabilities?.message?.text) || actionStatus === 'actionUnknown' ||
+        !availableActions().includes(name)) return;
+    const text = name === 'supplement' ? actionNodes.supplementText.value.trim() : undefined;
+    if (name === 'supplement' && (!text || text.length > 2000)) { actionNodes.supplementText.focus?.(); return; }
+    interruptArmed = false;
+    busy = true;
+    actionStatus = 'actionSending';
+    render();
+    try {
+      const intent = { action: name, scope: { ...scope, ...binding }, ...(text && { instruction: text }) };
+      const result = await ask('ui/message', { role: 'user', content: [{ type: 'text', text:
+        'Codex Bridge progress card intent. Verify scope and authorization before acting.\n' + JSON.stringify(intent) }] });
+      actionStatus = result?.isError === true ? 'actionRejected' : record(result) &&
+        (result.isError === undefined || result.isError === false) ? 'actionAccepted' : 'actionUnknown';
+    } catch (error) {
+      actionStatus = ['rpcUnavailable', 'rpcParameters', 'hostUnavailable'].includes(error.message) ? 'actionRejected' : 'actionUnknown';
+    } finally {
+      busy = false;
+      if (!closed) { render(); scheduleRefresh(); }
+    }
+  }
+  for (const name of actionNames) actionNodes[name]?.addEventListener('click', event => {
+    if (!event.isTrusted || busy || closed || blocked || !binding || !record(hostCapabilities?.message?.text)) return;
+    if (name === 'interrupt') { if (availableActions().includes(name)) { interruptArmed = true; renderActions(); } return; }
+    if (name === 'interruptConfirm' && !interruptArmed) return;
+    return sendIntent(name === 'interruptConfirm' ? 'interrupt' : name);
+  });
   elements.language.addEventListener('change', () => {
     language = locale(elements.language.value) ?? 'en';
     pickedLanguage = true;
@@ -594,6 +680,7 @@
       const data = decodeResult(result);
       if (data.components !== undefined && !validLayout(data.components)) throw new Error('invalidResponse');
       scope = Object.freeze({ ...data.scope });
+      if (data.deviceId) binding = Object.freeze({ expectedDeviceId: data.deviceId, expectedAdmissionGeneration: data.admissionGeneration });
       if (data.components !== undefined) layout = Object.freeze([...data.components]);
       // Keep the status live region available for failure feedback even when it was omitted.
       const order = layout.includes('status') ? layout : ['status', ...layout];
@@ -625,7 +712,7 @@
     render();
     try {
       const read = async () => decodeResult(await ask('tools/call', { name: 'codex_progress_read',
-        arguments: { ...scope, ...(continuation && { cursor, continuation }) } }));
+        arguments: { ...scope, ...binding, ...(continuation && { cursor, continuation }) } }));
       let data;
       try { data = await read(); }
       catch (error) {
@@ -640,7 +727,8 @@
         data = await read();
       }
       if (closed) return;
-      if (!sameScope(data.scope)) readFailure('scopeChanged');
+      if (!sameScope(data.scope) || (binding && (binding.expectedDeviceId !== data.deviceId ||
+          binding.expectedAdmissionGeneration !== data.admissionGeneration))) readFailure('scopeChanged');
       else apply(data);
     } catch (error) {
       if (!closed) readFailure(error.message);
@@ -697,6 +785,7 @@
       document.documentElement.setAttribute('data-theme', data.hostContext.theme);
     }
     initialized = true;
+    hostCapabilities = data.hostCapabilities;
     screen = 'waiting';
     render();
     post({ method: 'ui/notifications/initialized', params: {} });

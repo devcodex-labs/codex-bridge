@@ -402,7 +402,7 @@ function progressIntentFixture({ gap = false } = {}) {
   };
 }
 
-async function openProgress(t, origin = 'https://fixture.invalid', initial = progressResult()) {
+async function openProgress(t, origin = 'https://fixture.invalid', initial = progressResult(), hostCapabilities = {}) {
   const host = await approvalHost(t, origin, { language: 'en', resource: 'progress' });
   const init = host.sent[0].message;
   assert.equal(init.method, 'ui/initialize');
@@ -410,7 +410,7 @@ async function openProgress(t, origin = 'https://fixture.invalid', initial = pro
   assert.equal(host.nodes.get('refresh').disabled, true);
   host.receive({ id: init.id, result: uiInit }, { source: {} });
   assert.equal(host.sent.length, 1);
-  host.receive({ id: init.id, result: { ...uiInit, hostContext: { locale: 'zh-CN' } } });
+  host.receive({ id: init.id, result: { ...uiInit, hostCapabilities, hostContext: { locale: 'zh-CN' } } });
   await uiTick();
   assert.equal(host.sent[1].message.method, 'ui/notifications/initialized');
   assert.equal(host.document.documentElement.lang, 'zh-CN');
@@ -421,6 +421,68 @@ async function openProgress(t, origin = 'https://fixture.invalid', initial = pro
   assert.equal(host.nodes.get('refresh').disabled, false);
   return host;
 }
+
+test('progress action intents require text capability, trusted clicks, and fixed admission scope', async t => {
+  const deviceId = 'a'.repeat(64), admissionGeneration = 'generation-1';
+  const facts = progressResult({ deviceId, admissionGeneration });
+  const fallback = await openProgress(t, undefined, facts, { message: { image: {} } });
+  assert.equal(fallback.nodes.get('supplement').hidden, true);
+  assert.match(fallback.nodes.get('actionStatus').textContent, /宿主/);
+  const host = await openProgress(t, undefined, facts, { message: { text: {} } });
+  assert.equal(host.nodes.get('supplement').hidden, false);
+  host.nodes.get('supplementText').value = 'Check the existing output';
+  await host.click('supplement', false);
+  assert.equal(host.sent.length, 2);
+  const sent = host.click('supplement');
+  const message = host.sent.at(-1).message;
+  assert.equal(message.method, 'ui/message');
+  const [, encoded] = message.params.content[0].text.split('\n');
+  assert.deepEqual(JSON.parse(encoded), { action: 'supplement', scope: { ...progressScope, expectedDeviceId: deviceId,
+    expectedAdmissionGeneration: admissionGeneration }, instruction: 'Check the existing output' });
+  await host.click('supplement');
+  assert.equal(host.sent.length, 3);
+  host.receive({ id: message.id, result: {} });
+  await sent;
+  assert.match(host.nodes.get('actionStatus').textContent, /宿主已收到意图/);
+  await host.click('interrupt');
+  assert.equal(host.sent.length, 3);
+  assert.equal(host.nodes.get('interruptConfirm').hidden, false);
+  const interrupt = host.click('interruptConfirm');
+  assert.match(host.sent.at(-1).message.params.content[0].text, /"action":"interrupt"/);
+  host.expireTimer(25000);
+  await interrupt;
+  assert.equal(host.sent.length, 4);
+  assert.match(host.nodes.get('actionStatus').textContent, /送达状态未知/);
+  const refreshing = host.click('refresh');
+  const read = host.sent.at(-1).message;
+  assert.equal(read.params.arguments.expectedAdmissionGeneration, admissionGeneration);
+  assert.equal(read.params.arguments.expectedDeviceId, deviceId);
+  host.receive({ id: read.id, result: { structuredContent: { ...facts.structuredContent, admissionGeneration: 'generation-2' } } });
+  await refreshing;
+  assert.equal(host.nodes.get('refresh').disabled, true);
+  assert.equal(host.nodes.get('supplement').hidden, true);
+});
+
+test('progress actions expose pending, terminal and read-only recovery without direct native writes', async t => {
+  const scoped = { deviceId: 'a'.repeat(64), admissionGeneration: 'generation-1' };
+  const capabilities = { message: { text: {} } };
+  for (const [facts, button] of [
+    [{ waiting: 'approval' }, 'handlePending'], [{ status: 'completed' }, 'viewResult'],
+    [{ status: 'interrupted' }, 'continueTask'], [{ status: 'failed' }, 'inspectFailure'],
+    [{ status: 'unknown', notices: ['threadFault'] }, 'inspect']
+  ]) {
+    const host = await openProgress(t, undefined, progressResult({ ...scoped, ...facts }), capabilities);
+    assert.equal(host.nodes.get(button).hidden, false);
+    assert.equal(host.nodes.get('supplement').hidden, true);
+    const sending = host.click(button);
+    const message = host.sent.at(-1).message;
+    assert.equal(message.method, 'ui/message');
+    host.receive({ id: 'close', method: 'ui/resource-teardown' });
+    await sending;
+    assert.deepEqual(host.sent.map(entry => entry.message.method), ['ui/initialize', 'ui/notifications/initialized', 'ui/message', undefined]);
+    assert.equal(host.nodes.get(button).hidden, true);
+  }
+});
 
 test('V4 progress lays out the same native facts for progress, waiting, evidence and a custom order', async t => {
   const facts = progressFacts(await readProgress(progressScope, undefined, progressIntentFixture()));
