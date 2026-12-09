@@ -74,4 +74,8 @@ npm publishing first requires a complete authenticated Release inventory, includ
 
 Before creating the GitHub release, the workflow checks that an anonymous download from npm matches the frozen tarball byte for byte by size and both digests. It reuses the Windows installation checks on those same bytes. At publication it checks npm latest and the existing stable GitHub releases. An older version can be completed without marking it Latest.
 
+After npm publishing, registry reads share a five-minute retry window with at most seven attempts per request phase. Retries cover HTTP 404, 429, 500, 502, 503 and 504, plus selected transient connection errors. Authentication, redirect, protocol and integrity failures stop the release. Logs include the request phase, HTTP status, curl exit code, attempt and elapsed time. Publishing to npm and writing the GitHub release are single attempts.
+
+npm 发布后，registry 读取共用五分钟重试窗口，每个请求阶段最多七次尝试。仅对 HTTP 404、429、500、502、503、504 及指定的瞬时连接错误重试。认证、重定向、协议和完整性错误会停止发布。日志记录请求阶段、HTTP 状态、curl 退出码、尝试次数和耗时。npm 发布与 GitHub Release 写入各自只执行一次。
+
 npm and GitHub Releases are separate operations. An external maintainer can still change release state after the inventory, and the GitHub publication job checks again for conflicts. If publishing stops after one succeeds, check the workflow logs, registry version and dist integrity, tag and release state (including drafts) before acting. Use the same verified workflow artifact to complete missing GitHub work under separate approval. An existing npm version blocks automatic re-publication. Compare bytes before manually completing a partial release; never overwrite assets or move a tag.

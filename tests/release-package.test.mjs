@@ -156,16 +156,114 @@ test('release workflow uses encoded scoped metadata URLs and only the canonical 
   const fixture = path.join(dir, 'registry.json');
   const integrity = 'sha512-fixture';
   const pkg = { name: packageName, version: release, dist: { tarball: url, integrity } };
-  for (const [entry, status] of [[pkg, 0], [{ ...pkg, name: 'codex-bridge' }, 1],
+  for (const [entry, status] of [[pkg, 0], [{ ...pkg, name: 'codex-bridge' }, 1], [{ ...pkg, version: '1.0.3' }, 1],
     [{ ...pkg, dist: { ...pkg.dist, tarball: registry + '/codex-bridge/-/codex-bridge-1.0.2.tgz' } }, 1],
     [{ ...pkg, dist: { ...pkg.dist, tarball: url.replace('registry.npmjs.org', 'example.invalid') } }, 1],
-    [{ ...pkg, dist: { ...pkg.dist, integrity: 'sha512-other' } }, 1]]) {
-    writeFileSync(fixture, JSON.stringify(entry));
+    [{ ...pkg, dist: { ...pkg.dist, integrity: 'sha512-other' } }, 1], ['private-output-not-json', 1]]) {
+    writeFileSync(fixture, typeof entry === 'string' ? entry : JSON.stringify(entry));
     const result = spawnSync(process.execPath, ['--input-type=module', '-', fixture, release, integrity, url], {
       input: registryCheck, env: { ...process.env, BRIDGE_NPM_PACKAGE: packageName }, encoding: 'utf8', timeout: 10_000
     });
     assert.ifError(result.error);
     assert.equal(result.status, status, result.stderr);
+    assert.doesNotMatch(result.stderr, /private-output-not-json/);
+  }
+});
+
+test('release registry reads retry bounded transient failures and preserve the frozen tarball gate', t => {
+  const yaml = workflow();
+  const helper = yaml.match(/^ {10}registry_get\(\) \{[\s\S]+?^ {10}\}$/m)?.[0];
+  const tarballGate = yaml.match(/^ {10}registry_get tarball .+\n[\s\S]+?^ {10}fi$/m)?.[0];
+  assert.ok(helper && tarballGate, 'Production registry retry and tarball verification must be present');
+  const dir = mkdtempSync(path.join(tmpdir(), 'bridge-registry-retry-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const archive = 'frozen bytes';
+  const run = (sequences, { budget = 300, payload = archive, verifyTarball = false } = {}) => {
+    writeFileSync(path.join(dir, 'responses'), sequences.join('\n') + '\n');
+    writeFileSync(path.join(dir, 'payload'), payload);
+    writeFileSync(path.join(dir, 'calls'), '');
+    const result = runBash(`set -euo pipefail
+cd "$FIXTURE"
+scratch=.
+curl() {
+  local status rc output='' count
+  count=$(wc -l < calls)
+  printf '%s\\n' "$*" >> calls
+  read -r status rc <<< "$(sed -n "$((count + 1))p" responses)"
+  while (($#)); do
+    if [[ "$1" == --output ]]; then output=$2; shift; fi
+    shift
+  done
+  [[ -f "$output" && ! -s "$output" ]] || return 99
+  cat payload > "$output"
+  printf '%s' "$status"
+  return "$rc"
+}
+sleep() { SECONDS=$((SECONDS + $1)); }
+registry_deadline=$((SECONDS + ${budget}))
+${helper.replace(/^ {10}/gm, '')}
+size=${archive.length}
+${verifyTarball ? tarballGate.replace(/^ {10}/gm, '') :
+    'registry_get version-metadata "$expected_url" registry.json 1048576 20'}
+printf 'verified\\n'
+`, { FIXTURE: dir, expected_url: 'https://registry.npmjs.org/fixed-package',
+      sha256: createHash('sha256').update(archive).digest('hex'),
+      integrity: 'sha512-' + createHash('sha512').update(archive).digest('base64') });
+    assert.ifError(result.error);
+    return { ...result, calls: readFileSync(path.join(dir, 'calls'), 'utf8').trim().split(/\r?\n/) };
+  };
+  const success = run(['404 22', '429 22', '503 22', '000 28', '200 0']);
+  assert.equal(success.status, 0, success.stderr);
+  assert.equal(success.calls.length, 5);
+  assert.match(success.stderr, /phase=version-metadata attempt=5\/7 http=200 curl=0 elapsed=\d+s/);
+  for (const call of success.calls) {
+    assert.match(call, /^-q --silent --fail --proto =https --max-redirs 0 /);
+    assert.match(call, /--max-filesize 1048576 .*https:\/\/registry\.npmjs\.org\/fixed-package$/);
+  }
+  const exhausted = run(Array(7).fill('404 22'));
+  assert.equal(exhausted.status, 1, exhausted.stderr);
+  assert.equal(exhausted.calls.length, 7);
+  assert.match(exhausted.stderr, /retry budget exhausted after 7 attempts/);
+  const deadline = run(['404 22', '404 22', '200 0'], { budget: 10 });
+  assert.equal(deadline.status, 1, deadline.stderr);
+  assert.equal(deadline.calls.length, 2);
+  assert.match(deadline.calls[0], /--max-time (?:[6-9]|10) /);
+  assert.match(deadline.calls[1], /--max-time [1-5] /);
+  for (const status of ['401 22', '403 22', '301 0', '505 22', '506 22', '508 22', '510 22', '000 60', '000 1', '200 18', '200 63']) {
+    const refused = run([status, '200 0']);
+    assert.equal(refused.status, 1, status + ': ' + refused.stderr);
+    assert.equal(refused.calls.length, 1, status);
+    assert.doesNotMatch(refused.stderr, /retry budget exhausted/);
+  }
+  for (const [payload, status] of [[archive, 0], ['frozen byte!', 1], ['short', 1]]) {
+    const check = run(['404 22', '200 0', '200 0'], { payload, verifyTarball: true });
+    assert.equal(check.status, status, check.stderr);
+    assert.equal(check.calls.length, 2);
+    assert.match(check.calls[1], /--max-filesize 12 /);
+    if (status) assert.match(check.stderr, /tarball does not match the frozen size or digest/);
+  }
+});
+
+test('latest registry identity failures stop the release check without logging metadata', t => {
+  const latestCheck = workflow().match(/^ {10}latest=\$\(node [^\n]+ <<'NODE'\n([\s\S]+?)^ {10}NODE$/m)?.[1];
+  assert.ok(latestCheck, 'Production latest decision must be present');
+  const dir = mkdtempSync(path.join(tmpdir(), 'bridge-registry-latest-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const current = { id: 1, tag_name: 'v1.0.1', draft: false, prerelease: false };
+  writeFileSync(path.join(dir, 'github-latest.json'), JSON.stringify(current));
+  writeFileSync(path.join(dir, 'github-releases.json'), JSON.stringify([[current]]));
+  for (const [metadata, status] of [[{ name: scopedName, version: release }, 0],
+    [{ name: 'private-output-from-npm', version: release }, 1],
+    [{ name: scopedName, version: { unexpected: 'private-output-from-npm' } }, 1]]) {
+    writeFileSync(path.join(dir, 'npm-latest.json'), JSON.stringify(metadata));
+    const result = spawnSync(process.execPath, ['--input-type=module', '-', release, dir], {
+      input: latestCheck, env: { ...process.env, BRIDGE_NPM_PACKAGE: scopedName }, encoding: 'utf8', timeout: 10_000
+    });
+    assert.ifError(result.error);
+    assert.equal(result.status, status, result.stderr);
+    if (status === 0) assert.equal(result.stdout.trim(), 'true');
+    else assert.match(result.stderr, /invalid package identity or version/);
+    assert.doesNotMatch(result.stderr, /private-output-from-npm/);
   }
 });
 

@@ -223,23 +223,56 @@ jobs:
           size=$(stat -c %s -- "$tarball")
           sha256=$(sha256sum "$tarball" | cut -d ' ' -f1)
           integrity="sha512-$(openssl dgst -sha512 -binary "$tarball" | openssl base64 -A)"
-          http=$(curl -q --silent --show-error --fail --proto '=https' --max-time 20 --max-redirs 0 \
-            --output "$scratch/registry.json" --write-out '%{http_code}' "$packument/$VERSION")
-          [[ "$http" == 200 ]]
+          registry_deadline=$((SECONDS + 300))
+          registry_get() {
+            local phase=$1 url=$2 output=$3 max_bytes=$4 max_time=$5
+            local attempt http rc remaining timeout delay=5 started=$SECONDS attempted=0
+            for attempt in 1 2 3 4 5 6 7; do
+              remaining=$((registry_deadline - SECONDS))
+              if ((attempt > 1 && remaining <= 0)); then break; fi
+              # Each stage still gets its original one-shot read if the shared retry window ran out.
+              timeout=$max_time
+              if ((remaining > 0 && remaining < max_time)); then timeout=$remaining; fi
+              : > "$output"
+              rc=0
+              http=$(curl -q --silent --fail --proto '=https' --max-redirs 0 --connect-timeout 5 \
+                --max-time "$timeout" --max-filesize "$max_bytes" --output "$output" --write-out '%{http_code}' "$url") || rc=$?
+              attempted=$attempt
+              [[ "$http" =~ ^[0-9]{3}$ ]] || http=000
+              printf 'npm registry phase=%s attempt=%d/7 http=%s curl=%d elapsed=%ds\n' \
+                "$phase" "$attempt" "$http" "$rc" "$((SECONDS - started))" >&2
+              case "$http:$rc" in
+                200:0) return 0 ;;
+                404:22|429:22|500:22|502:22|503:22|504:22|000:6|000:7|000:28|000:52|000:55|000:56|200:28|200:56) ;;
+                *) return 1 ;;
+              esac
+              if ((attempt == 7 || SECONDS + delay >= registry_deadline)); then break; fi
+              sleep "$delay"
+              delay=$((delay < 80 ? delay * 2 : 120))
+            done
+            printf 'npm registry phase=%s retry budget exhausted after %d attempts (%ds)\n' \
+              "$phase" "$attempted" "$((SECONDS - started))" >&2
+            return 1
+          }
+          registry_get version-metadata "$packument/$VERSION" "$scratch/registry.json" 1048576 20
           node --input-type=module - "$scratch/registry.json" "$VERSION" "$integrity" "$expected_url" <<'NODE'
           import assert from 'node:assert/strict';
           import {readFileSync} from 'node:fs';
           const [file, version, integrity, url] = process.argv.slice(2);
-          const pkg = JSON.parse(readFileSync(file, 'utf8'));
+          let pkg;
+          try { pkg = JSON.parse(readFileSync(file, 'utf8')); }
+          catch { throw new Error('Registry version metadata is not readable JSON'); }
           assert(pkg.name === process.env.BRIDGE_NPM_PACKAGE && pkg.version === version &&
             pkg.dist?.integrity === integrity && pkg.dist?.tarball === url, 'Registry metadata does not match the frozen tarball');
           NODE
           # Fetch the fixed URL, never a URL taken directly from metadata. Redirects are not followed.
-          http=$(curl -q --silent --show-error --fail --proto '=https' --max-time 60 --max-redirs 0 \
-            --max-filesize "$size" --output "$scratch/download.tgz" --write-out '%{http_code}' "$expected_url")
-          [[ "$http" == 200 && "$(stat -c %s -- "$scratch/download.tgz")" == "$size" ]]
-          [[ "$(sha256sum "$scratch/download.tgz" | cut -d ' ' -f1)" == "$sha256" ]]
-          [[ "sha512-$(openssl dgst -sha512 -binary "$scratch/download.tgz" | openssl base64 -A)" == "$integrity" ]]
+          registry_get tarball "$expected_url" "$scratch/download.tgz" "$size" 60
+          if [[ "$(stat -c %s -- "$scratch/download.tgz")" != "$size" ||
+            "$(sha256sum "$scratch/download.tgz" | cut -d ' ' -f1)" != "$sha256" ||
+            "sha512-$(openssl dgst -sha512 -binary "$scratch/download.tgz" | openssl base64 -A)" != "$integrity" ]]; then
+            printf '%s\n' 'Registry tarball does not match the frozen size or digest' >&2
+            exit 1
+          fi
           gh api --paginate --slurp "repos/$repo/releases?per_page=100" |
             jq --exit-status --arg tag "$tag" 'flatten | all(.tag_name != $tag and .name != $tag and .name != ("Codex Bridge " + $tag))'
           gh release create "$tag" --repo "$repo" --verify-tag --draft --title "Codex Bridge $tag" \
@@ -254,9 +287,7 @@ jobs:
             jq --exit-status --arg name "$asset" --argjson size "$size" --arg digest "sha256:$digest" \
               'any(.assets[]; .name == $name and .state == "uploaded" and .size == $size and (.digest == null or .digest == $digest))' <<<"$draft"
           done
-          http=$(curl -q --silent --show-error --fail --proto '=https' --max-time 20 --max-redirs 0 \
-            --output "$scratch/npm-latest.json" --write-out '%{http_code}' "$packument/latest")
-          [[ "$http" == 200 ]]
+          registry_get latest-metadata "$packument/latest" "$scratch/npm-latest.json" 1048576 20
           gh api --paginate --slurp "repos/$repo/releases?per_page=100" > "$scratch/github-releases.json"
           gh api "repos/$repo/releases/latest" > "$scratch/github-latest.json"
           latest=$(node --input-type=module - "$VERSION" "$scratch" <<'NODE'
@@ -264,7 +295,10 @@ jobs:
           import {readFileSync} from 'node:fs';
           import {join} from 'node:path';
           const [version, directory] = process.argv.slice(2);
-          const read = name => JSON.parse(readFileSync(join(directory, name + '.json'), 'utf8'));
+          function read(name) {
+            try { return JSON.parse(readFileSync(join(directory, name + '.json'), 'utf8')); }
+            catch { throw new Error('Release check could not read JSON for ' + name); }
+          }
           function parts(tag) {
             const version = typeof tag === 'string' && tag.replace(/^v/, '');
             const match = version && version.match(/^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/);
@@ -278,8 +312,8 @@ jobs:
             return first >= 0 && value[first] > target[first];
           }
           const npm = read('npm-latest');
-          assert.equal(npm.name, process.env.BRIDGE_NPM_PACKAGE);
-          assert.equal(typeof npm.version, 'string');
+          assert(npm?.name === process.env.BRIDGE_NPM_PACKAGE && typeof npm.version === 'string',
+            'Registry latest metadata has an invalid package identity or version');
           parts(npm.version);
           const pages = read('github-releases');
           assert(Array.isArray(pages) && pages.length && pages.every(Array.isArray));
