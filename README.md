@@ -137,7 +137,7 @@ If a conversation can access only one connector, select the intended connector i
 
 ## Use it from ChatGPT
 
-For work that may take a while, ask ChatGPT to dispatch asynchronously and show the progress card. Use **Refresh Progress** on that card to read the original Turn. When following up, use the same explicit project and task key so the host can look up the existing Thread. [Progress and task routing](docs/architecture.md#persistent-task-bindings)
+For work that may take a while, ask ChatGPT to dispatch asynchronously and show the progress card. The top **Refresh Progress** button and automatic refresh update the card in place. The bottom **Refresh Progress** button asks a host that supports card text messages for a new read-only report in the conversation, using the original device, Thread and Turn scope. When following up, use the same explicit project and task key so the host can look up the existing Thread. [Progress and task routing](docs/architecture.md#persistent-task-bindings)
 
 If a refresh reports an unknown state after completion, the card shows the current state as unknown and labels the last verified terminal evidence as history. Inspect the original Turn before deciding what to do next.
 

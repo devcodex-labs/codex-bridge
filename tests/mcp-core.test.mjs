@@ -491,6 +491,111 @@ test('progress actions expose pending, terminal and read-only recovery without d
   }
 });
 
+test('bottom progress refresh sends one scoped read-only request while top and timer only read the card', async t => {
+  const deviceId = 'a'.repeat(64), admissionGeneration = 'generation-original';
+  const facts = progressResult({ deviceId, admissionGeneration });
+  const host = await openProgress(t, undefined, facts, { message: { text: {} } });
+  const messages = () => host.sent.slice(2).map(entry => entry.message);
+  const binding = { ...progressScope, expectedDeviceId: deviceId, expectedAdmissionGeneration: admissionGeneration };
+  assert.equal(host.nodes.get('messageRefreshLabel').textContent, '刷新进度');
+  host.selectLanguage('en');
+  assert.equal(host.nodes.get('messageRefreshLabel').textContent, 'Refresh Progress');
+  const manual = host.click('refresh');
+  await host.click('messageRefresh');
+  assert.equal(messages().length, 1);
+  host.receive({ id: messages()[0].id, result: facts });
+  await manual;
+  host.advanceTime(60000);
+  host.expireTimer(60000);
+  assert.equal(messages().length, 2);
+  for (const { method, params } of messages()) {
+    assert.equal(method, 'tools/call');
+    assert.equal(params.name, 'codex_progress_read');
+    assert.deepEqual(JSON.parse(JSON.stringify(params.arguments)), { ...binding, cursor: 'first-cursor', continuation: fixtureContinuation });
+  }
+  host.receive({ id: messages()[1].id, result: facts });
+  await uiTick();
+  await host.click('messageRefresh', false);
+  assert.equal(messages().length, 2);
+  const sending = host.click('messageRefresh');
+  await host.click('messageRefresh');
+  await host.click('refresh');
+  assert.equal(messages().length, 3);
+  const sent = messages()[2];
+  assert.equal(sent.method, 'ui/message');
+  assert.equal(sent.params.role, 'user');
+  assert.equal(sent.params.content.length, 1);
+  assert.equal(sent.params.content[0].type, 'text');
+  const [instruction, scope] = sent.params.content[0].text.split('\n');
+  assert.match(instruction, /progress report in this conversation.*only read-only queries.*native events and history/);
+  assert.match(instruction, /Do not dispatch or re-dispatch work, resume or steer, create a Thread or Turn, change task bindings, or perform any other write/);
+  assert.deepEqual(JSON.parse(scope), { action: 'refreshProgress', scope: binding });
+  host.receive({ id: sent.id, result: {} });
+  await sending;
+  assert.match(host.nodes.get('messageRefreshStatus').textContent, /Host received the intent/);
+  assert.equal(messages().length, 3);
+});
+
+test('bottom progress refresh fails closed without support, binding or valid card scope', async t => {
+  const scope = { deviceId: 'a'.repeat(64), admissionGeneration: 'generation-original' };
+  const supported = { message: { text: {} } };
+  for (const [facts, capabilities, reason] of [
+    [scope, { message: { image: {} } }, /当前宿主不支持/],
+    [{}, supported, /缺少已核实/],
+    [{ ...scope, state: 'unverified', status: 'unknown' }, supported, /核对卡片状态/],
+    [{ ...scope, status: 'unknown', notices: ['threadFault'] }, supported, /核对卡片状态/]
+  ]) {
+    const host = await openProgress(t, undefined, progressResult(facts), capabilities);
+    assert.equal(host.nodes.get('messageRefresh').disabled, true);
+    assert.match(host.nodes.get('messageRefreshStatus').textContent, reason);
+    await host.click('messageRefresh');
+    assert.equal(host.sent.length, 2);
+  }
+  for (const reply of [
+    progressResult({ ...scope, admissionGeneration: 'new-generation' }),
+    { isError: true, structuredContent: { state: 'error', error: { code: 'scopeRejected', message: 'Stale epoch' } } },
+    { isError: true, structuredContent: { state: 'error', error: { code: 'scopeRejected', message: 'Progress continuation expired' } } },
+    { isError: true }
+  ]) {
+    const host = await openProgress(t, undefined, progressResult({ ...scope, status: 'completed' }), supported);
+    const refresh = host.click('refresh');
+    host.receive({ id: host.sent.at(-1).message.id, result: reply });
+    await refresh;
+    assert.equal(host.nodes.get('messageRefresh').disabled, true);
+    await host.click('messageRefresh');
+    assert.deepEqual(host.sent.slice(2).map(({ message }) => message.method), ['tools/call']);
+  }
+});
+
+test('bottom progress refresh preserves terminal duration and never retries rejection, timeout or teardown', async t => {
+  const facts = progressResult({ deviceId: 'a'.repeat(64), admissionGeneration: 'generation-original', status: 'completed', durationMs: 4550, durationSource: 'native' });
+  const capabilities = { message: { text: {} } };
+  for (const kind of ['rejection', 'timeout', 'teardown']) {
+    const host = await openProgress(t, undefined, facts, capabilities);
+    assert.equal(host.nodes.get('messageRefresh').disabled, false);
+    assert.equal(host.nodes.get('elapsed').textContent, '4.55 秒');
+    const sending = host.click('messageRefresh');
+    const id = host.sent.at(-1).message.id;
+    if (kind === 'rejection') host.receive({ id, result: { isError: true } });
+    if (kind === 'timeout') host.expireTimer(25000);
+    if (kind === 'teardown') host.receive({ id: 'close', method: 'ui/resource-teardown' });
+    await sending;
+    host.receive({ id, result: {} });
+    assert.equal(host.sent.filter(({ message }) => message.method === 'ui/message').length, 1);
+    assert.equal(host.sent.some(({ message }) => message.method === 'tools/call'), false);
+    assert.equal(host.timerCount(60000), 0);
+    if (kind === 'teardown') assert.equal(host.nodes.get('messageRefreshArea').hidden, true);
+    else {
+      assert.equal(host.nodes.get('elapsed').textContent, '4.55 秒');
+      assert.match(host.nodes.get('messageRefreshStatus').textContent, kind === 'timeout' ? /送达状态未知/ : /宿主拒绝/);
+    }
+    if (kind !== 'rejection') {
+      await host.click('messageRefresh');
+      assert.equal(host.sent.filter(({ message }) => message.method === 'ui/message').length, 1);
+    }
+  }
+});
+
 test('R01 a completed card shows unknown after isolation and retains historical duration', async t => {
   const host = await openProgress(t, undefined, progressResult({ status: 'completed', durationMs: 2500, durationSource: 'native' }));
   const refreshing = host.click('refresh');

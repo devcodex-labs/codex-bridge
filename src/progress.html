@@ -101,6 +101,8 @@
   #actionArea .primary { color: Canvas; background: CanvasText; }
   #actionArea #interrupt, #actionArea #interruptConfirm { border-color: light-dark(#a6212a,#ff9899); color: light-dark(#a6212a,#ff9899); }
   #actionArea :focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
+  #messageRefresh { width: 100%; min-height: 44px; border-radius: 12px; }
+  #messageRefreshStatus { margin-top: 5px; color: var(--muted); font-size: 12px; }
   #language { min-height: 44px; }
 </style>
 </head>
@@ -166,17 +168,28 @@
     <button id="inspect" type="button" hidden></button>
   </section>
   <div id="warning" class="notice" hidden><ul id="alerts"></ul><p id="noReplay"></p></div>
+  <section id="messageRefreshArea" class="rule" hidden>
+    <button id="messageRefresh" class="refresh" type="button" aria-describedby="messageRefreshStatus" disabled>
+      <svg class="icon" aria-hidden="true"><use href="#icon-refresh"></use></svg><span id="messageRefreshLabel">Refresh Progress</span>
+    </button>
+    <p id="messageRefreshStatus" role="status"></p>
+  </section>
 </main>
 <script type="module">
   const elements = Object.fromEntries(['title', 'status', 'language', 'refresh', 'refreshLabel', 'elapsedLabel', 'elapsed',
     'pendingLabel', 'pending', 'metrics', 'elapsedRow', 'pendingRow', 'waitHint', 'warning', 'alerts', 'noReplay',
     'lastRead', 'terminalHistory', 'readAgeWarning', 'autoRefresh', 'planSection', 'planLabel', 'plan', 'planCount', 'planProgress', 'components', 'statusRow',
     'stageSection', 'stageLabel', 'stage', 'completedSection', 'completedLabel', 'completedSteps',
-    'nextSection', 'nextLabel', 'nextSteps', 'verificationSection', 'verificationLabel', 'verification', 'acceptance']
+    'nextSection', 'nextLabel', 'nextSteps', 'verificationSection', 'verificationLabel', 'verification', 'acceptance',
+    'messageRefreshArea', 'messageRefresh', 'messageRefreshLabel', 'messageRefreshStatus']
     .map(id => [id, document.getElementById(id)]));
   const strings = {
     title: ['Task progress', '任务进度'],
     language: ['Language', '语言'], refresh: ['Refresh Progress', '刷新进度'],
+    messageRefreshHint: ['Ask the host for a new read-only progress report in the conversation.', '请宿主在对话中提供一份新的只读进度汇报。'],
+    messageRefreshUnsupported: ['This host does not support text messages from cards.', '当前宿主不支持卡片发送文本消息。'],
+    messageRefreshUnbound: ['This card has no verified device and admission binding.', '此卡片缺少已核实的设备和接入代次绑定。'],
+    messageRefreshUnavailable: ['Check the card status before requesting a new progress report.', '请先核对卡片状态，再请求新的进度汇报。'],
     elapsedLabel: ['Elapsed', '耗时'], approx: ['About', '约'], pendingLabel: ['Pending approvals', '待审批'],
     historicalElapsed: ['Last verified terminal duration', '上次已核实终态的历史耗时'],
     historicalState: ['Last verified terminal state', '上次已核实的历史终态'],
@@ -321,7 +334,7 @@
   const protocolVersion = '2026-01-26';
   let hostOrigin, initialized = false, closed = false, blocked = false, busy = false;
   let sequence = 0, request, observer, scope, cursor, continuation;
-  let binding, hostCapabilities, interruptArmed = false, supplementOpen = false, actionStatus;
+  let binding, hostCapabilities, interruptArmed = false, supplementOpen = false, actionStatus, lastIntent;
   const actionNames = ['supplement', 'supplementSend', 'supplementCancel', 'interrupt', 'interruptConfirm', 'interruptCancel', 'handlePending', 'viewResult', 'nextStep', 'continueTask', 'inspectFailure', 'inspect'];
   const actionNodes = Object.fromEntries([...actionNames, 'actionArea', 'actionStatus', 'supplementText']
     .map(key => [key, document.getElementById(key)]));
@@ -460,11 +473,11 @@
     if (!scope || !view || closed || blocked) return [];
     if (view.unverified || view.status === 'unknown' || issues.length || readIsOld() ||
         view.notices.includes('threadFault') || view.notices.includes('conflictingStatus')) return ['inspect'];
-    if (view.status === 'inProgress' && view.waiting) return ['handlePending'];
-    if (view.status === 'inProgress' && !view.nativeError) return ['supplement', 'interrupt'];
-    if (view.status === 'completed') return ['viewResult', ...(view.plan?.some(step => step.status === 'pending') && !view.planStale && !view.planPartial ? ['nextStep'] : [])];
-    if (view.status === 'interrupted') return ['continueTask'];
-    return ['inspectFailure'];
+    if (view.status === 'inProgress' && view.waiting) return ['refreshProgress', 'handlePending'];
+    if (view.status === 'inProgress' && !view.nativeError) return ['refreshProgress', 'supplement', 'interrupt'];
+    if (view.status === 'completed') return ['refreshProgress', 'viewResult', ...(view.plan?.some(step => step.status === 'pending') && !view.planStale && !view.planPartial ? ['nextStep'] : [])];
+    if (view.status === 'interrupted') return ['refreshProgress', 'continueTask'];
+    return view.status === 'failed' ? ['refreshProgress', 'inspectFailure'] : ['inspectFailure'];
   }
   function renderActions() {
     if (!actionNodes.actionArea) return;
@@ -473,7 +486,7 @@
     if (!actions.includes('interrupt')) interruptArmed = false;
     if (!actions.includes('supplement')) supplementOpen = false;
     actionNodes.actionArea.hidden = !actions.length;
-    actionNodes.actionStatus.textContent = actionStatus ? label(actionStatus) : supported ? '' : label('actionFallback');
+    actionNodes.actionStatus.textContent = actionStatus && lastIntent !== 'refreshProgress' ? label(actionStatus) : supported ? '' : label('actionFallback');
     for (const name of actionNames) {
       const button = actionNodes[name];
       button.textContent = label(name);
@@ -485,6 +498,13 @@
     }
     actionNodes.supplementText.hidden = !supported || !supplementOpen;
     actionNodes.supplementText.setAttribute('aria-label', label('supplement'));
+    const canReport = actions.includes('refreshProgress');
+    elements.messageRefreshArea.hidden = !scope || closed;
+    elements.messageRefreshLabel.textContent = label('refresh');
+    elements.messageRefresh.disabled = !supported || !canReport || busy || actionStatus === 'actionUnknown';
+    elements.messageRefreshStatus.textContent = label(
+      !binding ? 'messageRefreshUnbound' : !supported ? 'messageRefreshUnsupported' :
+        !canReport ? 'messageRefreshUnavailable' : lastIntent === 'refreshProgress' && actionStatus ? actionStatus : 'messageRefreshHint');
   }
   async function sendIntent(name) {
     if (busy || closed || blocked || !binding || !record(hostCapabilities?.message?.text) || actionStatus === 'actionUnknown' ||
@@ -493,12 +513,16 @@
     if (name === 'supplement' && (!text || text.length > 2000)) { actionNodes.supplementText.focus?.(); return; }
     interruptArmed = false;
     busy = true;
+    lastIntent = name;
     actionStatus = 'actionSending';
     render();
     try {
       const intent = { action: name, scope: { ...scope, ...binding }, ...(text && { instruction: text }) };
+      const prompt = name === 'refreshProgress'
+        ? 'Please provide a new progress report in this conversation. Use only read-only queries on the original device and Connector. Verify the epoch, Thread, Turn and admission generation with codex_progress_read using the exact scope below. Read the latest native events and history for that Turn and report the verified state and evidence. If the scope cannot be verified, report that and stop. Do not dispatch or re-dispatch work, resume or steer, create a Thread or Turn, change task bindings, or perform any other write.'
+        : 'Codex Bridge progress card intent. Verify scope and authorization before acting.';
       const result = await ask('ui/message', { role: 'user', content: [{ type: 'text', text:
-        'Codex Bridge progress card intent. Verify scope and authorization before acting.\n' + JSON.stringify(intent) }] });
+        prompt + '\n' + JSON.stringify(intent) }] });
       actionStatus = result?.isError === true ? 'actionRejected' : record(result) &&
         (result.isError === undefined || result.isError === false) ? 'actionAccepted' : 'actionUnknown';
       if (name === 'supplement' && actionStatus === 'actionAccepted') supplementOpen = false;
@@ -778,6 +802,7 @@
     }
   }
   elements.refresh.addEventListener('click', event => { if (event.isTrusted) return refresh(); });
+  elements.messageRefresh.addEventListener('click', event => { if (event.isTrusted) return sendIntent('refreshProgress'); });
   function onVisibility() {
     render();
     scheduleRefresh();
