@@ -7,7 +7,9 @@
 - Report Codex CLI authentication status in Doctor without exposing CLI output. On Windows, Doctor can make one bounded read from a configured Chrome IPv4 loopback CDP endpoint. A response does not establish profile identity or native MCP operation.
 - Keep progress errors through pagination, event loss and Thread isolation. Preserve the event order and Turn scope during recovery. Progress continuations renew for 30 minutes on refresh. When current status becomes unknown, show prior verified terminal evidence as history.
 - Prefer host choices and existing native request cards, with text fallback. The bilingual progress card sends scoped action intents when the host advertises message support. Acknowledgement does not establish native execution or approval.
+- The progress card's bottom refresh button can request a new read-only report in the conversation when the host supports text messages. The top button and the 60-second timer still refresh the card in place.
 - Replace the admitted-Thread cap with a configurable release suggestion at 32 by default. Keep a separate 32-slot budget for pending or unconfirmed admissions and a 32 MiB event-content budget.
+- Fix Bridge startup so it uses the configured Thread release threshold. The Ubuntu CI job now also exercises isolated native App Server startup, alongside the existing Windows smoke check.
 - Inspect paged Thread resources and confirm fixed release previews for up to 1000 targets. Release uses independent bounded receipts, checks admission generations, and lets users close terminal results. Scoped pending and terminal receipts retain their original generation.
 - Real-host message delivery, cross-card rendering, native approval and Ubuntu end-to-end operation still need acceptance on this version. Earlier evidence applies to its recorded builds.
 - 在进度卡片、事件和历史记录中显示可操作的 Codex 错误提示。认证失败时说明如何重新登录。
@@ -15,7 +17,9 @@
 - Doctor 归一化显示 Codex CLI 登录状态，不披露命令输出。Windows Doctor 对配置的 Chrome IPv4 回环 CDP 端点做一次有界读取。端点响应不能证明 profile 归属或原生 MCP 操作可用。
 - 分页、事件丢失或 Thread 隔离时保留进度错误，恢复时保留事件顺序及 Turn 作用域。进度续读凭证刷新时续期 30 分钟。当前状态未知时，将上次核实的终态证据标为历史。
 - 优先使用宿主选项和现有原生请求卡，支持文字降级。双语进度卡在宿主声明支持消息时发送绑定作用域的意图。宿主确认收到不代表原生执行或审批。
+- 宿主支持文本消息时，进度卡底部的刷新按钮可请求在对话中生成新的只读进度汇报。顶部按钮和 60 秒定时刷新继续原地更新卡片。
 - 已接入 Thread 取消硬上限，默认达到 32 时建议释放且可配置。待确认或未确认接入保留独立的 32 槽风险预算，事件内容预算为 32 MiB。
+- 修复 Bridge 启动时读取会话释放提醒阈值的问题。Ubuntu CI 新增隔离的原生 App Server 启动冒烟检查，Windows 保留现有检查。
 - 支持会话资源分页和最多 1000 个目标的固定释放预览，使用独立有界回执、核对接入代次，并可关闭终态结果。绑定代次的在途及终态回执保留原代次。
 - 本版仍待真实宿主消息回传、跨卡渲染、原生审批及 Ubuntu 端到端验收。既有证据仅适用于记录中的构建。
 

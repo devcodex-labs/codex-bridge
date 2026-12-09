@@ -532,7 +532,8 @@ test('bottom progress refresh sends one scoped read-only request while top and t
   assert.deepEqual(JSON.parse(scope), { action: 'refreshProgress', scope: binding });
   host.receive({ id: sent.id, result: {} });
   await sending;
-  assert.match(host.nodes.get('messageRefreshStatus').textContent, /Host received the intent/);
+  assert.equal(host.nodes.get('messageRefreshStatus').textContent,
+    'The host received the request. Check the conversation for the progress report.');
   assert.equal(messages().length, 3);
 });
 

@@ -187,6 +187,7 @@
     title: ['Task progress', '任务进度'],
     language: ['Language', '语言'], refresh: ['Refresh Progress', '刷新进度'],
     messageRefreshHint: ['Ask the host for a new read-only progress report in the conversation.', '请宿主在对话中提供一份新的只读进度汇报。'],
+    messageRefreshAccepted: ['The host received the request. Check the conversation for the progress report.', '宿主已收到请求。请在对话中查看进度汇报。'],
     messageRefreshUnsupported: ['This host does not support text messages from cards.', '当前宿主不支持卡片发送文本消息。'],
     messageRefreshUnbound: ['This card has no verified device and admission binding.', '此卡片缺少已核实的设备和接入代次绑定。'],
     messageRefreshUnavailable: ['Check the card status before requesting a new progress report.', '请先核对卡片状态，再请求新的进度汇报。'],
@@ -504,7 +505,8 @@
     elements.messageRefresh.disabled = !supported || !canReport || busy || actionStatus === 'actionUnknown';
     elements.messageRefreshStatus.textContent = label(
       !binding ? 'messageRefreshUnbound' : !supported ? 'messageRefreshUnsupported' :
-        !canReport ? 'messageRefreshUnavailable' : lastIntent === 'refreshProgress' && actionStatus ? actionStatus : 'messageRefreshHint');
+        !canReport ? 'messageRefreshUnavailable' : lastIntent === 'refreshProgress' && actionStatus ?
+          (actionStatus === 'actionAccepted' ? 'messageRefreshAccepted' : actionStatus) : 'messageRefreshHint');
   }
   async function sendIntent(name) {
     if (busy || closed || blocked || !binding || !record(hostCapabilities?.message?.text) || actionStatus === 'actionUnknown' ||
