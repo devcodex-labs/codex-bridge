@@ -23,7 +23,8 @@ export const releaseAction = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('inspect'), preview: z.uuid(), cursor, limit }),
   z.strictObject({ action: z.literal('confirm'), preview: z.uuid() }),
   z.strictObject({ action: z.literal('next'), preview: z.uuid(), index: z.number().int().min(0).max(maxTargets - 1) }),
-  z.strictObject({ action: z.literal('stop'), preview: z.uuid() })
+  z.strictObject({ action: z.literal('stop'), preview: z.uuid() }),
+  z.strictObject({ action: z.literal('close'), preview: z.uuid() })
 ]);
 export function resourceInput(schema, data) {
   const parsed = schema.safeParse(data);
@@ -42,18 +43,21 @@ export function matchesAdmission(row, filter, now) {
 export class ThreadResources {
   #key = randomBytes(32);
   #previews = new Map();
+  #closed = new Map();
+  #lists = new Map();
   constructor(epoch) { this.epoch = epoch; }
   page(rows, { limit, cursor }, scope) {
-    const tag = createHmac('sha256', this.#key).update(JSON.stringify([this.epoch, scope, rows])).digest('base64url');
+    const tag = offset => createHmac('sha256', this.#key).update(JSON.stringify([this.epoch, scope, offset])).digest('base64url');
     let offset = 0;
     if (cursor !== undefined) {
       const match = /^(\d{1,10})\.([\w-]{43})$/.exec(cursor);
-      if (!match || match[2] !== tag || Number(match[1]) >= rows.length) {
+      if (!match || match[2] !== tag(Number(match[1])) || Number(match[1]) >= rows.length) {
         throw new BridgeRequestError('Thread resource list changed; start a new read', 'scopeRejected');
       }
       offset = Number(match[1]);
     }
     const items = [];
+    const pageCursor = `${offset}.${tag(offset)}`;
     let bytes = 0;
     while (offset < rows.length && items.length < limit) {
       const row = rows[offset];
@@ -63,9 +67,37 @@ export class ThreadResources {
       items.push(row);
       offset++;
     }
-    return { items, total: rows.length, nextCursor: offset < rows.length ? `${offset}.${tag}` : null };
+    return { items, total: rows.length, pageCursor, nextCursor: offset < rows.length ? `${offset}.${tag(offset)}` : null };
+  }
+  browse(matching, current, request) {
+    const now = Date.now();
+    for (const [id, list] of this.#lists) if (list.expires <= now) this.#lists.delete(id);
+    let list, id, position;
+    if (request.cursor) {
+      const separator = request.cursor.indexOf('.');
+      id = request.cursor.slice(0, separator);
+      position = request.cursor.slice(separator + 1);
+      list = this.#lists.get(id);
+      if (!list) throw new BridgeRequestError('Thread resource list expired; refresh the list', 'scopeRejected');
+    } else {
+      if (this.#lists.size >= 8) this.#lists.delete(this.#lists.keys().next().value);
+      id = randomUUID();
+      const ids = matching.map(row => [row.threadId, row.generation]);
+      if (Buffer.byteLength(JSON.stringify(ids)) > 1024 * 1024) throw new BridgeRequestError('Thread resource list is too large; narrow the filters');
+      list = { ids, expires: now + minutes };
+      this.#lists.set(id, list);
+    }
+    const live = new Map(current.map(row => [row.threadId, row]));
+    const matches = new Set(matching.map(row => row.threadId));
+    const rows = list.ids.map(([threadId, generation]) => {
+      const row = live.get(threadId);
+      return row?.generation !== generation ? { unavailable: true } : matches.has(threadId) ? row : { ...row, outsideFilter: true };
+    });
+    const page = this.page(rows, { ...request, cursor: position }, [id, request.filter, request.limit]);
+    return { ...page, pageCursor: rows.length ? `${id}.${page.pageCursor}` : null, nextCursor: page.nextCursor && `${id}.${page.nextCursor}` };
   }
   #prune() {
+    for (const [id, batch] of this.#closed) if (batch.expires <= Date.now()) this.#closed.delete(id);
     for (const [id, batch] of this.#previews) {
       if (!batch.busy && batch.expires <= Date.now() &&
           (batch.steps[batch.next]?.state !== 'inFlight' || batch.expires + 30 * minutes <= Date.now())) this.#previews.delete(id);
@@ -92,7 +124,7 @@ export class ThreadResources {
   }
   get(id) {
     this.#prune();
-    const batch = this.#previews.get(id);
+    const batch = this.#previews.get(id) ?? this.#closed.get(id);
     if (!batch) throw new BridgeRequestError('Release preview expired or belongs to another connection', 'scopeRejected');
     return batch;
   }
@@ -107,11 +139,24 @@ export class ThreadResources {
     if (!batch.confirmed) this.#previews.delete(batch.id);
     else batch.expires = Math.min(batch.expires, Date.now() + 30 * minutes);
   }
+  close(batch) {
+    if (batch.closed) return this.summary(batch);
+    if (batch.busy || batch.steps[batch.next]?.state === 'inFlight' || (!batch.stopped && batch.next < batch.steps.length)) {
+      throw new BridgeRequestError('Wait for a terminal result and collect any in flight receipt before closing');
+    }
+    this.#previews.delete(batch.id);
+    batch.closed = true;
+    batch.ledger = undefined;
+    batch.expires = Date.now() + 5 * minutes;
+    if (this.#closed.size >= 4) this.#closed.delete(this.#closed.keys().next().value);
+    this.#closed.set(batch.id, batch);
+    return this.summary(batch);
+  }
   summary(batch) {
     const counts = { success: 0, skipped: 0, failed: 0, unknown: 0, unsent: 0, inFlight: 0 };
     for (const { state } of batch.steps) counts[state]++;
     return { preview: batch.id, selected: batch.steps.length, next: batch.next, counts, confirmed: !!batch.confirmed,
-      stopped: !!batch.stopped, expiresAt: batch.expires };
+      stopped: !!batch.stopped, closed: !!batch.closed, estimatedRemaining: batch.estimatedRemaining, expiresAt: batch.expires };
   }
   disconnect(reason) {
     for (const batch of this.#previews.values()) { this.stop(batch); batch.ledger.disconnect(reason); }

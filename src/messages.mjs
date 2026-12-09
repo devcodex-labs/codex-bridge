@@ -74,7 +74,7 @@ export class RpcLedger {
       if (existing.fingerprint !== fingerprint) fail('Request key conflict');
       return existing.id;
     }
-    beforeNew?.();
+    const receiptScope = beforeNew?.();
     if (query) {
       if (progress) {
         const existing = [...this.#queries.values()].find(r => sameProgressScope(r.progress, progress) &&
@@ -93,7 +93,7 @@ export class RpcLedger {
     }
     const id = randomUUID();
     const controller = new AbortController();
-    const r = { id, key: requestKey, fingerprint, progress, onDisconnect, dispatched: false, controller,
+    const r = { id, key: requestKey, fingerprint, progress, receiptScope, onDisconnect, dispatched: false, controller,
       retentionMs: query ? this.queryRetentionMs : this.retentionMs,
       waiters: new Set(), finishedAt: null, value: { state: 'pending' } };
     (query ? this.#queries : this.#writes).set(id, r);
@@ -139,10 +139,11 @@ export class RpcLedger {
     r.controller.abort();
     this.#finish(r, value);
   }
-  #envelope(r, value) { return { epoch: this.epoch, rpcId: r.id, ...value, retentionMs: r.retentionMs }; }
-  #received(r) {
+  #envelope(r, value) { return { epoch: this.epoch, rpcId: r.id, ...value, retentionMs: r.retentionMs,
+    ...(r.receiptScope && { admissionGeneration: r.receiptScope.generation }) }; }
+  #received(r, projectScope) {
     if (r.key === undefined && r.finishedAt !== null) r.delivered = true;
-    return this.#envelope(r, r.value);
+    return { ...this.#envelope(r, r.value), ...(r.receiptScope && projectScope?.(r.receiptScope, r.value)) };
   }
   receiveProgress({ epoch, rpcId, method, params }, progress) {
     this.#check(epoch);
@@ -154,13 +155,13 @@ export class RpcLedger {
     }
     return this.#received(r);
   }
-  async receive({ epoch, rpcId, waitMs = 15000 }, { returnPendingAtCapacity = false } = {}) {
+  async receive({ epoch, rpcId, waitMs = 15000 }, { returnPendingAtCapacity = false, projectScope } = {}) {
     this.#check(epoch); this.#prune(); bound(waitMs, 0, 30000);
     const r = this.#queries.get(rpcId) ?? this.#writes.get(rpcId);
     if (!r) fail('Unknown or expired RPC. Reads can be retried. Reconcile unknown writes before taking another action.');
     if (r.finishedAt === null && waitMs) {
       if (this.#waiters >= 64) {
-        if (returnPendingAtCapacity) return this.#envelope(r, r.value);
+        if (returnPendingAtCapacity) return this.#received(r, projectScope);
         fail('RPC wait capacity exhausted; poll the same RPC ID without waiting', 'rpcBusy');
       }
       this.#waiters++;
@@ -177,7 +178,7 @@ export class RpcLedger {
         this.#waiters--;
       }
     }
-    return this.#received(r);
+    return this.#received(r, projectScope);
   }
   disconnect(reason) {
     this.#closed = true;

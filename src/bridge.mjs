@@ -940,16 +940,26 @@ export class Bridge {
     const store = this.#threadResources;
     if (request.action === 'preview') {
       this.#check(epoch);
-      return store.summary(store.create(this.#admissionRows(request.filter), request));
+      const rows = this.#admissionRows({});
+      const batch = store.create(rows.filter(row => matchesAdmission(row, request.filter, Date.now())), request);
+      batch.estimatedRemaining = rows.length - batch.steps.length;
+      return store.summary(batch);
     }
     const batch = store.get(request.preview);
+    if (request.action === 'close') return store.close(batch);
     if (request.action === 'inspect') {
       if (batch.steps[batch.next]?.state === 'inFlight' && !batch.busy) await this.#collectRelease(batch, batch.steps[batch.next]);
       this.#checkAccountScope();
-      const rows = batch.steps.map(({ row, state, receipt }, index) => this.boundary.isCurrentDirectory(row.cwd)
-        ? { index, ...row, state, ...(receipt && { receipt }) } : { index, state });
+      const authorized = new Map();
+      const rows = batch.steps.map(({ row, state, receipt }, index) => {
+        if (!authorized.has(row.cwd)) authorized.set(row.cwd, this.boundary.isCurrentDirectory(row.cwd));
+        if (!authorized.get(row.cwd)) return { index, state };
+        return { index, ...row, state, ...(receipt && { receipt: { ...receipt,
+          ...this.#receiptDisposition({ ...row, release: true }, receipt) } }) };
+      });
       return { ...store.summary(batch), ...store.page(rows, request, [batch.id, request.limit]) };
     }
+    if (batch.closed) throw scopeError('Release preview is closed');
     if (request.action === 'stop') store.stop(batch);
     if (request.action === 'confirm') { this.#check(epoch); store.confirm(batch); }
     if (request.action === 'next') {
@@ -989,7 +999,7 @@ export class Bridge {
     if (!step.rpcId) return;
     batch.busy = true;
     try {
-      const receipt = await batch.ledger.receive({ epoch: this.epoch, rpcId: step.rpcId, waitMs: 0 });
+      const receipt = await batch.ledger.receive({ epoch: this.epoch, rpcId: step.rpcId, waitMs: 0 }, this.#receiptOptions());
       this.#settleRelease(batch, step, receipt);
     } finally { batch.busy = false; }
   }
@@ -1030,11 +1040,14 @@ export class Bridge {
     this.#check(args.expectedEpoch);
     if (args.method === 'bridge/thread_admissions') {
       const request = resourceInput(admissionList, args.params ?? {});
-      const rows = this.#admissionRows(request.filter);
+      const all = this.#admissionRows({});
+      const rows = all.filter(row => matchesAdmission(row, request.filter, Date.now()));
       const counts = { idleCandidate: 0, active: 0, blocked: 0 };
-      for (const row of rows) counts[row.status]++;
+      for (const row of all) counts[row.status]++;
       return { epoch: this.epoch, state: 'ok', result: { canRelease: this.#releaseEnabled,
-        counts, ...this.#threadResources.page(rows, request, [request.filter, request.limit]) } };
+        counts, visibleAdmissions: all.length, releaseThreshold: this.threadReleaseThreshold,
+        releaseSuggested: all.length >= this.threadReleaseThreshold,
+        ...this.#threadResources.browse(rows, all, request) } };
     }
     if (!queryMethods.includes(args.method) || !this.boundary.methods.includes(args.method)) throw new BridgeRequestError('Method not allowed');
     const params = args.params ?? {};
@@ -1054,30 +1067,41 @@ export class Bridge {
     return this.#write(args, generation);
   }
   async #write(args, generation, ledger = this.ledger, current = () => true, writeScope = generation) {
-    let submitted = false;
     const guard = generation === undefined ? undefined : (dispatch = false) => {
       const thread = this.#threads.get(args.params?.threadId);
       if (thread?.generation === generation && this.boundary.isCurrentDirectory(thread.cwd) && current(thread)) return true;
       if (dispatch) return false;
       throw scopeError('Thread admission or selection changed');
     };
-    const receipt = await this.#submit({ epoch: this.epoch, requestKey: args.requestKey, method: args.method, params: args.params,
-      beforeNew: guard && (() => { guard(); submitted = true; }), writeScope },
+    return this.#submit({ epoch: this.epoch, requestKey: args.requestKey, method: args.method, params: args.params,
+      beforeNew: guard && (() => {
+        guard();
+        const { threadId } = args.params;
+        return { threadId, generation, cwd: this.#threads.get(threadId).cwd, release: args.method === unsubscribeMethod };
+      }), writeScope },
     context => this.#run('call', args.method, args.params, context, guard),
     dispatched => dispatched ? unknownWrite() : error('Native connection closed before the write was dispatched'), this.waitMs, ledger);
-    if (generation === undefined || !receipt.rpcId) return receipt;
-    const historicalAdmission = !submitted && this.#threads.get(args.params.threadId)?.generation !== generation;
-    return { ...receipt, admissionGeneration: generation, historicalAdmission };
+  }
+  #receiptOptions(returnPendingAtCapacity = false) {
+    return { returnPendingAtCapacity, projectScope: (scope, result) => {
+      if (!this.boundary.isCurrentDirectory(scope.cwd)) throw scopeError('Receipt directory is outside the current scope');
+      return this.#receiptDisposition(scope, result);
+    } };
+  }
+  #receiptDisposition({ threadId, generation, release }, result) {
+    const current = this.#threads.get(threadId);
+    const releasedAdmission = !current && release && result.state === 'ok';
+    return { historicalAdmission: !releasedAdmission && current?.generation !== generation };
   }
   async #submit(args, run, onDisconnect, waitMs = this.waitMs, ledger = this.ledger) {
     try {
       const id = ledger.submit(args, run, onDisconnect);
-      const receipt = await ledger.receive({ epoch: this.epoch, rpcId: id, waitMs }, { returnPendingAtCapacity: true });
+      const receipt = await ledger.receive({ epoch: this.epoch, rpcId: id, waitMs }, this.#receiptOptions(true));
       if (this.#accountRouting) await this.verifyAccountRouting();
       if (this.#accountScopeChanged && args.requestKey !== undefined &&
           (receipt.state !== 'error' || (receipt.error?.category === 'nativeError' && receipt.error.stage !== 'preflight'))) {
-        const { epoch, rpcId, retentionMs } = receipt;
-        return { epoch, rpcId, retentionMs, ...unknownWrite() };
+        const { epoch, rpcId, retentionMs, admissionGeneration, historicalAdmission } = receipt;
+        return { epoch, rpcId, retentionMs, ...(admissionGeneration && { admissionGeneration, historicalAdmission }), ...unknownWrite() };
       }
       this.#checkAccountScope();
       return receipt;
@@ -1094,7 +1118,7 @@ export class Bridge {
     if ((args.threadId === undefined) === (args.rpcId === undefined)) throw new BridgeRequestError('Choose one scope');
     if (args.rpcId !== undefined) {
       fields(args, ['epoch', 'rpcId', 'waitMs']); identifier(args.rpcId);
-      const receipt = await this.ledger.receive(args);
+      const receipt = await this.ledger.receive(args, this.#receiptOptions());
       if (this.#accountRouting) await this.verifyAccountRouting();
       this.#checkAccountScope();
       return receipt;

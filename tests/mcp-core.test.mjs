@@ -266,7 +266,7 @@ test('deployment fingerprint includes the progress resource and its runtime code
 
 async function approvalHost(t, origin, { language = 'zh-CN', resource = 'approval' } = {}) {
   const html = await readFile(new URL('../src/' + resource + '.html', import.meta.url), 'utf8');
-  const script = html.match(/<script type="module">([\s\S]*?)<\/script>/)[1];
+  const script = html.match(/<script(?: type="module")?>([\s\S]*?)<\/script>/)[1];
   const sent = [];
   const outgoing = new EventEmitter();
   const parent = { postMessage(message, target) {
@@ -276,11 +276,12 @@ async function approvalHost(t, origin, { language = 'zh-CN', resource = 'approva
   const node = (tag, markup = '') => ({
     tag, children: [], attributes: new Map(), handlers: new Map(),
     hidden: markup.includes(' hidden'), disabled: markup.includes(' disabled'),
-    dataset: { i18n: markup.match(/\bdata-i18n="([^"]+)"/)?.[1], i18nAria: markup.match(/\bdata-i18n-aria="([^"]+)"/)?.[1] },
+    dataset: { i18n: markup.match(/\bdata-i18n="([^"]+)"/)?.[1], i18nAria: markup.match(/\bdata-i18n-aria="([^"]+)"/)?.[1], oldest: markup.match(/\bdata-oldest="([^"]+)"/)?.[1] },
     get textContent() { return this.children.length ? this.children.map(child => child.textContent).join('') : this.text ?? ''; },
     set textContent(text) { this.text = text; this.children = []; },
     append(...children) {
-      for (const child of children) {
+      for (const entry of children) {
+        const child = typeof entry === 'string' ? { textContent: entry } : entry;
         if (child.parentNode) child.parentNode.children = child.parentNode.children.filter(node => node !== child);
         this.children.push(child);
         child.parentNode = this;
@@ -303,7 +304,7 @@ async function approvalHost(t, origin, { language = 'zh-CN', resource = 'approva
   const document = { documentElement: node('html'), getElementById: id => nodes.get(id), createElement: tag => node(tag),
     createElementNS: (_, tag) => node(tag),
     querySelectorAll: selector => markupNodes.map(([, item]) => item).filter(item =>
-      selector === '[data-i18n]' ? item.dataset.i18n : item.dataset.i18nAria) };
+      selector === '[data-i18n]' ? item.dataset.i18n : selector === '[data-oldest]' ? item.dataset.oldest : item.dataset.i18nAria) };
   const listeners = new Map();
   const documentListeners = new Map();
   document.visibilityState = 'visible';
@@ -329,7 +330,7 @@ async function approvalHost(t, origin, { language = 'zh-CN', resource = 'approva
     clearTimeout(timer) { clearTimeout(timer); timers.delete(timer); }
   });
   return {
-    sent, nodes, document, next: async () => (await once(outgoing, 'message'))[0],
+    sent, nodes, document, html, next: async () => (await once(outgoing, 'message'))[0],
     nextStatus: async () => { await once(outgoing, 'status'); },
     get waiterCount() { return timers.size; },
     hide() { listeners.get('pagehide')?.(); },
@@ -351,7 +352,7 @@ async function approvalHost(t, origin, { language = 'zh-CN', resource = 'approva
     selectLanguage(locale) {
       const picker = nodes.get('language');
       picker.value = locale;
-      picker.handlers.get('change')();
+      picker.handlers.get('change')({ isTrusted: true });
     },
     click(id, isTrusted = true) {
       const element = nodes.get(id);
@@ -433,13 +434,19 @@ test('progress action intents require text capability, trusted clicks, and fixed
   host.nodes.get('supplementText').value = 'Check the existing output';
   await host.click('supplement', false);
   assert.equal(host.sent.length, 2);
-  const sent = host.click('supplement');
+  assert.equal(host.nodes.get('supplementText').hidden, true);
+  await host.click('supplement');
+  assert.equal(host.nodes.get('supplementText').hidden, false);
+  await host.click('supplementCancel');
+  assert.equal(host.nodes.get('supplementText').value, 'Check the existing output');
+  await host.click('supplement');
+  const sent = host.click('supplementSend');
   const message = host.sent.at(-1).message;
   assert.equal(message.method, 'ui/message');
   const [, encoded] = message.params.content[0].text.split('\n');
   assert.deepEqual(JSON.parse(encoded), { action: 'supplement', scope: { ...progressScope, expectedDeviceId: deviceId,
     expectedAdmissionGeneration: admissionGeneration }, instruction: 'Check the existing output' });
-  await host.click('supplement');
+  await host.click('supplementSend');
   assert.equal(host.sent.length, 3);
   host.receive({ id: message.id, result: {} });
   await sent;
@@ -481,6 +488,94 @@ test('progress actions expose pending, terminal and read-only recovery without d
     await sending;
     assert.deepEqual(host.sent.map(entry => entry.message.method), ['ui/initialize', 'ui/notifications/initialized', 'ui/message', undefined]);
     assert.equal(host.nodes.get(button).hidden, true);
+  }
+});
+
+test('R01 a completed card shows unknown after isolation and retains historical duration', async t => {
+  const host = await openProgress(t, undefined, progressResult({ status: 'completed', durationMs: 2500, durationSource: 'native' }));
+  const refreshing = host.click('refresh');
+  const request = host.sent.at(-1).message;
+  host.receive({ id: request.id, result: progressResult({ status: 'unknown', notices: ['threadFault'], nativeError: true }) });
+  await refreshing;
+  assert.match(host.nodes.get('status').textContent, /状态未知/);
+  assert.match(host.nodes.get('elapsedLabel').textContent, /历史/);
+  assert.match(host.nodes.get('elapsed').textContent, /2.5/);
+});
+
+test('R01 Thread card VM replaces selection modes, pages with real cursors, and inspects before retrying', async t => {
+  const host = await approvalHost(t, 'https://fixture.invalid', { resource: 'thread-admissions' });
+  const node = id => host.nodes.get(id);
+  const deviceId = 'a'.repeat(64), epoch = 'fixture';
+  host.receive({ id: host.sent[0].message.id, result: { ...uiInit, hostContext: { locale: 'zh-CN', theme: 'dark' } } });
+  await uiTick();
+  assert.equal(host.document.documentElement.lang, 'zh-CN');
+  assert.equal(host.document.documentElement.attributes.get('data-theme'), 'dark');
+  assert.match(host.html, /<details><summary/);
+  assert.match(host.html, /min-height:44px/);
+  assert.match(host.html, /Content-Security-Policy/);
+  const row = threadId => ({ threadId, generation: threadId, cwd: 'fixture', status: 'idleCandidate' });
+  const page = (threadId, pageCursor, nextCursor) => ({ epoch, deviceId, canRelease: true, total: 2, items: [row(threadId)], pageCursor, nextCursor });
+  host.receive({ method: 'ui/notifications/tool-result', params: { structuredContent: page('A', 'start', 'next') } });
+  assert.equal(node('rows').children[0].children[0].children[0].checked, false);
+  await host.click('pageSelect');
+  const forward = host.click('page');
+  const reply = data => host.receive({ id: host.sent.at(-1).message.id, result: { structuredContent: { epoch, deviceId, ...data } } });
+  const args = () => host.sent.at(-1).message.params.arguments.request;
+  assert.equal(args().cursor, 'next');
+  reply(page('B', 'next', null)); await forward;
+  const back = host.click('previous');
+  assert.equal(args().cursor, 'start');
+  reply(page('A', 'start', 'next')); await back;
+  const again = host.click('page'); reply(page('B', 'next', null)); await again;
+  host.document.querySelectorAll('[data-oldest]')[0].handlers.get('click')({ isTrusted: true });
+  await host.click('pageSelect');
+  host.selectLanguage('en');
+  assert.match(node('selection').textContent, /^1 selected/);
+  node('pageSize').value = '50';
+  const resize = node('pageSize').handlers.get('change')({ isTrusted: true });
+  assert.equal(args().limit, 50);
+  assert.equal(args().cursor, undefined);
+  reply(page('B', 'resized', null)); await resize;
+  await host.click('all');
+  const exclusion = node('rows').children[0].children[0].children[0];
+  exclusion.checked = false;
+  exclusion.handlers.get('change')({ isTrusted: true });
+  assert.match(node('selection').textContent, /exclusions: 1/);
+  await host.click('pageSelect');
+  const previewing = host.click('preview');
+  assert.deepEqual(JSON.parse(JSON.stringify(args().selection)), { kind: 'ids', targets: [{ threadId: 'B', generation: 'B' }] });
+  assert.equal(host.sent.at(-1).message.params.arguments.expectedDeviceId, deviceId);
+  const batch = { preview: 'preview-1', selected: 1, next: 0, counts: { unsent: 1, inFlight: 0, success: 0 }, estimatedRemaining: 1 };
+  reply(batch); await uiTick();
+  reply({ ...batch, items: [], nextCursor: null }); await previewing;
+  const confirming = host.click('confirm');
+  assert.equal(args().action, 'confirm');
+  const sent = host.sent.length;
+  host.expireTimer(25000); await confirming;
+  await host.click('confirm');
+  assert.equal(host.sent.length, sent);
+  assert.match(node('status').textContent, /Outcome unknown/);
+  const inspecting = host.click('details');
+  assert.equal(args().action, 'inspect');
+  reply({ ...batch, confirmed: true, stopped: true, items: [] }); await inspecting;
+  assert.equal(node('closeResult').hidden, false);
+  const closing = host.click('closeResult');
+  assert.equal(args().action, 'close');
+  reply({ ...batch, closed: true }); await closing;
+  assert.equal(node('plan').hidden, true);
+  assert.equal(args().action, 'close');
+});
+
+test('R01 three standalone cards provide scoped themes, wrapping and touch controls', async () => {
+  for (const file of ['thread-admissions', 'progress', 'approval']) {
+    const html = await readFile(new URL(`../src/${file}.html`, import.meta.url), 'utf8');
+    assert.match(html, /color-scheme:\s*light dark/);
+    assert.match(html, /border-radius:\s*16px/);
+    assert.match(html, /min-height:\s*44px/);
+    assert.match(html, /overflow-wrap:\s*anywhere/);
+    assert.match(html, /:focus-visible/);
+    assert.match(html, /Content-Security-Policy/);
+    assert.doesNotThrow(() => new Function(html.match(/<script(?: type="module")?>([\s\S]+)<\/script>/)[1]));
   }
 });
 

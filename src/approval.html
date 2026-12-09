@@ -2,6 +2,7 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
 <title>Codex Bridge approval request</title>
 <style>
   :root {
@@ -108,6 +109,10 @@
     input:not([type=checkbox], [type=radio]), select:not(#language), textarea { font-size: 16px; }
     #actions button { min-height: 44px; }
   }
+  #language, .refresh { min-height: 44px; }
+  #actions button { min-height: 44px; overflow-wrap: anywhere; }
+  #actions #decline { border-color: light-dark(#a6212a,#ff9899); color: light-dark(#a6212a,#ff9899); }
+  :root[data-request-kind="question"] .tile { border: 1px solid var(--blue); background: var(--card); color: var(--blue); }
 </style>
 <svg width="0" height="0" aria-hidden="true" style="position:absolute">
   <symbol id="icon-shield" viewBox="0 0 24 24"><path d="M12 22s7-3 7-10V5l-7-3-7 3v7c0 7 7 10 7 10Z"/></symbol>
@@ -481,6 +486,7 @@
   }
 
   function renderCard(data) {
+    document.documentElement.setAttribute('data-request-kind', questionCard || data.kind === 'userInput' ? 'question' : 'approval');
     for (const decision of decisions) elements[decision].hidden = !data.decisions.includes(decision);
     cardLabels.clear();
     localize(elements.accept, () => translate(data.mode === 'form' || questionCard ? 'submitForm' : data.mode === 'url' ? 'accept' : 'acceptOnce'));

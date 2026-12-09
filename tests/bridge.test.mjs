@@ -515,14 +515,79 @@ test('old admission keys can recover original receipts but cannot dispatch on a 
   const request = { method: unsubscribeMethod, expectedEpoch: 'e', params: { threadId }, expectedAdmissionGeneration: old, requestKey: 'generation-test' };
   const receipt = await bridge.call(request);
   assert.equal(receipt.state, 'ok');
+  assert.deepEqual(await bridge.receive({ epoch: 'e', rpcId: receipt.rpcId }), receipt);
   assert.equal((await call('thread/resume', { threadId })).state, 'ok');
   const current = await generation();
   assert.notEqual(old, current);
   assert.deepEqual(await bridge.call(request), { ...receipt, historicalAdmission: true });
+  assert.deepEqual(await bridge.receive({ epoch: 'e', rpcId: receipt.rpcId }), { ...receipt, historicalAdmission: true });
   await assert.rejects(bridge.call({ ...request, requestKey: 'old-card-new-key' }), /admission or selection changed/);
   await assert.rejects(bridge.call({ ...request, expectedAdmissionGeneration: current }), /key conflict/);
   await assert.rejects(bridge.releaseResource({ epoch: 'e', action: 'preview', selection: { kind: 'ids', targets: [{ threadId, generation: old }] } }), /changed/);
   assert.equal(connection.history.filter(entry => entry.method === unsubscribeMethod).length, 1);
+});
+
+test('R01 closes finished previews, preserves their receipt, and never redispatches an old index', async t => {
+  const { bridge, start, a } = await fixture(t, { nativeProtocol: releaseProtocol() });
+  const run = (action, args = {}) => bridge.releaseResource({ epoch: 'e', action, ...args });
+  const create = () => run('preview', { selection: { kind: 'matching' } });
+  const finished = [];
+  for (let i = 0; i < 4; i++) {
+    await start(a);
+    const { preview } = await create();
+    await run('confirm', { preview });
+    await assert.rejects(run('close', { preview }), /in flight|terminal/i);
+    const done = await run('next', { preview, index: 0 });
+    assert.equal(done.counts.success, 1);
+    finished.push(preview);
+  }
+  await start(a);
+  await assert.rejects(create(), /capacity/);
+  const [preview] = finished;
+  await run('close', { preview });
+  assert.equal((await run('inspect', { preview })).items[0].receipt.state, 'ok');
+  await assert.rejects(run('next', { preview, index: 0 }), /closed/i);
+  assert.equal((await create()).selected, 1);
+});
+
+test('R01 pending scoped receipts retain generation through terminal disconnect without replay', async t => {
+  const { bridge, connection, start, a } = await fixture(t, { nativeProtocol: releaseProtocol() });
+  const threadId = await start(a);
+  const { result: { items: [row] } } = await bridge.query({ method: 'bridge/thread_admissions', expectedEpoch: 'e' });
+  bridge.waitMs = 0;
+  const request = { expectedEpoch: 'e', expectedAdmissionGeneration: row.generation,
+    requestKey: 'pending-release', method: unsubscribeMethod, params: { threadId } };
+  const reached = Promise.withResolvers();
+  const send = connection.request.bind(connection);
+  t.mock.method(connection, 'request', (method, params, guard, lane) => {
+    const result = send(method, params, guard, lane);
+    if (method !== unsubscribeMethod) return result;
+    reached.resolve();
+    return { promise: new Promise(() => {}) };
+  });
+  const pending = await bridge.call(request);
+  assert.equal(pending.state, 'pending');
+  assert.equal(pending.admissionGeneration, row.generation);
+  const read = () => bridge.receive({ epoch: 'e', rpcId: pending.rpcId, waitMs: 0 });
+  assert.deepEqual(await read(), pending);
+  await reached.promise;
+  connection.close('fixture disconnect');
+  const terminal = await read();
+  assert.equal(terminal.state, 'unknown');
+  assert.equal(terminal.admissionGeneration, row.generation);
+  assert.equal(connection.history.filter(item => item.method === unsubscribeMethod).length, 1);
+});
+
+test('R01 list cursor keeps its page membership when another admission becomes active', async t => {
+  const { bridge, start, call, a } = await fixture(t, { nativeProtocol: releaseProtocol() });
+  for (let i = 0; i < 3; i++) await start(a);
+  const list = async (params = {}) => (await bridge.query({ method: 'bridge/thread_admissions', expectedEpoch: 'e', params })).result;
+  const first = await list({ limit: 1 });
+  const [, second] = (await list()).items;
+  assert.equal((await call('turn/start', { threadId: second.threadId, input: turnInput })).state, 'ok');
+  const next = await list({ limit: 1, cursor: first.nextCursor });
+  assert.equal(next.items[0].threadId, second.threadId);
+  assert.equal(next.items[0].status, 'active');
 });
 
 test('progress generation rejects an old card even on a cursor-free read after re-admission', async t => {
@@ -552,6 +617,7 @@ test('fixed release preview skips new activity, keeps denials, and stops after a
   const manage = (action, fields) => bridge.releaseResource({ epoch: 'e', action, ...fields });
   const { preview } = await manage('preview', { selection: { kind: 'matching' } });
   await manage('confirm', { preview });
+  const first = await manage('inspect', { preview, limit: 1 });
   const turn = await call('turn/start', { threadId: changed, input: turnInput });
   connection.complete(changed, turn.result.turn.id);
   const onWire = Promise.withResolvers();
@@ -570,6 +636,7 @@ test('fixed release preview skips new activity, keeps denials, and stops after a
   assert.equal((await manage('next', { preview, index: 1 })).counts.failed, 1);
   const pending = manage('next', { preview, index: 2 });
   await onWire.promise;
+  await assert.rejects(manage('close', { preview }), /in flight|terminal/i);
   connection.close('fixture disconnect');
   await pending;
   const report = await manage('inspect', { preview });
@@ -577,6 +644,11 @@ test('fixed release preview skips new activity, keeps denials, and stops after a
   assert.deepEqual(report.items.map(row => [row.threadId, row.state]),
     [[changed, 'skipped'], [denied, 'failed'], [lost, 'unknown'], [unsent, 'unsent']]);
   assert.ok(report.items[2].receipt.rpcId);
+  await manage('close', { preview });
+  const next = await manage('inspect', { preview, limit: 1, cursor: first.nextCursor });
+  assert.equal(next.items[0].threadId, denied);
+  assert.equal(next.items[0].receipt.state, 'error');
+  await assert.rejects(manage('next', { preview, index: 3 }), /closed/i);
 });
 
 test('a signed terminal checkpoint with globally evicted events reconciles through bounded native history', async t => {

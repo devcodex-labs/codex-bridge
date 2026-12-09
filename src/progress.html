@@ -93,6 +93,15 @@
   .components ul { padding-inline-start: 20px; }
   #alerts { padding-inline-start: 1.3em; }
   #alerts li + li { margin-top: 3px; }
+  #actionArea { min-width: 0; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  #actionArea p, #actionArea textarea { flex: 1 0 100%; min-width: 0; margin: 0; }
+  #actionArea textarea { width: 100%; resize: vertical; padding: 8px; color: inherit; background: var(--card); font: inherit; }
+  #actionArea button { min-height: 44px; min-width: 0; max-width: 100%; padding: 7px 10px; border: 1px solid var(--line);
+    border-radius: 9px; color: inherit; background: var(--card); font: inherit; overflow-wrap: anywhere; }
+  #actionArea .primary { color: Canvas; background: CanvasText; }
+  #actionArea #interrupt, #actionArea #interruptConfirm { border-color: light-dark(#a6212a,#ff9899); color: light-dark(#a6212a,#ff9899); }
+  #actionArea :focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
+  #language { min-height: 44px; }
 </style>
 </head>
 <body>
@@ -126,6 +135,7 @@
   </div>
   <p id="waitHint" hidden></p>
   <p id="lastRead" hidden></p>
+  <p id="terminalHistory" hidden></p>
   <section id="planSection" class="rule" hidden aria-labelledby="planLabel">
     <h2 id="planLabel">Current plan</h2>
     <p id="planCount" hidden></p>
@@ -143,12 +153,15 @@
     <p id="actionStatus" role="status"></p>
     <textarea id="supplementText" maxlength="2000" rows="3" hidden></textarea>
     <button id="supplement" type="button" hidden></button>
+    <button id="supplementSend" class="primary" type="button" hidden></button>
+    <button id="supplementCancel" type="button" hidden></button>
     <button id="interrupt" type="button" hidden></button>
     <button id="interruptConfirm" type="button" hidden></button>
-    <button id="handlePending" type="button" hidden></button>
-    <button id="viewResult" type="button" hidden></button>
+    <button id="interruptCancel" type="button" hidden></button>
+    <button id="handlePending" class="primary" type="button" hidden></button>
+    <button id="viewResult" class="primary" type="button" hidden></button>
     <button id="nextStep" type="button" hidden></button>
-    <button id="continueTask" type="button" hidden></button>
+    <button id="continueTask" class="primary" type="button" hidden></button>
     <button id="inspectFailure" type="button" hidden></button>
     <button id="inspect" type="button" hidden></button>
   </section>
@@ -157,7 +170,7 @@
 <script type="module">
   const elements = Object.fromEntries(['title', 'status', 'language', 'refresh', 'refreshLabel', 'elapsedLabel', 'elapsed',
     'pendingLabel', 'pending', 'metrics', 'elapsedRow', 'pendingRow', 'waitHint', 'warning', 'alerts', 'noReplay',
-    'lastRead', 'readAgeWarning', 'autoRefresh', 'planSection', 'planLabel', 'plan', 'planCount', 'planProgress', 'components', 'statusRow',
+    'lastRead', 'terminalHistory', 'readAgeWarning', 'autoRefresh', 'planSection', 'planLabel', 'plan', 'planCount', 'planProgress', 'components', 'statusRow',
     'stageSection', 'stageLabel', 'stage', 'completedSection', 'completedLabel', 'completedSteps',
     'nextSection', 'nextLabel', 'nextSteps', 'verificationSection', 'verificationLabel', 'verification', 'acceptance']
     .map(id => [id, document.getElementById(id)]));
@@ -165,6 +178,8 @@
     title: ['Task progress', '任务进度'],
     language: ['Language', '语言'], refresh: ['Refresh Progress', '刷新进度'],
     elapsedLabel: ['Elapsed', '耗时'], approx: ['About', '约'], pendingLabel: ['Pending approvals', '待审批'],
+    historicalElapsed: ['Last verified terminal duration', '上次已核实终态的历史耗时'],
+    historicalState: ['Last verified terminal state', '上次已核实的历史终态'],
     connecting: ['Connecting to Chat…', '正在连接 Chat…'], waiting: ['Waiting for task status…', '正在等待任务状态…'],
     unavailable: ['Task status unavailable', '无法读取任务状态'], hostUnavailable: ['Chat card connection unavailable', '无法连接 Chat 卡片'],
     notAvailable: ['Unavailable', '不可用'],
@@ -200,7 +215,8 @@
     noReplay: ['Status could not be confirmed. Do not dispatch the task again. Refresh and try again.', '状态无法确认，请勿重复派发；刷新后再试。'],
     nativeError: ['Codex reported a task error. Open the local Codex session on the Bridge machine for details.',
       'Codex 执行出错。请在运行 Bridge 的设备上打开本地 Codex 会话查看详情。'],
-    supplement: ['Send additional instruction', '发送补充指令'],
+    supplement: ['Add instruction', '补充指令'], supplementSend: ['Send instruction', '发送补充指令'],
+    supplementCancel: ['Cancel editing', '取消编辑'], interruptCancel: ['Keep running', '继续运行'],
     interrupt: ['Request interruption', '请求中断'],
     interruptConfirm: ['Confirm interruption (files stay changed)', '确认中断（保留文件改动）'],
     handlePending: ['Review pending request', '查看待处理请求'],
@@ -305,8 +321,8 @@
   const protocolVersion = '2026-01-26';
   let hostOrigin, initialized = false, closed = false, blocked = false, busy = false;
   let sequence = 0, request, observer, scope, cursor, continuation;
-  let binding, hostCapabilities, interruptArmed = false, actionStatus;
-  const actionNames = ['supplement', 'interrupt', 'interruptConfirm', 'handlePending', 'viewResult', 'nextStep', 'continueTask', 'inspectFailure', 'inspect'];
+  let binding, hostCapabilities, interruptArmed = false, supplementOpen = false, actionStatus;
+  const actionNames = ['supplement', 'supplementSend', 'supplementCancel', 'interrupt', 'interruptConfirm', 'interruptCancel', 'handlePending', 'viewResult', 'nextStep', 'continueTask', 'inspectFailure', 'inspect'];
   const actionNodes = Object.fromEntries([...actionNames, 'actionArea', 'actionStatus', 'supplementText']
     .map(key => [key, document.getElementById(key)]));
   let screen = 'connecting', view, issues = [], lastRead, lastReadTick;
@@ -323,13 +339,22 @@
     lastReadTick !== undefined && since(lastReadTick) > 120_000;
   function renderClock() {
     const estimate = view?.status === 'inProgress' && number(view.elapsedBase) && !shownOutdated;
+    const historical = view?.status === 'unknown' && !!view.verifiedTerminal && number(view.durationMs);
     const duration = estimate ? Math.floor((view.elapsedBase + since(lastReadTick)) / 1000) * 1000 :
-      terminal.has(view?.status) ? view.durationMs : undefined;
+      terminal.has(view?.status) || historical ? view.durationMs : undefined;
+    elements.elapsedLabel.textContent = historical ? `${label('historicalElapsed')} · ${label(view.verifiedTerminal)}` : label('elapsedLabel');
     elements.elapsedRow.hidden = !number(duration);
     const seconds = number(duration) ? new Intl.NumberFormat(language, { maximumFractionDigits: 3 }).format(duration / 1000) : '';
     elements.elapsed.textContent = seconds
       ? (estimate || view?.durationSource === 'timestamps' ? label('approx') + ' ' : '') + seconds + (language === 'zh-CN' ? ' 秒' : ' s')
       : label('notAvailable');
+    const history = view?.verifiedTerminal;
+    elements.terminalHistory.hidden = closed || blocked || view?.status !== 'unknown' || !history || historical;
+    if (!elements.terminalHistory.hidden) {
+      const prior = view.verifiedDuration;
+      elements.terminalHistory.textContent = `${label('historicalState')} · ${label(history)}` + (number(prior)
+        ? ` · ${new Intl.NumberFormat(language, { maximumFractionDigits: 3 }).format(prior / 1000)}${language === 'zh-CN' ? ' 秒' : ' s'}` : '');
+    }
     elements.lastRead.hidden = !layout.includes('updated') || lastRead === undefined || closed;
     if (!elements.lastRead.hidden) {
       const age = since(lastReadTick);
@@ -373,7 +398,7 @@
     if (!elements.waitHint.hidden) elements.waitHint.textContent =
       (elements.statusRow.hidden ? label(wait[0]) + ' · ' : '') + label(wait[1]);
     elements.refresh.disabled = !scope || blocked || busy || closed;
-    elements.metrics.hidden = !view || view.unverified || blocked || closed || (issues.length > 0 && !terminal.has(view.status));
+    elements.metrics.hidden = !view || blocked || closed || (view.unverified || issues.length > 0) && !view.verifiedTerminal;
     if (view) {
       elements.pending.textContent = number(view.pendingApprovals) ? String(view.pendingApprovals) : label('notAvailable');
       elements.pendingRow.hidden = !activeView || !number(view.pendingApprovals) || view.pendingApprovals === 0;
@@ -446,15 +471,19 @@
     const actions = availableActions();
     const supported = binding && record(hostCapabilities?.message?.text);
     if (!actions.includes('interrupt')) interruptArmed = false;
+    if (!actions.includes('supplement')) supplementOpen = false;
     actionNodes.actionArea.hidden = !actions.length;
     actionNodes.actionStatus.textContent = actionStatus ? label(actionStatus) : supported ? '' : label('actionFallback');
     for (const name of actionNames) {
       const button = actionNodes[name];
       button.textContent = label(name);
-      button.hidden = !supported || (name === 'interruptConfirm' ? !interruptArmed : !actions.includes(name));
+      const visible = ['interruptConfirm', 'interruptCancel'].includes(name) ? interruptArmed :
+        ['supplementSend', 'supplementCancel'].includes(name) ? supplementOpen :
+        actions.includes(name) && (name !== 'supplement' || !supplementOpen) && (name !== 'interrupt' || !interruptArmed);
+      button.hidden = !supported || !visible;
       button.disabled = busy || ['actionSending', 'actionUnknown'].includes(actionStatus);
     }
-    actionNodes.supplementText.hidden = actionNodes.supplement.hidden;
+    actionNodes.supplementText.hidden = !supported || !supplementOpen;
     actionNodes.supplementText.setAttribute('aria-label', label('supplement'));
   }
   async function sendIntent(name) {
@@ -472,6 +501,7 @@
         'Codex Bridge progress card intent. Verify scope and authorization before acting.\n' + JSON.stringify(intent) }] });
       actionStatus = result?.isError === true ? 'actionRejected' : record(result) &&
         (result.isError === undefined || result.isError === false) ? 'actionAccepted' : 'actionUnknown';
+      if (name === 'supplement' && actionStatus === 'actionAccepted') supplementOpen = false;
     } catch (error) {
       actionStatus = ['rpcUnavailable', 'rpcParameters', 'hostUnavailable'].includes(error.message) ? 'actionRejected' : 'actionUnknown';
     } finally {
@@ -481,9 +511,13 @@
   }
   for (const name of actionNames) actionNodes[name]?.addEventListener('click', event => {
     if (!event.isTrusted || busy || closed || blocked || !binding || !record(hostCapabilities?.message?.text)) return;
+    if (name === 'supplement' && availableActions().includes(name)) { supplementOpen = true; renderActions(); actionNodes.supplementText.focus?.(); return; }
+    if (name === 'supplementCancel') { supplementOpen = false; renderActions(); return; }
+    if (name === 'interruptCancel') { interruptArmed = false; renderActions(); return; }
     if (name === 'interrupt') { if (availableActions().includes(name)) { interruptArmed = true; renderActions(); } return; }
     if (name === 'interruptConfirm' && !interruptArmed) return;
-    return sendIntent(name === 'interruptConfirm' ? 'interrupt' : name);
+    if (name === 'supplementSend' && !supplementOpen) return;
+    return sendIntent(name === 'interruptConfirm' ? 'interrupt' : name === 'supplementSend' ? 'supplement' : name);
   });
   elements.language.addEventListener('change', () => {
     language = locale(elements.language.value) ?? 'en';
@@ -550,8 +584,8 @@
     const observedTerminal = newTerminal ?? priorTerminal;
     if (priorTerminal && newTerminal && priorTerminal !== newTerminal) notices.add('conflictingStatus');
     const provisional = data.terminalUnconfirmed === true || (terminal.has(data.status) && data.notices?.includes?.('eventMore'));
-    const status = notices.has('conflictingStatus') || provisional ? 'unknown' :
-      terminal.has(view?.status) ? view.status : data.status;
+    const status = notices.has('conflictingStatus') || notices.has('threadFault') || provisional || data.state !== 'ready' ||
+      (priorTerminal && !terminal.has(data.status)) ? 'unknown' : data.status;
     const plan = Array.isArray(data.plan) ? data.plan.slice(0, 8).filter(item => typeof item?.step === 'string' &&
       ['pending', 'inProgress', 'completed'].includes(item.status)).map(item => ({ step: item.step.slice(0, 180), status: item.status })) : view?.plan;
     const confirmed = data.state === 'ready' && data.status === status && status !== 'unknown' && !notices.has('threadFault');
@@ -581,13 +615,15 @@
     const details = data.nativeErrorDetails;
     const nativeErrorDetails = record(details) && typeof details.reason === 'string' && Object.hasOwn(errorLabels, details.reason)
       ? details : undefined;
-    view = { status, observedTerminal, plan, planStale, planPartial, verification, unverified: data.state === 'unverified' || provisional, notices: [...notices],
+    const verifiedTerminal = confirmed && terminal.has(status) ? status : view?.verifiedTerminal;
+    const verifiedDuration = confirmed && terminal.has(status) && number(durationMs) ? durationMs : view?.verifiedDuration;
+    view = { status, observedTerminal, verifiedTerminal, verifiedDuration, plan, planStale, planPartial, verification, unverified: data.state === 'unverified' || provisional, notices: [...notices],
       durationMs, durationSource,
       pendingApprovals: data.pendingApprovals,
       elapsedBase: confirmed && status === 'inProgress' && !data.nativeError && number(data.elapsedMsAtRead)
         ? data.elapsedMsAtRead : undefined,
       nativeError: !succeeded && (view?.nativeError || data.nativeError === true),
-      nativeErrorDetails: succeeded || status === 'interrupted' || notices.has('conflictingStatus')
+      nativeErrorDetails: succeeded || status === 'interrupted'
         ? undefined : nativeErrorDetails ?? view?.nativeErrorDetails,
       waiting: ['userInput', 'form', 'url'].includes(data.waiting) ||
         (data.waiting === 'approval' && number(data.pendingApprovals) && data.pendingApprovals > 0) ? data.waiting : undefined };

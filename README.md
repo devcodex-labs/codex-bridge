@@ -139,6 +139,8 @@ If a conversation can access only one connector, select the intended connector i
 
 For work that may take a while, ask ChatGPT to dispatch asynchronously and show the progress card. Use **Refresh Progress** on that card to read the original Turn. When following up, use the same explicit project and task key so the host can look up the existing Thread. [Progress and task routing](docs/architecture.md#persistent-task-bindings)
 
+If a refresh reports an unknown state after completion, the card shows the current state as unknown and labels the last verified terminal evidence as history. Inspect the original Turn before deciding what to do next.
+
 Describe the task in natural language. Bridge asks the host to continue within your authorization and use host-provided buttons for decisions when available, with text as a fallback. Simple or single-device tasks can proceed without a choice card. Use the existing question and approval cards for native requests when available. Required local approval still applies. On a host that advertises text message support, the progress card can send a scoped intent to supplement, interrupt, review a pending request, or inspect the result. The host verifies scope and authorization before acting. A click or host acknowledgement alone does not establish execution. Closing the card does not cancel work. Message delivery and separate-card rendering still need real-host verification.
 
 - **Review a change:** “Look at the uncommitted diff in my project. Flag correctness risks and suggest tests. Leave the files unchanged.”

@@ -155,7 +155,7 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
       inputSchema: z.strictObject(scope), annotations: { readOnlyHint: true }, _meta: { ui: { resourceUri } }
     }, wrap(epoch => list(epoch, {})));
     mcp.registerTool('codex_thread_resources', {
-      description: 'List scoped admissions or manage a fixed release preview. Confirm once only after explaining its exact selection and that releases affect other Chats without deleting history, cancelling work, or undoing files. Send one next index at a time. Stop further sends on request, and inspect any outstanding item. Unknown outcomes require reconciliation. If the card is unavailable, present the same preview, confirmation and results in text.',
+      description: 'List scoped admissions or manage a fixed release preview. Confirm once after explaining the selection and its effects on other Chats. Release preserves history, task bindings and files. Send one index at a time. Stop further sends on request and inspect the outstanding item. After a terminal result, close it to free its execution slot. After a timeout inspect the original preview before continuing. If the card is unavailable, present the same preview, confirmation and receipts in text.',
       inputSchema: z.strictObject({ ...scope, request: z.union([admissionList.extend({ action: z.literal('list') }), releaseAction]) }),
       _meta: { ui: { visibility: ['model', 'app'] } }
     }, wrap((epoch, { action, ...request }) => action === 'list' ? list(epoch, request) : bridge.releaseResource({ epoch, action, ...request })));
