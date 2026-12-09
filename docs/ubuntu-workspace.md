@@ -55,6 +55,10 @@ systemd 用户服务可用且已启用 linger 时，`codex-bridge start` 和 `co
 
 `codex-bridge autostart enable` 登记用户管理器启动时运行。`codex-bridge autostart status` 查询登记，`codex-bridge autostart disable` 取消登记。登记操作不改变当前服务运行状态。卸载前，对同一实例执行 `codex-bridge autostart disable` 和 `codex-bridge stop`。需要保留配置、凭据或工作区时，保留本机数据目录。
 
+## 升级与回退
+
+1.1.0 的 Ubuntu 端到端运行仍待验收。安装已核验的包前，请按 [1.1.0 升级与回退清单](../README.zh-CN.md#110-升级与回退) 操作，使用原配置和同一本机用户管理实例。前台模式在原终端按 Ctrl+C 停止。回退至 1.0.6 时恢复备份配置，或移除新增的 `threadReleaseThreshold`。保留数据目录和原 Tunnel 凭据。 [支持矩阵](support-matrix.zh-CN.md)
+
 ## 排错
 
 - 用 `codex-bridge doctor` 检查包完整性、Codex、配置、端口、凭据、systemd 与 linger，用 `codex-bridge logs` 查看生命周期事件。用户管理器不可用时，可用 `codex-bridge start --foreground` 排查。

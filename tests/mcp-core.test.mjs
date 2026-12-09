@@ -749,7 +749,9 @@ test('progress UI binds once, refreshes with its own cursor, and renders bilingu
       notices: ['gap', 'threadFault', 'historyMore'], cursor: 'next-cursor' }) });
     await refreshing;
     host.receive({ id: message.id, result: progressResult({ status: 'failed' }) });
-    assert.equal(host.nodes.get('status').textContent, '已完成');
+    assert.equal(host.nodes.get('status').textContent, '状态未知');
+    assert.equal(host.nodes.get('elapsedRow').hidden, true);
+    assert.equal(host.nodes.get('terminalHistory').hidden, true);
     for (const id of ['view', 'activePlan', 'terminalPlan', 'activity', 'activitySection',
       'result', 'resultSection', 'raw', 'rawEvents', 'events', 'binding', 'scope', 'epoch', 'threadId', 'turnId', 'summary']) {
       assert.equal(host.nodes.has(id), false, id);
@@ -762,13 +764,20 @@ test('progress UI binds once, refreshes with its own cursor, and renders bilingu
     assert.match(host.nodes.get('noReplay').textContent, /请勿重复派发/);
     host.selectLanguage('en');
     assert.equal(host.document.documentElement.lang, 'en');
-    assert.equal(host.nodes.get('status').textContent, 'Completed');
-    assert.equal(host.nodes.get('elapsed').textContent, '4.3 s');
+    assert.equal(host.nodes.get('status').textContent, 'Status unknown');
+    assert.equal(host.nodes.get('elapsedRow').hidden, true);
     const next = host.click('refresh');
     assert.equal(host.sent.at(-1).message.params.arguments.cursor, 'next-cursor');
     host.receive({ id: host.sent.at(-1).message.id, result: progressResult({ cursor: 'later-cursor' }) });
     await next;
+    assert.equal(host.nodes.get('status').textContent, 'Status unknown');
+    assert.equal(host.nodes.get('terminalHistory').hidden, true);
+    const verified = host.click('refresh');
+    assert.equal(host.sent.at(-1).message.params.arguments.cursor, 'later-cursor');
+    host.receive({ id: host.sent.at(-1).message.id, result: progressResult({ status: 'completed', durationMs: 4300, durationSource: 'native' }) });
+    await verified;
     assert.equal(host.nodes.get('status').textContent, 'Completed');
+    assert.equal(host.nodes.get('elapsed').textContent, '4.3 s');
     assert.doesNotMatch(host.nodes.get('alerts').textContent, /gap/);
     host.hide();
   }
@@ -891,7 +900,7 @@ test('progress UI clears waiters on timeout and teardown, and rejects cross-scop
   host.receive({ id: second, result: progressResult({ scope: { ...progressScope, threadId: 'different' }, cursor: 'bad' }) });
   await cross;
   assert.equal(host.nodes.get('status').textContent, '卡片已失效');
-  assert.match(host.nodes.get('alerts').textContent, /无法确认刷新结果属于此任务/);
+  assert.match(host.nodes.get('alerts').textContent, /此卡片与当前接入不再匹配。请在会话中核对作用域后重新开卡。/);
   assert.equal(host.nodes.get('refresh').disabled, true);
   assert.equal(host.timerCount(60000), 0);
   const staleHost = await openProgress(t);

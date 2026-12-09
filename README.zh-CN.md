@@ -224,7 +224,16 @@ codex-bridge configure --config .\bridge-config.json
 
 可选自启在 Windows 登录时或 Ubuntu 用户管理器启动时触发。用 `codex-bridge autostart status`、`codex-bridge autostart enable` 或 `codex-bridge autostart disable` 管理同一实例。Ubuntu 需要用户管理器和 linger。 [Windows 指南](docs/windows-workspace.md#windows-登录自启) · [Ubuntu 指南](docs/ubuntu-workspace.md)
 
-搬移、升级或卸载前，请先完成进行中的任务，取消已启用的自启并停止托管实例。使用默认配置的 npm 安装版可按以下步骤升级：
+### 1.1.0 升级与回退
+
+1.1.0 目前为源码候选，安装包和真实宿主待验收。待目标包可获得并核验后，再按以下步骤操作。各构建的证据见[支持矩阵](docs/support-matrix.zh-CN.md)。
+
+1. 记录当前可用安装版本、配置路径和设备身份，备份配置。停止前检查共用该 Bridge 的所有 Chat，确认没有在途 RPC 或待审批请求。结果未知的写入先按原生回执或历史核对。已启用自启时先取消登记，再用原有 `--config`（如适用）执行 `codex-bridge stop`；前台模式在原终端按 Ctrl+C。
+2. 安装已经核验的目标版本包。1.1.0 可获得后，对应的 npm 命令为 `npm install -g @devcodex/codex-bridge@1.1.0`。继续使用原配置和已保存的 Tunnel 凭据。省略 `threadReleaseThreshold` 时默认在 32 个接入时给出释放建议，Bridge 不会自动修改配置文件。
+3. 按原配置启动，用 `codex-bridge --version` 和 `codex-bridge status` 核对本机。通过 `codex_query` 调用 `bridge/status`，核对 `bridgeVersion`、包构建与清单 `sourceBase` 是否对应目标包、`deviceId` 是否一致、`epoch` 是否为新代次。刷新宿主工具清单，并为新 epoch 重新开卡。
+4. 回退前做同样的核对并停止实例。从可信 registry 或已验证的旧包恢复 1.0.6，例如 `npm install -g @devcodex/codex-bridge@1.0.6`。恢复配置备份；若只新增了 `threadReleaseThreshold`，也可移除该字段，因为 1.0.6 会拒绝未知配置字段。保留 Task Registry、原生 Codex 历史、已保存的 Tunnel 凭据和用户数据。使用兼容配置启动并重复身份检查，继续使用原 Connector 和凭据。
+
+其他搬移、升级或卸载也应先做相同的停止前检查。使用默认配置的 npm 通用升级步骤如下：
 
 ```powershell
 codex-bridge autostart disable

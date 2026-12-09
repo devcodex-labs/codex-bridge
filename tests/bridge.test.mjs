@@ -1770,8 +1770,10 @@ test('F01-R02 rejects forged, wrong-scope and stale-generation continuations and
   await new Promise(resolve => setImmediate(resolve));
   assert.equal((await call('thread/unsubscribe', { threadId })).state, 'ok');
   assert.equal((await call('thread/resume', { threadId })).state, 'ok');
-  await assert.rejects(bridge.progress(args), /Cursor scope mismatch/);
+  const dispatchCount = connection.history.length;
+  await assert.rejects(bridge.progress(args), { code: 'scopeRejected' });
   assert.equal(reads, 1);
+  assert.equal(connection.history.length, dispatchCount);
 });
 
 test('F01-R02 a verified evicted receipt retries exactly its original bounded query', async t => {

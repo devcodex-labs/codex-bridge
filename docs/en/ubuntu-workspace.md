@@ -55,6 +55,10 @@ If the App Server needs an authenticated proxy or task networking is disabled, s
 
 `codex-bridge autostart enable` registers the instance for user-manager startup. `codex-bridge autostart status` checks the registration and `codex-bridge autostart disable` removes it. Registration commands leave the service's running state alone. Run `codex-bridge autostart disable` and `codex-bridge stop` for the selected instance before uninstalling. Retain the data directory if you need its configuration, credentials or workspace.
 
+## Upgrade and rollback
+
+Ubuntu end-to-end acceptance for 1.1.0 remains pending. Before installing a verified package, follow the [1.1.0 upgrade and rollback checklist](../../README.md#110-upgrade-and-rollback), using the original config and the same local user for the managed instance. In foreground mode stop it with Ctrl+C in its original terminal. For rollback to 1.0.6, restore the backed-up config or remove `threadReleaseThreshold` if added. Preserve the data directory and existing Tunnel credentials. [Support matrix](../support-matrix.md)
+
 ## Troubleshooting
 
 - Use `codex-bridge doctor` for package, Codex, configuration, port, credentials, systemd and linger checks. Review `codex-bridge logs` for lifecycle failures. Use `codex-bridge start --foreground` for terminal diagnostics when the user manager is unavailable.

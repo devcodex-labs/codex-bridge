@@ -751,7 +751,12 @@ test('local doctor network evidence covers only the Tunnel and control plane', a
 });
 
 test('doctor reports normalized local Codex authentication with the same executable and environment as its native check', async t => {
-  const executable = await realpath(process.execPath);
+  let executable = await realpath(process.execPath);
+  if (linuxNativeTests) {
+    const native = await linuxCodexFixture(t);
+    if (!native) return;
+    executable = await realpath(await native.place('native/codex'));
+  }
   let response, nativeOptions, loginCalls = 0;
   const local = await commandFixture(t, { withCredentials: true, existing: { state: 'stopped' }, doctorNative: {
     async pinCodex(file, options) {

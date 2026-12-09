@@ -4,6 +4,8 @@
 
 “Native verified” means a measured native configuration or smoke test. “CI only” denotes workflow regression coverage. The startup launcher pin, a schema probe and a fixture each have narrower scope than end-to-end deployment.
 
+**1.1.0 source candidate.** Earlier acceptance below applies to the recorded builds. The supplied push CI run [48250586418](https://github.com/devcodex-labs/codex-bridge/actions/runs/48250586418) on `108324be7efa1d8dea1f39c2f07bb5422126db74` recorded Windows job `148119693622` at 348 passed, 3 failed, 13 skipped and Ubuntu job `148119694084` at 342 passed, 4 failed, 18 skipped. That run precedes the test-contract fixes. Package installation, Ubuntu end-to-end operation, real-host message delivery and native approval remain pending for 1.1.0. Chrome loopback diagnostics do not establish profile identity or real MCP operation.
+
 | Environment or capability | Evidence status | Scope and limits |
 | --- | --- | --- |
 | Windows 11, Node.js 22.13.0, Codex CLI 0.169.1 | Native verified | Installed native App Server and generated schema, scoped Thread operations and isolated smoke. Historical private-connector observations apply to the tested deployment. Real human approval through a ChatGPT host remains unverified. |

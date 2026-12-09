@@ -290,6 +290,8 @@ The harmless H05 command produced no human approval request. Positive local TTY 
 
 ## Upgrade and remove
 
+For the 1.1.0 source candidate, see the [upgrade and rollback checklist](../../README.md#110-upgrade-and-rollback) before using the general commands below. Save the existing config for a 1.0.6 rollback and keep the same data directory and Tunnel credentials. Real Windows host acceptance, including card message delivery and native approval, is still pending. [Support matrix](../support-matrix.md)
+
 Before changing versions, record the working Bridge and Codex CLI versions. Finish or reconcile pending native operations and run `codex-bridge stop` with the current configuration. For foreground mode, press Ctrl+C in the original terminal. Upgrade with `npm install -g @devcodex/codex-bridge@latest`, then run `codex-bridge start` and `codex-bridge doctor` with the same configuration. Maintainers running from source can return to the recorded checkout and matching CLI. See the [deployment identity guidance](../architecture.md#build-identity-and-upgrades). A new Bridge epoch invalidates old cursors and approvals. Read native history before resuming work or deciding how to handle an unknown write.
 
 Before uninstalling, keep the selected private `config.json` and artifacts you need outside the checkout. Stop the processes and remove the unneeded checkout and its dependency directory. Treat the launcher cache, saved credentials and default workspace under %LOCALAPPDATA%\CodexBridge separately so you can keep needed data. Installed Codex, its own configuration and history, and the upstream private connector have their own lifecycle.

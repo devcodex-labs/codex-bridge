@@ -310,6 +310,8 @@ H05 无副作用命令未产生人工审批，H07 本机 TTY 正向验收并入 
 
 ## 升级和移除
 
+1.1.0 仍为源码候选。使用下方通用命令前，请先阅读 [1.1.0 升级与回退清单](../README.zh-CN.md#110-升级与回退)。保留原配置备份，以便回退到 1.0.6，继续使用相同数据目录和 Tunnel 凭据。真实 Windows 宿主验收仍待完成，包括卡片消息回传与原生审批。 [支持矩阵](support-matrix.zh-CN.md)
+
 更换版本前，记录当前可用的 Bridge 和 Codex CLI 版本，完成或核对待处理的原生操作，按原配置运行 `codex-bridge stop`。前台模式在原终端按 Ctrl+C。执行 `npm install -g @devcodex/codex-bridge@latest` 升级，再使用原配置运行 `codex-bridge start` 和 `codex-bridge doctor`。源码维护者可回到记录的 checkout 和匹配的 CLI。详见[构建身份说明](architecture.zh-CN.md#构建身份和升级)。新的 Bridge epoch 会使旧游标和审批失效。恢复任务或处理结果未知的写入前，先读取原生历史。
 
 移除前将需保留的私有 `config.json`和产物保存到 checkout 之外。停止相关进程后，移除不再使用的 checkout 与依赖目录。%LOCALAPPDATA%\CodexBridge 下的启动器缓存、保存的凭据及默认工作区应分别处理，保留所需任务数据。Codex CLI、本机 Codex 配置及历史和上游私有 Connector 按其各自流程管理。

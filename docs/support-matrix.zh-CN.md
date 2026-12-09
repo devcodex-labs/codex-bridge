@@ -4,6 +4,8 @@
 
 「原生实测」表示实际运行过相应原生配置或 smoke 测试。「仅 CI」表示工作流回归。启动器固定版本、schema 探针和 fixture 的证据范围均小于端到端部署。
 
+**1.1.0 源码候选。** 下表既有验收仅适用于记录中的构建。提交 `108324be7efa1d8dea1f39c2f07bb5422126db74` 的 push CI [48250586418](https://github.com/devcodex-labs/codex-bridge/actions/runs/48250586418) 中，Windows job `148119693622` 为 348 通过、3 失败、13 跳过；Ubuntu job `148119694084` 为 342 通过、4 失败、18 跳过。这次运行早于测试契约修正。1.1.0 安装包、Ubuntu 端到端运行、真实宿主消息回传和原生审批均待验收。Chrome 回环诊断不证明 profile 归属或真实 MCP 操作可用。
+
 | 环境或能力 | 证据状态 | 范围与限制 |
 | --- | --- | --- |
 | Windows 11、Node.js 22.13.0、Codex CLI 0.169.1 | 原生实测 | 已安装 App Server 与生成 schema、作用域内 Thread 操作和隔离 smoke。历史私有 Connector 结果只适用于当时部署；真实 ChatGPT 宿主中的人工批准尚未验收。 |

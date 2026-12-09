@@ -224,7 +224,16 @@ Use `codex-bridge status` for local readiness and `codex-bridge logs` for recent
 
 Optional auto-start starts the instance at Windows sign-in or Ubuntu user-manager startup. Run `codex-bridge autostart status`, `codex-bridge autostart enable` or `codex-bridge autostart disable` with the same configuration path. On Ubuntu, verify the user manager and linger first. [Windows guide](docs/en/windows-workspace.md#start-at-windows-sign-in) · [Ubuntu guide](docs/en/ubuntu-workspace.md)
 
-Before moving, upgrading or uninstalling, finish active tasks, disable auto-start if enabled, and stop the managed instance. To upgrade an npm installation using the default configuration:
+### 1.1.0 upgrade and rollback
+
+1.1.0 is a source candidate pending package and real-host acceptance. Use these steps when the intended package is available and verified. See the [support matrix](docs/support-matrix.md) for the evidence by build.
+
+1. Record the working installation, config path and device identity, and back up the configuration. Across all Chats sharing that Bridge, confirm that no RPC is in flight or approval is pending. Reconcile unknown writes against native receipts or history before stopping. Disable auto-start if enabled. Stop the instance with `codex-bridge stop` and its original `--config` if applicable, or use Ctrl+C in its original foreground terminal.
+2. Install the verified package for the intended version. The npm command for 1.1.0, once available, is `npm install -g @devcodex/codex-bridge@1.1.0`. Keep the existing configuration and saved Tunnel credentials. If `threadReleaseThreshold` is omitted, the release suggestion defaults to 32 and Bridge leaves the config file untouched.
+3. Start with the existing configuration. Check `codex-bridge --version` and `codex-bridge status`. Use `codex_query` with `bridge/status` to verify `bridgeVersion`, the package build and manifest `sourceBase` against the intended artifact, the same `deviceId`, and the new `epoch`. Refresh the host's tool list and reopen cards for the new epoch.
+4. To roll back, repeat the same checks and stop procedure. Reinstall the verified 1.0.6 package, for example with `npm install -g @devcodex/codex-bridge@1.0.6` from the trusted registry. Restore the backed-up configuration or remove `threadReleaseThreshold` if it was added, since 1.0.6 rejects unknown config fields. Preserve the Task Registry, native Codex history, saved Tunnel credentials and user data. Start with the compatible config and repeat the identity checks. Keep the existing Connector and credentials.
+
+For other moves, upgrades or removals, use the same pre-stop checks. This is the generic npm upgrade sequence for the default configuration:
 
 ```powershell
 codex-bridge autostart disable
