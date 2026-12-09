@@ -336,3 +336,29 @@ Chrome 检查沿用 N03。临时 npm `_npx` 缓存可能被清理。入口丢失
 在源码 checkout 运行 `node scripts/prepare-package.mjs <新暂存目录>`，目标须在 checkout 之外，先在新暂存目录针对固定 npm registry tarball 执行 `npm ci --omit=dev --ignore-scripts --no-audit --no-fund`，再执行 `npm pack --offline --ignore-scripts`。npm 将暂存目录中的生产依赖一并打包。应使用全新隔离前缀离线安装复核候选包。准备脚本按允许清单复制文件，由源码锁逐字节生成 npm-shrinkwrap.json，保留所有解析版本，并生成 package-integrity.json，记录格式、版本、构建基线及每个包文件的 SHA-256。正式构建基线为干净且核验过的版本提交。相同文件可复现同一份清单。包内匹配与外部来源证明独立，本地包身份仍将来源标为不可验证。npm 的来源证明与本地匹配独立。
 
 安装版核对包内锁定依赖的名称、版本和解析路径。缺失、不一致或布局无法核实会停止启动，由用户通过 npm 修复。核验覆盖清单中的包文件与锁定 bundle 的依赖名称、版本和解析路径，对依赖文件级篡改有已知限制。匹配包返回 `package-match`、`source: unverified`、`commit: null`。清单内基线是标签，外部来源需独立核验。doctor 区分 package-match 和 Git clean，并继续核对运行与预期包身份、原生身份和 Tunnel 实际就绪。用户数据仍使用现有根目录及固定 Tunnel Runtime 缓存/初始化流程。升级或卸载前由用户择机停止对应进程，再使用 npm 标准升级或卸载，保留 %LOCALAPPDATA%/CodexBridge、选定配置和产物。R10 实测了隔离 Windows 离线安装及 shim、单独的只读解包运行（合成回环模型）和隔离卸载（保留合成用户数据）。这些试次不证明最新包全局运行或真实旧版升级。Ubuntu 启动器及其前提见 [Ubuntu 指南](ubuntu-workspace.md)。
+
+### Windows 可选的托管 Dedicated Chrome
+
+多个独立 MCP 会话可共享同一个 Chrome 和持久 Profile。当前 Windows 交互用户的按需计划任务持有 Chrome，窗口可以跨 Thread、MCP 或 App Server 退出继续运行。首次浏览器工具调用才启动 Chrome。关窗后先调用 `list_pages`，再使用页面或元素标识。工具失败会返回错误，已转发操作不重放。标签页、Cookie 和站点存储会共享。
+
+使用新建的私有目录、未占用的回环端口，以及临时 npm 缓存之外已批准安装的 Chrome DevTools MCP 1.14.0。明确选择迁移前先保留原条目与 Profile。目录及计划任务仅授权当前 Windows 用户、SYSTEM 和管理员。使用此模式需要信任本机的 CDP 访问边界。
+
+```powershell
+$dir = Join-Path $env:LOCALAPPDATA 'CodexBridge\managed-chrome\dedicated'
+New-Item -ItemType Directory -Path $dir -ErrorAction Stop | Out-Null
+$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+icacls.exe $dir /inheritance:r /grant:r ('*'+$sid+':(OI)(CI)F') '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F'
+if ($LASTEXITCODE) { throw 'Unable to protect the Dedicated directory' }
+$config = Join-Path $dir 'managed-chrome.json'
+[IO.File]::WriteAllText($config, (@{
+    chrome = 'C:\Program Files\Google\Chrome\Application\chrome.exe'
+    mcp = '<absolute installed chrome-devtools-mcp bin from its manifest>'
+    port = 19222
+} | ConvertTo-Json))
+codex-bridge chrome-dedicated register --config $config
+codex-bridge chrome-dedicated status --config $config
+# 仅预览。明确决定添加或替换原条目后再执行。
+# codex mcp add chrome_dedicated -- <absolute-node.exe> <absolute-Bridge-scripts\cli.mjs> chrome-dedicated mcp --config $config
+```
+
+注册和 Doctor 均不启动 Chrome。回退时恢复原 Codex 条目，关闭托管 Chrome 窗口，再运行 `codex-bridge chrome-dedicated unregister --config $config`。注销验证并删除计划任务，保留新 Profile。浏览器或启动方仍在运行时会拒绝注销。卸载或更换 npm 安装路径前先关闭 Chrome，再从旧安装注销。需要时从新路径注册。npm 卸载不会移除 Windows 计划任务或 Profile，同路径升级保留注册。原有外部附着、Headless、自定义及禁用条目沿用现有行为。

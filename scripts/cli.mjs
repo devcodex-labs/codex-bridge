@@ -9,6 +9,7 @@ export const usage = 'Usage:\n' +
   '  codex-bridge --help\n' +
   '  codex-bridge --version\n' +
   '  codex-bridge config edit [--config PATH]\n' +
+  '  codex-bridge chrome-dedicated {register|status|unregister|mcp} --config PATH (Windows)\n' +
   '  codex-bridge configure [--config PATH]\n' +
   '  codex-bridge start [--foreground] [--config PATH]\n' +
   '  codex-bridge {stop|restart|status|logs|doctor} [--config PATH]\n' +
@@ -25,10 +26,11 @@ export function parseCommand([name = '--help', ...args]) {
     if (args.length) invalid();
     return { name };
   }
-  const action = ['config', 'autostart'].includes(name) ? args.shift() : undefined;
+  const action = ['config', 'autostart', 'chrome-dedicated'].includes(name) ? args.shift() : undefined;
   if (name === 'config' ? action !== 'edit'
     : name === 'autostart' ? !['enable', 'disable', 'status'].includes(action)
-      : !['configure', 'start', 'stop', 'restart', 'status', 'logs', 'doctor'].includes(name)) invalid();
+      : name === 'chrome-dedicated' ? !['register', 'status', 'unregister', 'mcp'].includes(action)
+        : !['configure', 'start', 'stop', 'restart', 'status', 'logs', 'doctor'].includes(name)) invalid();
   let configPath;
   let foreground = false;
   while (args.length) {
@@ -40,6 +42,7 @@ export function parseCommand([name = '--help', ...args]) {
       foreground = true;
     } else invalid();
   }
+  if (name === 'chrome-dedicated' && !configPath) invalid();
   return { name, action, configPath, foreground };
 }
 
@@ -66,7 +69,12 @@ async function main() {
   if (command.name === '--help') { process.stdout.write(usage); return 0; }
   if (command.name === '--version') { process.stdout.write(pkg.version + '\n'); return 0; }
   if (!['win32', 'linux'].includes(process.platform)) throw new Error('platform-unsupported');
+  if (command.name === 'chrome-dedicated' && process.platform !== 'win32') throw new Error('managed-windows-only');
   const deployment = await requireDeployment();
+  if (command.name === 'chrome-dedicated') {
+    const { runManagedChrome } = await import('./managed-chrome.mjs');
+    return runManagedChrome(command.action, command);
+  }
   const cwd = await callerDirectory(deployment, command.name);
   const { runCommand } = await import('../src/launcher/commands.mjs');
   return runCommand(command, { deployment, cwd });

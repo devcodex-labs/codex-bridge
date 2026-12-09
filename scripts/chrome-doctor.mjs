@@ -3,6 +3,7 @@ import { lstatSync, readdirSync, readFileSync, realpathSync, statSync } from 'no
 import { get } from 'node:http';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { fileURLToPath } from 'node:url';
 
 const exec = promisify(execFile);
 const packageName = 'chrome-devtools-mcp';
@@ -206,6 +207,13 @@ function inspectEntry(name, rows, { chrome, node, nodeVersion, localAppData }) {
         (Object.hasOwn(t.env, updateFlag) && t.env[updateFlag] !== '1'))) ||
       !Array.isArray(t.args) || !t.args.every(arg => typeof arg === 'string') ||
       !absoluteLocal(t.command) || !absoluteLocal(t.args[0])) return conflict();
+  if (process.platform === 'win32' && name === 'chrome_dedicated' && t.args.length === 5 &&
+      t.args[1] === 'chrome-dedicated' && t.args[2] === 'mcp' && t.args[3] === '--config' &&
+      absoluteLocal(t.args[4]) && samePath(localFile(t.command), node) &&
+      samePath(localFile(t.args[0]), localFile(fileURLToPath(new URL('./cli.mjs', import.meta.url))))) {
+    return { ...facts, mode: 'dedicated-managed', configuration: 'configured-unverified', entry: 'present',
+      profile: 'not-checked', action: 'preserve' };
+  }
   const options = recognizedOptions(t.args);
   const mode = modeFor(name, options);
   if (!mode) return conflict();
@@ -349,6 +357,15 @@ export async function inspectOptionalMcp(codex, options = {}) {
   const inventory = await readMcpInventory(codex, options);
   const browser = chromeInventory(inventory, options);
   const dedicated = browser.entries?.find(entry => entry.name === 'chrome_dedicated');
+  if (dedicated?.mode === 'dedicated-managed' && options.checkAttachment === true) {
+    const row = inventory.rows.find(entry => entry.name === 'chrome_dedicated');
+    try {
+      const { loadManagedChrome, inspectManagedChrome } = await import('./managed-chrome.mjs');
+      const instance = await loadManagedChrome(row.transport.args[4]);
+      const snapshot = await inspectManagedChrome(instance);
+      dedicated.managed = { state: snapshot.state };
+    } catch { dedicated.managed = { state: 'unverified' }; }
+  }
   browser.cdp = { state: 'not-checked' };
   if (process.platform === 'win32' && options.checkAttachment === true &&
       dedicated?.mode === 'dedicated-attachment' && dedicated.configuration !== 'conflict') {

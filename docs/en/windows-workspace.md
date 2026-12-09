@@ -316,3 +316,29 @@ After installing `@devcodex/codex-bridge`, invoke `codex-bridge --help` to see t
 Pack a candidate from a source checkout by running `node scripts/prepare-package.mjs <new-staging-directory>` outside the checkout as the target. In the new staging directory, run `npm ci --omit=dev --ignore-scripts --no-audit --no-fund` against the pinned npm registry tarballs, then `npm pack --offline --ignore-scripts`. npm bundles the production dependencies from that clean staging tree. Verify the candidate with a fresh offline install. This copies the explicit package files, converts the source lock into a byte-identical npm-shrinkwrap.json with all resolved dependency versions, and emits a package-integrity.json with a format identifier, version, Git base commit label and SHA-256 for each allowlisted file. For a release, use the reviewed commit in a clean checkout. The file list and hashes are reproducible from the same staged bytes. They provide internal consistency checks, while package identity always reports source provenance as unverified in this candidate. npm provenance is independent of the local package identity check.
 
 Installed start requires the lock-bound bundle and checks installed package names, versions and resolution within it. Missing, inconsistent or unverified dependency layouts stop launch and leave repair to npm. The checks cover manifest-listed package files and locked bundle names, versions and resolution paths, with known limits for file-level dependency tampering. A matching package reports `package-match`, `source: unverified` and `commit: null`. The manifest base is a label. External provenance is separate. Doctor distinguishes package-match from Git clean and compares the running and expected build and native identities and actual Tunnel readiness. The launcher uses the existing user-state paths and the pinned Tunnel Runtime cache/setup. When upgrading or uninstalling, arrange a manual stop for the relevant Bridge and Tunnel, then use npm's normal versioned update or uninstall. Preserve %LOCALAPPDATA%/CodexBridge, selected config and artifacts unless the user independently chooses to remove that data. No OS cleanup hooks are installed. R10 measured isolated offline Windows installation and shims, a separate read-only unpacked run with a synthetic loopback model, and isolated uninstall with synthetic data retained. Those checks do not establish a global run of the latest package or real upgrade from an older version. For the Ubuntu launcher and its requirements, see the [Ubuntu guide](ubuntu-workspace.md).
+
+### Optional managed Dedicated Chrome on Windows
+
+One Chrome and one persistent profile can serve independent MCP sessions. A demand-only Task Scheduler entry for the current interactive Windows user owns Chrome while its window is open, including across Thread, MCP or App Server exits. The first browser tool starts Chrome. After closing Chrome, call `list_pages` to rediscover pages before using page or element IDs. Failed operations are reported without replay. Tabs, cookies and site storage are shared.
+
+Use a new private directory, a dedicated unused loopback port, and an approved installed Chrome DevTools MCP 1.14.0 outside a transient npm cache. Preserve the original Dedicated entry and profile before deciding to switch. The directory and task authorize only the current Windows user, SYSTEM and Administrators. The local CDP port assumes a trusted local environment.
+
+```powershell
+$dir = Join-Path $env:LOCALAPPDATA 'CodexBridge\managed-chrome\dedicated'
+New-Item -ItemType Directory -Path $dir -ErrorAction Stop | Out-Null
+$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+icacls.exe $dir /inheritance:r /grant:r ('*'+$sid+':(OI)(CI)F') '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F'
+if ($LASTEXITCODE) { throw 'Unable to protect the Dedicated directory' }
+$config = Join-Path $dir 'managed-chrome.json'
+[IO.File]::WriteAllText($config, (@{
+    chrome = 'C:\Program Files\Google\Chrome\Application\chrome.exe'
+    mcp = '<absolute installed chrome-devtools-mcp bin from its manifest>'
+    port = 19222
+} | ConvertTo-Json))
+codex-bridge chrome-dedicated register --config $config
+codex-bridge chrome-dedicated status --config $config
+# Preview only. Apply after explicitly choosing to add or replace the existing entry.
+# codex mcp add chrome_dedicated -- <absolute-node.exe> <absolute-Bridge-scripts\cli.mjs> chrome-dedicated mcp --config $config
+```
+
+Registration and Doctor do not launch Chrome. To roll back, restore the prior Codex entry, close the managed Chrome window and run `codex-bridge chrome-dedicated unregister --config $config`. Unregister verifies and removes the task and keeps the dedicated profile. It refuses while Chrome or its owner is active. Before uninstalling or moving the npm installation, close Chrome and unregister from the old installation. Re-register from the new path if needed. npm uninstall does not remove a Windows task or profile. Same-path upgrades retain registration. External attachment, Headless, customized and disabled entries keep their existing behavior.
