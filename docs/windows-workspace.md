@@ -102,7 +102,7 @@ Runtime Key 只在本机 Bridge 的 `start` 或 `configure` 流程中输入。�
 
 `codex-bridge doctor` 的浏览器部分在本机只读执行 `codex mcp list --json`，报告标准条目缺失、禁用、冲突或已配置，以及可识别的本地入口是否存在。检查包版本，并核对 npm lock 中是否记录预期 registry 地址和完整性字段。它不认证已安装文件。条目与文件存在不代表原生已发现工具或浏览器健康。浏览器诊断不影响核心 doctor 退出码或 Bridge 启动。临时 npm 缓存中的入口可能失效。
 
-复用匹配的已有配置，包括用户自行管理的 `http://127.0.0.1:9222` Dedicated 附着方式。doctor 不连接该端口，无法核实它的 profile。保留禁用或自定义的同名条目。只有条目缺失时才考虑下面的预览。先准备已批准的本地 **chrome-devtools-mcp 1.14.0**，从已安装包的 manifest 取 bin 的绝对路径，避免依赖临时 npm 缓存。专用 profile 可沿用 `%LOCALAPPDATA%\CodexBridge\chrome-dedicated` 的目录约定，须与个人 Chrome 分开。隔离 POC 使用 Node 24.22.2 和 Chrome 158.0.8127.91，其他版本组合仍须核实。
+复用匹配的已有配置，包括用户自行管理的 `http://127.0.0.1:<port>` Dedicated 附着方式，地址可以斜杠结尾。仅显式运行 Windows Doctor 时，对符合条件的附着端点做一次有界 `/json/version` 读取。`responsive` 只说明端点响应，profile 归属、原生 MCP 启动及浏览器操作需另行核实。遇到端口冲突时，在本机核对已有的 Dedicated 启动器或占用进程。保留禁用或自定义的同名条目。只有条目缺失时才考虑下面的预览。先准备已批准的本地 **chrome-devtools-mcp 1.14.0**，从已安装包的 manifest 取 bin 的绝对路径，避免依赖临时 npm 缓存。专用 profile 可沿用 `%LOCALAPPDATA%\CodexBridge\chrome-dedicated` 的目录约定，须与个人 Chrome 分开。隔离 POC 使用 Node 24.22.2 和 Chrome 158.0.8127.91，其他版本组合仍须核实。
 
 以下命令供用户明确在本机执行。执行前用 doctor 或原生 CLI 重新核对同名条目，只执行缺失项。原生 `codex mcp add` 会替换同名条目。Bridge 不执行注册，也未提供原子防覆盖。
 

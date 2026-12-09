@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { createServer } from 'node:net';
+import { createServer as httpServer } from 'node:http';
 import { spawnAppServer } from '../src/app-server.mjs';
 import { executableDigest, resolveCodexExecutable, verifyNativeExecutable } from '../src/codex-executable.mjs';
 import { inspectChrome, inspectOptionalMcp } from '../scripts/chrome-doctor.mjs';
@@ -503,6 +504,45 @@ test('N03 doctor reuses matching configs, reports version evidence and leaves ru
   for (const name of ['mcpServerStatus/list', 'mcpServer/tool/call', 'config/mcpServer/reload']) {
     assert.ok(!queryMethods.includes(name) && !callMethods.includes(name));
   }
+});
+
+test('N03 attachment diagnostics preserve inventory environment and skip disabled or unrequested checks', async t => {
+  const { rows, inspect, entry, root } = await chromeDoctorFixture(t);
+  const customPort = entry('chrome_dedicated', ['--browser-url=http://127.0.0.1:16321/']);
+  assert.equal((await inspect([customPort])).entries[0].mode, 'dedicated-attachment');
+  const env = { CODEX_HOME: root };
+  for (const [row, checkAttachment, expected] of [[customPort, false, 'configured-unverified'],
+    [{ ...rows[0], enabled: false }, true, 'disabled'],
+    [entry('chrome_dedicated', ['--browser-url=http://127.0.0.1:16321/other']), true, 'conflict']]) {
+    const result = await inspectOptionalMcp('verified-fixture', { checkAttachment, node: rows[0].transport.command, cwd: root, env,
+      run: async (file, args, options) => {
+        assert.equal(file, 'verified-fixture');
+        assert.deepEqual(args, ['mcp', 'list', '--json']);
+        assert.equal(options.cwd, root);
+        assert.equal(options.env, env);
+        return { stdout: JSON.stringify([row]) };
+      } });
+    assert.equal(result.browser.entries[0].configuration, expected);
+    assert.deepEqual(result.browser.cdp, { state: 'not-checked' });
+    assert.equal(result.browser.runtime, 'not-checked');
+  }
+  let hits = 0;
+  const server = httpServer((req, res) => {
+    hits++;
+    assert.equal(req.url, '/json/version');
+    res.end(JSON.stringify({ Browser: 'Chrome/158.0.8127.91', 'Protocol-Version': '1.3',
+      webSocketDebuggerUrl: `ws://127.0.0.1:${server.address().port}/devtools/browser/fixture` }));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const configured = entry('chrome_dedicated', [`--browser-url=http://127.0.0.1:${server.address().port}`]);
+  const result = await inspectOptionalMcp('verified-fixture', { checkAttachment: true, node: rows[0].transport.command, cwd: root, env,
+    run: async () => ({ stdout: JSON.stringify([configured]) }) });
+  assert.deepEqual(result.browser.cdp, { state: process.platform === 'win32' ? 'responsive' : 'not-checked' });
+  assert.equal(result.browser.runtime, 'not-checked');
+  assert.equal(result.browser.entries[0].profile, 'unknown');
+  assert.equal(hits, Number(process.platform === 'win32'));
 });
 
 test('N03 doctor preserves disabled and conflicting entries and omits private CLI fields', async t => {

@@ -28,7 +28,7 @@
     "logs": "node scripts/cli.mjs logs",
     "doctor": "node scripts/cli.mjs doctor",
     "poc:g01": "node poc/g01/server.mjs",
-    "test": "node --test poc/g01/markers.test.mjs tests/app-server.test.mjs tests/boundary-messages.test.mjs tests/bridge.test.mjs poc/g01/mcp.test.mjs tests/mcp-core.test.mjs tests/native-controller.test.mjs tests/startup.test.mjs tests/release-package.test.mjs tests/windows-lifecycle.test.mjs tests/launcher.test.mjs tests/task-registry.test.mjs",
+    "test": "node --test poc/g01/markers.test.mjs tests/app-server.test.mjs tests/boundary-messages.test.mjs tests/bridge.test.mjs tests/card-first-probe.test.mjs poc/g01/mcp.test.mjs tests/mcp-core.test.mjs tests/native-controller.test.mjs tests/startup.test.mjs tests/release-package.test.mjs tests/windows-lifecycle.test.mjs tests/launcher.test.mjs tests/task-registry.test.mjs",
     "test:mcp": "node --test poc/g01/mcp.test.mjs",
     "test:core": "node --test tests/app-server.test.mjs tests/boundary-messages.test.mjs tests/bridge.test.mjs",
     "test:integration": "node --test poc/g01/mcp.test.mjs tests/mcp-core.test.mjs tests/native-controller.test.mjs tests/startup.test.mjs",

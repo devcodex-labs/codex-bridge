@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { EventEmitter, once } from 'node:events';
+import { createServer as httpServer } from 'node:http';
 import { createServer } from 'node:net';
 import fs, { access, chmod, copyFile, link, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
@@ -12,6 +13,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { setImmediate, setTimeout as delay } from 'node:timers/promises';
 import { parseCommand } from '../scripts/cli.mjs';
+import { probeChromeAttachment } from '../scripts/chrome-doctor.mjs';
 import { filteredEnvironment } from '../src/app-server.mjs';
 import { runCommand } from '../src/launcher/commands.mjs';
 import { editConfig, LauncherError, loadInstanceConfig, selectInstance, userDataRoot } from '../src/launcher/config.mjs';
@@ -26,6 +28,44 @@ import { validationEndpoint } from '../src/launcher/validation.mjs';
 const bin = fileURLToPath(new URL('../scripts/cli.mjs', import.meta.url));
 const windows = process.platform === 'win32';
 const linuxNativeTests = process.platform === 'linux' && ['x64', 'arm64'].includes(process.arch);
+
+test('Windows doctor CDP probe uses one bounded loopback request and returns safe classifications', async t => {
+  let scenario = 'responsive', hits = 0;
+  const server = httpServer((req, res) => {
+    hits++;
+    assert.equal(req.method, 'GET');
+    assert.equal(req.url, '/json/version');
+    assert.equal(req.headers.authorization, undefined);
+    if (scenario === 'timeout') return;
+    if (scenario === '404') { res.writeHead(404).end('private'); return; }
+    if (scenario === 'redirect') { res.writeHead(302, { Location: '/private' }).end(); return; }
+    if (scenario === 'oversized') { res.write('x'.repeat(65536)); res.end('more'); return; }
+    if (scenario === 'invalid') { res.end('{'); return; }
+    res.end(JSON.stringify({ Browser: 'Chrome/158.0.8127.91', 'Protocol-Version': '1.3',
+      webSocketDebuggerUrl: `ws://127.0.0.1:${server.address().port}/devtools/browser/private-id` }));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.closeAllConnections(); if (server.listening) server.close(); });
+  const endpoint = `http://127.0.0.1:${server.address().port}`;
+  for (const [caseName, expected] of [['responsive', { state: 'responsive' }], ['404', { state: 'http-error', statusCode: 404 }],
+    ['redirect', { state: 'http-error', statusCode: 302 }], ['oversized', { state: 'invalid-response' }],
+    ['invalid', { state: 'invalid-response' }], ['timeout', { state: 'timeout' }]]) {
+    scenario = caseName;
+    const before = hits;
+    assert.deepEqual(await probeChromeAttachment(endpoint + '/', { timeoutMs: caseName === 'timeout' ? 80 : 3000 }), expected);
+    assert.equal(hits, before + 1);
+  }
+  for (const invalid of [endpoint + '/json/version', endpoint + '?x', endpoint + '#x', endpoint + '\n',
+    endpoint.replace('127.0.0.1', 'user@127.0.0.1'), endpoint.replace('127.0.0.1', '192.0.2.1'),
+    endpoint.replace('http:', 'https:'), 'http://127.0.0.1:65536', 'http://127.0.0.1:0']) {
+    assert.deepEqual(await probeChromeAttachment(invalid), { state: 'not-checked' });
+  }
+  assert.equal(hits, 6);
+  await new Promise(resolve => server.close(resolve));
+  assert.deepEqual(await probeChromeAttachment(endpoint), { state: 'unreachable' });
+});
+
 async function fixture(t) {
   const location = process.env.BRIDGE_TEST_FIXTURE_ROOT ?? (windows ? tmpdir() : homedir());
   const root = await realpath(await mkdtemp(path.join(location, 'bridge-launcher-')));

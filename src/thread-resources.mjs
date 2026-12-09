@@ -102,7 +102,11 @@ export class ThreadResources {
     batch.confirmed = true;
     batch.expires = Date.now() + 2 * 60 * minutes;
   }
-  stop(batch) { batch.stopped = true; if (!batch.confirmed) batch.expires = Math.min(batch.expires, Date.now() + minutes); }
+  stop(batch) {
+    batch.stopped = true;
+    if (!batch.confirmed) this.#previews.delete(batch.id);
+    else batch.expires = Math.min(batch.expires, Date.now() + 30 * minutes);
+  }
   summary(batch) {
     const counts = { success: 0, skipped: 0, failed: 0, unknown: 0, unsent: 0, inFlight: 0 };
     for (const { state } of batch.steps) counts[state]++;

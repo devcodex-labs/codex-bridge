@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import { lstatSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { get } from 'node:http';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
@@ -117,6 +118,61 @@ function recognizedOptions(args) {
   return options;
 }
 
+function attachmentPort(endpoint) {
+  const match = typeof endpoint === 'string' && /^http:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})\/?$/.exec(endpoint);
+  if (!match || match[0] !== endpoint || Number(match[1]) > 65535) return;
+  return Number(match[1]);
+}
+
+export async function probeChromeAttachment(endpoint, { timeoutMs = 3000 } = {}) {
+  const port = attachmentPort(endpoint);
+  if (port === undefined) return { state: 'not-checked' };
+  return new Promise(resolve => {
+    let settled = false;
+    const finish = result => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      request.destroy();
+      resolve(result);
+    };
+    const timer = setTimeout(() => finish({ state: 'timeout' }), Math.min(timeoutMs, 3000));
+    // Use a literal address and one fixed HTTP request. No proxy, redirect, or WebSocket handshake.
+    const request = get({ hostname: '127.0.0.1', port, path: '/json/version', agent: false }, response => {
+      if (response.statusCode !== 200) {
+        finish({ state: 'http-error', statusCode: response.statusCode });
+        return;
+      }
+      const invalid = () => finish({ state: 'invalid-response' });
+      const limit = 64 * 1024;
+      if (Number(response.headers['content-length']) > limit) return invalid();
+      const chunks = [];
+      let bytes = 0;
+      response.on('data', chunk => {
+        bytes += chunk.length;
+        if (bytes > limit) return invalid();
+        chunks.push(chunk);
+      });
+      response.on('error', invalid);
+      response.on('end', () => {
+        try {
+          const data = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+          if (!object(data) || typeof data.Browser !== 'string' || !/^[\w.-]{1,64}\/[0-9][\w.-]{0,63}$/.test(data.Browser) ||
+              typeof data['Protocol-Version'] !== 'string' || !/^\d{1,4}\.\d{1,4}$/.test(data['Protocol-Version']) ||
+              typeof data.webSocketDebuggerUrl !== 'string') return invalid();
+          const ws = new URL(data.webSocketDebuggerUrl);
+          if (ws.protocol !== 'ws:' || !['127.0.0.1', 'localhost'].includes(ws.hostname) ||
+              Number(ws.port || 80) !== port || ws.username || ws.password || ws.search || ws.hash ||
+              !/^\/devtools\/browser\/[\w-]+$/.test(ws.pathname)) return invalid();
+          finish({ state: 'responsive' });
+        } catch { invalid(); }
+      });
+    });
+    request.on('upgrade', (_, socket) => { socket.destroy(); finish({ state: 'invalid-response' }); });
+    request.on('error', error => finish({ state: error?.code?.startsWith('HPE_') ? 'invalid-response' : 'unreachable' }));
+  });
+}
+
 function modeFor(name, options) {
   if (!options?.has('noStats') || !options.has('noCrux')) return;
   const endpoint = options.get('endpoint'), profile = options.get('profile'), chrome = options.get('chrome');
@@ -125,7 +181,7 @@ function modeFor(name, options) {
     return;
   }
   if (options.has('headless') || options.has('isolated')) return;
-  if (!profile && !chrome && /^http:\/\/127\.0\.0\.1:9222\/?$/.test(endpoint)) return 'dedicated-attachment';
+  if (!profile && !chrome && attachmentPort(endpoint) !== undefined) return 'dedicated-attachment';
   if (!endpoint && absoluteLocal(chrome) && absoluteLocal(profile)) return 'dedicated-profile';
 }
 
@@ -154,6 +210,7 @@ function inspectEntry(name, rows, { chrome, node, nodeVersion, localAppData }) {
   const mode = modeFor(name, options);
   if (!mode) return conflict();
   facts.mode = mode;
+  if (mode === 'dedicated-attachment') facts.profile = 'unknown';
   if (mode === 'dedicated-profile') {
     const identity = profileIdentity(options.get('profile'), localAppData);
     if (identity === 'personal') return conflict();
@@ -261,11 +318,11 @@ function inspectWindowsMcp({ inventory, rows }, diagnosticEnv) {
 }
 
 // Invoke only the caller's verified native CLI, using its read-only inventory command.
-async function readMcpInventory(codex, { env, run = exec }) {
+async function readMcpInventory(codex, { cwd, env, run = exec }) {
   const unavailable = inventory => ({ inventory });
   let stdout;
   try {
-    ({ stdout } = await run(codex, ['mcp', 'list', '--json'], { env, encoding: 'utf8', windowsHide: true, timeout: 5000, maxBuffer: 512 * 1024 }));
+    ({ stdout } = await run(codex, ['mcp', 'list', '--json'], { cwd, env, encoding: 'utf8', windowsHide: true, timeout: 5000, maxBuffer: 512 * 1024 }));
   } catch (error) {
     if (error?.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') return unavailable('invalid-output');
     return unavailable(error?.killed ? 'timeout' : 'failed');
@@ -290,8 +347,16 @@ export async function inspectChrome(codex, options = {}) {
 
 export async function inspectOptionalMcp(codex, options = {}) {
   const inventory = await readMcpInventory(codex, options);
+  const browser = chromeInventory(inventory, options);
+  const dedicated = browser.entries?.find(entry => entry.name === 'chrome_dedicated');
+  browser.cdp = { state: 'not-checked' };
+  if (process.platform === 'win32' && options.checkAttachment === true &&
+      dedicated?.mode === 'dedicated-attachment' && dedicated.configuration !== 'conflict') {
+    const row = inventory.rows.find(entry => entry.name === 'chrome_dedicated');
+    browser.cdp = await probeChromeAttachment(recognizedOptions(row.transport.args)?.get('endpoint'));
+  }
   return {
-    browser: chromeInventory(inventory, options),
-    windowsMcp: inspectWindowsMcp(inventory, options.diagnosticEnv ?? process.env)
+    browser,
+    windowsMcp: inspectWindowsMcp(inventory, options.diagnosticEnv ?? options.env ?? process.env)
   };
 }

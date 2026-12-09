@@ -518,7 +518,7 @@ test('old admission keys can recover original receipts but cannot dispatch on a 
   assert.equal((await call('thread/resume', { threadId })).state, 'ok');
   const current = await generation();
   assert.notEqual(old, current);
-  assert.deepEqual(await bridge.call(request), receipt);
+  assert.deepEqual(await bridge.call(request), { ...receipt, historicalAdmission: true });
   await assert.rejects(bridge.call({ ...request, requestKey: 'old-card-new-key' }), /admission or selection changed/);
   await assert.rejects(bridge.call({ ...request, expectedAdmissionGeneration: current }), /key conflict/);
   await assert.rejects(bridge.releaseResource({ epoch: 'e', action: 'preview', selection: { kind: 'ids', targets: [{ threadId, generation: old }] } }), /changed/);

@@ -887,6 +887,9 @@ export class Bridge {
       }
       if ((t ?? writeThread)?.isolation) return dispatched ? isolatedTurnOutcome() : isolatedThread();
       if (cause instanceof ThreadReleaseBlocked) return rpcError('threadBusy', cause.message);
+      if (cause instanceof NativeWriteSkipped && !dispatched && (transaction || (writeGuard && !writeGuard(true)))) {
+        return rpcError('scopeRejected', 'Thread admission or selection changed before dispatch');
+      }
       if (cause instanceof NativeWriteSkipped) return error('Thread state changed before native dispatch');
       if (cause instanceof NativeCapacityError && !dispatched) return rpcError('nativeBusy', cause.message);
       if (dispatched) {
@@ -1007,7 +1010,7 @@ export class Bridge {
       if (args.params && Object.keys(args.params).length) throw new BridgeRequestError('Status takes no params');
       const { sandbox, approvalPolicy, approvalsReviewer, networkAccess, defaultModel, defaultReasoningEffort, tempArtifactsDir, methods } = this.boundary;
       return { epoch: this.epoch, state: 'ok', result: {
-        ready: this.connection.state === 'ready', nativeState: this.connection.state,
+        ready: this.connection.state === 'ready', nativeState: this.connection.state, localMethods: ['bridge/thread_admissions'],
         disconnect: this.connection.diagnostic ?? null, bridgeVersion, codexVersion: this.codexVersion,
         version: this.codexVersion, build: this.build, nativeIdentity: this.nativeIdentity, methods, approvals: this.protocol.approvals,
         userInput: this.protocol.supportsUserInput === true,
@@ -1050,16 +1053,21 @@ export class Bridge {
     if (generation !== undefined && (args.method === 'thread/start' || args.method === 'thread/resume')) throw scopeError('Admission generation requires an existing Thread');
     return this.#write(args, generation);
   }
-  #write(args, generation, ledger = this.ledger, current = () => true, writeScope = generation) {
+  async #write(args, generation, ledger = this.ledger, current = () => true, writeScope = generation) {
+    let submitted = false;
     const guard = generation === undefined ? undefined : (dispatch = false) => {
       const thread = this.#threads.get(args.params?.threadId);
       if (thread?.generation === generation && this.boundary.isCurrentDirectory(thread.cwd) && current(thread)) return true;
       if (dispatch) return false;
       throw scopeError('Thread admission or selection changed');
     };
-    return this.#submit({ epoch: this.epoch, requestKey: args.requestKey, method: args.method, params: args.params,
-      beforeNew: guard, writeScope }, context => this.#run('call', args.method, args.params, context, guard),
+    const receipt = await this.#submit({ epoch: this.epoch, requestKey: args.requestKey, method: args.method, params: args.params,
+      beforeNew: guard && (() => { guard(); submitted = true; }), writeScope },
+    context => this.#run('call', args.method, args.params, context, guard),
     dispatched => dispatched ? unknownWrite() : error('Native connection closed before the write was dispatched'), this.waitMs, ledger);
+    if (generation === undefined || !receipt.rpcId) return receipt;
+    const historicalAdmission = !submitted && this.#threads.get(args.params.threadId)?.generation !== generation;
+    return { ...receipt, admissionGeneration: generation, historicalAdmission };
   }
   async #submit(args, run, onDisconnect, waitMs = this.waitMs, ledger = this.ledger) {
     try {

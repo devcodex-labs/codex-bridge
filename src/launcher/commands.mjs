@@ -114,9 +114,10 @@ async function doctor(instance, deployment, print, adapter,
     throw new LauncherError('service-unready');
   });
   checks.network = { local: status.tunnel ?? 'unknown', controlPlane: status.controlPlane ?? 'unknown' };
-  if (process.platform === 'win32' && executable) {
+  if (process.platform === 'win32' && checks.native.ok) {
     const { inspectOptionalMcp } = await import('../../scripts/chrome-doctor.mjs');
-    checks.optionalMcp = await inspectOptionalMcp(executable).catch(() => ({ inventory: 'unavailable', runtime: 'not-checked' }));
+    checks.optionalMcp = await inspectOptionalMcp(executable, { ...nativeOptions, checkAttachment: true })
+      .catch(() => ({ inventory: 'unavailable', runtime: 'not-checked' }));
   } else checks.optionalMcp = { windowsInventory: 'not-applicable' };
   print({ instanceId: instance.instanceId, platform: process.platform, architecture: process.arch,
     node: process.version, bridge: bridgeVersion, deployment: deployment.build.state, checks });
