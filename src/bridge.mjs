@@ -460,16 +460,24 @@ export class Bridge {
     const id = notificationTurnId(m);
     if (!id) return false;
     if (id === t.active || id === t.completedTurn) return true;
-    if (t.earlyTurn) {
+    const early = t.earlyTurn;
+    if (early) {
       const bytes = Buffer.byteLength(JSON.stringify(m));
-      if (t.earlyTurn.messages.length < 32 && t.earlyTurn.bytes + bytes <= 64 * 1024) {
-        t.earlyTurn.messages.push(m);
-        t.earlyTurn.bytes += bytes;
+      if (early.messages.length < 32 && early.bytes + bytes <= 64 * 1024) {
+        early.messages.push(m);
+        early.bytes += bytes;
       } else {
-        const discarded = t.earlyTurn.discarded;
-        if (discarded.size < 32 || discarded.has(id)) {
-          discarded.set(id, discarded.get(id) === true || m.method === 'turn/completed');
-        } else t.earlyTurn.overflow = true;
+        // Index gaps by retained-message position. Consecutive drops share one position.
+        const position = early.messages.length;
+        const discarded = early.discarded.get(id);
+        if (discarded || early.discarded.size < 32) {
+          const gap = discarded ?? { positions: new Set(), completed: false };
+          gap.positions.add(position);
+          gap.completed ||= m.method === 'turn/completed';
+          early.discarded.set(id, gap);
+        } else {
+          (early.globalOverflow ??= new Set()).add(position);
+        }
       }
     }
     return false;
@@ -784,14 +792,20 @@ export class Bridge {
           t.earlyTurn = undefined;
           t.active = id;
           this.pending.fileTurnStarted(prepared.threadId, id);
-          for (const message of early.messages) {
-            if (notificationTurnId(message) === id) this.#notification(message);
+          const discarded = early.discarded.get(id);
+          // The map is never evicted, so untracked drops cannot belong to a tracked Turn.
+          const globalOverflow = discarded ? undefined : early.globalOverflow;
+          for (let position = 0; position <= early.messages.length; position++) {
+            if (discarded?.positions.has(position) || globalOverflow?.has(position)) {
+              this.events.append({ source: 'bridge', method: 'bridge/eventGap',
+                params: { threadId: prepared.threadId, ...(discarded && { turnId: id }) } }, { gap: true });
+            }
+            const message = early.messages[position];
+            if (message && notificationTurnId(message) === id) this.#notification(message);
           }
           if (this.pending.list(prepared.threadId).length) this.events.append({ source: 'bridge', method: 'bridge/pendingRequest',
             params: { threadId: prepared.threadId } });
-          if (early.overflow || early.discarded.has(id)) this.events.append({ source: 'bridge', method: 'bridge/eventGap',
-            params: { threadId: prepared.threadId } }, { gap: true });
-          if ((early.overflow || early.discarded.get(id)) && t.completedDuringStart !== id) t.uncertain = true;
+          if ((globalOverflow || discarded?.completed) && t.completedDuringStart !== id) t.uncertain = true;
         }
         if (turn.status === 'inProgress' && t.completedDuringStart !== id) {
           t.active = id;

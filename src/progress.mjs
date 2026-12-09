@@ -11,6 +11,7 @@ const own = (value, key) => Object.hasOwn(value, key);
 const clip = (value, limit) => value.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/gu, '').slice(0, limit);
 const time = value => Number.isSafeInteger(value) && value >= 0;
 export const progressContinuationLimit = 16 * 1024;
+const progressContinuationTtlMs = 1_800_000;
 export const progressComponents = Object.freeze([
   'status', 'stage', 'plan', 'completed', 'next', 'waiting', 'verification', 'updated'
 ]);
@@ -53,7 +54,9 @@ export function progressContinuations() {
   const mac = body => createHmac('sha256', key).update('codex-progress-history-v1\0').update(body).digest('base64url');
   return {
     seal(scope, cursor, history) {
-      const body = Buffer.from(JSON.stringify({ scope, cursor, history, expires: Date.now() + 300000 })).toString('base64url');
+      const body = Buffer.from(JSON.stringify({
+        scope, cursor, history, expires: Date.now() + progressContinuationTtlMs
+      })).toString('base64url');
       if (body.length + 44 <= progressContinuationLimit) return body + '.' + mac(body);
     },
     open(token, scope, cursor) {
@@ -117,7 +120,9 @@ function turnEvidence(turn, view, notices) {
       observeDuration(turn, view, notices);
     }
     view.nativeError ||= turn.status === 'failed' || !!turn.error;
-    if (turn.status === 'failed' && turn.error?.reason) view.nativeErrorDetails = turn.error;
+    if (turn.status === 'failed' && turn.error?.reason && !notices.has('conflictingStatus')) {
+      view.nativeErrorDetails = turn.error;
+    }
     if (Array.isArray(turn.items)) {
       view.result ??= finalMessage(turn.items.findLast(item => finalMessage(item)));
     }
@@ -129,10 +134,27 @@ function turnEvidence(turn, view, notices) {
 
 function eventEvidence(page, scope, view, notices) {
   let verified = false;
+  const windowGap = (page.windowGap ?? page.gap) === true;
+  let terminalGap = terminal.has(view.status) && windowGap;
+  if (windowGap) notices.add('gap');
   for (const entry of page.messages) {
-    if (entry.truncated) notices.add('eventTruncated');
     const { method, params } = entry.message ?? {};
-    if (entry.truncated || params?.threadId !== scope.threadId || !time(entry.sequence)) continue;
+    if (entry.truncated) {
+      if (params?.turnId === undefined || params.turnId === scope.turnId) {
+        notices.add('gap');
+        notices.add('eventTruncated');
+        terminalGap ||= terminal.has(view.status);
+      }
+      continue;
+    }
+    if (params?.threadId !== scope.threadId || !time(entry.sequence)) continue;
+    if (method === 'bridge/eventGap' || method === 'bridge/threadUncertain') {
+      if (params.turnId === undefined || params.turnId === scope.turnId) {
+        notices.add('gap');
+        terminalGap ||= terminal.has(view.status);
+      }
+      continue;
+    }
     const lifecycle = method === 'turn/started' || method === 'turn/completed';
     if ((lifecycle ? params.turn?.id : params.turnId) !== scope.turnId ||
         (lifecycle && own(params, 'turnId') && params.turnId !== scope.turnId)) continue;
@@ -158,9 +180,11 @@ function eventEvidence(page, scope, view, notices) {
         }
       }
     } else if (method === 'error') {
-      view.nativeError = true;
-      if (params.willRetry === false && params.error?.reason) view.nativeErrorDetails ??= params.error;
-      event = { kind: 'nativeError' };
+      if (params.willRetry !== true) {
+        view.nativeError = true;
+        if (params.willRetry === false && params.error?.reason) view.nativeErrorDetails ??= params.error;
+      }
+      event = { kind: 'nativeError', ...(params.willRetry === true && { willRetry: true }) };
     }
     if (event) {
       verified = true;
@@ -168,7 +192,7 @@ function eventEvidence(page, scope, view, notices) {
     }
   }
   view.events = view.events.slice(-8);
-  return verified;
+  return { verified, terminalGap };
 }
 
 function historyPage(receipt, notices) {
@@ -236,10 +260,8 @@ export async function readProgress(scope, cursor, reads, resume) {
   let page = await readWindow(eventCursor);
   const view = { state: 'ready', scope, status: 'unknown', events: [], cursor: page.nextCursor };
   if (resume?.startedAt !== undefined) view.startedAt = resume.startedAt;
-  if (resume?.nativeErrorDetails) {
-    view.nativeError = true;
-    view.nativeErrorDetails = resume.nativeErrorDetails;
-  }
+  if (resume?.nativeError === true || resume?.nativeErrorDetails) view.nativeError = true;
+  if (resume?.nativeErrorDetails) view.nativeErrorDetails = resume.nativeErrorDetails;
   const notices = new Set();
   if (resume?.conflict) notices.add('conflictingStatus');
   if (resume?.durationConflict) notices.add('conflictingDuration');
@@ -256,12 +278,14 @@ export async function readProgress(scope, cursor, reads, resume) {
     view.planPartial = resume.planPartial === true;
   }
   let verified = !!resume?.terminal || resume?.conflict === true;
+  let terminalGap = resume?.terminalGap === true;
   const cursors = new Set([eventCursor]);
   // A gap is lost or truncated evidence. hasMore is a bounded unread suffix.
   for (let count = 0; ; count++) {
-    if (page.gap) notices.add('gap');
     if (page.threadFault) notices.add('threadFault');
-    verified = eventEvidence(page, scope, view, notices) || verified;
+    const evidence = eventEvidence(page, scope, view, notices);
+    verified ||= evidence.verified;
+    terminalGap ||= evidence.terminalGap;
     view.cursor = page.nextCursor;
     if (!page.hasMore || count === 2 || typeof page.nextCursor !== 'string' || cursors.has(page.nextCursor)) break;
     cursors.add(page.nextCursor);
@@ -303,11 +327,12 @@ export async function readProgress(scope, cursor, reads, resume) {
     view.result ??= result;
   }
   if (!terminal.has(view.status)) delete view.result;
-  const scanningTerminal = page.hasMore || resume?.provisional === true;
-  const terminalGap = resume?.terminalGap === true || (scanningTerminal && lostEvents);
   const provisional = terminal.has(view.status) && (page.hasMore || terminalGap);
   const conflict = notices.has('conflictingStatus');
-  if (conflict || view.status === 'completed' || view.status === 'interrupted') delete view.nativeErrorDetails;
+  if (verified && !provisional && !conflict && !notices.has('threadFault')) {
+    if (view.status === 'completed') view.nativeError = false;
+    if (view.status === 'completed' || view.status === 'interrupted') delete view.nativeErrorDetails;
+  }
   if (!verified) {
     if (!cursor && !page.hasMore && !pending) return { state: 'unavailable', notices: [...notices] };
     view.state = 'unverified';
@@ -318,6 +343,7 @@ export async function readProgress(scope, cursor, reads, resume) {
     if (view.nativeErrorDetails) checkpoint.nativeErrorDetails = view.nativeErrorDetails;
     if (terminal.has(view.status)) checkpoint.terminal = { status: view.status, durationMs: view.durationMs,
       durationSource: view.durationSource, error: view.nativeError === true };
+    else if (view.nativeError === true && !view.nativeErrorDetails) checkpoint.nativeError = true;
     if (notices.has('conflictingDuration')) checkpoint.durationConflict = true;
     if (view.plan) Object.assign(checkpoint, { plan: view.plan, planPartial: view.planPartial, planUncertain });
     if (provisional || conflict) Object.assign(checkpoint, { provisional, conflict, terminalGap });

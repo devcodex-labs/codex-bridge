@@ -6,7 +6,7 @@ import { digest, LauncherError, editConfig, loadInstanceConfig, resolveAllowedRo
 import { savedCredentials, savedToken } from './credentials.mjs';
 import { installLauncherCodex, linuxCodexVersion, resolveLauncherCodex } from './native.mjs';
 import { platform } from './platform/index.mjs';
-import { portFree } from './platform/common.mjs';
+import { portFree, run } from './platform/common.mjs';
 import { prepareRuntime, runtimeSpec, verifyRuntime } from './runtime.mjs';
 import { readState, stateDirectory } from './state.mjs';
 import { configure, ensureState, inspectInstance, recentEvents, serviceInput, startManaged, statusReady, stopManaged, supervise } from './supervisor.mjs';
@@ -33,7 +33,8 @@ const statusOutput = async (instance, status, deployment, print, adapter) => {
   print({ instanceId: instance.instanceId, approval: 'unavailable', ...output, autostart });
 };
 
-async function doctor(instance, deployment, print) {
+async function doctor(instance, deployment, print, adapter,
+  { inspectInstance: inspect = inspectInstance, pinCodex = pinNativeExecutable, runCodex = run }) {
   const checks = {};
   const check = async (name, evaluate, optional = false) => {
     try { checks[name] = { ok: true, detail: await evaluate() }; } catch (error) {
@@ -43,7 +44,7 @@ async function doctor(instance, deployment, print) {
         detail: known ? error.message : 'unverified' };
     }
   };
-  const status = await inspectInstance(instance, deployment).catch(() => ({ state: 'unknown' }));
+  const status = await inspect(instance, deployment).catch(() => ({ state: 'unknown' }));
   let config;
   await check('configuration', async () => {
     config = await loadInstanceConfig(instance);
@@ -52,18 +53,39 @@ async function doctor(instance, deployment, print) {
     return { policy: config.sandbox, port: config.port };
   });
   let executable;
+  const nativeOptions = { cwd: process.cwd(), env: filteredEnvironment() };
   await check('native', async () => {
     executable = await resolveLauncherCodex(instance, config?.codexExecutable);
-    const pinned = await pinNativeExecutable(executable, { cwd: process.cwd(), env: filteredEnvironment() }).catch(() => {
+    const pinned = await pinCodex(executable, nativeOptions).catch(() => {
       throw new LauncherError('native-codex-unverified', 'Check that the selected native executable runs with --version');
     });
     return pinned.version;
   });
-  await check('platformDependencies', () => platform.dependencies());
-  await check('background', () => platform.prerequisites(), status.mode === 'foreground');
+  let authState = 'unknown';
+  if (config && checks.native.ok) {
+    try {
+      const { stdout, stderr } = await runCodex(executable, ['login', 'status'], {
+        ...nativeOptions, timeout: 5000, maxBuffer: 65536, encoding: 'utf8', windowsHide: true
+      });
+      const output = [stdout, stderr].join('\n').trim();
+      if (output === 'Not logged in') authState = 'unauthenticated';
+      else if (['Logged in using ChatGPT', 'Logged in using an API key', 'API key configured'].includes(output)) {
+        authState = 'authenticated';
+      }
+    } catch (error) {
+      // Process failures can contain credentials. Only a recognized status is reported.
+      if (error?.code === 1 && !error.killed && !error.signal &&
+          [error.stdout, error.stderr].join('\n').trim() === 'Not logged in') authState = 'unauthenticated';
+    }
+  }
+  checks.codexAuth = { state: authState, ok: authState !== 'unauthenticated',
+    ...(authState === 'unauthenticated' && { detail: 'Run codex login on this device.' }),
+    ...(authState === 'unknown' && { detail: 'Check the selected local Codex CLI and its configuration.' }) };
+  await check('platformDependencies', () => adapter.dependencies());
+  await check('background', () => adapter.prerequisites(), status.mode === 'foreground');
   await check('localConfirmation', async () => ({
-    foreground: await platform.approvalCapability('foreground'),
-    background: await platform.approvalCapability('manual')
+    foreground: await adapter.approvalCapability('foreground'),
+    background: await adapter.approvalCapability('manual')
   }));
   await check('directory', () => stateDirectory(instance.directory, instance.dataRoot).then(present => present ? 'verified' : 'not-created'));
   await check('runtime', async () => {
@@ -72,12 +94,12 @@ async function doctor(instance, deployment, print) {
     return 'not-cached';
   });
   await check('credentials', async () => {
-    await savedCredentials(instance, platform);
-    await savedToken(instance, platform);
+    await savedCredentials(instance, adapter);
+    await savedToken(instance, adapter);
     return 'present';
   });
   await check('autostart', async () => {
-    const value = await autostartState(instance, deployment);
+    const value = await autostartState(instance, deployment, adapter);
     if (!['enabled', 'disabled'].includes(value)) throw new LauncherError('autostart-unverified');
     return value;
   }, status.mode === 'foreground');
@@ -182,7 +204,7 @@ export async function runCommand(command, { deployment, cwd, dataRoot, adapter =
     print(events.length ? { events } : { events, message: 'No lifecycle events recorded' });
     return 0;
   }
-  if (name === 'doctor') return doctor(instance, deployment, print);
+  if (name === 'doctor') return doctor(instance, deployment, print, adapter, operations);
   if (name === 'autostart' && action === 'status') {
     await stateDirectory(instance.directory, instance.dataRoot);
     const autostart = await autostartState(instance, deployment, adapter).catch(() => 'unavailable');

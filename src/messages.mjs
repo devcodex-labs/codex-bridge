@@ -198,6 +198,20 @@ export function eventThread(message) {
   return typeof id === 'string' && id.length > 0 && id.length <= 512 ? id : null;
 }
 
+function truncatedEvent(entry, threadId, maxBytes) {
+  const { sequence, message, originalBytes = size(entry) } = entry;
+  const placeholder = { sequence, truncated: true, originalBytes };
+  const { method, params } = message ?? {};
+  if (typeof method !== 'string') return placeholder;
+  const nested = method === 'turn/started' || method === 'turn/completed' ? params?.turn?.id : undefined;
+  const direct = params?.turnId;
+  const turnId = nested ?? direct;
+  const scoped = typeof turnId === 'string' && turnId.length > 0 && turnId.length <= 512 &&
+    (nested === undefined || direct === undefined || nested === direct);
+  const withScope = { ...placeholder, message: { method, params: { threadId, ...(scoped && { turnId }) } } };
+  return size(withScope) <= maxBytes ? withScope : placeholder;
+}
+
 // Connection-local identity evidence. Moving a release out of the exact set must never make it look new.
 export class ReleasedThreads {
   #recent = new Set();
@@ -283,11 +297,10 @@ export class ThreadEvents {
     const t = this.#get(id);
     if (!t) { this.#earlyGap = true; return false; }
     const sequence = ++t.sequence;
-    const originalBytes = size(message);
-    let entry = originalBytes > this.maxBytes / 2
-      ? { sequence, message: { method: message.method, params: { threadId: id } }, truncated: true, originalBytes }
-      : { sequence, message };
-    if (size(entry) > this.maxBytes / 2) entry = { sequence, truncated: true, originalBytes };
+    let entry = { sequence, message };
+    if (size(entry) > this.maxBytes / 2) {
+      entry = truncatedEvent({ ...entry, originalBytes: size(message) }, id, this.maxBytes / 2);
+    }
     const bytes = size(entry);
     t.entries.push({ entry, bytes }); t.bytes += bytes;
     if (gap) t.gapAt = sequence;
@@ -320,7 +333,9 @@ export class ThreadEvents {
     const first = t.entries[0]?.entry.sequence ?? t.sequence + 1;
     let seq = cursor === undefined ? first - 1 : this.#sequence(threadId, t, cursor);
     if (seq > t.sequence) fail('Cursor beyond event window');
-    let gap = seq < first - 1 || seq < t.gapAt || (cursor === undefined && t.lost);
+    // Window loss is unscoped. Gap markers and truncations retain their position in the page.
+    const windowGap = seq < first - 1 || (cursor === undefined && t.lost);
+    let gap = windowGap || seq < t.gapAt;
     seq = Math.max(seq, first - 1);
     const messages = []; let bytes = 0, skipped = 0;
     for (const { entry } of t.entries) {
@@ -328,7 +343,7 @@ export class ThreadEvents {
       if (messages.length >= limit) break;
       if (detail === 'key' && /delta$/i.test(entry.message?.method ?? '') && !entry.truncated) { seq = entry.sequence; skipped++; continue; }
       const output = size(entry) > maxBytes - 64
-        ? { sequence: entry.sequence, truncated: true, originalBytes: entry.originalBytes ?? size(entry) }
+        ? truncatedEvent(entry, threadId, maxBytes - 64)
         : entry;
       const n = size(output) + 1;
       if (bytes + n > maxBytes) break;
@@ -336,7 +351,7 @@ export class ThreadEvents {
       if (output.truncated) gap = true;
     }
     return { epoch, threadId, messages, nextCursor: this.#cursor(threadId, t, seq), hasMore: seq < t.sequence,
-      gap, skipped, window: { first, last: t.sequence } };
+      gap, windowGap, skipped, window: { first, last: t.sequence } };
   }
   async receive(options) {
     const waitMs = bound(options.waitMs ?? 15000, 0, 30000);

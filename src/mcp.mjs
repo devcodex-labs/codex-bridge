@@ -24,6 +24,7 @@ const appMimeType = 'text/html;profile=mcp-app';
 const deviceGuidance = 'With multiple Bridge connectors, each device must use a separate Tunnel. Before dispatch, call codex_device_probe on each configured connector and pass its results to codex_device_select. ' +
   'Keep the mapping from each deviceId to its connector. Include unreachable configured devices as ready:false; do not infer a missing task binding from a failed probe. ' +
   'On needsSelection, show the device names from the connectors and the candidate directories, then ask the user to choose. For a tracked task, use the same projectId and taskKey in every probe. ' +
+  'Pass newTask: true with the task and chosenDeviceId only for an explicitly new task on a device chosen by the user. The chosen device must confirm notFound, and any known binding blocks creation. ' +
   'If asked to confirm the original task device, pass boundDeviceId only after the user identifies that original binding. ' +
   'Pass boundThreadId with a known original device and Thread to block a changed binding. ' +
   'Keep a known task on its original device and Thread. Always use the selected connector, deviceId as expectedDeviceId and its current epoch for native writes. ' +
@@ -98,7 +99,9 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
     mcp.registerTool('codex_device_select', {
       description: 'Select a device from current codex_device_probe results or return choices or a blocking reason. ' +
         'Supply every configured connector, including unreachable devices as {ready:false}. ' +
-        'Pass boundDeviceId only for a known existing task and chosenDeviceId only for an explicit user choice. This tool starts no work.',
+        'Pass boundDeviceId only for a known existing task and chosenDeviceId only for an explicit user choice. ' +
+        'For an explicitly new task, pass newTask: true with task and chosenDeviceId to allow unknown bindings on other devices. ' +
+        'The chosen device must be ready with an authorized cwd and a notFound binding. An unavailable binding still identifies a known owner and blocks creation. This tool starts no work.',
       inputSchema: deviceSelectInput, annotations
     }, args => envelope(selectDevice(args)));
   }

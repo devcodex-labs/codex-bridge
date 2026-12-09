@@ -456,7 +456,8 @@
   function apply(data) {
     ({ cursor, continuation } = data);
     const facts = Array.isArray(data.notices) ? data.notices.filter(n => caution.has(n)) : [];
-    const notices = new Set([...(view?.notices ?? []).filter(n => n === 'conflictingStatus' || n === 'conflictingDuration'), ...facts]);
+    const notices = new Set([...(view?.notices ?? []).filter(n =>
+      n === 'conflictingStatus' || n === 'conflictingDuration' || n === 'nativeError'), ...facts]);
     const priorTerminal = view?.observedTerminal;
     const newTerminal = terminal.has(data.status) ? data.status :
       data.terminalUnconfirmed === true && terminal.has(data.provisionalTerminal) ? data.provisionalTerminal : undefined;
@@ -468,6 +469,8 @@
     const plan = Array.isArray(data.plan) ? data.plan.slice(0, 8).filter(item => typeof item?.step === 'string' &&
       ['pending', 'inProgress', 'completed'].includes(item.status)).map(item => ({ step: item.step.slice(0, 180), status: item.status })) : view?.plan;
     const confirmed = data.state === 'ready' && data.status === status && status !== 'unknown' && !notices.has('threadFault');
+    const succeeded = confirmed && status === 'completed';
+    if (succeeded) notices.delete('nativeError');
     if (confirmed) {
       lastRead = Date.now();
       lastReadTick = performance.now();
@@ -497,8 +500,9 @@
       pendingApprovals: data.pendingApprovals,
       elapsedBase: confirmed && status === 'inProgress' && !data.nativeError && number(data.elapsedMsAtRead)
         ? data.elapsedMsAtRead : undefined,
-      nativeError: view?.nativeError || data.nativeError === true,
-      nativeErrorDetails,
+      nativeError: !succeeded && (view?.nativeError || data.nativeError === true),
+      nativeErrorDetails: succeeded || status === 'interrupted' || notices.has('conflictingStatus')
+        ? undefined : nativeErrorDetails ?? view?.nativeErrorDetails,
       waiting: ['userInput', 'form', 'url'].includes(data.waiting) ||
         (data.waiting === 'approval' && number(data.pendingApprovals) && data.pendingApprovals > 0) ? data.waiting : undefined };
     issues = [];

@@ -7,6 +7,7 @@ const observedTask = z.strictObject({ ...taskIdentity, binding: z.discriminatedU
   z.strictObject({ state: z.literal('notFound') }),
   z.strictObject({ state: z.literal('unknown') }),
   z.strictObject({ state: z.literal('foreign'), deviceId: deviceIdentifier }),
+  z.strictObject({ state: z.literal('boundUnavailable'), deviceId: deviceIdentifier }),
   z.strictObject({ state: z.literal('bound'), threadId: z.uuid(), cwd,
     archived: z.boolean() })
 ]) });
@@ -17,7 +18,7 @@ const candidate = z.strictObject({ deviceId: deviceIdentifier.optional(), epoch:
 export const deviceProbeInput = z.strictObject({ cwd: cwd.optional(), task: task.optional() });
 export const deviceSelectInput = z.strictObject({ candidates: z.array(candidate).min(1).max(16),
   task: task.optional(), chosenDeviceId: deviceIdentifier.optional(), boundDeviceId: deviceIdentifier.optional(),
-  boundThreadId: z.uuid().optional() })
+  boundThreadId: z.uuid().optional(), newTask: z.literal(true).optional() })
   .refine(value => !value.boundDeviceId || Boolean(value.task), 'A bound device requires a task identity')
   .refine(value => !value.boundThreadId || Boolean(value.boundDeviceId), 'A bound Thread requires its device');
 
@@ -36,6 +37,10 @@ export async function probeDevice(args, context) {
       }
       if (record.state === 'conflict' && record.reason === 'device-mismatch') {
         binding = { state: 'foreign', deviceId: record.deviceId };
+      }
+      if (record.state === 'conflict' && record.reason === 'cwd-not-authorized') {
+        // A lookup without cwd checks directory authorization only after finding the local binding.
+        binding = { state: 'boundUnavailable', deviceId };
       }
       if (record.state === 'found') {
         const { threadId, cwd, status } = record.binding;
@@ -60,14 +65,15 @@ function selected(device, binding) {
     ...(binding && { threadId: binding.threadId }) };
 }
 
-export function selectDevice({ candidates, task, chosenDeviceId, boundDeviceId, boundThreadId }) {
+export function selectDevice({ candidates, task, chosenDeviceId, boundDeviceId, boundThreadId, newTask }) {
   const identities = candidates.map(device => device.deviceId).filter(Boolean);
   if (new Set(identities).size !== identities.length) return blocked('duplicate-device');
   const observed = candidates.map(device => ({ device, binding: task && device.task?.projectId === task.projectId &&
     device.task?.taskKey === task.taskKey ? device.task.binding : undefined }));
+  const explicitNewTask = newTask === true && Boolean(task && chosenDeviceId);
   const owners = new Set(observed.flatMap(({ device, binding }) => {
     if (binding?.state === 'bound') return device.deviceId ? [device.deviceId] : [];
-    return binding?.state === 'foreign' ? [binding.deviceId] : [];
+    return binding?.state === 'foreign' || binding?.state === 'boundUnavailable' ? [binding.deviceId] : [];
   }));
 
   if (boundDeviceId || owners.size) {
@@ -83,10 +89,14 @@ export function selectDevice({ candidates, task, chosenDeviceId, boundDeviceId, 
     if (!match?.device.ready || match.binding?.state !== 'bound') return blocked('bound-device-unavailable');
     if (match.binding.archived) return blocked('task-archived');
     if (boundThreadId && match.binding.threadId !== boundThreadId) return blocked('task-thread-mismatch');
-    return selected(match.device, match.binding);
+    return explicitNewTask ? blocked('task-already-bound') : selected(match.device, match.binding);
   }
 
-  if (task && observed.some(({ binding }) => binding?.state !== 'notFound')) return blocked('task-ownership-unknown');
+  if (task && observed.some(({ device, binding }) => {
+    if (binding?.state === 'notFound') return false;
+    // A bound observation without a device ID still prevents new task creation.
+    return !explicitNewTask || device.deviceId === chosenDeviceId || binding?.state === 'bound';
+  })) return blocked('task-ownership-unknown');
   const available = candidates.filter(device => device.ready && device.cwd);
   if (chosenDeviceId) {
     const match = available.find(device => device.deviceId === chosenDeviceId);

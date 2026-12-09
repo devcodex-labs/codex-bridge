@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { access, chmod, link, mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { access, chmod, link, mkdir, mkdtemp, readFile, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -206,6 +206,23 @@ test('two device connectors select a compatible device, ask on ambiguity and kee
   assert.equal((await select([atA, atB], { task, chosenDeviceId: b.deviceId })).deviceId, b.deviceId);
   assert.equal((await select([atA, { ready: false }], { task })).reason, 'task-ownership-unknown');
   assert.equal((await select([atA, atA], { task })).reason, 'duplicate-device');
+  const explicitNew = { task, chosenDeviceId: a.deviceId, newTask: true };
+  const unknownBinding = { ...task, binding: { state: 'unknown' } };
+  const unknownA = { ...atA, task: unknownBinding };
+  const offlineB = { ...atB, ready: false, task: unknownBinding };
+  for (const other of [offlineB, { ...offlineB, ready: true }, { ready: false }]) {
+    assert.deepEqual(await select([atA, other], explicitNew), {
+      state: 'selected', deviceId: a.deviceId, epoch: a.epoch, cwd: first.cwd
+    });
+  }
+  assert.equal((await select([unknownA, atB], explicitNew)).reason, 'task-ownership-unknown');
+  assert.equal((await select([atA, offlineB], { ...explicitNew, chosenDeviceId: b.deviceId })).reason, 'task-ownership-unknown');
+  assert.equal((await select([atA, offlineB], { task, chosenDeviceId: a.deviceId })).reason, 'task-ownership-unknown');
+  assert.equal((await select([atA, offlineB], { task, newTask: true })).reason, 'task-ownership-unknown');
+  assert.equal((await select([atA, atA], explicitNew)).reason, 'duplicate-device');
+  for (const candidates of [[atB], [{ ...atA, ready: false }, atB], [{ ...atA, cwd: null }, atB]]) {
+    assert.equal((await select(candidates, explicitNew)).reason, 'chosen-device-unavailable');
+  }
   assert.equal(await access(first.dir).then(() => 'created', e => e.code), 'ENOENT');
 
   // A new registry entry persists its device. A known task stays on the same Thread.
@@ -217,6 +234,15 @@ test('two device connectors select a compatible device, ask on ambiguity and kee
     state: 'selected', deviceId: a.deviceId, epoch: a.epoch, cwd: first.cwd, threadId: first.args.threadId
   });
   assert.equal((await select([bound, atB], { task, chosenDeviceId: b.deviceId })).reason, 'task-bound-to-another-device');
+  assert.equal((await select([bound, atB], { ...explicitNew, chosenDeviceId: b.deviceId })).reason, 'task-bound-to-another-device');
+  assert.equal((await select([bound, atB], explicitNew)).reason, 'task-already-bound');
+  const foreign = { ...atB, task: { ...task, binding: { state: 'foreign', deviceId: a.deviceId } } };
+  assert.equal((await select([atA, foreign], explicitNew)).reason, 'bound-device-unavailable');
+  assert.equal((await select([atB, { ready: false, task: bound.task }], {
+    ...explicitNew, chosenDeviceId: b.deviceId
+  })).reason, 'task-ownership-unknown');
+  const archived = { ...bound, task: { ...task, binding: { ...bound.task.binding, archived: true } } };
+  assert.equal((await select([archived, atB], explicitNew)).reason, 'task-archived');
   assert.equal((await select([atB, { ready: false }], { task, boundDeviceId: a.deviceId })).reason, 'bound-device-unavailable');
   const copiedBinding = { ...atB, task: { ...task, binding: { ...bound.task.binding, cwd: second.cwd, threadId: randomUUID() } } };
   assert.equal((await select([bound, copiedBinding], { task })).reason, 'confirm-original-task-device');
@@ -225,6 +251,25 @@ test('two device connectors select a compatible device, ask on ambiguity and kee
     first.args.threadId);
   assert.equal((await select([bound, atB], { task, boundDeviceId: a.deviceId, boundThreadId: randomUUID() })).reason,
     'task-thread-mismatch');
+
+  const movedCwd = path.join(path.dirname(first.cwd), 'work-unavailable');
+  await rename(first.cwd, movedCwd);
+  try {
+    const unavailable = await a.probe({ task });
+    assert.equal(unavailable.cwd, null);
+    assert.deepEqual(unavailable.task.binding, { state: 'boundUnavailable', deviceId: a.deviceId });
+    assert.deepEqual(atB.task.binding, { state: 'notFound' });
+    assert.deepEqual(await select([unavailable, atB], { ...explicitNew, chosenDeviceId: b.deviceId }),
+      { state: 'blocked', reason: 'task-bound-to-another-device' });
+    assert.deepEqual(await select([unavailable, atB], { task, boundDeviceId: a.deviceId }),
+      { state: 'blocked', reason: 'bound-device-unavailable' });
+  } finally {
+    await rename(movedCwd, first.cwd);
+  }
+  const restored = await a.probe({ task });
+  assert.deepEqual(await select([restored, atB], { task, boundDeviceId: a.deviceId, boundThreadId: first.args.threadId }),
+    { state: 'selected', deviceId: a.deviceId, epoch: a.epoch, cwd: first.cwd, threadId: first.args.threadId });
+
   const newTask = { ...task, taskKey: 'new-task' };
   const projectDevices = await Promise.all([a.probe({ task: newTask }), b.probe({ task: newTask })]);
   assert.equal(projectDevices[0].projectMatch, true);

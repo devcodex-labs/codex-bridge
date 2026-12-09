@@ -445,7 +445,7 @@ test('Runtime Key rejects non-TTY prompts and accepts a complete environment pai
 });
 
 async function commandFixture(t, { tty = true, backgroundIssue, existing, withCredentials = false,
-  validationError, configureEnv = {} } = {}) {
+  validationError, configureEnv = {}, doctorNative = {} } = {}) {
   const cwd = await fixture(t);
   const dataRoot = path.join(cwd, 'data');
   const terminal = credentialTerminal(tty, tty);
@@ -454,6 +454,8 @@ async function commandFixture(t, { tty = true, backgroundIssue, existing, withCr
   const adapter = {
     async lock() { return () => events.push('unlock'); },
     async inspectAutostart() { return 'disabled'; },
+    async dependencies() { return 'available'; },
+    async approvalCapability() { return 'available'; },
     async setAutostart(instance, enabled, input) {
       assert.equal(enabled, true);
       assert.equal(input.root, dataRoot);
@@ -502,7 +504,8 @@ async function commandFixture(t, { tty = true, backgroundIssue, existing, withCr
       events.push('foreground-start');
       onReady('connected');
       return 0;
-    }
+    },
+    ...doctorNative
   };
   const instance = await selectInstance(undefined, cwd, dataRoot);
   if (withCredentials) {
@@ -707,6 +710,77 @@ test('local doctor network evidence covers only the Tunnel and control plane', a
   assert.deepEqual(JSON.parse(local.stdout()).checks.network, { local: 'not-ready', controlPlane: 'unknown' });
 });
 
+test('doctor reports normalized local Codex authentication with the same executable and environment as its native check', async t => {
+  const executable = await realpath(process.execPath);
+  let response, nativeOptions, loginCalls = 0;
+  const local = await commandFixture(t, { withCredentials: true, existing: { state: 'stopped' }, doctorNative: {
+    async pinCodex(file, options) {
+      assert.equal(file, executable);
+      nativeOptions = options;
+      return { version: 'codex-cli 0.0.0' };
+    },
+    async runCodex(file, args, options) {
+      loginCalls++;
+      assert.equal(file, executable);
+      assert.deepEqual(args, ['login', 'status']);
+      assert.equal(options.cwd, nativeOptions.cwd);
+      assert.strictEqual(options.env, nativeOptions.env);
+      assert.equal(options.env.CODEX_HOME, path.join(local.cwd, 'local-codex-home'));
+      assert.equal(options.timeout, 5000);
+      if (response instanceof Error) throw response;
+      return response;
+    }
+  } });
+  const originalCodexHome = process.env.CODEX_HOME;
+  process.env.CODEX_HOME = path.join(local.cwd, 'local-codex-home');
+  t.after(() => {
+    if (originalCodexHome === undefined) delete process.env.CODEX_HOME;
+    else process.env.CODEX_HOME = originalCodexHome;
+  });
+  const configPath = path.join(local.dataRoot, 'config.json');
+  const listener = createServer();
+  listener.listen(0, '127.0.0.1');
+  await once(listener, 'listening');
+  const port = listener.address().port;
+  await new Promise(resolve => listener.close(resolve));
+  await writeFile(configPath, JSON.stringify({ port, allowedRoots: [local.cwd], codexExecutable: executable }));
+  const privateOutput = 'fixture-only@example.invalid fixture-token fixture-api-key fixture-cookie';
+  const failure = (code, stderr, options = {}) => Object.assign(new Error(privateOutput), {
+    code, stdout: '', stderr, ...options
+  });
+  const cases = [
+    [{ stdout: '', stderr: 'Logged in using ChatGPT\r\n' }, 'authenticated'],
+    [{ stdout: 'Logged in using an API key', stderr: '' }, 'authenticated'],
+    [{ stdout: '', stderr: 'API key configured' }, 'authenticated'],
+    [{ stdout: privateOutput, stderr: 'Logged in using ChatGPT' }, 'unknown'],
+    [{ stdout: 'Logged in using ChatGPT', stderr: 'Error: ' + privateOutput }, 'unknown'],
+    [{ stdout: '', stderr: 'Logged in using an API key - ' + privateOutput }, 'unknown'],
+    [{ stdout: '', stderr: 'API key configured - ' + privateOutput }, 'unknown'],
+    [{ stdout: 'Not logged in\r\n', stderr: '' }, 'unauthenticated'],
+    [failure(1, 'Not logged in\n'), 'unauthenticated'],
+    [{ stdout: privateOutput, stderr: 'Unknown login status' }, 'unknown'],
+    [{ stdout: 'Not logged in', stderr: 'Logged in using ChatGPT' }, 'unknown'],
+    [failure(2, 'error: unrecognized subcommand status\n' + privateOutput), 'unknown'],
+    [failure(1, 'Not logged in\n', { killed: true, signal: 'SIGTERM' }), 'unknown'],
+    [failure(1, 'Logged in using ChatGPT'), 'unknown'],
+    [failure(1, privateOutput), 'unknown']
+  ];
+  for (const [result, expected] of cases) {
+    response = result;
+    assert.equal(await local.command('doctor', { configPath }), expected === 'unauthenticated' ? 1 : 0, expected);
+    const checks = JSON.parse(local.stdout().trim().split('\n').at(-1)).checks;
+    assert.equal(checks.native.ok, true);
+    assert.equal(checks.codexAuth.state, expected);
+    assert.equal(checks.codexAuth.ok, expected !== 'unauthenticated');
+    if (expected === 'unauthenticated') assert.equal(checks.codexAuth.detail, 'Run codex login on this device.');
+  }
+  assert.equal(loginCalls, cases.length);
+  assert.equal(/fixture-only|fixture-token|fixture-api-key|fixture-cookie/.test(local.stdout() + local.terminal.screen()), false);
+  assert.equal(await local.command('start', { configPath }), 0);
+  assert.ok(local.events.includes('background-start'));
+  assert.equal(loginCalls, cases.length);
+});
+
 test('startup identifies invalid authorized directories and doctor checks native Codex separately', async t => {
   const local = await commandFixture(t);
   const configPath = path.join(local.cwd, 'authorized-roots.json');
@@ -724,6 +798,7 @@ test('startup identifies invalid authorized directories and doctor checks native
   const invalid = JSON.parse(local.stdout()).checks;
   assert.equal(invalid.configuration.code, 'allowed-root-missing');
   assert.equal(invalid.native.code, 'native-codex-path-invalid');
+  assert.equal(invalid.codexAuth.state, 'unknown');
 
   await writeFile(configPath, JSON.stringify({ allowedRoots: [file], codexExecutable }));
   await assert.rejects(local.command('start', { foreground: true, configPath }), {

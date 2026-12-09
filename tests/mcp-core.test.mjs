@@ -775,6 +775,38 @@ test('progress card shows the local login command and HTTP status for failed Cod
   host.hide();
 });
 
+test('progress card clears an earlier retry warning only on verified completion of the same Turn', async t => {
+  const retry = progressResult({ nativeError: true, notices: ['nativeError'] });
+  const host = await openProgress(t, undefined, retry);
+  const refresh = async (card, facts) => {
+    const done = card.click('refresh');
+    card.receive({ id: card.sent.at(-1).message.id, result: progressResult(facts) });
+    await done;
+  };
+  const alerts = card => card.nodes.get('alerts').textContent;
+  assert.match(alerts(host), /Codex 执行出错/);
+  for (const facts of [
+    { state: 'unverified', status: 'unknown' },
+    { status: 'unknown', terminalUnconfirmed: true, provisionalTerminal: 'completed' },
+    { status: 'completed', continuation: 'invalid' }
+  ]) {
+    await refresh(host, facts);
+    assert.match(alerts(host), /Codex 执行出错/);
+  }
+  await refresh(host, { status: 'completed' });
+  assert.equal(host.nodes.get('status').textContent, '已完成');
+  assert.equal(host.nodes.get('warning').hidden, true);
+
+  const conflicting = await openProgress(t, undefined, retry);
+  await refresh(conflicting, { status: 'unknown', notices: ['conflictingStatus'] });
+  assert.match(alerts(conflicting), /Codex 执行出错/);
+
+  const wrongTurn = await openProgress(t, undefined, retry);
+  await refresh(wrongTurn, { scope: { ...progressScope, turnId: 'old-turn' }, status: 'completed' });
+  assert.equal(wrongTurn.nodes.get('status').textContent, '卡片已失效');
+  assert.match(alerts(wrongTurn), /Codex 执行出错/);
+});
+
 function uiDetailResult(approvalCard) {
   return { structuredContent: approvalCard };
 }
@@ -1469,7 +1501,7 @@ test('V4-R01 progress UI stops on an expired required checkpoint without a curso
 test('V4-R01 progress UI resumes a nonterminal expired read once using only its Turn scope', async t => {
   const host = await openProgress(t);
   host.setVisibility('hidden');
-  host.advanceTime(300001);
+  host.advanceTime(1_800_001);
   host.setVisibility('visible');
   const first = host.sent.at(-1).message;
   assert.equal(first.params.arguments.continuation, fixtureContinuation);
@@ -1488,6 +1520,36 @@ test('V4-R01 progress UI resumes a nonterminal expired read once using only its 
   assert.equal(host.sent.filter(({ message }) => message.method === 'tools/call').length, 2);
 });
 
+test('progress UI refreshes with the renewed continuation after the original 30-minute window', async t => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const codec = progressContinuations();
+  const history = { eventCursor: 'event-tail' };
+  const initial = { cursor: 'first-cursor', continuation: codec.seal(progressScope, 'first-cursor', history) };
+  const host = await openProgress(t, undefined, progressResult(initial));
+
+  now += 20 * 60_000;
+  host.advanceTime(20 * 60_000);
+  const first = host.click('refresh');
+  const firstMessage = host.sent.at(-1).message;
+  assert.equal(firstMessage.params.arguments.continuation, initial.continuation);
+  const renewed = { cursor: 'renewed-cursor', continuation: codec.seal(progressScope, 'renewed-cursor', history) };
+  host.receive({ id: firstMessage.id, result: progressResult(renewed) });
+  await first;
+
+  now += 20 * 60_000;
+  host.advanceTime(20 * 60_000);
+  assert.throws(() => codec.open(initial.continuation, progressScope, initial.cursor), /Progress continuation expired/);
+  const second = host.click('refresh');
+  const secondMessage = host.sent.at(-1).message;
+  const args = JSON.parse(JSON.stringify(secondMessage.params.arguments));
+  assert.deepEqual(args, { ...progressScope, ...renewed });
+  assert.deepEqual(codec.open(args.continuation, progressScope, args.cursor), history);
+  host.receive({ id: secondMessage.id, result: progressResult({ ...renewed, status: 'completed' }) });
+  await second;
+  assert.equal(host.nodes.get('status').textContent, '已完成');
+});
+
 test('H03-R02 defers automatic expiry recovery while hidden, but preserves manual reads', async t => {
   const expired = { isError: true, ...progressText({
     state: 'error', error: { code: 'scopeRejected', message: 'Progress continuation expired' }
@@ -1495,7 +1557,7 @@ test('H03-R02 defers automatic expiry recovery while hidden, but preserves manua
   for (const mode of ['resume', 'resume-rejected', 'close', 'manual']) {
     const host = await openProgress(t);
     const reads = () => host.sent.map(({ message }) => message).filter(message => message.method === 'tools/call');
-    host.advanceTime(300001);
+    host.advanceTime(1_800_001);
     const manual = mode === 'manual' ? host.click('refresh') : undefined;
     if (!manual) host.expireTimer(60000);
     assert.equal(reads().length, 1);
