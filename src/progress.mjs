@@ -20,7 +20,7 @@ export const progressComponents = Object.freeze([
 export function progressFacts(view) {
   const facts = {};
   for (const key of ['state', 'scope', 'status', 'pendingApprovals', 'waiting', 'plan',
-    'deviceId', 'admissionGeneration',
+    'deviceId', 'admissionGeneration', 'activeTurnVerified',
     'planStale', 'planPartial', 'verification', 'cursor', 'continuation', 'nativeError', 'nativeErrorDetails', 'terminalUnconfirmed']) {
     if (own(view, key)) facts[key] = view[key];
   }

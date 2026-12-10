@@ -39,17 +39,20 @@ const taskRouting = 'Before dispatching a tracked task, call codex_task_registry
   'Lookup describes local storage. The host must retain known bindings from other devices and reconcile unknown writes before dispatch. ' +
   'Keep an existing binding. Read its Thread and Turn history, and if notLoaded, try thread/resume once. On resume failure or an unknown result, stop and report; never fall through to thread/start. ' +
   'Use turn/start for new work on the same idle Thread, or turn/steer with the verified active Turn ID. Conflicts, archive and unavailable storage block automatic dispatch.';
-const turnDisplay = 'Use text for ordinary reads, Thread creation or resume without a Turn, and verified synchronous completion, failure or interruption. ' +
-  'A turn/start receipt confirms native acceptance. Its result and optional card hint are observations at receipt time. Collect pending acceptance by original epoch and rpcId with waitMs: 0. Reconcile unknown or expired writes in the original scope, without replaying them. ' +
+const turnAcceptance = 'Only an ok turn/start receipt with a verified Turn ID tied to the original Connector, epoch and Thread confirms native acceptance. A validated truncated success can confirm acceptance with those same scoped facts. Any result or card hint in the receipt is an observation at receipt time. ' +
+  'For pending, read the original rpcId and epoch on that Connector with waitMs: 0. Report error or unknown as returned, without claiming acceptance or dispatching again. Reconcile unknown or expired writes read-only in the original scope.';
+
+const turnDisplay = 'Use text for ordinary reads, Thread creation or resume without a Turn, and verified synchronous completion, failure or interruption. ' + turnAcceptance + ' ' +
   'The host sets a bounded sync wait after acceptance (5 seconds is a suggested budget, not a protocol limit). Use bounded reads of the same Turn. For long, unknown-duration or explicitly asynchronous work, do not wait out a sync budget. If it expires, follow the same Turn without dispatching another.';
 
 const nativePending = 'Before choosing a progress display, read one bounded codex_receive Thread event window on the original Connector (waitMs: 0), separately from the RPC receipt and the current Turn read. ' +
-  'Match pendingRequests and available cards by epoch, Thread, Turn and requestHandle. Recheck the selected live request before acting and distinguish responding from actionable. ' +
-  'A blocking question, approval or form takes priority. Explain it, open the corresponding supported native interaction directly for a single request, and handle multiple requests individually. An MCP form uses the existing approval tool. Preserve independent local confirmation and require the user’s own answer. ' +
-  'If the host cannot show the interaction, use an available native text or local flow and report any limitation. For later requests use existing read-only refresh or a scoped query. A synchronous Turn waiting on an interaction needs no progress card.';
+  'Match pendingRequests and available cards by epoch, Thread, Turn and requestHandle. A blocking question, approval or form takes priority. If several live requests are actionable and the user has not specified one, ask them to select the exact request using host choices or text. Proceed directly for one actionable request or a verified explicit selection. ' +
+  'Recheck the original Connector, epoch, Thread, Turn, requestHandle and actionability of the chosen request before opening its supported native interaction. Reconcile a responding request read-only. An MCP form uses the existing approval tool; review its actual available actions. Preserve independent local confirmation and require the user’s own answer. ' +
+  'If the host cannot show the interaction, use an available native text or local flow and report any limitation. Never request or disclose credentials in native questions or text fallback. For later requests use existing read-only refresh or a scoped query. A synchronous Turn waiting on an interaction needs no progress card.';
 
-const progressDisplay = 'Before automatically calling codex_progress_card, verify current ready inProgress status in one bounded codex_progress_read with the original Connector, epoch, Thread, Turn, expectedDeviceId and expectedAdmissionGeneration when provided by Bridge. ' +
-  'Use the latest verified evidence, including the separate native pending-request check. Open zero automatic cards for a verified terminal result and report it in text. Keep uncertain acceptance, unknown or conflicting status, stale scope and historical running hints out of automatic card decisions. Preserve explicit historical card viewing. ' +
+const progressDisplay = 'Before automatically calling codex_progress_card, verify native acceptance and use one bounded codex_progress_read on the original Connector with its verified epoch, Thread, Turn, expectedDeviceId and expectedAdmissionGeneration. ' +
+  'Require activeTurnVerified: true with ready inProgress status and an exact scope, device and admission match in that same response. This is positive evidence of current activity on that Connector at read time. Use scoped text if the field is missing or the evidence is uncertain, even when the response says ready and inProgress. A version, historical hint or response from another Connector cannot supply that evidence. ' +
+  'Use the latest verified evidence, including the separate native pending-request check. Open zero automatic cards for a verified terminal result and report it in text. Preserve explicit historical card viewing. ' +
   'Open only when the same Turn still needs async tracking, the user permits cards, and no card already covers that scope. Deduplicate by device, epoch, Thread, Turn, admission generation and card kind, adding requestHandle for native interactions. ' +
   'First show real user-visible text explaining the goal, verified acceptance/state and limitations. Put the necessary progress cards together as the final content of that reply, once per Turn. Do not add a second or simulated progress display. ' +
   'If rendering, placement or reuse is unavailable or uncertain, give scoped text and record the host check as BLOCKED or UNVERIFIED. Opening reads a fresh snapshot. If the Turn ends after the last check, show terminal evidence when available on open or on the existing bounded refresh. No host can assume atomic ordering.';
@@ -57,8 +60,8 @@ const progressDisplay = 'Before automatically calling codex_progress_card, verif
 const progressActions = 'When an existing card or user asks for a refresh, read that scope only. The bottom refresh message requests text or a table. Do not call codex_progress_card, open another card, launch a Turn, or write anything for that message. Report verified waiting in the response and use existing card refresh for iframe updates. ' +
   'A progress card message conveys user intent. Before turn/steer or turn/interrupt, verify the current active Turn and user authorization, and supply the expected device and generation. For handlePending, use the scoped native request flow. For inspect, viewResult and inspectFailure, read scoped history. After interruption, inspect first; new work needs authorization and the same verified idle Thread.';
 
-const writeConfirmation = 'Before the first write, associate the user’s authorization with the exact action, target, scope and existing requestKey or operation receipt. A repeated delivery, click, expired receipt or unknown outcome requires read-only reconciliation of the original action, without allocating a fresh key or replaying it. ' +
-  'When that association is unavailable, use explicit authorization and existing read-only checks. Recheck live scope, binding and target after a decision. If a material change invalidates the authorization, stop and resolve the change with the user. A host click or acknowledgement alone does not establish native acceptance, completion or local confirmation.';
+const writeConfirmation = 'Before the first write, associate the user’s authorization with the exact action, target, scope and existing requestKey or operation receipt. For repeated delivery or click, retain the original confirmation and requestKey or operation receipt and reconcile read-only. For an expired receipt or unknown outcome, check the original receipt and scoped history read-only before proceeding. Never allocate a fresh key or replay the same intent. ' +
+  'When the host cannot reliably maintain that association, record the limitation and use the existing explicit authorization and read-only reconciliation flow. Recheck live scope, binding and target after a decision. If a material change invalidates the authorization, stop and resolve the change with the user. A host click or acknowledgement alone does not establish native acceptance, completion or local confirmation.';
 const instructions = [
   'The host independently analyzes requirements and architecture, questions necessity and scope, reviews sources and judges acceptance from evidence.',
   'Codex performs native local execution, tests and verification, and can assist analysis. Bridge discovers capabilities and relays scoped native facts and interactions.',
@@ -92,10 +95,10 @@ const tools = [
     z.object({ method: id, params, expectedEpoch: id, expectedDeviceId: deviceIdentifier.optional(), expectedAdmissionGeneration: id.optional(), requestKey: z.string().min(1).max(128) }).strict()],
   ['codex_receive', 'receive', true,
     'Read one Thread event window or an RPC receipt. A pending RPC can be polled with the same ID. If a query receipt expired, retry the scoped read. Polling never starts or cancels a Turn. A retained card hint is historical; verify current scope before showing any progress card. ' +
-    'A verified blocking question has expiresAt: null. If bridge/userInputUnavailable appears, explain the reason and check the native Turn state. ' + nativePending,
+    turnAcceptance + ' A verified blocking question has expiresAt: null. If bridge/userInputUnavailable appears, explain the reason and check the native Turn state. ' + nativePending,
     z.object({ epoch: id, threadId: id.optional(), rpcId: id.optional(), cursor: id.optional(), waitMs: z.number().int().min(0).max(30000).optional(), limit: z.number().int().min(1).max(100).optional(), detail: z.enum(['key', 'all']).optional() }).strict()],
   ['codex_respond', 'respond', false, 'Reply to one pending native request. For item/tool/requestUserInput, send result.answers keyed by the exact question IDs with {answers: ["exact option label"]}, only after the person explicitly answers. Never infer a choice or pass secrets. ' +
-    'For an approval, acceptance requires independent local human confirmation. No persistent or elevated permission grants.',
+    'Never request or disclose credentials in native questions or text fallback. For an approval, acceptance requires independent local human confirmation. No persistent or elevated permission grants.',
     z.object({ epoch: id, threadId: id, requestHandle: id, result: params.optional(), error: params.optional() }).strict()]
 ];
 export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRegistry, deviceRouting, admissionsHtml) {
@@ -190,7 +193,7 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
         z.object({ ...progressScope, ...progressBinding, components: progressLayout.optional() }).strict(), { ui: { resourceUri: progressUi } }],
       ['codex_progress_read', 'progress', true,
         'Read a bounded snapshot for the exact native Turn without opening a card or dispatching work. ' +
-        'Use this before an automatic card decision and for scoped text or existing card refresh. Event reads do not long-poll. ' +
+        'For an automatic card decision verify activeTurnVerified: true on the exact original Connector, epoch, Thread, Turn, device and admission. Use scoped text if evidence is missing. This fact is separate from acceptance and pending native requests. Event reads do not long-poll. ' +
         'A provisional terminal state, stale plan, or missing evidence does not establish a current fact. ' +
         'When planPartial is true, treat plan lists as partial and do not infer a unique current stage or complete lists. ' +
         'A native command exit code describes execution only, without test counts or acceptance. Use text when cards are unsupported. ' +
@@ -209,7 +212,7 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
   }
   if (questionUi) {
     exposedTools.push(
-      ['codex_interaction_card', 'userInputCard', true, 'Open a pending native question using its exact request and Turn scope.',
+      ['codex_interaction_card', 'userInputCard', true, 'Open the selected actionable native question using its exact request and Turn scope. Never request or disclose credentials in native questions or text fallback.',
         z.object(questionScope).strict(), { ui: { resourceUri: approvalUi } }],
       ['codex_interaction_read', 'userInputCard', true, 'Read current status for an existing native question card.',
         z.object(questionScope).strict(), { ui: { visibility: ['app'] } }],

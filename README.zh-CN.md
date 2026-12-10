@@ -139,7 +139,7 @@ Business 由管理员或所有者创建和发布。Enterprise/Edu 的管理员�
 
 普通查询和已核实的同步结果直接用正文答复。长任务确需持续跟踪时，宿主在原生接受后核对原 Turn 和待处理请求。宿主支持相应位置时，先给出用户实际可见的状态说明，再将必要的进度卡放在回复末尾。跟进时沿用原项目和任务键。 [进度与任务路由](docs/architecture.zh-CN.md#chat-只读进度)
 
-顶部 **刷新进度** 和定时器原地读取原 Turn。支持卡片文本消息的宿主可通过底部 **刷新进度** 提供同作用域的正文汇报，新增卡片、Turn 和写入均为零。需要原地更新时使用顶部按钮。
+顶部 **刷新进度** 和定时器原地读取原 Turn。底部 **刷新进度** 请求支持卡片文本消息的宿主汇报同一作用域。宿主须用正文回复，禁止新增卡片、Turn 或发起写入。此候选的证据来自 fixture、SDK 和 iframe 模拟。真实消息送达、工具轨迹和可见顺序由 CUI06 验证。 [支持矩阵](docs/support-matrix.zh-CN.md)
 
 任务曾显示完成，但刷新后状态未知时，卡片会显示当前状态待核实，并把上次已核实的终态证据标为历史。请先核对原 Turn，再决定下一步。
 
@@ -226,12 +226,12 @@ codex-bridge configure --config .\bridge-config.json
 
 可选自启在 Windows 登录时或 Ubuntu 用户管理器启动时触发。用 `codex-bridge autostart status`、`codex-bridge autostart enable` 或 `codex-bridge autostart disable` 管理同一实例。Ubuntu 需要用户管理器和 linger。 [Windows 指南](docs/windows-workspace.md#windows-登录自启) · [Ubuntu 指南](docs/ubuntu-workspace.md)
 
-### 1.1.0 升级与回退
+### 历史 1.1.0 升级与回退示例
 
-1.1.0 目前为源码候选，安装包和真实宿主待验收。待目标包可获得并核验后，再按以下步骤操作。各构建的证据见[支持矩阵](docs/support-matrix.zh-CN.md)。
+以下保留 1.1.0 的历史操作示例。交接记录中的 Windows 已安装构建为 1.1.1，sourceBase 为 `90fd3c22f42b720da13ba99516b648ca3a983dc2`。本仓库的 CUI01/CUI08 是源码候选，有独立的验证证据。升级前请核对实际安装构建及目标包。 [支持矩阵](docs/support-matrix.zh-CN.md)
 
 1. 记录当前可用安装版本、配置路径和设备身份，备份配置。停止前检查共用该 Bridge 的所有 Chat，确认没有在途 RPC 或待审批请求。结果未知的写入先按原生回执或历史核对。已启用自启时先取消登记，再用原有 `--config`（如适用）执行 `codex-bridge stop`；前台模式在原终端按 Ctrl+C。
-2. 安装已经核验的目标版本包。1.1.0 可获得后，对应的 npm 命令为 `npm install -g @devcodex/codex-bridge@1.1.0`。继续使用原配置和已保存的 Tunnel 凭据。省略 `threadReleaseThreshold` 时默认在 32 个接入时给出释放建议，Bridge 不会自动修改配置文件。
+2. 安装已经核验的目标版本包。历史 1.1.0 的 npm 命令为 `npm install -g @devcodex/codex-bridge@1.1.0`。继续使用原配置和已保存的 Tunnel 凭据。省略 `threadReleaseThreshold` 时默认在 32 个接入时给出释放建议，Bridge 不会自动修改配置文件。
 3. 按原配置启动，用 `codex-bridge --version` 和 `codex-bridge status` 核对本机。通过 `codex_query` 调用 `bridge/status`，核对 `bridgeVersion`、包构建与清单 `sourceBase` 是否对应目标包、`deviceId` 是否一致、`epoch` 是否为新代次。刷新宿主工具清单，并为新 epoch 重新开卡。
 4. 回退前做同样的核对并停止实例。从可信 registry 或已验证的旧包恢复 1.0.6，例如 `npm install -g @devcodex/codex-bridge@1.0.6`。恢复配置备份；若只新增了 `threadReleaseThreshold`，也可移除该字段，因为 1.0.6 会拒绝未知配置字段。保留 Task Registry、原生 Codex 历史、已保存的 Tunnel 凭据和用户数据。使用兼容配置启动并重复身份检查，继续使用原 Connector 和凭据。
 

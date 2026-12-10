@@ -39,7 +39,7 @@ Business creation and publishing require an admin or owner. Enterprise/Edu admin
 
 ## Configuration and service commands
 
-In ChatGPT, use the card's top **Refresh Progress** control to read the original Turn in place. The bottom control requests a text report without opening a card or starting work when the host supports card messages. Use the original project and task key when following up. [Host routing and progress](../architecture.md#read-only-chat-progress)
+In ChatGPT, use the card's top **Refresh Progress** control to read the original Turn in place. When the host supports card messages, the bottom control requests a text report. The host must keep this read-only, with no new card or Turn. Actual message delivery and tool traces remain part of CUI06. Use the original project and task key when following up. [Host routing and progress](../architecture.md#read-only-chat-progress)
 
 The default configuration is `~/.local/share/CodexBridge/config.json`. When absent, Bridge uses a dedicated `workspace/` with read-only policy. `codex-bridge config edit` opens a single local `VISUAL` or `EDITOR` executable or probes available terminal editors. Review `allowedRoots` in the advanced template and replace the example with actual absolute directories. A Thread can use a listed root or a directory whose resolved path is inside it. `danger-full-access` grants the local user’s file and network access.
 

@@ -39,7 +39,7 @@ Business 由管理员或所有者创建和发布。Enterprise/Edu 的管理员�
 
 ## 配置与服务命令
 
-在 ChatGPT 中通过卡片顶部 **刷新进度** 原地读取原 Turn。宿主支持卡片消息时，底部按钮请求正文汇报，新增卡片和任务均为零。跟进时沿用原项目和任务键。 [宿主路由与进度](architecture.zh-CN.md#chat-只读进度)
+在 ChatGPT 中通过卡片顶部 **刷新进度** 原地读取原 Turn。宿主支持卡片消息时，底部按钮请求正文汇报。宿主须只读处理，禁止新增卡片或 Turn。实际送达及工具轨迹由 CUI06 验证。跟进时沿用原项目和任务键。 [宿主路由与进度](architecture.zh-CN.md#chat-只读进度)
 
 默认配置为 `~/.local/share/CodexBridge/config.json`。文件缺失时使用专用 `workspace/` 和只读策略。`codex-bridge config edit` 支持单个本机 `VISUAL` 或 `EDITOR` 可执行文件，也会查找可用终端编辑器。使用高级模板时，将 `allowedRoots` 换成真实绝对目录。Thread 可以使用列表中的根目录，或实际路径位于其中的子目录。`danger-full-access` 授予当前用户的文件及网络访问能力。
 

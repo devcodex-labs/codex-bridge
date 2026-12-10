@@ -1334,18 +1334,81 @@ test('progress requires the exact verified Turn and projects native events witho
 });
 
 async function progressSdk(t, bridge, approvalHtml) {
-  const server = buildMcp(bridge, undefined, approvalHtml, '<title>Progress fixture</title>');
+  const deviceRouting = bridge.deviceId && { deviceId: bridge.deviceId };
+  const server = buildMcp(bridge, undefined, approvalHtml, '<title>Progress fixture</title>', undefined, deviceRouting);
   const client = new Client({ name: 'progress-review', version: '1.0.0' });
   const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
   await server.connect(serverSide);
   await client.connect(clientSide);
   t.after(async () => { await client.close(); await server.close(); });
   return {
+    version: client.getServerVersion().version,
     open: args => client.callTool({ name: 'codex_progress_card', arguments: args }),
     read: args => client.callTool({ name: 'codex_progress_read', arguments: args }),
     receive: args => client.callTool({ name: 'codex_receive', arguments: args })
   };
 }
+
+test('bound progress distinguishes verified activity from history and same-version legacy snapshots', async t => {
+  const deviceId = 'a'.repeat(64);
+  const { bridge, connection, a, start, call } = await fixture(t, { deviceId });
+  const current = await progressSdk(t, bridge);
+  const threadId = await start(a);
+  const accepted = await call('turn/start', { threadId, input: turnInput });
+  const { expectedDeviceId, expectedAdmissionGeneration, ...scope } = accepted.card.scope;
+  const bound = accepted.card.scope;
+  const active = (await current.read(bound)).structuredContent;
+  assert.equal(active.state, 'ready');
+  assert.equal(active.status, 'inProgress');
+  assert.equal(active.activeTurnVerified, true);
+  assert.deepEqual(active.scope, scope);
+  assert.equal(active.deviceId, expectedDeviceId);
+  assert.equal(active.admissionGeneration, expectedAdmissionGeneration);
+
+  const unbound = (await current.read(scope)).structuredContent;
+  assert.equal(unbound.status, 'inProgress');
+  assert.equal(unbound.activeTurnVerified, undefined);
+  for (const args of [
+    { ...bound, epoch: 'previous-epoch' },
+    { ...bound, expectedAdmissionGeneration: 'previous-generation' },
+    { ...bound, expectedDeviceId: 'b'.repeat(64) },
+    { ...scope, expectedAdmissionGeneration }
+  ]) {
+    const rejected = await current.read(args);
+    assert.equal(rejected.isError, true);
+    assert.equal(rejected.structuredContent.activeTurnVerified, undefined);
+  }
+
+  const historicalId = 'historical-in-progress';
+  connection.threads.get(threadId).turns = [{ id: historicalId, status: 'inProgress', items: [] }];
+  const historical = (await current.open({ ...bound, turnId: historicalId })).structuredContent;
+  assert.equal(historical.state, 'ready');
+  assert.equal(historical.status, 'unknown');
+  assert.equal(historical.activeTurnVerified, undefined);
+
+  // Legacy Connectors can return ready/inProgress from a historical lookup, with the same MCP version.
+  const legacyScope = { epoch: 'legacy-epoch', threadId, turnId: historicalId };
+  const legacyDevice = 'b'.repeat(64), legacyGeneration = 'legacy-generation';
+  const legacy = await progressSdk(t, { deviceId: legacyDevice, progress: () => ({
+    state: 'ready', scope: legacyScope, status: 'inProgress',
+    deviceId: legacyDevice, admissionGeneration: legacyGeneration
+  }) });
+  assert.equal(legacy.version, current.version);
+  const legacyBound = { ...legacyScope, expectedDeviceId: legacyDevice, expectedAdmissionGeneration: legacyGeneration };
+  const legacyRead = (await legacy.read(legacyBound)).structuredContent;
+  assert.deepEqual(legacyRead.scope, legacyScope);
+  assert.equal(legacyRead.state, 'ready');
+  assert.equal(legacyRead.status, 'inProgress');
+  assert.equal(legacyRead.activeTurnVerified, undefined);
+  assert.deepEqual((await legacy.open(legacyBound)).structuredContent, legacyRead);
+
+  connection.complete(threadId, scope.turnId);
+  const terminal = (await current.open(bound)).structuredContent;
+  assert.equal(terminal.status, 'completed');
+  assert.equal(terminal.activeTurnVerified, undefined);
+  assert.equal(connection.history.filter(entry => entry.method === 'turn/start').length, 1);
+  assert.deepEqual(connection.sent, []);
+});
 
 test('V4-R01 SDK progress reconciles terminal pages and rejects cross-tool event cursors', async t => {
   let now = Date.now();
@@ -2650,13 +2713,46 @@ test('F03-R1 a failed or unconfirmed Turn receipt releases staged questions with
     await dispatched.promise;
     assert.deepEqual(bridge.pending.list(threadId), []);
     if (kind === 'timeout') t.mock.timers.tick(40);
-    assert.equal((await starting).state, kind === 'nativeError' ? 'error' : 'unknown');
+    const outcome = await starting;
+    assert.equal(outcome.state, kind === 'nativeError' ? 'error' : 'unknown');
+    assert.equal(outcome.result?.turn?.id, undefined);
+    assert.equal(outcome.card, undefined);
+    assert.equal(connection.history.filter(entry => entry.method === 'turn/start').length, 1);
     await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(connection.sent.map(row => [row.id, row.payload.error?.code]), [[0, -32000]]);
     const inbox = await bridge.receive({ ...scoped, waitMs: 0 });
     assert.deepEqual(inbox.pendingRequests, []);
     assert.ok(!inbox.messages.some(row => row.message.method === 'bridge/userInputUnavailable'));
   });
+});
+
+test('pending Turn receipt keeps its original RPC identity until native acceptance is verified', async t => {
+  const { bridge, connection, a, start, call } = await fixture(t);
+  const threadId = await start(a);
+  bridge.waitMs = 0;
+  const resumed = Promise.withResolvers();
+  const request = connection.request.bind(connection);
+  t.mock.method(connection, 'request', (method, params, guard) => {
+    const outgoing = request(method, params, guard);
+    if (method !== 'turn/start') return outgoing;
+    return { ...outgoing, promise: outgoing.promise.then(async response => {
+      await resumed.promise;
+      return response;
+    }) };
+  });
+  const { receive } = await progressSdk(t, bridge);
+  const started = await call('turn/start', { threadId, input: turnInput });
+  assert.equal(started.state, 'pending');
+  assert.equal(started.result, undefined);
+  assert.equal(started.card, undefined);
+  const receiptArgs = { epoch: started.epoch, rpcId: started.rpcId };
+  assert.deepEqual((await receive({ ...receiptArgs, waitMs: 0 })).structuredContent, started);
+  resumed.resolve();
+  const accepted = (await receive({ ...receiptArgs, waitMs: 1000 })).structuredContent;
+  assert.equal(accepted.state, 'ok');
+  assert.equal(accepted.rpcId, started.rpcId);
+  assert.deepEqual(accepted.card.scope, { epoch: started.epoch, threadId, turnId: accepted.result.turn.id });
+  assert.equal(connection.history.filter(entry => entry.method === 'turn/start').length, 1);
 });
 
 test('F03 native question waits for a scoped human answer without opening the approval path', async t => {
@@ -3323,6 +3419,43 @@ test('configured one-time network decisions use the exact target and unsupported
 const elicitationForm = (properties = {}, required) => ({
   mode: 'form', serverName: 'computer-use', message: 'Allow Codex to use Grok Bot?',
   requestedSchema: { type: 'object', properties, ...(required && { required }) }
+});
+
+test('progress reports form waiting independently of open, restricted and responding native actions', async t => {
+  const entered = Promise.withResolvers(), confirmation = Promise.withResolvers();
+  const f = await cardFixture(t, { confirmLocal: async () => {
+    entered.resolve();
+    return confirmation.promise;
+  } });
+  const progress = () => f.bridge.progress({ epoch: 'e', threadId: f.threadId, turnId: f.turn.id });
+  const ordinary = await f.request('ordinary-form', elicitation, elicitationForm());
+  const open = await f.detail(ordinary);
+  assert.equal(open.state, 'ready');
+  assert.ok(open.decisions.includes('accept'));
+  assert.equal((await progress()).waiting, 'form');
+
+  const restricted = await f.request('restricted-form', elicitation, elicitationForm({ accessToken: { type: 'string' } }));
+  const preview = await f.detail(restricted);
+  assert.equal(preview.restriction, 'credentialHandoff');
+  assert.deepEqual(preview.decisions, ['cancel']);
+  assert.equal((await progress()).pendingApprovals, 2);
+  assert.equal((await progress()).waiting, 'form');
+
+  const args = await f.argsFor({ ...ordinary, content: {} });
+  const submission = f.bridge.browserRespond(args);
+  try {
+    await entered.promise;
+    assert.equal((await f.detail(ordinary)).state, 'pending');
+    assert.equal((await f.receive()).pendingRequests.find(request => request.requestHandle === ordinary.requestHandle).responding, true);
+    const snapshot = await progress();
+    assert.equal(snapshot.waiting, 'form');
+    assert.equal(snapshot.pendingApprovals, 2);
+    assert.deepEqual(f.connection.sent, []);
+  } finally {
+    confirmation.resolve(false);
+  }
+  assert.equal((await submission).error.code, 'localConfirmationRequired');
+  assert.deepEqual(f.connection.sent, []);
 });
 
 const nullableForm = () => {

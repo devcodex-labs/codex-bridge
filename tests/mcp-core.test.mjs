@@ -205,14 +205,34 @@ test('MCP progress resource opens and refreshes only through read-only tools', a
   assert.equal(resource.contents[0].mimeType, 'text/html;profile=mcp-app');
   assert.equal(resource.contents[0].text, progressHtml);
   assert.match(resource.contents[0].text, /<button id="refresh"[^>]*type="button"[^>]*>[\s\S]*?<span id="refreshLabel">Refresh Progress<\/span>/);
-  for (const guidance of [client.getInstructions(), tools.find(tool => tool.name === 'codex_call').description]) {
-    assert.match(guidance, /turn\/start receipt confirms native acceptance/);
-    assert.match(guidance, /5 seconds is a suggested budget, not a protocol limit/);
+  const call = tools.find(tool => tool.name === 'codex_call');
+  const receive = tools.find(tool => tool.name === 'codex_receive');
+  for (const guidance of [client.getInstructions(), call.description, receive.description]) {
+    assert.match(guidance, /Only an ok turn\/start receipt with a verified Turn ID tied to the original Connector, epoch and Thread/);
+    assert.match(guidance, /validated truncated success can confirm acceptance/);
+    assert.match(guidance, /For pending, read the original rpcId and epoch.*waitMs: 0/);
+    assert.match(guidance, /Report error or unknown as returned, without claiming acceptance or dispatching again/);
     assert.match(guidance, /read one bounded codex_receive Thread event window.*separately from the RPC receipt/);
-    assert.match(guidance, /verify current ready inProgress status in one bounded codex_progress_read/);
-    assert.match(guidance, /real user-visible text.*final content of that reply/);
-    assert.match(guidance, /repeated delivery, click, expired receipt or unknown outcome requires read-only reconciliation/);
+    assert.match(guidance, /several live requests are actionable and the user has not specified one.*select the exact request using host choices or text/);
+    assert.match(guidance, /Proceed directly for one actionable request or a verified explicit selection/);
+    assert.match(guidance, /Recheck the original Connector, epoch, Thread, Turn, requestHandle and actionability/);
+    assert.match(guidance, /Never request or disclose credentials in native questions or text fallback/);
   }
+  for (const guidance of [client.getInstructions(), call.description]) {
+    assert.match(guidance, /5 seconds is a suggested budget, not a protocol limit/);
+    assert.match(guidance, /real user-visible text.*final content of that reply/);
+    assert.match(guidance, /repeated delivery or click, retain the original confirmation and requestKey or operation receipt/);
+    assert.match(guidance, /expired receipt or unknown outcome, check the original receipt and scoped history read-only/);
+    assert.match(guidance, /Never allocate a fresh key or replay the same intent/);
+    assert.match(guidance, /record the limitation and use the existing explicit authorization and read-only reconciliation flow/);
+  }
+  for (const guidance of [client.getInstructions(), call.description, card.description]) {
+    assert.match(guidance, /one bounded codex_progress_read on the original Connector/);
+    assert.match(guidance, /Require activeTurnVerified: true with ready inProgress status and an exact scope, device and admission match/);
+    assert.match(guidance, /Use scoped text if the field is missing or the evidence is uncertain/);
+    assert.match(guidance, /A version, historical hint or response from another Connector cannot supply that evidence/);
+  }
+  assert.match(refresh.description, /verify activeTurnVerified: true on the exact original Connector/);
   assert.match(client.getInstructions(), /bottom refresh message requests text or a table.*Do not call codex_progress_card/);
   assert.match(client.getInstructions(), /After browser close or upstream reconnect, use list_pages and fresh page\/element IDs/);
   assert.match(client.getInstructions(), /each encoded stdio message at 8 MiB/);
@@ -1051,7 +1071,7 @@ test('V2 progress separates questions and approvals and does not infer a wait fr
   for (const [facts, expected] of [
     [{ waiting: 'userInput', pendingApprovals: 0 }, '等待用户回答'],
     [{ waiting: 'approval', pendingApprovals: 1 }, '等待审批'],
-    [{ waiting: 'form', pendingApprovals: 0 }, '等待填写表单'],
+    [{ waiting: 'form', pendingApprovals: 0 }, '等待处理 MCP 表单请求'],
     [{ waiting: 'url', pendingApprovals: 0 }, '等待授权'],
     [{ waiting: 'approval', pendingApprovals: 0 }, '执行中'],
     [{ waiting: 'userInput', notices: ['gap'] }, '等待用户回答'],
@@ -1067,6 +1087,12 @@ test('V2 progress separates questions and approvals and does not infer a wait fr
       assert.equal(host.nodes.get('pendingLabel').textContent, '待审批');
       assert.equal(host.nodes.get('pending').textContent, '1');
       assert.match(host.nodes.get('waitHint').textContent, /待审批请求/);
+    }
+    if (facts.waiting === 'form') {
+      assert.equal(host.nodes.get('waitHint').textContent, '请在原生交互中核对可用操作。');
+      host.selectLanguage('en');
+      assert.equal(host.nodes.get('status').textContent, 'Waiting on an MCP form request');
+      assert.equal(host.nodes.get('waitHint').textContent, 'Review the native request for the available actions.');
     }
     if (facts.nativeError) assert.equal(host.nodes.get('warning').hidden, false);
     if (facts.notices?.includes('gap')) assert.equal(host.nodes.get('warning').hidden, true);
@@ -1998,16 +2024,18 @@ test('V3 native question card maps the selected label to the original request an
 test('R08 separates native questions from application authorization and exposes no key issuer', async t => {
   const epoch = 'fixture', threadId = 'thread', turnId = 'turn';
   const pending = (requestHandle, method, params = {}) => ({ requestHandle, method, params: { threadId, turnId, ...params } });
+  const question = pending('question', 'item/tool/requestUserInput', { isBlocking: true });
+  let pendingRequests = [
+    question,
+    pending('form', 'mcpServer/elicitation/request', { mode: 'form' }),
+    pending('url', 'mcpServer/elicitation/request', { mode: 'url' }),
+    pending('file', 'item/fileChange/requestApproval'),
+    pending('unavailable', 'mcpServer/elicitation/request', { mode: 'deviceVerification' }),
+  ];
   const bridge = {
     protocol: { supportsUserInput: true }, userInputCard: () => ({}),
     browserApprovals: true,
-    receive: async () => ({ pendingRequests: [
-      pending('question', 'item/tool/requestUserInput'),
-      pending('form', 'mcpServer/elicitation/request', { mode: 'form' }),
-      pending('url', 'mcpServer/elicitation/request', { mode: 'url' }),
-      pending('file', 'item/fileChange/requestApproval'),
-      pending('unavailable', 'mcpServer/elicitation/request', { mode: 'deviceVerification' }),
-    ] }),
+    receive: async () => ({ pendingRequests }),
   };
   const token = randomBytes(32).toString('base64url');
   const approvalHtml = await readFile(new URL('../src/approval.html', import.meta.url), 'utf8');
@@ -2032,6 +2060,20 @@ test('R08 separates native questions from application authorization and exposes 
   assert.deepEqual(cards[0].scope, { epoch, threadId, turnId, requestHandle: 'question' });
   assert.deepEqual(cards[1].scope, { epoch, threadId, requestHandle: 'form' });
   assert.equal(cards[1].turnId, turnId);
+  for (const name of ['codex_interaction_card', 'codex_respond']) {
+    assert.match(tools.find(tool => tool.name === name).description,
+      /Never request or disclose credentials in native questions or text fallback/);
+  }
+
+  const readInbox = () => client.callTool({ name: 'codex_receive', arguments: { epoch, threadId, waitMs: 0 } });
+  pendingRequests = [question];
+  const single = (await readInbox()).structuredContent;
+  assert.deepEqual(single.pendingRequests, [question]);
+  assert.deepEqual(single.cards, [cards[0]]);
+  pendingRequests = [{ ...question, responding: true }];
+  const inFlight = (await readInbox()).structuredContent;
+  assert.equal(inFlight.pendingRequests[0].responding, true);
+  assert.deepEqual(inFlight.cards, single.cards, 'the routing hint leaves actionability to the native request status');
 });
 
 test('actual Ajv compiles generated-style schemas and checks native request and response', async t => {

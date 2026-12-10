@@ -19,7 +19,7 @@
 | Windows 登录网络 | 固定 Runtime 回环与 Windows 隔离检查 | 本机就绪与新鲜控制平面轮询是独立证据。受控传输中断超过 90 秒，恢复连通后同一 Runtime 自行恢复，无需重启 Bridge。本版真实 VPN、受限网络和用户桌面提示体验仍未验收。 |
 | 官方 Tunnel Runtime-only v0.0.21 | 固定 Runtime 与现有私有连接已验证 | 启动器完整性和就绪门禁已实测，本次 ChatGPT 流程使用已有授权连接。全新 Connector 绑定与仅 Tunnel 中断后的待审批续接延期。 |
 | Chat 进度（H03/H03-P） | 固定构建 `cdcbe3919b7c3a6febc7cdeff2776b6d86099339` 已验收 | 真实 ChatGPT 卡片显示完成，多次查询的原生耗时稳定为 `158498 ms`。本次没有覆盖所有自动计时路径或客户端。真实 `update_plan` 事件仍未验证，独立探针在初始化阶段结束，执行了零个 Turn。V4-R03 延期。 |
-| CUI01/CUI08 源码候选 | Windows 定向 fixture、SDK 及 iframe 模拟。真实宿主 UNVERIFIED。 | 覆盖准确 Turn 的跟踪提示、晚到终态、待处理请求作用域、只读刷新及既有选路回执。按交接记录，已安装 Windows 1.1.1 的 sourceBase 为 `90fd3c22f42b720da13ba99516b648ca3a983dc2`。候选的位置、复用、消息送达、原生呈现及确认与回执关联仍待逐宿主验证。 |
+| CUI01/CUI08 源码候选 | Windows 定向 fixture、SDK 及 iframe 模拟。真实宿主 UNVERIFIED。 | 覆盖准确 Turn 的活动证据、旧状态快照兼容、晚到终态、待处理请求作用域和只读刷新请求。底部刷新零新增卡片、Turn 和写入是宿主契约，实际送达、工具轨迹和可见顺序由 CUI06 核对。按交接记录，已安装 Windows 1.1.1 的 sourceBase 为 `90fd3c22f42b720da13ba99516b648ca3a983dc2`。候选的位置、复用、消息送达、原生呈现及确认与回执关联仍待逐宿主验证。 |
 | 托管 Dedicated Chrome 请求恢复 | 继承 main `480ba876e4924fee8e5188d1fbb3ee559b3e9440` | Windows 显式启用的独立 Profile。工具清单、Doctor 和实际请求是独立证据。关窗或重连后重新列出页面，已发送但结果未知的操作先只读核对。编码后单条 stdio 消息上限为 8 MiB。候选真实宿主及部署验收待执行。 |
 | Windows MCP 0.9.0（N04） | 一次原生启动及模型选路实测通过 | 模型选择原生 `App` 的 `launch_executable` 启动合成 WinForms 应用，已验证窗口归属。应用在 8.898 秒自行退出，退出码 0。窗口内操作和通用自动选路延期。 |
 | 原生审批与本机 TTY（H05/H07） | 正向人工批准延期 | 在 `danger-full-access` / `on-request` / `auto_review` 下，无副作用命令退出 0，未生成任何人工审批请求。实际请求及独立本机 TTY 的正向用例合并待验。远程卡内独立批准（R08-B）仍阻塞。 |

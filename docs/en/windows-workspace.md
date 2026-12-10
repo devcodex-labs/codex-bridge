@@ -52,7 +52,7 @@ Before rotating credentials, check active tasks and approvals and stop the selec
 
 ### Manage a running instance
 
-In ChatGPT, use the card's top **Refresh Progress** control to read the original Turn in place. The bottom control requests a text report without opening a card or starting work when the host supports card messages. Use the original project and task key when following up. [Host routing and progress](../architecture.md#read-only-chat-progress)
+In ChatGPT, use the card's top **Refresh Progress** control to read the original Turn in place. When the host supports card messages, the bottom control requests a text report. The host must keep this read-only, with no new card or Turn. Actual message delivery and tool traces remain part of CUI06. Use the original project and task key when following up. [Host routing and progress](../architecture.md#read-only-chat-progress)
 
 `codex-bridge start` runs Bridge and Tunnel in the background without a visible console. The command waits for local readiness and exits. You can then close the terminal. For human approvals, keep access to the same interactive Windows desktop. The Windows user session is the local trust boundary. Bridge opens a separate confirmation window when needed. Closing it leaves the services running. Use `codex-bridge start --foreground` for console output and TTY confirmation. Keep that terminal open and press Ctrl+C there to stop.
 

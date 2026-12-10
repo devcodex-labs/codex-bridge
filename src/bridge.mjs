@@ -1179,7 +1179,12 @@ export class Bridge {
       active: () => this.#activeTurn(threadId, admission, turnId)
     }, resume);
     checkBinding();
-    return { ...view, ...(this.deviceId && { deviceId: this.deviceId, admissionGeneration: admission.generation }) };
+    // Report current activity only after the final admission check, never from history alone.
+    const activeTurnVerified = this.deviceId && args.expectedAdmissionGeneration === admission.generation &&
+      view.state === 'ready' && view.status === 'inProgress' && !view.terminalUnconfirmed && !view.nativeError &&
+      this.#activeTurn(threadId, admission, turnId);
+    return { ...view, ...(this.deviceId && { deviceId: this.deviceId, admissionGeneration: admission.generation }),
+      ...(activeTurnVerified && { activeTurnVerified: true }) };
   }
   async #checkApprovalScope({ epoch, threadId, requestHandle }) {
     if (epoch !== this.epoch || this.#accountScopeChanged) return false;
