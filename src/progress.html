@@ -6,28 +6,52 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
 <title>Codex progress</title>
 <style>
+  /* R2 typography roles shared by the three standalone resources. */
   :root {
     color-scheme: light dark;
-    font: 14px/1.55 "Microsoft YaHei", "Noto Sans CJK SC", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-    --card: light-dark(#fff, #212121);
-    --fg: light-dark(#202123, #f1f1f1);
-    --muted: light-dark(#696b70, #aaaeb5);
-    --line: light-dark(#e1e2e4, #393939);
-    --soft: light-dark(#f5f5f6, #2a2a2a);
-    --hover: light-dark(#ededee, #333);
-    --green: light-dark(#16794a, #75c99b);
-    --amber: light-dark(#a15c08, #e8b369);
-    --red: light-dark(#b44242, #f09292);
-    --blue: light-dark(#315ca6, #9cbbec);
-    --danger-bg: light-dark(#fceeed, #392729);
-    --warn-bg: light-dark(#fff7e8, #352b1f);
-    --shadow: 0 1px 2px #00000005;
+    --body-size: var(--font-text-md-size, 14px);
+    --body-leading: var(--font-text-md-line-height, 1.5);
+    --section-size: var(--font-text-sm-size, 13px);
+    --section-leading: var(--font-text-sm-line-height, 1.45);
+    --meta-size: var(--font-text-xs-size, 12px);
+    --meta-leading: var(--font-text-xs-line-height, 1.4);
+    --title-size: var(--font-heading-sm-size, 16px);
+    --title-leading: var(--font-heading-sm-line-height, 1.4);
+    --normal: var(--font-weight-normal, 400);
+    --strong: var(--font-weight-semibold, 600);
+    --mono: var(--font-mono, ui-monospace), SFMono-Regular, Consolas, monospace;
+    font-family: var(--font-sans, -apple-system), BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei UI",
+      "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", system-ui, sans-serif;
+    font-size: var(--body-size);
+    font-weight: var(--normal);
+    line-height: var(--body-leading);
+    font-synthesis-weight: none;
+    --card: light-dark(#fff, #242424);
+    --fg: light-dark(#202020, #f1f1f1);
+    --muted: light-dark(#666, #a6a6a6);
+    --line: light-dark(#dedede, #3a3a3a);
+    --soft: light-dark(#f5f5f5, #2b2b2b);
+    --hover: light-dark(#eee, #303030);
+    --primary: light-dark(#242424, #ededed);
+    --primary-text: light-dark(#fff, #1c1c1c);
+    --green: light-dark(#25754a, #84cda3);
+    --amber: light-dark(#90621b, #edc582);
+    --red: light-dark(#b2342f, #f0a09c);
+    --blue: light-dark(#285ca4, #9ab9f3);
+    --danger-bg: light-dark(#fbedeb, #3b2929);
+    --warn-bg: light-dark(#fcf5e9, #3b3327);
   }
   :root[data-theme="light"] { color-scheme: light; }
-  :root[data-theme="dark"] { color-scheme: dark; --shadow: none; }
-  @media (prefers-color-scheme: dark) {
-    :root:not([data-theme="light"]) { --shadow: none; }
-  }
+  :root[data-theme="dark"] { color-scheme: dark; }
+  button, select, input, textarea { font: inherit; color: inherit; font-size: var(--body-size);
+    font-weight: var(--normal); line-height: var(--body-leading); }
+  select { appearance: none;
+    background-image: linear-gradient(45deg, transparent 50%, currentColor 50%), linear-gradient(135deg, currentColor 50%, transparent 50%);
+    background-position: right 13px center, right 9px center; background-size: 4px 4px; background-repeat: no-repeat; }
+  @media (forced-colors: active) { select { appearance: auto; background-image: none; } }
+  :is(button, select, input, textarea, summary, a):focus-visible { outline: 2px solid var(--blue); outline-offset: 3px; }
+  h1 { font-size: var(--title-size); font-weight: var(--strong); line-height: var(--title-leading); }
+  strong { font-weight: var(--strong); }
   * { box-sizing: border-box; }
   [hidden] { display: none !important; }
   html, body, main { width: 100%; max-width: 100%; min-width: 0; box-sizing: border-box; margin-inline: 0; }
@@ -35,27 +59,27 @@
   .card-header, .titlebox, .controls, .status-row, .status, .metrics, #waitHint, #warning { min-width: 0; max-width: 100%; box-sizing: border-box; }
   body { margin: 0; padding: 0; color: var(--fg); overflow-wrap: anywhere; }
   main { padding: 18px; border: 1px solid var(--line);
-    border-radius: 16px; background: var(--card); box-shadow: var(--shadow); }
+    border-radius: 16px; background: var(--card); }
   h1, p, dl, dd, ul { margin: 0; }
   .card-header { display: flex; align-items: center; gap: 10px; margin-bottom: 16px; }
   .titlebox { flex: 1; }
-  .titlebox h1 { font-size: 16px; line-height: 1.45; font-weight: 650; letter-spacing: -.015em; }
   .icon { display: inline-block; width: 14px; height: 14px; flex: none; fill: none; stroke: currentColor;
     stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; vertical-align: middle; }
   .tile { display: grid; place-items: center; flex: none; width: 34px; height: 34px; border-radius: 10px;
     border: 1px solid var(--line); background: var(--soft); }
   .tile .icon, .refresh .icon { width: 18px; height: 18px; }
-  .controls { display: flex; align-items: center; gap: 4px; }
-  #language { width: 72px; min-height: 36px; padding: 2px; border: 0; border-radius: 8px;
-    font: inherit; font-size: 11px; color: var(--muted); background: var(--card); }
-  .refresh { display: grid; place-items: center; grid-auto-flow: column; place-content: center; gap: 5px; flex: none; min-height: 42px;
+  .controls { display: flex; align-items: center; gap: 8px; }
+  #language { min-height: 44px; max-width: 100%; padding: 0 24px 0 8px; border: 0; border-radius: 9px;
+    color: var(--muted); background-color: var(--card); }
+  .refresh { display: grid; place-items: center; grid-auto-flow: column; place-content: center; gap: 7px; flex: none; min-height: 44px;
     padding: 0 8px; background: var(--soft); border: 1px solid var(--line); border-radius: 8px;
-    color: var(--fg); font: inherit; font-size: 12px; cursor: pointer; }
+    color: var(--fg); cursor: pointer; }
   .refresh .icon { flex: none; }
-  .refresh:enabled:hover, #language:hover { background: var(--hover); }
+  #refresh { width: 44px; padding: 0; border: 0; background: transparent; }
+  #refresh:enabled:hover { background: var(--hover); }
+  .refresh:enabled:hover, #language:hover { background-color: var(--hover); }
   button:disabled { opacity: .55; cursor: default; }
-  :is(button, select, input, textarea, a):focus-visible { outline: 2px solid var(--blue); outline-offset: 3px; }
-  .status { display: flex; align-items: baseline; gap: 7px; font-size: 12px; font-weight: 600;
+  .status { display: flex; align-items: baseline; gap: 7px; font-size: var(--meta-size); line-height: var(--meta-leading);
     --tone: var(--muted); color: var(--tone); }
   .status::before { content: ""; width: 8px; height: 8px; flex: none; border-radius: 50%; background: var(--tone); }
   [data-tone="active"] { --tone: var(--blue); }
@@ -63,47 +87,46 @@
   [data-tone="complete"] { --tone: var(--green); }
   [data-tone="danger"] { --tone: var(--red); }
   .notice { margin-top: 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px;
-    background: var(--warn-bg); font-size: 13px; line-height: 1.6; }
+    background: var(--warn-bg); font-size: var(--section-size); line-height: var(--section-leading); }
   .notice[data-tone="danger"] { background: var(--danger-bg); }
   @media (max-width: 420px) {
-    main { padding: 14px; border-radius: 14px; }
+    main { padding: 14px; }
     .card-header { flex-wrap: wrap; }
-    .tile { width: 32px; height: 32px; }
-    #language { width: 57px; }
-    .refresh { min-height: 44px; }
   }
   .status-row { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 5px 12px; }
-  .metrics { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; color: var(--muted); font-size: 11px; }
+  .metrics { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; color: var(--muted); font-size: var(--meta-size); line-height: var(--meta-leading); }
   .metrics div { display: flex; align-items: center; gap: 4px; }
   .metrics dt { display: inline-flex; align-items: baseline; gap: 4px; min-width: 0; }
   .metrics dt .icon { flex: none; }
   .metrics dt span { min-width: 0; }
   .metrics dd { font-variant-numeric: tabular-nums; }
-  #waitHint, #noReplay, #lastRead, #readAgeWarning, #autoRefresh { margin-top: 5px; font-size: 13px; line-height: 1.6; }
-  #waitHint, #lastRead, #autoRefresh { color: var(--muted); }
+  #waitHint, #noReplay, #readAgeWarning { font-size: var(--section-size); line-height: var(--section-leading); }
+  #lastRead, #terminalHistory, #autoRefresh, #messageRefreshStatus, #planCount {
+    color: var(--muted); font-size: var(--meta-size); line-height: var(--meta-leading); }
+  #statusRow, #waitHint, #lastRead, #terminalHistory { margin-bottom: 12px; }
+  #waitHint { color: var(--muted); }
   #readAgeWarning { padding: 5px 8px; border-radius: 6px; background: var(--warn-bg); }
-  #planCount { color: var(--muted); }
-  #planProgress { width: 100%; height: 8px; accent-color: var(--blue); }
-  #plan { margin: 6px 0 0; padding-inline-start: 20px; font-size: 13px; }
+  #planProgress { width: 100%; height: 5px; accent-color: var(--green); }
+  #plan { margin: 6px 0 0; padding-inline-start: 20px; }
   #plan li + li { margin-top: 3px; }
-  .components > * + * { margin-top: 8px; }
+  .components { display: grid; gap: 12px; }
+  main > .rule, #readAgeWarning, #autoRefresh { margin-top: 14px; }
+  main > .rule { padding-top: 14px; border-top: 1px solid var(--line); }
   .components, .components > * { min-width: 0; max-width: 100%; }
-  .components h2 { margin: 0 0 4px; font-size: 13px; }
-  .components section { font-size: 13px; }
+  .components h2 { margin: 0 0 4px; color: var(--muted); font-size: var(--section-size);
+    line-height: var(--section-leading); font-weight: var(--normal); }
   .components ul { padding-inline-start: 20px; }
   #alerts { padding-inline-start: 1.3em; }
   #alerts li + li { margin-top: 3px; }
-  #actionArea { min-width: 0; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  #actionArea { min-width: 0; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
   #actionArea p, #actionArea textarea { flex: 1 0 100%; min-width: 0; margin: 0; }
-  #actionArea textarea { width: 100%; resize: vertical; padding: 8px; color: inherit; background: var(--card); font: inherit; }
+  #actionArea textarea { width: 100%; min-height: 76px; resize: vertical; padding: 8px; color: inherit; background: var(--card); font: inherit; }
   #actionArea button { min-height: 44px; min-width: 0; max-width: 100%; padding: 7px 10px; border: 1px solid var(--line);
     border-radius: 9px; color: inherit; background: var(--card); font: inherit; overflow-wrap: anywhere; }
-  #actionArea .primary { color: Canvas; background: CanvasText; }
-  #actionArea #interrupt, #actionArea #interruptConfirm { border-color: light-dark(#a6212a,#ff9899); color: light-dark(#a6212a,#ff9899); }
-  #actionArea :focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
+  #actionArea .primary { color: var(--primary-text); background: var(--primary); }
+  #actionArea #interrupt, #actionArea #interruptConfirm { border-color: var(--red); color: var(--red); }
   #messageRefresh { width: 100%; min-height: 44px; border-radius: 12px; }
-  #messageRefreshStatus { margin-top: 5px; color: var(--muted); font-size: 12px; }
-  #language { min-height: 44px; }
+  #messageRefreshStatus { margin-top: 5px; }
 </style>
 </head>
 <body>
@@ -122,12 +145,11 @@
         <option value="zh-CN" lang="zh-CN">简中</option>
         <option value="en" lang="en">English</option>
       </select>
-      <button id="refresh" class="refresh" type="button" aria-label="Refresh Progress" disabled>
-        <svg class="icon" aria-hidden="true"><use href="#icon-refresh"></use></svg><span id="refreshLabel">Refresh Progress</span>
+      <button id="refresh" class="refresh" type="button" aria-label="Refresh this card" disabled>
+        <svg class="icon" aria-hidden="true"><use href="#icon-refresh"></use></svg><span id="refreshLabel" hidden>Refresh this card</span>
       </button>
     </div>
   </header>
-  <div class="components" id="components">
   <div class="status-row" id="statusRow">
     <p id="status" class="status" role="status" aria-live="polite">Connecting to Chat…</p>
     <dl id="metrics" class="metrics" hidden>
@@ -138,6 +160,7 @@
   <p id="waitHint" hidden></p>
   <p id="lastRead" hidden></p>
   <p id="terminalHistory" hidden></p>
+  <div class="components" id="components">
   <section id="planSection" class="rule" hidden aria-labelledby="planLabel">
     <h2 id="planLabel">Current plan</h2>
     <p id="planCount" hidden></p>
@@ -151,6 +174,7 @@
   </div>
   <p id="readAgeWarning" hidden></p>
   <p id="autoRefresh" hidden></p>
+  <div id="warning" class="notice" hidden><ul id="alerts"></ul><p id="noReplay"></p></div>
   <section id="actionArea" class="rule" hidden>
     <p id="actionStatus" role="status"></p>
     <textarea id="supplementText" maxlength="2000" rows="3" hidden></textarea>
@@ -167,7 +191,6 @@
     <button id="inspectFailure" type="button" hidden></button>
     <button id="inspect" type="button" hidden></button>
   </section>
-  <div id="warning" class="notice" hidden><ul id="alerts"></ul><p id="noReplay"></p></div>
   <section id="messageRefreshArea" class="rule" hidden>
     <button id="messageRefresh" class="refresh" type="button" aria-describedby="messageRefreshStatus" disabled>
       <svg class="icon" aria-hidden="true"><use href="#icon-refresh"></use></svg><span id="messageRefreshLabel">Refresh Progress</span>
@@ -186,6 +209,7 @@
   const strings = {
     title: ['Task progress', '任务进度'],
     language: ['Language', '语言'], refresh: ['Refresh Progress', '刷新进度'],
+    refreshCard: ['Refresh this card', '刷新卡片（原地读取）'],
     messageRefreshHint: ['Ask the host for a new read-only progress report in the conversation.', '请宿主在对话中提供一份新的只读进度汇报。'],
     messageRefreshAccepted: ['The host received the request. Check the conversation for the progress report.', '宿主已收到请求。请在对话中查看进度汇报。'],
     messageRefreshUnsupported: ['This host does not support text messages from cards.', '当前宿主不支持卡片发送文本消息。'],
@@ -300,7 +324,8 @@
   const refreshInterval = 60_000;
   let refreshTimer, nextRefresh, clockTimer, shownOutdated = false;
   const tones = {
-    inProgress: 'active', completed: 'complete', failed: 'danger',
+    inProgress: 'active', completed: 'complete', failed: 'danger', interrupted: 'waiting',
+    unknown: 'waiting', expired: 'waiting', refreshFailed: 'danger',
     waitingForInput: 'waiting', waitingForApproval: 'waiting', waitingForForm: 'waiting', waitingForAuthorization: 'waiting'
   };
   const componentNodes = {
@@ -417,9 +442,9 @@
     for (const key of ['title', 'elapsedLabel', 'pendingLabel', 'noReplay']) elements[key].textContent = label(key);
     elements.language.value = language;
     elements.language.setAttribute('aria-label', label('language'));
-    elements.refreshLabel.textContent = label('refresh');
-    elements.refresh.setAttribute('aria-label', label('refresh'));
-    elements.refresh.setAttribute('title', label('refresh'));
+    elements.refreshLabel.textContent = label('refreshCard');
+    elements.refresh.setAttribute('aria-label', label('refreshCard'));
+    elements.refresh.setAttribute('title', label('refreshCard'));
     const activeView = view?.status === 'inProgress' && !view.unverified && !view.nativeError &&
       !view.notices.some(n => caution.has(n));
     const wait = activeView ? waitLabels[view.waiting] : undefined;
@@ -427,14 +452,11 @@
       : view && issues.length ? 'refreshFailed' : view?.unverified ? 'unknown' : wait?.[0] ?? view?.status ?? screen;
     elements.status.textContent = label(display);
     elements.status.setAttribute('data-tone', tones[display] ?? '');
-    elements.statusRow.hidden = !!scope && !layout.includes('status') && !closed && !blocked && !issues.length &&
-      !view?.unverified && view?.status !== 'unknown';
     const evidenceWarnings = blocked || closed ? [] : (view?.notices ?? []).filter(n => activityEvidenceWarnings.has(n) &&
       (n !== 'gap' || !view.notices.includes('eventTruncated')));
     const evidenceText = evidenceWarnings.map(label).join(' ');
-    elements.waitHint.hidden = !layout.includes('waiting') || !wait || display !== wait[0];
-    if (!elements.waitHint.hidden) elements.waitHint.textContent =
-      (elements.statusRow.hidden ? label(wait[0]) + ' · ' : '') + label(wait[1]) + (evidenceText ? ' ' + evidenceText : '');
+    elements.waitHint.hidden = !wait || display !== wait[0];
+    if (!elements.waitHint.hidden) elements.waitHint.textContent = label(wait[1]) + (evidenceText ? ' ' + evidenceText : '');
     elements.refresh.disabled = !scope || blocked || busy || closed;
     elements.metrics.hidden = !view || blocked || closed || (view.unverified || issues.length > 0) && !view.verifiedTerminal;
     if (view) {
@@ -493,8 +515,9 @@
         (stalePlan || terminal.has(view?.status) ? ' · ' + label('planOutdated') : '') + partial;
       elements[key + 'Steps'].replaceChildren(...(elements[key + 'Section'].hidden ? [] : steps.map(({ step }) => row(step))));
     }
-    elements.verificationSection.hidden = !layout.includes('verification') || blocked || closed;
     const proof = view?.verification;
+    elements.verificationSection.hidden = !layout.includes('verification') || blocked || closed ||
+      (layout === defaultLayout && !proof && !terminal.has(view?.status));
     elements.verificationLabel.textContent = label('verificationLabel');
     elements.verification.textContent = proof ? label(!current || proof.prior ? 'priorExitCode' : 'exitCode') + ' ' + proof.exitCode
       : label('noVerification');
@@ -580,9 +603,16 @@
   for (const name of actionNames) actionNodes[name]?.addEventListener('click', event => {
     if (!event.isTrusted || busy || closed || blocked || !binding || !record(hostCapabilities?.message?.text)) return;
     if (name === 'supplement' && availableActions().includes(name)) { supplementOpen = true; renderActions(); actionNodes.supplementText.focus?.(); return; }
-    if (name === 'supplementCancel') { supplementOpen = false; renderActions(); return; }
-    if (name === 'interruptCancel') { interruptArmed = false; renderActions(); return; }
-    if (name === 'interrupt') { if (availableActions().includes(name)) { interruptArmed = true; renderActions(); } return; }
+    if (name === 'supplementCancel') { supplementOpen = false; renderActions(); actionNodes.supplement.focus(); return; }
+    if (name === 'interruptCancel') { interruptArmed = false; renderActions(); actionNodes.interrupt.focus(); return; }
+    if (name === 'interrupt') {
+      if (availableActions().includes(name)) {
+        interruptArmed = true;
+        renderActions();
+        actionNodes.interruptCancel.focus();
+      }
+      return;
+    }
     if (name === 'interruptConfirm' && !interruptArmed) return;
     if (name === 'supplementSend' && !supplementOpen) return;
     return sendIntent(name === 'interruptConfirm' ? 'interrupt' : name === 'supplementSend' ? 'supplement' : name);
@@ -794,8 +824,8 @@
       scope = Object.freeze({ ...data.scope });
       if (data.deviceId) binding = Object.freeze({ expectedDeviceId: data.deviceId, expectedAdmissionGeneration: data.admissionGeneration });
       if (data.components !== undefined) layout = Object.freeze([...data.components]);
-      // Keep the status live region available for failure feedback even when it was omitted.
-      const order = layout.includes('status') ? layout : ['status', ...layout];
+      // Status and waiting stay ahead of the caller's selected evidence.
+      const order = layout.filter(key => !['status', 'waiting', 'updated'].includes(key));
       elements.components.replaceChildren(...order.map(key => componentNodes[key]));
       blocked = false;
       apply(data, 'initialRead');
@@ -864,6 +894,35 @@
   }
   document.addEventListener?.('visibilitychange', onVisibility);
 
+  // Keep these roles in sync across the three standalone resources.
+  function applyHostAppearance(context) {
+    const root = document.documentElement;
+    if (context?.theme === 'light' || context?.theme === 'dark') root.setAttribute('data-theme', context.theme);
+    const variables = context?.styles?.variables;
+    if (!variables || typeof variables !== 'object' || Array.isArray(variables)) return;
+
+    // Apply only literal typography values. Font CSS and remote resources are outside this adapter.
+    const familyName = /^(?:"[\p{L}\p{N}_ -]+"|'[\p{L}\p{N}_ -]+'|[\p{L}_-][\p{L}\p{N}_ -]*)$/u;
+    const family = value => value.split(',').every(name => familyName.test(name.trim()) &&
+      !/^(?:initial|inherit|unset|revert|revert-layer|default)$/i.test(name.trim()));
+    const size = value => /^(?:\d{1,3}(?:\.\d+)?|\.\d+)(?:px|rem|em)$/.test(value) && parseFloat(value) > 0;
+    const leading = value => value === 'normal' ||
+      /^(?:\d{1,3}(?:\.\d+)?|\.\d+)(?:px|rem|em|%)?$/.test(value) && parseFloat(value) > 0;
+    const weight = value => /^(?:normal|bold|[1-9]\d{0,2}|1000)$/.test(value);
+    const roles = { '--font-sans': family, '--font-mono': family, '--font-weight-normal': weight,
+      '--font-weight-semibold': weight, '--font-text-xs-size': size, '--font-text-sm-size': size,
+      '--font-text-md-size': size, '--font-heading-sm-size': size, '--font-text-xs-line-height': leading,
+      '--font-text-sm-line-height': leading, '--font-text-md-line-height': leading, '--font-heading-sm-line-height': leading };
+    for (const [key, valid] of Object.entries(roles)) {
+      if (!Object.hasOwn(variables, key)) continue;
+      const raw = variables[key];
+      if (typeof raw !== 'string' || raw.length > 320) continue;
+      const value = raw.trim();
+      if (!value) root.style.removeProperty(key);
+      else if (valid(value)) root.style.setProperty(key, value);
+    }
+  }
+
   function onMessage(event) {
     const data = event.data;
     if (closed || parent === window || event.source !== parent || !record(data) || data.jsonrpc !== '2.0' ||
@@ -887,6 +946,7 @@
     }
     if (!initialized) return;
     if (data.method === 'ui/notifications/tool-result' && !Object.hasOwn(data, 'id')) open(data.params);
+    if (data.method === 'ui/notifications/host-context-changed' && !Object.hasOwn(data, 'id')) applyHostAppearance(data.params);
     if (data.method === 'ui/resource-teardown' && (id(data.id) || number(data.id))) {
       try { post({ id: data.id, result: {} }); } finally { close(); }
     }
@@ -897,9 +957,7 @@
   ask('ui/initialize', { appInfo: { name: 'codex-progress', version: '0.1.0' }, appCapabilities: {}, protocolVersion }).then(data => {
     if (closed) return;
     if (!pickedLanguage) language = locale(data.hostContext.locale) ?? language;
-    if (data.hostContext.theme === 'light' || data.hostContext.theme === 'dark') {
-      document.documentElement.setAttribute('data-theme', data.hostContext.theme);
-    }
+    applyHostAppearance(data.hostContext);
     initialized = true;
     hostCapabilities = data.hostCapabilities;
     screen = 'waiting';

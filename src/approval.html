@@ -5,56 +5,75 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
 <title>Codex Bridge approval request</title>
 <style>
+  /* R2 typography roles shared by the three standalone resources. */
   :root {
     color-scheme: light dark;
-    font: 14px/1.55 "Microsoft YaHei", "Noto Sans CJK SC", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-    --card: light-dark(#fff, #212121);
-    --fg: light-dark(#202123, #f1f1f1);
-    --muted: light-dark(#696b70, #aaaeb5);
-    --line: light-dark(#e1e2e4, #393939);
-    --soft: light-dark(#f5f5f6, #2a2a2a);
-    --hover: light-dark(#ededee, #333);
-    --primary: light-dark(#202123, #f5f5f5);
-    --primary-text: light-dark(#fff, #171717);
-    --green: light-dark(#16794a, #75c99b);
-    --amber: light-dark(#a15c08, #e8b369);
-    --red: light-dark(#b44242, #f09292);
-    --blue: light-dark(#315ca6, #9cbbec);
-    --danger-bg: light-dark(#fceeed, #392729);
-    --warn-bg: light-dark(#fff7e8, #352b1f);
-    --ok-bg: light-dark(#edf7f0, #21352b);
-    --shadow: 0 1px 2px #00000005;
+    --body-size: var(--font-text-md-size, 14px);
+    --body-leading: var(--font-text-md-line-height, 1.5);
+    --section-size: var(--font-text-sm-size, 13px);
+    --section-leading: var(--font-text-sm-line-height, 1.45);
+    --meta-size: var(--font-text-xs-size, 12px);
+    --meta-leading: var(--font-text-xs-line-height, 1.4);
+    --title-size: var(--font-heading-sm-size, 16px);
+    --title-leading: var(--font-heading-sm-line-height, 1.4);
+    --normal: var(--font-weight-normal, 400);
+    --strong: var(--font-weight-semibold, 600);
+    --mono: var(--font-mono, ui-monospace), SFMono-Regular, Consolas, monospace;
+    font-family: var(--font-sans, -apple-system), BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei UI",
+      "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", system-ui, sans-serif;
+    font-size: var(--body-size);
+    font-weight: var(--normal);
+    line-height: var(--body-leading);
+    font-synthesis-weight: none;
+    --card: light-dark(#fff, #242424);
+    --fg: light-dark(#202020, #f1f1f1);
+    --muted: light-dark(#666, #a6a6a6);
+    --line: light-dark(#dedede, #3a3a3a);
+    --soft: light-dark(#f5f5f5, #2b2b2b);
+    --hover: light-dark(#eee, #303030);
+    --primary: light-dark(#242424, #ededed);
+    --primary-text: light-dark(#fff, #1c1c1c);
+    --green: light-dark(#25754a, #84cda3);
+    --amber: light-dark(#90621b, #edc582);
+    --red: light-dark(#b2342f, #f0a09c);
+    --blue: light-dark(#285ca4, #9ab9f3);
+    --danger-bg: light-dark(#fbedeb, #3b2929);
+    --warn-bg: light-dark(#fcf5e9, #3b3327);
   }
   :root[data-theme="light"] { color-scheme: light; }
-  :root[data-theme="dark"] { color-scheme: dark; --shadow: none; }
-  @media (prefers-color-scheme: dark) {
-    :root:not([data-theme="light"]) { --shadow: none; }
-  }
+  :root[data-theme="dark"] { color-scheme: dark; }
+  button, select, input, textarea { font: inherit; color: inherit; font-size: var(--body-size);
+    font-weight: var(--normal); line-height: var(--body-leading); }
+  select { appearance: none;
+    background-image: linear-gradient(45deg, transparent 50%, currentColor 50%), linear-gradient(135deg, currentColor 50%, transparent 50%);
+    background-position: right 13px center, right 9px center; background-size: 4px 4px; background-repeat: no-repeat; }
+  @media (forced-colors: active) { select { appearance: auto; background-image: none; } }
+  :is(button, select, input, textarea, summary, a):focus-visible { outline: 2px solid var(--blue); outline-offset: 3px; }
+  h1 { font-size: var(--title-size); font-weight: var(--strong); line-height: var(--title-leading); }
+  strong { font-weight: var(--strong); }
   * { box-sizing: border-box; }
   [hidden] { display: none !important; }
   html, body, main { width: 100%; max-width: 100%; min-width: 0; box-sizing: border-box; margin-inline: 0; }
   main { overflow-wrap: anywhere; }
   body { margin: 0; padding: 0; color: var(--fg); overflow-wrap: anywhere; }
   main { padding: 18px; border: 1px solid var(--line);
-    border-radius: 16px; background: var(--card); box-shadow: var(--shadow); }
+    border-radius: 16px; background: var(--card); }
   h1, p, dl, dd, ul { margin: 0; }
   .card-header { display: flex; align-items: center; gap: 10px; margin-bottom: 16px; }
   .titlebox { flex: 1; }
-  .titlebox h1 { font-size: 16px; line-height: 1.45; font-weight: 650; letter-spacing: -.015em; }
   .icon { display: inline-block; width: 14px; height: 14px; flex: none; fill: none; stroke: currentColor;
     stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; vertical-align: middle; }
   .tile { display: grid; place-items: center; flex: none; width: 34px; height: 34px; border-radius: 10px;
     border: 1px solid var(--line); background: var(--soft); }
   .tile .icon, .refresh .icon { width: 18px; height: 18px; }
-  .controls { display: flex; align-items: center; gap: 4px; }
-  #language { width: 72px; min-height: 36px; padding: 2px; border: 0; border-radius: 8px;
-    font: inherit; font-size: 11px; color: var(--muted); background: var(--card); }
-  .refresh { display: grid; place-items: center; flex: none; width: 42px; height: 42px; min-height: 42px;
+  .controls { display: flex; align-items: center; gap: 8px; }
+  #language { min-height: 44px; max-width: 100%; padding: 0 24px 0 8px; border: 0; border-radius: 9px;
+    color: var(--muted); background-color: var(--card); }
+  .refresh { display: grid; place-items: center; flex: none; width: 44px; height: 44px; min-height: 44px;
     padding: 0; background: transparent; border: 0; border-radius: 8px; color: var(--muted); cursor: pointer; }
-  .refresh:enabled:hover, #language:hover { background: var(--hover); }
+  .refresh:enabled:hover, #language:hover { background-color: var(--hover); }
   button:disabled { opacity: .55; cursor: default; }
-  :is(button, select, input, textarea, a):focus-visible { outline: 2px solid var(--blue); outline-offset: 3px; }
-  .status { display: flex; align-items: baseline; gap: 7px; font-size: 12px; font-weight: 600;
+  .status { display: flex; align-items: baseline; gap: 7px; font-size: var(--meta-size); line-height: var(--meta-leading);
     --tone: var(--muted); color: var(--tone); }
   .status::before { content: ""; width: 8px; height: 8px; flex: none; border-radius: 50%; background: var(--tone); }
   [data-tone="active"] { --tone: var(--blue); }
@@ -63,20 +82,17 @@
   [data-tone="danger"] { --tone: var(--red); }
   .rule { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line); }
   .notice { margin-top: 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px;
-    background: var(--warn-bg); font-size: 13px; line-height: 1.6; }
+    background: var(--warn-bg); font-size: var(--section-size); line-height: var(--section-leading); }
   .notice[data-tone="danger"] { background: var(--danger-bg); }
   @media (max-width: 420px) {
-    main { padding: 14px; border-radius: 14px; }
+    main { padding: 14px; }
     .card-header { flex-wrap: wrap; }
-    .tile { width: 32px; height: 32px; }
-    #language { width: 57px; }
-    .refresh { min-height: 44px; }
   }
-  #request { font-size: 13px; line-height: 1.6; }
   .facts { display: grid; grid-template-columns: minmax(0, min(32%, 9rem)) minmax(0, 1fr); gap: 7px 14px;
-    font-size: 12px; }
+    font-size: var(--meta-size); line-height: var(--meta-leading); }
   .facts div { display: contents; }
   .facts dt { color: var(--muted); }
+  #cwd, #changes bdi { font-family: var(--mono); }
   .facts dd { text-align: end; white-space: pre-wrap; unicode-bidi: plaintext; }
   #message { margin-top: 12px; white-space: pre-wrap; unicode-bidi: plaintext; }
   #changes { list-style: none; padding: 0; margin-top: 12px; }
@@ -89,29 +105,24 @@
   #status[data-notice] { padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--warn-bg); }
   fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
   .field { padding: 8px 0; border-bottom: 1px solid var(--line); }
-  .field legend { padding: 0; font-size: 12px; font-weight: 600; unicode-bidi: plaintext; }
+  .field legend { padding: 0; font-size: var(--section-size); line-height: var(--section-leading); font-weight: var(--normal); unicode-bidi: plaintext; }
   .field p { margin-bottom: 4px; white-space: pre-wrap; unicode-bidi: plaintext; }
-  .choice { display: flex; gap: 8px; align-items: baseline; min-height: 28px; }
+  .choice { display: flex; gap: 8px; align-items: center; min-height: 44px; }
   input[type=checkbox], input[type=radio] { accent-color: var(--fg); }
-  input:not([type=checkbox], [type=radio]), select:not(#language), textarea { width: 100%; min-height: 40px;
+  input:not([type=checkbox], [type=radio]), select:not(#language), textarea { width: 100%; min-height: 44px;
     margin-top: 4px; padding: 10px 11px; border: 1px solid var(--line); border-radius: 9px; font: inherit;
-    color: var(--fg); background: var(--card); }
-  textarea { min-height: 66px; resize: vertical; }
-  #file-count { margin-top: 10px; color: var(--muted); }
+    color: var(--fg); background-color: var(--card); }
+  select:not(#language) { padding-inline-end: 24px; }
+  textarea { min-height: 76px; resize: vertical; }
+  #file-count { margin-top: 10px; color: var(--muted); font-size: var(--meta-size); line-height: var(--meta-leading); }
   #actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); }
-  #actions button { flex: 1 1 80px; min-width: 0; min-height: 42px; padding: 8px 13px; border: 1px solid var(--line);
-    border-radius: 10px; background: var(--card); color: var(--fg); font: inherit; font-weight: 550; cursor: pointer; }
+  #actions button { flex: 1 1 80px; min-width: 0; min-height: 44px; padding: 8px 13px; border: 1px solid var(--line);
+    border-radius: 10px; background: var(--card); color: var(--fg); overflow-wrap: anywhere; cursor: pointer; }
   #actions button:enabled:hover { background: var(--hover); }
-  #actions #accept { flex-basis: 125px; background: var(--primary); color: var(--primary-text); font-weight: 650; }
+  #actions #accept { flex-basis: 125px; background: var(--primary); color: var(--primary-text); }
   #actions #accept:enabled:hover { background: var(--primary); opacity: .88; }
   #actions button:disabled { cursor: default; }
-  @media (max-width: 420px) {
-    input:not([type=checkbox], [type=radio]), select:not(#language), textarea { font-size: 16px; }
-    #actions button { min-height: 44px; }
-  }
-  #language, .refresh { min-height: 44px; }
-  #actions button { min-height: 44px; overflow-wrap: anywhere; }
-  #actions #decline { border-color: light-dark(#a6212a,#ff9899); color: light-dark(#a6212a,#ff9899); }
+  #actions #decline { border-color: var(--red); color: var(--red); }
   :root[data-request-kind="question"] .tile { border: 1px solid var(--blue); background: var(--card); color: var(--blue); }
 </style>
 <svg width="0" height="0" aria-hidden="true" style="position:absolute">
@@ -645,6 +656,35 @@
       record(result.hostCapabilities) && record(result.hostContext);
   }
 
+  // Keep these roles in sync across the three standalone resources.
+  function applyHostAppearance(context) {
+    const root = document.documentElement;
+    if (context?.theme === 'light' || context?.theme === 'dark') root.setAttribute('data-theme', context.theme);
+    const variables = context?.styles?.variables;
+    if (!variables || typeof variables !== 'object' || Array.isArray(variables)) return;
+
+    // Apply only literal typography values. Font CSS and remote resources are outside this adapter.
+    const familyName = /^(?:"[\p{L}\p{N}_ -]+"|'[\p{L}\p{N}_ -]+'|[\p{L}_-][\p{L}\p{N}_ -]*)$/u;
+    const family = value => value.split(',').every(name => familyName.test(name.trim()) &&
+      !/^(?:initial|inherit|unset|revert|revert-layer|default)$/i.test(name.trim()));
+    const size = value => /^(?:\d{1,3}(?:\.\d+)?|\.\d+)(?:px|rem|em)$/.test(value) && parseFloat(value) > 0;
+    const leading = value => value === 'normal' ||
+      /^(?:\d{1,3}(?:\.\d+)?|\.\d+)(?:px|rem|em|%)?$/.test(value) && parseFloat(value) > 0;
+    const weight = value => /^(?:normal|bold|[1-9]\d{0,2}|1000)$/.test(value);
+    const roles = { '--font-sans': family, '--font-mono': family, '--font-weight-normal': weight,
+      '--font-weight-semibold': weight, '--font-text-xs-size': size, '--font-text-sm-size': size,
+      '--font-text-md-size': size, '--font-heading-sm-size': size, '--font-text-xs-line-height': leading,
+      '--font-text-sm-line-height': leading, '--font-text-md-line-height': leading, '--font-heading-sm-line-height': leading };
+    for (const [key, valid] of Object.entries(roles)) {
+      if (!Object.hasOwn(variables, key)) continue;
+      const raw = variables[key];
+      if (typeof raw !== 'string' || raw.length > 320) continue;
+      const value = raw.trim();
+      if (!value) root.style.removeProperty(key);
+      else if (valid(value)) root.style.setProperty(key, value);
+    }
+  }
+
   function teardown() {
     tornDown = true;
     clearTimeout(expirationTimer);
@@ -685,6 +725,8 @@
     if (!initialized) return;
     if (method === 'ui/notifications/tool-result') {
       void openCard(params?.structuredContent).catch(() => { if (!tornDown) detailUnavailable(); });
+    } else if (method === 'ui/notifications/host-context-changed' && !Object.hasOwn(event.data, 'id')) {
+      applyHostAppearance(params);
     } else if (method === 'ui/resource-teardown' && id !== undefined) {
       teardown();
       post({ id, result: {} });
@@ -801,9 +843,7 @@
         language = supportedLanguage(result.hostContext.locale) ?? language;
         applyLanguage();
       }
-      if (result.hostContext.theme === 'light' || result.hostContext.theme === 'dark') {
-        document.documentElement.setAttribute('data-theme', result.hostContext.theme);
-      }
+      applyHostAppearance(result.hostContext);
       send('ui/notifications/initialized', {});
       initialized = true;
       if (!window.ResizeObserver) return;

@@ -188,10 +188,11 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
     exposedTools.push(
       ['codex_progress_card', 'progress', true,
         'Open a progress view for a verified Turn in an admitted Thread, including explicit historical viewing. ' +
-        progressDisplay + ' Choose and order component IDs for the user’s intent: status (Turn state and metrics), ' +
+        progressDisplay + ' Choose component IDs for the user’s intent: status (Turn state and metrics), ' +
         'stage (current native plan step with a fallback to current or last observed execution activity when no usable plan is available), ' +
         'plan (native plan), completed and next (completed and pending plan steps), ' +
         'waiting (verified native request), verification (native execution evidence), updated (last successful check). ' +
+        'Status and verified waiting stay first, and warnings stay above actions. Optional evidence keeps its requested order. ' +
         'Omit components for the default layout. Refresh an existing card with codex_progress_read. The bottom message refresh is read-only text; it never calls this tool.',
         z.object({ ...progressScope, ...progressBinding, components: progressLayout.optional() }).strict(), { ui: { resourceUri: progressUi } }],
       ['codex_progress_read', 'progress', true,

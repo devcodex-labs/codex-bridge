@@ -222,7 +222,7 @@ test('MCP progress resource opens and refreshes only through read-only tools', a
   const resource = await client.readResource({ uri: card._meta.ui.resourceUri });
   assert.equal(resource.contents[0].mimeType, 'text/html;profile=mcp-app');
   assert.equal(resource.contents[0].text, progressHtml);
-  assert.match(resource.contents[0].text, /<button id="refresh"[^>]*type="button"[^>]*>[\s\S]*?<span id="refreshLabel">Refresh Progress<\/span>/);
+  assert.match(resource.contents[0].text, /<button id="refresh"[^>]*type="button"[^>]*aria-label="Refresh this card"[^>]*>[\s\S]*?<span id="refreshLabel" hidden>Refresh this card<\/span>/);
   const call = tools.find(tool => tool.name === 'codex_call');
   const receive = tools.find(tool => tool.name === 'codex_receive');
   for (const guidance of [client.getInstructions(), call.description, receive.description]) {
@@ -275,7 +275,7 @@ test('MCP progress resource opens and refreshes only through read-only tools', a
   assert.deepEqual(textOnly.structuredContent, baseline);
   assert.equal(JSON.parse(textOnly.content[0].text).status, 'inProgress');
   const host = await openProgress(t, undefined, { content: textOnly.content });
-  assert.equal(host.nodes.get('refreshLabel').textContent, '刷新进度');
+  assert.equal(host.nodes.get('refreshLabel').textContent, '刷新卡片（原地读取）');
   assert.equal(host.nodes.get('refresh').disabled, false);
   const reading = host.click('refresh');
   const message = host.sent.at(-1).message;
@@ -357,10 +357,15 @@ async function approvalHost(t, origin, { language = 'zh-CN', resource = 'approva
     const id = markup.match(/\bid="([^"]+)"/)?.[1];
     return id ? [[id, item]] : [];
   }));
+  const styleProperties = new Map();
   const document = { documentElement: node('html'), getElementById: id => nodes.get(id), createElement: tag => node(tag),
     createElementNS: (_, tag) => node(tag),
     querySelectorAll: selector => markupNodes.map(([, item]) => item).filter(item =>
       selector === '[data-i18n]' ? item.dataset.i18n : selector === '[data-oldest]' ? item.dataset.oldest : item.dataset.i18nAria) };
+  document.documentElement.style = {
+    setProperty: (key, value) => styleProperties.set(key, value),
+    removeProperty: key => styleProperties.delete(key)
+  };
   const listeners = new Map();
   const documentListeners = new Map();
   document.visibilityState = 'visible';
@@ -386,7 +391,7 @@ async function approvalHost(t, origin, { language = 'zh-CN', resource = 'approva
     clearTimeout(timer) { clearTimeout(timer); timers.delete(timer); }
   });
   return {
-    sent, nodes, document, html, next: async () => (await once(outgoing, 'message'))[0],
+    sent, nodes, document, html, styleProperties, next: async () => (await once(outgoing, 'message'))[0],
     nextStatus: async () => { await once(outgoing, 'status'); },
     get waiterCount() { return timers.size; },
     hide() { listeners.get('pagehide')?.(); },
@@ -421,6 +426,7 @@ const uiScope = { epoch: 'fixture', threadId: 'thread', requestHandle: 'request'
 const uiInit = { protocolVersion: '2026-01-26', hostInfo: { name: 'fixture-host', version: '1' }, hostCapabilities: {}, hostContext: {} };
 const uiSummary = { method: 'ui/notifications/tool-result', params: { structuredContent: { ...uiScope, state: 'ready' } } };
 const uiTick = () => new Promise(resolve => setImmediate(resolve));
+const hostContextChange = params => ({ method: 'ui/notifications/host-context-changed', params });
 
 const progressScope = { epoch: 'fixture', threadId: 'thread', turnId: 'turn' };
 const fixtureContinuation = 'fixture.' + 'x'.repeat(43);
@@ -678,7 +684,7 @@ test('R01 Thread card VM replaces selection modes, pages with real cursors, and 
   assert.equal(host.document.documentElement.lang, 'zh-CN');
   assert.equal(host.document.documentElement.attributes.get('data-theme'), 'dark');
   assert.match(host.html, /<details><summary/);
-  assert.match(host.html, /min-height:44px/);
+  assert.match(host.html, /min-height:\s*44px/);
   assert.match(host.html, /Content-Security-Policy/);
   const row = threadId => ({ threadId, generation: threadId, cwd: 'fixture', status: 'idleCandidate' });
   const page = (threadId, pageCursor, nextCursor) => ({ epoch, deviceId, canRelease: true, total: 2, items: [row(threadId)], pageCursor, nextCursor });
@@ -686,6 +692,11 @@ test('R01 Thread card VM replaces selection modes, pages with real cursors, and 
   assert.equal(node('rows').children[0].children[0].children[0].checked, false);
   await host.click('pageSelect');
   const forward = host.click('page');
+  const requestCount = host.sent.length;
+  host.receive(hostContextChange({ theme: 'light', styles: { variables: { '--font-text-md-size': '15px' } } }));
+  assert.equal(host.document.documentElement.attributes.get('data-theme'), 'light');
+  assert.equal(node('rows').children[0].children[0].children[0].checked, true);
+  assert.equal(host.sent.length, requestCount);
   const reply = data => host.receive({ id: host.sent.at(-1).message.id, result: { structuredContent: { epoch, deviceId, ...data } } });
   const args = () => host.sent.at(-1).message.params.arguments.request;
   assert.equal(args().cursor, 'next');
@@ -734,6 +745,7 @@ test('R01 Thread card VM replaces selection modes, pages with real cursors, and 
 });
 
 test('R01 three standalone cards provide scoped themes, wrapping and touch controls', async () => {
+  const typography = [], adapters = [];
   for (const file of ['thread-admissions', 'progress', 'approval']) {
     const html = await readFile(new URL(`../src/${file}.html`, import.meta.url), 'utf8');
     assert.match(html, /color-scheme:\s*light dark/);
@@ -742,7 +754,45 @@ test('R01 three standalone cards provide scoped themes, wrapping and touch contr
     assert.match(html, /overflow-wrap:\s*anywhere/);
     assert.match(html, /:focus-visible/);
     assert.match(html, /Content-Security-Policy/);
+    const source = html.replaceAll('\r\n', '\n');
+    typography.push(source.match(/\/\* R2 typography roles[\s\S]+?strong \{[^}]+\}/)[0]);
+    adapters.push(source.match(/function applyHostAppearance\(context\) \{[\s\S]+?\n  \}/)[0]);
     assert.doesNotThrow(() => new Function(html.match(/<script(?: type="module")?>([\s\S]+)<\/script>/)[1]));
+  }
+  assert.equal(new Set(typography).size, 1);
+  assert.equal(new Set(adapters).size, 1);
+});
+
+test('CUI03 all three views apply trusted typography patches without RPCs or losing scope', async t => {
+  for (const resource of ['progress', 'approval', 'thread-admissions']) {
+    const host = await approvalHost(t, 'https://fixture.invalid', { resource });
+    const root = host.document.documentElement;
+    const changed = hostContextChange({ theme: 'dark', styles: { variables: { '--font-sans': 'Arial, sans-serif' } } });
+    host.receive(changed);
+    assert.equal(root.attributes.has('data-theme'), false);
+    host.receive({ id: host.sent[0].message.id, result: { ...uiInit,
+      hostContext: { theme: 'light', styles: { variables: { '--font-text-md-size': '15px' } } } } });
+    await uiTick();
+    const count = host.sent.length;
+    host.receive(changed, { from: 'https://other.invalid' });
+    host.receive(changed, { source: {} });
+    host.receive({ ...changed, id: 42 });
+    assert.equal(root.attributes.get('data-theme'), 'light');
+    assert.deepEqual([...host.styleProperties], [['--font-text-md-size', '15px']]);
+    host.receive(changed);
+    assert.equal(root.attributes.get('data-theme'), 'dark');
+    assert.equal(host.styleProperties.get('--font-sans'), 'Arial, sans-serif');
+    assert.equal(host.styleProperties.get('--font-text-md-size'), '15px');
+    host.receive(hostContextChange({ styles: { variables: {
+      '--font-text-md-size': '', '--font-heading-sm-line-height': '1.35', '--unlisted': '3px',
+      '--font-sans': 'initial', '--font-weight-semibold': 600
+    }, css: { fonts: 'fixture font stylesheet' } } }));
+    assert.deepEqual([...host.styleProperties], [['--font-sans', 'Arial, sans-serif'], ['--font-heading-sm-line-height', '1.35']]);
+    assert.equal(host.sent.length, count);
+    host.hide();
+    host.receive(hostContextChange({ theme: 'light', styles: { variables: { '--font-sans': 'Consolas' } } }));
+    assert.equal(root.attributes.get('data-theme'), 'dark');
+    assert.equal(host.styleProperties.get('--font-sans'), 'Arial, sans-serif');
   }
 });
 
@@ -754,7 +804,13 @@ test('V4 progress lays out the same native facts for progress, waiting, evidence
     const host = await openProgress(t, undefined, progressResult({ ...facts, components }));
     const children = () => host.nodes.get('components').children.filter(node => !node.hidden);
     const visible = components.filter(name => !components.includes('plan') || !['completed', 'next'].includes(name));
-    const assertOrder = () => assert.deepEqual(children(), visible.map(name => host.nodes.get(nodeIds[name])));
+    const evidence = visible.filter(name => !['status', 'waiting', 'updated'].includes(name));
+    const assertOrder = () => {
+      assert.deepEqual(children(), evidence.map(name => host.nodes.get(nodeIds[name])));
+      assert.equal(host.nodes.get('statusRow').hidden, false);
+      assert.equal(host.nodes.get('waitHint').hidden, false);
+      assert.equal(host.nodes.get('lastRead').hidden, !components.includes('updated'));
+    };
     assertOrder();
     if (components.includes('stage')) assert.equal(host.nodes.get('stage').textContent, progressIntentPlan[1].step);
     if (components.includes('completed')) assert.equal(host.nodes.get('completedSteps').textContent, progressIntentPlan[0].step);
@@ -791,6 +847,14 @@ test('V4 progress distinguishes missing or stale evidence and fails closed on an
   assert.equal(host.nodes.get('waitHint').hidden, false);
   const empty = await openProgress(t, undefined, progressResult({ components: ['verification'] }));
   assert.match(empty.nodes.get('verification').textContent, /暂无可核实/);
+  const accepted = await openProgress(t, undefined, progressResult({ activity: null }));
+  assert.equal(accepted.nodes.get('statusRow').hidden, false);
+  assert.equal(accepted.nodes.get('verificationSection').hidden, true);
+  const failed = await openProgress(t, undefined, progressResult({ components: ['updated'], status: 'failed',
+    nativeError: true }));
+  assert.equal(failed.nodes.get('statusRow').hidden, false);
+  assert.equal(failed.nodes.get('warning').hidden, false);
+  assert.ok(failed.html.indexOf('id="warning"') < failed.html.indexOf('id="actionArea"'));
   const invalid = await approvalHost(t, 'https://fixture.invalid', { resource: 'progress' });
   invalid.receive({ id: invalid.sent[0].message.id, result: uiInit });
   await uiTick();
@@ -1559,6 +1623,13 @@ test('approval UI preserves native form values while switching before and during
   textBox.value = '原生 value';
   choice.selectedIndex = 1;
   boolSelect.selectedIndex = 2;
+  const requestCount = host.sent.length;
+  host.receive(hostContextChange({ theme: 'dark', styles: { variables: { '--font-sans': 'Arial, sans-serif' } } }));
+  assert.equal(host.sent.length, requestCount);
+  assert.equal(host.document.documentElement.attributes.get('data-theme'), 'dark');
+  assert.equal(fields.children[0], textGroup);
+  assert.equal(textBox.value, '原生 value');
+  assert.equal(choice.selectedIndex, 1);
   host.selectLanguage('zh-CN');
   assert.equal(fields.children[0], textGroup);
   assert.equal(textBox.value, '原生 value');

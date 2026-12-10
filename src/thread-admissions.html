@@ -3,23 +3,98 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
 <title>Thread resources</title>
 <style>
-  :root {color-scheme:light dark;--surface:Canvas;--ink:CanvasText;--line:color-mix(in srgb,CanvasText 22%,Canvas);--danger:light-dark(#a6212a,#ff9899)}
-  :root[data-theme=light]{color-scheme:light} :root[data-theme=dark]{color-scheme:dark}
-  *,*::before,*::after{box-sizing:border-box} body{margin:0;font:14px/1.45 system-ui;color:var(--ink);overflow-wrap:anywhere}
-  main{width:100%;min-width:0;padding:12px;border:1px solid var(--line);border-radius:16px;background:var(--surface)}
-  header,.toolbar,.stats{display:flex;flex-wrap:wrap;align-items:center;gap:6px} h1{font-size:1.12rem;flex:1;min-width:0;margin:0}
-  .icon{width:20px;height:20px;flex:none} .stats>*{flex:1 1 82px;min-width:0;margin:0;padding:6px;border:1px solid var(--line);border-radius:10px}
-  #status::before{content:'';display:inline-block;width:7px;height:7px;border-radius:50%;background:currentColor;margin-inline-end:6px}
-  button,select,input:not([type=checkbox]),summary{min-height:44px;max-width:100%;min-width:0;padding:6px 9px;font:inherit;color:inherit}
-  button,select,input:not([type=checkbox]){background:var(--surface);border:1px solid var(--line);border-radius:9px}
-  button.primary{background:var(--ink);color:var(--surface)} button.danger{border-color:var(--danger);color:var(--danger)}
-  button:disabled{opacity:.55} :focus-visible{outline:2px solid Highlight;outline-offset:2px}
-  fieldset{padding:0;border:0;margin:0;min-inline-size:0} details,section{margin-top:9px} summary{cursor:pointer}
-  .rows{max-height:16rem;overflow:auto;overscroll-behavior:contain;margin:0;padding-inline-start:1.2rem}
-  li{margin-block:4px} label{display:block} label input[type=checkbox]{margin-inline-end:7px}
-  progress{width:100%} [hidden]{display:none!important}
+  /* R2 typography roles shared by the three standalone resources. */
+  :root {
+    color-scheme: light dark;
+    --body-size: var(--font-text-md-size, 14px);
+    --body-leading: var(--font-text-md-line-height, 1.5);
+    --section-size: var(--font-text-sm-size, 13px);
+    --section-leading: var(--font-text-sm-line-height, 1.45);
+    --meta-size: var(--font-text-xs-size, 12px);
+    --meta-leading: var(--font-text-xs-line-height, 1.4);
+    --title-size: var(--font-heading-sm-size, 16px);
+    --title-leading: var(--font-heading-sm-line-height, 1.4);
+    --normal: var(--font-weight-normal, 400);
+    --strong: var(--font-weight-semibold, 600);
+    --mono: var(--font-mono, ui-monospace), SFMono-Regular, Consolas, monospace;
+    font-family: var(--font-sans, -apple-system), BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei UI",
+      "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", system-ui, sans-serif;
+    font-size: var(--body-size);
+    font-weight: var(--normal);
+    line-height: var(--body-leading);
+    font-synthesis-weight: none;
+    --card: light-dark(#fff, #242424);
+    --fg: light-dark(#202020, #f1f1f1);
+    --muted: light-dark(#666, #a6a6a6);
+    --line: light-dark(#dedede, #3a3a3a);
+    --soft: light-dark(#f5f5f5, #2b2b2b);
+    --hover: light-dark(#eee, #303030);
+    --primary: light-dark(#242424, #ededed);
+    --primary-text: light-dark(#fff, #1c1c1c);
+    --green: light-dark(#25754a, #84cda3);
+    --amber: light-dark(#90621b, #edc582);
+    --red: light-dark(#b2342f, #f0a09c);
+    --blue: light-dark(#285ca4, #9ab9f3);
+    --danger-bg: light-dark(#fbedeb, #3b2929);
+    --warn-bg: light-dark(#fcf5e9, #3b3327);
+  }
+  :root[data-theme="light"] { color-scheme: light; }
+  :root[data-theme="dark"] { color-scheme: dark; }
+  button, select, input, textarea { font: inherit; color: inherit; font-size: var(--body-size);
+    font-weight: var(--normal); line-height: var(--body-leading); }
+  select { appearance: none;
+    background-image: linear-gradient(45deg, transparent 50%, currentColor 50%), linear-gradient(135deg, currentColor 50%, transparent 50%);
+    background-position: right 13px center, right 9px center; background-size: 4px 4px; background-repeat: no-repeat; }
+  @media (forced-colors: active) { select { appearance: auto; background-image: none; } }
+  :is(button, select, input, textarea, summary, a):focus-visible { outline: 2px solid var(--blue); outline-offset: 3px; }
+  h1 { font-size: var(--title-size); font-weight: var(--strong); line-height: var(--title-leading); }
+  strong { font-weight: var(--strong); }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html, body, main { width: 100%; max-width: 100%; min-width: 0; margin-inline: 0; }
+  body { margin: 0; padding: 0; color: var(--fg); overflow-wrap: anywhere; }
+  main { padding: 18px; border: 1px solid var(--line); border-radius: 16px; background: var(--card); }
+  @media (max-width: 420px) { main { padding: 14px; } }
+  h1, h2, p { margin: 0; }
+  h2, legend { color: var(--muted); font-size: var(--section-size); line-height: var(--section-leading); font-weight: var(--normal); }
+  header, .toolbar, .stats { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  header { gap: 10px; margin-bottom: 16px; }
+  header h1 { flex: 1 1 10rem; min-width: 0; }
+  .tile { display: grid; place-items: center; flex: none; width: 34px; height: 34px; border-radius: 10px;
+    border: 1px solid var(--line); background: var(--soft); }
+  .icon { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor;
+    stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
+  #status, .stats, #threshold, #selection { font-size: var(--meta-size); line-height: var(--meta-leading); }
+  #status::before { content: ''; display: inline-block; width: 8px; height: 8px; border-radius: 50%;
+    background: currentColor; margin-inline-end: 7px; }
+  .stats { margin-top: 12px; }
+  .stats > * { flex: 1 1 82px; min-width: 0; padding: 6px; border: 1px solid var(--line); border-radius: 10px; }
+  button, select, input:not([type=checkbox]), summary { min-height: 44px; max-width: 100%; min-width: 0; padding: 7px 10px; }
+  button, select, input:not([type=checkbox]) { background-color: var(--card); border: 1px solid var(--line); border-radius: 9px; }
+  select { padding-inline-end: 24px; }
+  button { cursor: pointer; overflow-wrap: anywhere; }
+  button:hover:not(:disabled) { background: var(--hover); }
+  button.primary { background: var(--primary); color: var(--primary-text); }
+  button.primary:hover:not(:disabled) { background: var(--primary); opacity: .88; }
+  button.danger { border-color: var(--red); color: var(--red); }
+  button:disabled { opacity: .55; cursor: default; }
+  fieldset { padding: 0; border: 0; margin: 14px 0 0; min-inline-size: 0; }
+  details, section { margin-top: 14px; }
+  summary { display: flex; align-items: center; gap: 6px; padding-inline: 0; cursor: pointer;
+    font-size: var(--section-size); line-height: var(--section-leading); }
+  summary::before { content: '›'; color: var(--muted); }
+  details[open] > summary::before { transform: rotate(90deg); }
+  #select, #selection, #threshold, #plan .toolbar { margin-top: 12px; }
+  #risk { margin-top: 12px; padding: 10px 12px; border-radius: 10px; background: var(--warn-bg);
+    font-size: var(--section-size); line-height: var(--section-leading); }
+  .rows { max-height: 16rem; overflow: auto; overscroll-behavior: contain; margin: 0; padding-inline-start: 1.2rem; }
+  li { margin-block: 4px; }
+  label { display: block; min-height: 44px; }
+  label input[type=checkbox] { margin-inline-end: 7px; accent-color: var(--blue); }
+  code { font-family: var(--mono); font-size: var(--meta-size); line-height: var(--meta-leading); }
+  progress { width: 100%; }
 </style>
-<main><header><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 5h16v5H4zm0 9h16v5H4z"/></svg><h1 id="title">Thread resources</h1>
+<main aria-labelledby="title"><header><span class="tile"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="m12 3 9 5-9 5-9-5zm-9 9 9 5 9-5m-18 5 9 5 9-5"/></svg></span><h1 id="title">Thread resources</h1>
   <select id="language" aria-label="Language"><option value="en">English</option><option value="zh-CN">简中</option></select>
   <button id="refresh" type="button">Refresh</button></header>
 <p id="status" role="status">Connecting to host</p>
@@ -163,7 +238,16 @@
       });
       const idle = Number.isFinite(row.lastBridgeActivityAt) ? new Intl.RelativeTimeFormat(language, { numeric: 'auto' })
         .format(-Math.floor(Math.max(0, Date.now() - row.lastBridgeActivityAt) / 60000), 'minute') : windowLabel('unknown');
-      rowLabel.append(check, ` ${row.name ? row.name + ' · ' : ''}${row.threadId} · ${row.cwd} · ${windowLabel('activity')} ${idle} · ${windowLabel(row.blockedReason || row.status)}${row.outsideFilter ? ` · ${windowLabel('outsideFilter')}` : ''}`);
+      const path = document.createElement('code');
+      path.textContent = row.threadId + ' · ' + row.cwd;
+      rowLabel.append(check);
+      if (row.name) {
+        const name = document.createElement('strong');
+        name.textContent = row.name;
+        rowLabel.append(name, ' · ');
+      }
+      rowLabel.append(path, ' · ' + windowLabel('activity') + ' ' + idle + ' · ' +
+        windowLabel(row.blockedReason || row.status) + (row.outsideFilter ? ' · ' + windowLabel('outsideFilter') : ''));
       item.append(rowLabel); $('rows').append(item);
     }
     renderSelection();
@@ -350,8 +434,33 @@
     running = false; closed = true; $('browse').disabled = true; $('plan').hidden = true;
     if (pending) { clearTimeout(pending.timer); pending.reject(new Error('Card closed; issued work may still finish')); pending = undefined; }
   }
-  function context(value) {
-    if (value?.theme === 'light' || value?.theme === 'dark') document.documentElement.setAttribute('data-theme', value.theme);
+  // Keep these roles in sync across the three standalone resources.
+  function applyHostAppearance(context) {
+    const root = document.documentElement;
+    if (context?.theme === 'light' || context?.theme === 'dark') root.setAttribute('data-theme', context.theme);
+    const variables = context?.styles?.variables;
+    if (!variables || typeof variables !== 'object' || Array.isArray(variables)) return;
+
+    // Apply only literal typography values. Font CSS and remote resources are outside this adapter.
+    const familyName = /^(?:"[\p{L}\p{N}_ -]+"|'[\p{L}\p{N}_ -]+'|[\p{L}_-][\p{L}\p{N}_ -]*)$/u;
+    const family = value => value.split(',').every(name => familyName.test(name.trim()) &&
+      !/^(?:initial|inherit|unset|revert|revert-layer|default)$/i.test(name.trim()));
+    const size = value => /^(?:\d{1,3}(?:\.\d+)?|\.\d+)(?:px|rem|em)$/.test(value) && parseFloat(value) > 0;
+    const leading = value => value === 'normal' ||
+      /^(?:\d{1,3}(?:\.\d+)?|\.\d+)(?:px|rem|em|%)?$/.test(value) && parseFloat(value) > 0;
+    const weight = value => /^(?:normal|bold|[1-9]\d{0,2}|1000)$/.test(value);
+    const roles = { '--font-sans': family, '--font-mono': family, '--font-weight-normal': weight,
+      '--font-weight-semibold': weight, '--font-text-xs-size': size, '--font-text-sm-size': size,
+      '--font-text-md-size': size, '--font-heading-sm-size': size, '--font-text-xs-line-height': leading,
+      '--font-text-sm-line-height': leading, '--font-text-md-line-height': leading, '--font-heading-sm-line-height': leading };
+    for (const [key, valid] of Object.entries(roles)) {
+      if (!Object.hasOwn(variables, key)) continue;
+      const raw = variables[key];
+      if (typeof raw !== 'string' || raw.length > 320) continue;
+      const value = raw.trim();
+      if (!value) root.style.removeProperty(key);
+      else if (valid(value)) root.style.setProperty(key, value);
+    }
   }
   window.addEventListener('pagehide', close);
   window.addEventListener('message', event => {
@@ -361,7 +470,7 @@
       close();
       send({ id: data.id, result: {} });
     } else if (origin !== undefined && data.method === 'ui/notifications/host-context-changed' && !Object.hasOwn(data, 'id')) {
-      context(data.params);
+      applyHostAppearance(data.params);
     } else if (origin !== undefined && data.method === 'ui/notifications/tool-result' && !scope) {
       const result = data.params?.structuredContent;
       if (Object.hasOwn(data, 'id') || !Array.isArray(result?.items) || typeof result.epoch !== 'string' ||
@@ -387,7 +496,7 @@
       if (!validOrigin || host.protocolVersion !== version || !record(host.hostInfo) || !record(host.hostCapabilities)) throw new Error('Unsupported MCP Apps handshake');
       origin = reply.origin;
       if (typeof host.hostContext?.locale === 'string') language = host.hostContext.locale.startsWith('zh') ? 'zh-CN' : 'en';
-      context(host.hostContext); translate();
+      applyHostAppearance(host.hostContext); translate();
       send({ method: 'ui/notifications/initialized', params: {} });
     }).catch(error => { if (!closed) status(`${error.message}. ${label('fallback')}`); });
 })();
