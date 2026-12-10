@@ -56,7 +56,7 @@ Chrome MCP 工具由原生 Codex 发现和执行。Bridge 为 Dedicated 和 Head
 
 命令审批带有执行环境 ID 时，Bridge 通过原生读取核对已纳管的 Thread 和活跃 Turn。原生 Thread 必须只声明本机环境，其工作目录和运行时根目录均须与纳管目录一致。命令的工作目录须解析到该根目录内。Bridge 在接受批准时刷新原生证据，并在写入原生回复前再次检查规范路径。未带环境 ID 的请求沿用既有审批规则。
 
-具备原生 `item/tool/requestUserInput` 请求与响应 schema 时，Bridge 单独通过 `bridge/status.result.userInput` 表示能力，无需改变实验能力开关。问答在原生 Turn 回执核实其显式作用域后才可见。有界队列至少为审批保留一半容量，已核实的阻塞式问答没有本地截止时间。Turn 回执失败时关闭待核实的问答，失去已核实的作用域后待处理回复会失效。问题及选项文本仅通过对应作用域的 `codex_receive` 待处理列表返回。审批工具不能读取或回答问答，进度卡也不计入审批数。`codex_respond` 只发送一次已验证答案，回执不含答案原文。原生 Guardian 可能将回答保留为审查证据。 本次 ChatGPT 原生问答同 Turn 往返已有实测，其他客户端与模式见[支持矩阵](support-matrix.zh-CN.md)。[问答回包格式](#回答原生-plan-问题)
+具备原生 `item/tool/requestUserInput` 请求与响应 schema 时，Bridge 单独通过 `bridge/status.result.userInput` 表示能力，无需改变实验能力开关。问答在原生 Turn 回执核实其显式作用域后才可见。有界队列至少为审批保留一半容量，已核实的阻塞式问答没有本地截止时间。Turn 回执失败时关闭待核实的问答，失去已核实的作用域后待处理回复会失效。对应作用域的待处理列表和原生问答卡显示原生问题及选项标签。卡片直接展示两到五个选项，更多选项使用紧凑选择控件。问答卡状态按钮使用原 epoch、Thread、Turn 和句柄，只读核对待处理问题或已有回执，并区分已转发、结果未知、无留存证据及作用域失效。回答超时后保留只读核对。审批工具不能读取或回答问答，进度卡也不计入审批数。`codex_respond` 只发送一次已验证答案，回执不含答案原文。原生 Guardian 可能将回答保留为审查证据。 本次 ChatGPT 原生问答同 Turn 往返已有实测，其他客户端与模式见[支持矩阵](support-matrix.zh-CN.md)。[问答回包格式](#回答原生-plan-问题)
 
 ## Chat 只读进度
 
@@ -236,7 +236,7 @@ CUI01/CUI08 使用既有作用域接口定义宿主协作。CUI02 负责执行�
 
 历史发现在原生 currentAccountOnly 与精确 `cwd` 内。未接入 ID 在支持时按 ID 查询一次，旧 schema 最多查十页、每页一百。原生默认筛选可能省略归档或非交互历史。`thread/loaded/list` 仅返回原生已加载与 Bridge 已接入的交集。安装 schema 支持 account/updated.reason=workspaceRoutingReady 且内部 account/read 快照确认 ChatGPT authMode、匹配的 planType、非空 userId 时保留当前 `epoch`。已核实过的 userId 必须保持一致；核验最多五秒且关闭 token 刷新。其余或无法核实的账户更新使旧游标、缓存读取和审批失效，让自有 App Server 在新 `epoch` 恢复；已派发写入需在本机核对。账户管理、配置写入、删除归档、直接 shell 与文件系统 RPC 不在允许列表。
 
-公开事件与历史裁剪审批请求详情、文件补丁、MCP 输入输出和部分命令字段。命令输出和代理文本可能可见，脱敏为尽力处理。有界审批预览可由已认证的 MCP 客户端读取。完整命令、补丁、权限细项、外部 URL 及表单默认值不进入卡片。表单选项使用绑定当前请求、预览和字段的不透明 ID，服务端负责还原并按原生 schema 校验。标题、说明或标签未通过安全检查时仅提供拒绝选项。两个回复入口均在本机确认后及原生写入前复核已接入的规范工作目录。卡片点击与宿主元数据不提供独立人工授权证据，卡片内独立授权尚未实证。问答回复使用独立于审批的 RPC。启用原生 Guardian 时，Codex 可以把问答回复保留为自动审查使用的可信回答证据。Bridge 无法证明远端回包由本人作出。可信操作者对共享私有 Connector 上的远端回复来源负责，Guardian 如何使用这些证据由 Codex 决定。
+公开事件与历史裁剪审批请求详情、文件补丁、MCP 输入输出和部分命令字段。命令输出和代理文本可能可见，脱敏为尽力处理。有界审批预览可由已认证的 MCP 客户端读取。完整命令、补丁、权限细项、外部 URL 及表单默认值不进入卡片。审批卡按变更类型列出文件路径，已知期限才显示剩余时间，必要时提示到本机核对详情。选填字段由用户明确展开及纳入，缺省与显式 false 分开处理。表单选项使用绑定当前请求、预览和字段的不透明 ID，服务端负责还原并按原生 schema 校验。标题、说明或标签未通过安全检查时仅提供拒绝选项。两个回复入口均在本机确认后及原生写入前复核已接入的规范工作目录。卡片点击与宿主元数据不提供独立人工授权证据，卡片内独立授权尚未实证。问答回复使用独立于审批的 RPC。启用原生 Guardian 时，Codex 可以把问答回复保留为自动审查使用的可信回答证据。Bridge 无法证明远端回包由本人作出。可信操作者对共享私有 Connector 上的远端回复来源负责，Guardian 如何使用这些证据由 Codex 决定。
 
 按结果 state 与安全错误分类处理。`requestRejected` 表示请求被本机拒绝，`scopeRejected` 表示作用域失效或不获授权；`rpcBusy`、`nativeBusy`、`threadCapacity` 表示容量限制。已核实作用域的原生失败返回 category: "`nativeError`" 与安全数字码。stage: "preflight" 表示 Thread 核验失败，请求操作尚未派发。未核实的 Thread 使用不带原生码的统一错误以免泄露记录是否存在。授权目录的 `thread/list` 原生失败包含安全码和 RPC ID，空列表是成功结果。`nativeResponseInvalid` 表示无法核实的读取响应，`bridgeError` 表示意外 Bridge 异常。pending、unknown 和截断各有后续核对路径。forwarded 仅表示审批回包已写入原生连接，后续执行以原生事件和历史为准。[Windows 安全诊断](windows-workspace.md#信任边界与安全诊断)
 

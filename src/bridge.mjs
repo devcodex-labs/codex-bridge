@@ -1256,18 +1256,38 @@ export class Bridge {
   }
   async userInputCard(scope) {
     fields(scope, ['epoch', 'threadId', 'turnId', 'requestHandle']);
-    const { threadId, turnId, requestHandle } = scope;
+    const { threadId, turnId } = scope;
     identifier(turnId);
     if (!await this.#checkApprovalScope(scope)) return { state: 'stale' };
     const thread = this.#threads.get(threadId);
     if (!thread || thread.isolation || thread.uncertain || thread.active !== turnId || thread.verifiedTurn !== turnId) {
       return { state: 'stale' };
     }
+    return this.#pendingUserInputCard(scope) ?? { state: 'stale' };
+  }
+  #pendingUserInputCard(scope) {
+    const { threadId, turnId, requestHandle } = scope;
     const pending = this.pending.list(threadId).find(request => request.requestHandle === requestHandle &&
       nativeCardKind(request) === 'question' && request.params.turnId === turnId);
-    if (!pending) return { state: 'stale' };
+    if (!pending) return;
     if (pending.responding) return { state: 'pending' };
-    return { ...scope, state: 'ready', kind: 'userInput', questions: pending.params.questions };
+    return { ...scope, state: 'ready', kind: 'userInput', questions: pending.params.questions, expiresAt: pending.expiresAt };
+  }
+  async userInputRead(scope) {
+    fields(scope, ['epoch', 'threadId', 'turnId', 'requestHandle']);
+    const { threadId, turnId } = scope;
+    identifier(turnId);
+    if (!await this.#checkApprovalScope(scope)) return { state: 'stale' };
+    const thread = this.#threads.get(threadId);
+    if (!thread || thread.releasing || thread.releaseUnknown || thread.isolation || thread.uncertain) return { state: 'stale' };
+    const active = thread.active === turnId && thread.verifiedTurn === turnId;
+    if (!active && thread.completedTurn !== turnId) return { state: 'stale' };
+    const liveCard = active && this.#pendingUserInputCard(scope);
+    if (liveCard) return liveCard;
+    const receipt = this.pending.userInputReceipt(scope);
+    if (receipt) return receipt;
+    // A missing handle on a verified Turn reveals nothing about other requests.
+    return this.connection.state === 'ready' ? { state: 'noRetainedReceipt' } : { state: 'stale' };
   }
   async userInputAnswer({ answers, ...scope }) {
     const card = await this.userInputCard(scope);

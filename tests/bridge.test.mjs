@@ -3071,6 +3071,69 @@ test('F03 native question waits for a scoped human answer without opening the ap
   assert.deepEqual((await read()).pendingRequests, []);
 });
 
+test('CUI04 reads only the original native question receipt after the one reply leaves pending', async t => {
+  for (const outcome of ['forwarded', 'unknown']) await t.test(outcome, async t => {
+    const { bridge, connection, a, b, call, start } = await fixture(t, { nativeProtocol: inputProtocol,
+      browserApprovals: true, confirmLocal: () => assert.fail('question called local confirmation') });
+    const threadId = await start(a);
+    const another = await start(b);
+    const { result: { turn } } = await call('turn/start', { threadId, input: turnInput });
+    connection.emit('request', inputNative(70, threadId, turn.id));
+    await new Promise(resolve => setImmediate(resolve));
+    const [{ requestHandle }] = (await bridge.receive({ epoch: 'e', threadId, waitMs: 0 })).pendingRequests;
+    const scope = { epoch: 'e', threadId, turnId: turn.id, requestHandle };
+    assert.deepEqual(await bridge.userInputRead(scope), { ...scope, state: 'ready', kind: 'userInput',
+      questions: [question], expiresAt: null });
+
+    const started = Promise.withResolvers(), completion = Promise.withResolvers();
+    t.mock.method(connection, 'respond', async (id, payload, beforeWrite) => {
+      if (beforeWrite && !beforeWrite()) return false;
+      connection.sent.push({ id, payload });
+      started.resolve();
+      return completion.promise;
+    });
+    const answers = { path: { answers: ['Tests'] } };
+    const answer = bridge.userInputAnswer({ ...scope, answers });
+    await started.promise;
+    assert.deepEqual(await bridge.userInputRead(scope), { state: 'pending' });
+    assert.deepEqual(await bridge.userInputCard(scope), { state: 'stale' });
+    if (outcome === 'unknown') connection.close();
+    completion.resolve(true);
+    assert.deepEqual(await answer, outcome === 'unknown' ? { state: 'unknown' } : { state: 'forwarded', decision: 'answered' });
+    const receipt = outcome === 'unknown' ? { state: 'unknown' } : { state: 'alreadyResponded', decision: 'answered' };
+    assert.deepEqual(await bridge.userInputRead(scope), receipt);
+    assert.deepEqual(await bridge.userInputAnswer({ ...scope, answers }), { state: 'stale' });
+    assert.deepEqual(await bridge.userInputRead({ ...scope, epoch: 'next' }), { state: 'stale' });
+    assert.deepEqual(await bridge.userInputRead({ ...scope, threadId: another }), { state: 'stale' });
+    assert.deepEqual(await bridge.userInputRead({ ...scope, turnId: 'another-turn' }), { state: 'stale' });
+    if (outcome === 'forwarded') {
+      connection.complete(threadId, turn.id);
+      assert.deepEqual(await bridge.userInputRead(scope), receipt);
+      bridge.pending.forgetThread(threadId);
+      assert.deepEqual(await bridge.userInputRead(scope), { state: 'noRetainedReceipt' });
+    }
+    assert.deepEqual(connection.sent, [{ id: 70, payload: { result: { answers } } }]);
+  });
+});
+
+test('CUI04 bounded native question history reports expiry and shares original cleanup', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1000 });
+  const { p, sent, admitted } = pendingFixture(t, { protocol: inputProtocol });
+  const request = inputNative(71, 'a', 't');
+  request.params.isBlocking = false;
+  assert.equal(await p.ingest(request), true);
+  const [{ requestHandle, expiresAt }] = p.list('a');
+  assert.equal(expiresAt, 121000);
+  const scope = { epoch: 'e', threadId: 'a', turnId: 't', requestHandle };
+  assert.equal(p.userInputReceipt(scope), undefined);
+  t.mock.timers.tick(120001);
+  assert.deepEqual(p.userInputReceipt(scope), { state: 'stale', reason: 'expired' });
+  assert.equal(p.userInputReceipt({ ...scope, turnId: 'other' }), undefined);
+  admitted.delete('a');
+  assert.equal(p.userInputReceipt(scope), undefined);
+  assert.deepEqual(sent.map(({ id }) => id), [71]);
+});
+
 test('F03 stages early questions until a matching native Turn receipt, then wakes receive', async t => {
   const { bridge, connection, a, start, call } = await fixture(t, { nativeProtocol: inputProtocol });
   const threadId = await start(a), scope = { threadId, epoch: 'e' };

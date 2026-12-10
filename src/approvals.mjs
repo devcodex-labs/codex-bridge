@@ -150,7 +150,8 @@ export class PendingRequests {
   #remember(r, status, decision) {
     if (!r.handle) return;
     this.#history.delete(r.handle);
-    this.#history.set(r.handle, { threadId: r.threadId, status, decision, userInput: r.method === userInputRequest });
+    this.#history.set(r.handle, { threadId: r.threadId, status, decision, userInput: r.method === userInputRequest,
+      ...(r.userInputScopeVerified && { turnId: r.turnId }) });
     while (this.#history.size > 128) this.#history.delete(this.#history.keys().next().value);
   }
   #hide(r, status) {
@@ -268,6 +269,13 @@ export class PendingRequests {
     this.#fileTurns.delete(threadId);
     for (const [handle, record] of this.#history) {
       if (record.threadId === threadId) this.#history.delete(handle);
+    }
+  }
+  userInputReceipt({ epoch, threadId, turnId, requestHandle }) {
+    if (epoch !== this.epoch || !id(turnId) || !this.admitted(threadId) || this.isolated(threadId)) return;
+    const receipt = this.#history.get(requestHandle);
+    if (receipt?.userInput && receipt.threadId === threadId && receipt.turnId === turnId) {
+      return this.#past(threadId, requestHandle);
     }
   }
   #publicParams(r) {

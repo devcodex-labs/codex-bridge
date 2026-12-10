@@ -95,10 +95,12 @@
   #cwd, #changes bdi { font-family: var(--mono); }
   .facts dd { text-align: end; white-space: pre-wrap; unicode-bidi: plaintext; }
   #message { margin-top: 12px; white-space: pre-wrap; unicode-bidi: plaintext; }
-  #changes { list-style: none; padding: 0; margin-top: 12px; }
-  #changes li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px;
-    padding: 6px 0; border-bottom: 1px solid var(--line); }
-  #changes li > span:last-child { color: var(--muted); }
+  #changes, #changes ul { list-style: none; padding: 0; }
+  #changes { margin-top: 12px; }
+  #changes > li + li { margin-top: 12px; }
+  #changes h2 { margin: 0; font-size: var(--section-size); line-height: var(--section-leading);
+    font-weight: var(--normal); color: var(--muted); }
+  #changes ul li { padding: 6px 0; border-bottom: 1px solid var(--line); }
   .card-header, .titlebox, .controls, #status, #request, .facts, .facts dd,
   #changes, #changes li, fieldset, .choice, #restriction, #actions { min-width: 0; max-width: 100%; box-sizing: border-box; }
   #fields { margin-top: 12px; }
@@ -108,6 +110,14 @@
   .field legend { padding: 0; font-size: var(--section-size); line-height: var(--section-leading); font-weight: var(--normal); unicode-bidi: plaintext; }
   .field p { margin-bottom: 4px; white-space: pre-wrap; unicode-bidi: plaintext; }
   .choice { display: flex; gap: 8px; align-items: center; min-height: 44px; }
+  .choice:has(input[type=radio]) { padding: 8px; margin-top: 8px; border: 1px solid var(--line); border-radius: 10px; }
+  .choice:has(input[type=radio]:checked) { border-color: var(--blue); }
+  .choice small, .option-description, .field .field-error, #local-detail { display: block; font-size: var(--section-size);
+    line-height: var(--section-leading); color: var(--muted); }
+  .field .field-error { margin: 4px 0 0; color: var(--red); }
+  [aria-invalid="true"] { outline: 1px solid var(--red); }
+  #local-detail { margin-top: 12px; }
+  #deadline { margin-top: 6px; color: var(--muted); font-size: var(--meta-size); line-height: var(--meta-leading); }
   input[type=checkbox], input[type=radio] { accent-color: var(--fg); }
   input:not([type=checkbox], [type=radio]), select:not(#language), textarea { width: 100%; min-height: 44px;
     margin-top: 4px; padding: 10px 11px; border: 1px solid var(--line); border-radius: 9px; font: inherit;
@@ -147,6 +157,7 @@
     </div>
   </header>
   <p id="status" class="status" role="status">Loading the pending request.</p>
+  <p id="deadline" hidden></p>
   <div id="request" hidden>
     <dl id="facts" class="facts rule">
       <div id="scope-row"><dt data-i18n="grantScope">Approval scope</dt><dd id="grant-scope"></dd></div>
@@ -156,6 +167,7 @@
     </dl>
     <p id="file-count" hidden></p>
     <ul id="changes" hidden></ul>
+    <p id="local-detail" data-i18n="localDetail" hidden></p>
     <p id="message" hidden></p>
     <fieldset id="fields" aria-label="Approval form" data-i18n-aria="form" hidden></fieldset>
     <p id="restriction" class="notice" data-tone="danger" hidden></p>
@@ -168,7 +180,7 @@
 </main>
 <script type="module">
   const elements = Object.fromEntries(['title', 'titleIcon', 'language', 'status', 'request', 'facts', 'cwd', 'cwd-row', 'network-row', 'network', 'changes',
-    'server-row', 'server', 'message', 'fields', 'restriction',
+    'server-row', 'server', 'message', 'fields', 'restriction', 'deadline', 'local-detail',
     'accept', 'decline', 'cancel', 'refresh', 'scope-row', 'grant-scope', 'file-count']
     .map(id => [id, document.getElementById(id)]));
   const requests = new Map();
@@ -198,9 +210,14 @@
     grantScope: ['Approval scope','授权范围'],
     onceGrant: ['This request only','仅本次'], turnGrant: ['Current turn','当前轮次'],
     fileCount: ['Files affected: {0}','涉及 {0} 个文件变更'],
-    opQuestion: ['Answer a native question','回答原生问题'],
+    opQuestion: ['Your answer is needed','需要你确认'],
+    opQuestionStatus: ['Native question status','原生问答状态'],
+    confirmQuestion: ['Review the native question and provide your answer.','请核对原生问题并给出你的回答。'],
+    submitAnswer: ['Send answer','提交回答'],
     submitForm: ['Submit','提交'],
-    outcomeAnswer: ['Answer forwarded','已转发回答'],
+    questionFields: ['Native questions','原生问题'],
+    localDetail: ['Check the original details in the local Codex session.','请在本机 Codex 会话中核对原始详情。'],
+    deadline: ['Time remaining: {0} s','剩余时间：{0} 秒'],
     title: ["Codex Bridge approval request","Codex Bridge 授权请求"],
     language: ["Language","语言"],
     loading: ["Loading the pending request.","正在读取待确认的操作。"],
@@ -244,11 +261,13 @@
     detailUnavailable: ["Approval details could not be loaded. No decision was submitted. Check the ChatGPT connection and try again.","未加载审批详情，本次尚未提交批准或拒绝。检查 ChatGPT 连接后重新查询。"],
     checkUnknown: ["Could not check submission status. The write is unconfirmed. Do not submit again. Check the ChatGPT connection and try again.","未能查询提交状态。未确认是否写入，禁止重复提交。检查 ChatGPT 连接后重新查询。"],
     submitUnknown: ["Submission outcome unknown. The write is unconfirmed. Do not submit again. Check the status or return to the conversation to check native state.","提交结果未知。未确认是否写入，禁止重复提交。请重新查询状态，或回到会话查询原生状态。"],
-    outcomeAccept: ["Approved","已批准"],
-    outcomeDecline: ["Declined","已拒绝"],
-    outcomeCancel: ["Cancelled","已取消"],
-    handledOutcome: ["This request was handled ({0}). The reply was forwarded to Codex.","此请求已处理（{0}）。回复已转发给 Codex。"],
-    handled: ["This request was handled. Check native state in the conversation.","此请求已处理。请在会话里查询原生状态。"],
+    outcomeAnswer: ['Answer','回答'],
+    outcomeAccept: ["Approval reply","批准回复"],
+    outcomeDecline: ["Decline reply","拒绝回复"],
+    outcomeCancel: ["Cancellation reply","取消回复"],
+    handledOutcome: ["Forwarded to Codex ({0}). Check native state for the operation outcome.","已转发给 Codex（{0}）。请核对原生状态以确认操作结果。"],
+    handled: ["Reply forwarded to Codex. Check native state for the operation outcome.","回复已转发给 Codex。请核对原生状态以确认操作结果。"],
+    noRetainedReceipt: ["No retained reply evidence for this request. Check native state in the conversation before acting.","此请求无留存的回复证据。请先在会话里核对原生状态。"],
     pendingUnknown: ["The request is being handled. The write is unconfirmed. Do not submit again. Check the status.","请求正在处理。未确认是否写入，禁止重复提交。请重新查询状态。"],
     pending: ["The request is being handled. Check the status.","请求正在处理。请重新查询状态。"],
     expired: ["This request has expired. Check again in the conversation.","已过期。请在会话里重新查询。"],
@@ -268,7 +287,8 @@
   const restrictionKeys = new Set(['credentialHandoff', 'missingPatch', 'closedPatch', 'fileGrantRoot', 'redacted', 'permissionPolicy',
     'networkPolicy', 'unsafeCommand', 'stdinUnavailable', 'humanApprovalCapability', 'unknownKind', 'unknownEnvironment', 'nativeDecisions']);
   const statusTones = {
-    loading: 'active', submitting: 'active', waitingLocal: 'waiting', confirm: 'waiting', pending: 'waiting',
+    loading: 'active', submitting: 'active', waitingLocal: 'waiting', confirm: 'waiting', confirmQuestion: 'waiting', pending: 'waiting',
+    handledOutcome: 'complete', handled: 'complete', expired: 'waiting', stale: 'waiting', restricted: 'waiting', noRetainedReceipt: 'waiting',
     hostUnavailable: 'danger', detailUnavailable: 'danger', invalidDecision: 'danger'
   };
   const unconfirmedStatuses = new Set(['submitUnknown', 'checkUnknown', 'pendingUnknown']);
@@ -293,8 +313,7 @@
   function setStatus(key, ...args) {
     statusLabel = () => translate(key, ...args.map(arg => typeof arg === 'function' ? arg() : arg));
     elements.status.textContent = statusLabel();
-    elements.status.setAttribute('data-tone', key === 'handledOutcome' ? (args[0]() === translate('outcomeAccept') ? 'complete' : '')
-      : statusTones[key] ?? '');
+    elements.status.setAttribute('data-tone', statusTones[key] ?? '');
     if (unconfirmedStatuses.has(key)) elements.status.setAttribute('data-notice', '');
     else elements.status.removeAttribute('data-notice');
   }
@@ -326,6 +345,7 @@
     for (const node of document.querySelectorAll('[data-i18n]')) node.textContent = translate(node.dataset.i18n);
     for (const node of document.querySelectorAll('[data-i18n-aria]')) node.setAttribute('aria-label', translate(node.dataset.i18nAria));
     elements.status.textContent = statusLabel();
+    if (!elements.deadline.hidden) renderDeadline();
     for (const update of cardLabels.values()) update();
   }
 
@@ -400,27 +420,31 @@
     }
   }
 
-  function renderField(field) {
+  function renderField(field, nativeQuestion = false) {
     const label = field.title || field.name;
     const group = element('fieldset');
     group.className = 'field';
     group.append(localize(element('legend'), () => label + (field.required ? translate('required') : '')));
     if (field.description) group.append(element('p', field.description));
     const hasDefault = Object.hasOwn(field, 'default');
-    const include = field.required ? null : checkbox(localize(element('bdi'), () => translate('include')), hasDefault, group);
+    const include = field.required ? null : checkbox(localize(element('bdi'), () => translate('include')), false, group);
     const controls = element('fieldset');
-    controls.disabled = !!include && !include.checked;
-    include?.addEventListener('change', () => { controls.disabled = !include.checked; });
-    group.append(controls);
+    controls.disabled = controls.hidden = !!include;
+    const issue = element('p');
+    issue.id = 'field-error-' + fieldReaders.length;
+    issue.className = 'field-error';
+    issue.hidden = true;
+    group.append(controls, issue);
     elements.fields.append(group);
 
-    let read;
+    let read, primaryControl;
     if (field.type === 'array') {
       const defaults = field.default ?? [];
       const ordered = [...defaults.map(value => field.options.find(option => option.value === value)),
         ...field.options.filter(option => !defaults.includes(option.value))];
       const choices = ordered.map(option => ({ value: option.value,
         input: checkbox(element('bdi', option.label), defaults.includes(option.value), controls) }));
+      primaryControl = choices[0]?.input;
       read = () => {
         const values = choices.filter(choice => choice.input.checked).map(choice => choice.value);
         if (values.length < (field.minItems ?? 0) || values.length > (field.maxItems ?? Infinity)) {
@@ -428,8 +452,35 @@
         }
         return values;
       };
+    } else if (nativeQuestion && field.options?.length >= 2 && field.options.length <= 5) {
+      const choices = field.options.map(option => {
+        const input = element('input');
+        input.type = 'radio';
+        input.name = 'native-question-' + field.name;
+        input.setAttribute('aria-label', option.label);
+        const wrapper = element('label');
+        wrapper.className = 'choice';
+        const copy = element('span');
+        copy.append(element('span', option.label));
+        if (option.description) {
+          const description = element('small', option.description);
+          description.id = input.name + '-description-' + controls.children.length;
+          input.setAttribute('aria-describedby', description.id);
+          copy.append(description);
+        }
+        wrapper.append(input, copy);
+        controls.append(wrapper);
+        return { value: option.value, input };
+      });
+      primaryControl = choices[0].input;
+      read = () => {
+        const choice = choices.find(({ input }) => input.checked);
+        if (!choice) throw new FieldError('chooseField', label);
+        return choice.value;
+      };
     } else if (field.options || field.type === 'boolean') {
       const select = element('select');
+      primaryControl = select;
       select.setAttribute('aria-label', label);
       const options = field.options ?? [{ value: true }, { value: false }];
       select.append(localize(element('option'), () => translate('choose')));
@@ -439,6 +490,18 @@
       }
       select.selectedIndex = hasDefault ? options.findIndex(option => option.value === field.default) + 1 : 0;
       controls.append(select);
+      if (nativeQuestion && options.some(option => option.description)) {
+        const description = element('p');
+        description.id = 'native-question-' + field.name + '-description';
+        description.className = 'option-description';
+        description.hidden = true;
+        select.setAttribute('aria-describedby', description.id);
+        select.addEventListener('change', () => {
+          description.textContent = options[select.selectedIndex - 1]?.description ?? '';
+          description.hidden = !description.textContent;
+        });
+        controls.append(description);
+      }
       read = () => {
         if (select.selectedIndex < 1) throw new FieldError('chooseField', label);
         return options[select.selectedIndex - 1].value;
@@ -446,6 +509,7 @@
     } else {
       const numeric = field.type === 'number' || field.type === 'integer';
       const input = element(numeric ? 'input' : 'textarea');
+      primaryControl = input;
       if (numeric) {
         input.type = 'number';
         input.step = field.type === 'integer' ? '1' : 'any';
@@ -465,16 +529,47 @@
         }
         const value = input.value;
         const length = [...value].length;
-        if (length < field.minLength || length > field.maxLength) throw new FieldError('invalidLength', label);
+        if (length < field.minLength || length > field.maxLength || nativeQuestion && !value.trim()) {
+          throw new FieldError('invalidLength', label);
+        }
         return value;
       };
     }
-    fieldReaders.push({ name: field.name, include, read });
+    const previousDescription = primaryControl?.getAttribute('aria-describedby');
+    const clearIssue = () => {
+      if (issue.hidden) return;
+      issue.hidden = true;
+      cardLabels.delete(issue);
+      primaryControl?.removeAttribute('aria-invalid');
+      if (previousDescription) primaryControl.setAttribute('aria-describedby', previousDescription);
+      else primaryControl?.removeAttribute('aria-describedby');
+    };
+    controls.addEventListener('input', clearIssue);
+    include?.addEventListener('change', () => {
+      controls.disabled = controls.hidden = !include.checked;
+      clearIssue();
+    });
+    fieldReaders.push({
+      name: field.name, include, clearIssue, read,
+      showIssue(error) {
+        localize(issue, () => translate(error.message, error.label));
+        issue.hidden = false;
+        primaryControl?.setAttribute('aria-invalid', 'true');
+        primaryControl?.setAttribute('aria-describedby', previousDescription ? previousDescription + ' ' + issue.id : issue.id);
+        primaryControl?.focus();
+      }
+    });
   }
 
   function formContent() {
-    return Object.fromEntries(fieldReaders.filter(field => !field.include || field.include.checked)
-      .map(field => [field.name, field.read()]));
+    for (const field of fieldReaders) field.clearIssue();
+    return Object.fromEntries(fieldReaders.filter(field => !field.include || field.include.checked).map(field => {
+      try { return [field.name, field.read()]; }
+      catch (error) {
+        if (error instanceof FieldError) field.showIssue(error);
+        throw error;
+      }
+    }));
   }
 
   function restriction(key) {
@@ -486,11 +581,10 @@
     questionReaders.length = 0;
     for (const [index, question] of questions.entries()) {
       const choices = question.options ?? [];
-      const options = choices.length ? choices.map(option => ({ value: option.label, label: option.label })) : undefined;
+      const options = choices.length ? choices.map(option => ({ ...option, value: option.label })) : undefined;
       if (options && question.isOther) options.push({ value: "None of the above", label: "None of the above" });
-      const descriptions = choices.filter(option => option.description).map(option => option.label + " — " + option.description);
-      renderField({ name: String(index), title: question.header, description: [question.question, ...descriptions].join("\n"),
-        type: "string", required: true, minLength: 1, maxLength: 512, ...(options && { options }) });
+      renderField({ name: String(index), title: question.header, description: question.question,
+        type: "string", required: true, minLength: 1, maxLength: 512, ...(options && { options }) }, true);
       questionReaders.push({ id: question.id, choice: !!options });
     }
     elements.fields.hidden = false;
@@ -500,9 +594,10 @@
     document.documentElement.setAttribute('data-request-kind', questionCard || data.kind === 'userInput' ? 'question' : 'approval');
     for (const decision of decisions) elements[decision].hidden = !data.decisions.includes(decision);
     cardLabels.clear();
-    localize(elements.accept, () => translate(data.mode === 'form' || questionCard ? 'submitForm' : data.mode === 'url' ? 'accept' : 'acceptOnce'));
+    localize(elements.accept, () => translate(questionCard ? 'submitAnswer' : data.mode === 'form' ? 'submitForm' : data.mode === 'url' ? 'accept' : 'acceptOnce'));
+    localize(elements.fields, () => translate(questionCard ? 'questionFields' : 'form'), 'aria-label');
     for (const id of ['cwd-row', 'network-row', 'changes', 'server-row',
-      'message', 'fields', 'restriction', 'file-count']) elements[id].hidden = true;
+      'message', 'fields', 'restriction', 'file-count', 'local-detail']) elements[id].hidden = true;
     elements.fields.replaceChildren();
     elements.changes.replaceChildren();
     fieldReaders.length = 0;
@@ -514,6 +609,7 @@
       const target = data.network ? 'network' : 'cwd';
       elements[target].textContent = data.network ? [data.network.host, data.network.protocol].filter(Boolean).join(' · ') : data.cwd ?? '';
       elements[target + '-row'].hidden = !elements[target].textContent;
+      elements['local-detail'].hidden = !!elements[target].textContent;
       const labels = { command: data.network ? 'opNetwork' : 'opCommand', writeStdin: 'opStdin', humanCommand: 'opHuman' };
       setHeading(Object.hasOwn(labels, data.commandKind) ? labels[data.commandKind] : 'opNative',
         data.commandKind === 'command' && data.network ? 'globe' : 'terminal');
@@ -521,23 +617,31 @@
     }
     if (data.kind === 'permissions') {
       setHeading('opPermissions', 'shield');
+      elements['local-detail'].hidden = false;
       return;
     }
     if (data.kind === 'fileChange') {
       setHeading('opFile', 'file');
+      const types = { add: 'changeAdd', update: 'changeUpdate', delete: 'changeDelete', unknown: 'changeUnknown' };
+      const grouped = new Map(Object.keys(types).map(type => [type, []]));
       for (const { path, kind } of data.changes ?? []) {
         const row = element('li');
-        const type = { add: 'changeAdd', update: 'changeUpdate', delete: 'changeDelete' };
-        const key = Object.hasOwn(type, kind?.type) ? type[kind.type] : 'changeUnknown';
-        const paths = element('div');
-        paths.append(element('bdi', path));
+        row.append(element('bdi', path));
         if (kind?.type === 'update' && typeof kind.move_path === 'string') {
-          paths.append(element('span', ' → '), element('bdi', kind.move_path));
+          row.append(element('span', ' → '), element('bdi', kind.move_path));
         }
-        row.append(paths, localize(element('span'), () => translate(key)));
-        elements.changes.append(row);
+        grouped.get(Object.hasOwn(types, kind?.type) ? kind.type : 'unknown').push(row);
+      }
+      for (const [type, rows] of grouped) {
+        if (!rows.length) continue;
+        const group = element('li');
+        const list = element('ul');
+        list.append(...rows);
+        group.append(localize(element('h2'), () => translate(types[type])), list);
+        elements.changes.append(group);
       }
       elements.changes.hidden = !data.changes?.length;
+      elements['local-detail'].hidden = !elements.changes.hidden;
       elements['file-count'].hidden = !Array.isArray(data.changes);
       if (!elements['file-count'].hidden) localize(elements['file-count'], () => translate('fileCount', data.changes.length));
       return;
@@ -562,9 +666,37 @@
     } else throw new Error('Unsupported approval mode');
   }
 
-  function showStatus(key, canRead = false, ...args) {
+  function stopDeadline() {
     clearTimeout(expirationTimer);
+    elements.deadline.hidden = true;
+  }
+
+  function renderDeadline() {
+    const remaining = card.expiresAt - Date.now();
+    elements.deadline.textContent = translate('deadline', Math.max(0, Math.ceil(remaining / 1000)));
+    return remaining;
+  }
+
+  function startDeadline() {
+    stopDeadline();
+    if (!Number.isFinite(card.expiresAt)) return true;
+    const tick = () => {
+      const remaining = renderDeadline();
+      if (remaining <= 0) {
+        report({ state: 'stale', reason: 'expired' });
+        return false;
+      }
+      elements.deadline.hidden = false;
+      expirationTimer = setTimeout(tick, Math.min(1000, remaining));
+      return true;
+    };
+    return tick();
+  }
+
+  function showStatus(key, canRead = false, ...args) {
+    stopDeadline();
     setActions(false);
+    if (questionCard) setHeading('opQuestionStatus', 'form');
     setStatus(key, ...args);
     elements.refresh.hidden = !(canRead && scope);
   }
@@ -591,6 +723,8 @@
         return showStatus(submitUnconfirmed ? 'pendingUnknown' : 'pending', true);
       case 'stale':
         return showStatus(reason === 'expired' ? 'expired' : 'stale');
+      case 'noRetainedReceipt':
+        return showStatus('noRetainedReceipt');
       case 'unknown':
         return submitUnknown();
       default:
@@ -600,12 +734,10 @@
 
   function resumeActions(key) {
     if (tornDown) return;
-    clearTimeout(expirationTimer);
-    const expire = () => report({ state: 'stale', reason: 'expired' });
-    if (card.expiresAt <= Date.now()) return expire();
-    expirationTimer = setTimeout(expire, card.expiresAt - Date.now());
+    if (!startDeadline()) return;
+    if (questionCard) setHeading('opQuestion', 'form');
     setStatus(key);
-    elements.refresh.hidden = card.kind !== 'fileChange' && key !== 'previewChanged';
+    elements.refresh.hidden = !questionCard && card.kind !== 'fileChange' && key !== 'previewChanged';
     setActions(true);
   }
 
@@ -642,8 +774,9 @@
         !Number.isFinite(view.expiresAt) || !['command', 'permissions', 'fileChange', 'elicitation'].includes(view.kind) ||
         !Array.isArray(view.decisions) ||
         !view.decisions.every(decision => decisions.includes(decision))) return detailUnavailable();
+    const samePreview = card?.previewDigest === previewDigest;
     card = { ...view, previewDigest };
-    renderCard(card);
+    if (!samePreview) renderCard(card);
     elements.request.hidden = false;
     if (submitUnconfirmed) submitUnknown();
     else resumeActions(elements.restriction.hidden ? 'confirm' : 'restricted');
@@ -687,7 +820,7 @@
 
   function teardown() {
     tornDown = true;
-    clearTimeout(expirationTimer);
+    stopDeadline();
     resizeObserver?.disconnect();
     for (const request of requests.values()) {
       clearTimeout(request.timer);
@@ -744,8 +877,7 @@
     }
     elements.request.hidden = false;
     if (submitUnconfirmed) return showStatus('pendingUnknown', true);
-    setStatus('confirm');
-    setActions(true);
+    resumeActions('confirmQuestion');
   }
 
   async function answerQuestion() {
@@ -754,7 +886,6 @@
       const submitted = formContent();
       answers = Object.fromEntries(questionReaders.map(({ id, choice }, index) => {
         const value = submitted[index];
-        if (!choice && !value.trim()) throw new FieldError('invalidLength', card.questions[index].header);
         return [id, { answers: [choice ? value : 'user_note: ' + value] }];
       }));
     } catch (error) {
@@ -762,7 +893,10 @@
       else setStatus('invalidContent');
       return;
     }
+    stopDeadline();
     setActions(false);
+    elements.refresh.hidden = true;
+    setHeading('opQuestionStatus', 'form');
     setStatus('submitting');
     let sent = false;
     try {
@@ -776,8 +910,8 @@
 
   async function decide(event, decision) {
     if (!event.isTrusted || !actionsEnabled || event.currentTarget.disabled) return;
+    if (Number.isFinite(card.expiresAt) && card.expiresAt <= Date.now()) return report({ state: 'stale', reason: 'expired' });
     if (questionCard) return answerQuestion();
-    if (card.expiresAt <= Date.now()) return report({ state: 'stale', reason: 'expired' });
     let content = null;
     try {
       if (decision === 'accept' && card.mode === 'form') content = formContent();
@@ -786,7 +920,7 @@
       else setStatus('invalidContent');
       return;
     }
-    clearTimeout(expirationTimer);
+    stopDeadline();
     setActions(false);
     elements.refresh.hidden = true;
     let sent = false;
@@ -821,7 +955,10 @@
   for (const decision of decisions) elements[decision].addEventListener('click', event => void decide(event, decision));
   elements.refresh.addEventListener('click', async event => {
     if (!event.isTrusted || tornDown || !scope || elements.refresh.hidden || elements.refresh.disabled) return;
-    if (card) setActions(false);
+    if (card) {
+      setActions(false);
+      stopDeadline();
+    }
     elements.refresh.disabled = true;
     try {
       if (questionCard) {

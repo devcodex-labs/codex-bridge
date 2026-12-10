@@ -219,7 +219,7 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
     exposedTools.push(
       ['codex_interaction_card', 'userInputCard', true, 'Open the selected actionable native question using its exact request and Turn scope. Never request or disclose credentials in native questions or text fallback.',
         z.object(questionScope).strict(), { ui: { resourceUri: approvalUi } }],
-      ['codex_interaction_read', 'userInputCard', true, 'Read current status for an existing native question card.',
+      ['codex_interaction_read', 'userInputRead', true, 'Read the current question or its retained reply status using the original scope.',
         z.object(questionScope).strict(), { ui: { visibility: ['app'] } }],
       ['codex_interaction_answer', 'userInputAnswer', false, 'Submit the answers selected by the user for this native question.',
         z.object({ ...questionScope, answers: z.record(id, z.object({ answers: z.array(z.string()).min(1).max(2) }).strict()) }).strict(),

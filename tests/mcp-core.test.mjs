@@ -345,11 +345,12 @@ async function approvalHost(t, origin, { language = 'zh-CN', resource = 'approva
       this.attributes.set(name, value);
       if (name === 'data-tone' && this === nodes.get('status')) outgoing.emit('status');
     },
+    getAttribute(name) { return this.attributes.get(name) ?? null; },
     removeAttribute(name) {
       this.attributes.delete(name);
       if (name === 'href' || tag === 'progress' && (name === 'value' || name === 'max')) delete this[name];
     },
-    focus() {},
+    focus() { document.activeElement = this; },
     addEventListener(type, handler) { this.handlers.set(type, handler); }
   });
   const markupNodes = [...html.matchAll(/<([a-z][a-z0-9]*)\b[^>]*>/g)].map(([markup, tag]) => [markup, node(tag, markup)]);
@@ -1551,7 +1552,7 @@ test('approval UI never repeats a timed-out submit and refresh can confirm its h
   assert.match(nodes.get('status').textContent, /未能查询提交状态。未确认是否写入，禁止重复提交/);
   assertUiActionsDisabled(host);
   await refreshUiDetail(host, uiDetailResult({ state: 'alreadyResponded', decision: 'decline' }));
-  assert.match(nodes.get('status').textContent, /已处理（已拒绝）/);
+  assert.match(nodes.get('status').textContent, /已转发给 Codex（拒绝回复）/);
   assert.equal(nodes.get('refresh').hidden, true);
   assertUiActionsDisabled(host);
   assert.deepEqual(uiToolNames(host), ['codex_approval_read', 'codex_approval_submit',
@@ -1592,7 +1593,8 @@ test('approval UI preserves native form values while switching before and during
     fields: [
       { name: 'nativeText', type: 'string', title, description: '原生 description', required: true, minLength: 2, maxLength: 16 },
       { name: 'nativeChoice', type: 'string', options: [{ value: 'unchanged', label: '原生 option' }], required: true },
-      { name: 'nativeBool', type: 'boolean', required: false, default: true }
+      { name: 'nativeBool', type: 'boolean', required: false, default: true },
+      { name: 'omitted', type: 'boolean', required: false, default: true }
     ]
   });
   host.selectLanguage('zh-CN');
@@ -1601,11 +1603,15 @@ test('approval UI preserves native form values while switching before and during
   await done;
   const { nodes } = host;
   const fields = nodes.get('fields');
-  const [textGroup, choiceGroup, boolGroup] = fields.children;
-  const textBox = textGroup.children.at(-1).children[0];
-  const choice = choiceGroup.children.at(-1).children[0];
+  const [textGroup, choiceGroup, boolGroup, omittedGroup] = fields.children;
+  const textBox = textGroup.children.at(-2).children[0];
+  const choice = choiceGroup.children.at(-2).children[0];
   const optional = boolGroup.children[1];
-  const boolSelect = boolGroup.children.at(-1).children[0];
+  const boolControls = boolGroup.children.at(-2);
+  const boolSelect = boolControls.children[0];
+  assert.equal(optional.children[0].checked, false);
+  assert.equal(boolControls.hidden, true);
+  assert.equal(omittedGroup.children.at(-2).hidden, true);
   assert.equal(textGroup.children[0].textContent, title + '（必填）');
   assert.equal(textGroup.children[1].textContent, '原生 description');
   assert.equal(choice.children[1].textContent, '原生 option');
@@ -1614,6 +1620,9 @@ test('approval UI preserves native form values while switching before and during
   textBox.value = 'x';
   host.click('accept');
   assert.match(nodes.get('status').textContent, /长度超出/);
+  assert.match(textGroup.children.at(-1).textContent, /长度超出/);
+  assert.equal(textBox.getAttribute('aria-invalid'), 'true');
+  assert.equal(host.document.activeElement, textBox);
   host.selectLanguage('en');
   assert.match(nodes.get('status').textContent, /length of 原生 title/);
   assert.equal(textGroup.children[0].textContent, title + ' (required)');
@@ -1622,7 +1631,16 @@ test('approval UI preserves native form values while switching before and during
   assert.equal(boolSelect.children[1].textContent, 'Yes');
   textBox.value = '原生 value';
   choice.selectedIndex = 1;
+  optional.children[0].checked = true;
+  optional.children[0].handlers.get('change')();
+  assert.equal(boolControls.hidden, false);
   boolSelect.selectedIndex = 2;
+  optional.children[0].checked = false;
+  optional.children[0].handlers.get('change')();
+  assert.equal(boolControls.hidden, true);
+  optional.children[0].checked = true;
+  optional.children[0].handlers.get('change')();
+  assert.equal(boolSelect.selectedIndex, 2);
   const requestCount = host.sent.length;
   host.receive(hostContextChange({ theme: 'dark', styles: { variables: { '--font-sans': 'Arial, sans-serif' } } }));
   assert.equal(host.sent.length, requestCount);
@@ -1653,9 +1671,9 @@ test('approval UI preserves native form values while switching before and during
   assertUiActionsDisabled(host);
   host.receive({ id: message.id, result: { structuredContent: { state: 'forwarded', decision: 'accept' } } });
   await uiTick();
-  assert.match(nodes.get('status').textContent, /handled \(Approved\)/);
+  assert.match(nodes.get('status').textContent, /Forwarded to Codex \(Approval reply\).*operation outcome/);
   host.selectLanguage('zh-CN');
-  assert.match(nodes.get('status').textContent, /已处理（已批准）/);
+  assert.match(nodes.get('status').textContent, /已转发给 Codex（批准回复）/);
   assert.deepEqual(uiToolNames(host), ['codex_approval_read', 'codex_approval_submit']);
 });
 
@@ -1716,16 +1734,22 @@ test('approval UI shows only file paths and change labels and keeps the stale-pr
   host.receive({ id, result: uiReadyDetail({ kind: 'fileChange', changes: [
     { path, kind: { type: 'update', move_path: '原生/moved.txt' }, diff },
     { path: 'add.txt', kind: { type: 'add' }, diff },
-    { path: 'delete.txt', kind: { type: 'delete' }, diff }
+    { path: 'delete.txt', kind: { type: 'delete' }, diff },
+    { path: 'another.txt', kind: { type: 'add' }, diff },
+    { path: 'other.txt', kind: { type: 'other' }, diff }
   ] }) });
   await done;
   const changes = host.nodes.get('changes');
   assert.equal(changes.hidden, false);
-  assert.deepEqual(changes.children.map(row => row.children.map(cell => cell.textContent)),
-    [[path + ' → 原生/moved.txt', '修改'], ['add.txt', '新增'], ['delete.txt', '删除']]);
+  const groups = () => changes.children.map(({ children: [heading, list] }) =>
+    [heading.textContent, ...list.children.map(row => row.textContent)]);
+  assert.deepEqual(groups(), [
+    ['新增', 'add.txt', 'another.txt'], ['修改', path + ' → 原生/moved.txt'], ['删除', 'delete.txt'], ['未知变更类型', 'other.txt']
+  ]);
   host.selectLanguage('en');
-  assert.deepEqual(changes.children.map(row => row.children.map(cell => cell.textContent)),
-    [[path + ' → 原生/moved.txt', 'Modified'], ['add.txt', 'Added'], ['delete.txt', 'Deleted']]);
+  assert.deepEqual(groups(), [
+    ['Added', 'add.txt', 'another.txt'], ['Modified', path + ' → 原生/moved.txt'], ['Deleted', 'delete.txt'], ['Unknown change type', 'other.txt']
+  ]);
   assert.doesNotMatch(changes.textContent, /原生 patch/);
   const next = host.next();
   host.click('accept');
@@ -2363,9 +2387,9 @@ test('V3 native question card maps the selected label to the original request an
   assert.equal(host.nodes.get('cancel').hidden, true);
   assert.equal(host.nodes.get('decline').hidden, true);
   const field = host.nodes.get('fields').children[0];
-  field.children.at(-1).children[0].selectedIndex = 1;
+  field.children.at(-2).children[0].selectedIndex = 1;
   host.selectLanguage('en');
-  assert.equal(host.nodes.get('accept').textContent, 'Submit');
+  assert.equal(host.nodes.get('accept').textContent, 'Send answer');
   await host.click('accept', false);
   assert.deepEqual(uiToolNames(host), []);
   const done = host.click('accept');
@@ -2377,6 +2401,104 @@ test('V3 native question card maps the selected label to the original request an
   await host.click('accept');
   assert.deepEqual(uiToolNames(host), ['codex_interaction_answer']);
   assert.match(host.nodes.get('status').textContent, /Submission outcome unknown/);
+});
+
+test('CUI04 question controls preserve native choices, descriptions and scoped receipt reads', async t => {
+  const host = await approvalHost(t, 'https://fixture.invalid', { language: 'en-US' });
+  host.receive({ id: host.sent[0].message.id, result: uiInit });
+  await uiTick();
+  const scope = { ...uiScope, turnId: 'current-turn' };
+  const options = ['Tests', 'Docs'].map(label => ({ label, description: 'Review ' + label }));
+  const questions = [
+    { id: 'two', header: 'Choose scope', question: 'Which scope?', options, isOther: true },
+    { id: 'six', header: 'Choose stage', question: 'Which stage?', options: Array.from({length: 6}, (_, i) =>
+      ({label: 'Stage ' + i, description: 'Review stage ' + i})) },
+    { id: 'note', header: 'Add note', question: 'What is the note?' }
+  ];
+  const card = { ...scope, state: 'ready', kind: 'userInput', expiresAt: null, questions };
+  host.receive({ ...uiSummary, params: uiDetailResult(card) });
+  assert.equal(host.nodes.get('deadline').hidden, true);
+  assert.match(host.nodes.get('title').textContent, /Your answer is needed/);
+  const [small, many, free] = host.nodes.get('fields').children;
+  const radios = small.children.at(-2).children;
+  assert.deepEqual(radios.map(row => row.children[0].type), ['radio', 'radio', 'radio']);
+  assert.equal(new Set(radios.map(row => row.children[0].name)).size, 1);
+  assert.equal(radios.some(row => row.children[0].checked), false);
+  assert.deepEqual(radios[0].children[1].children.map(node => node.textContent), ['Tests', 'Review Tests']);
+  const [compact, description] = many.children.at(-2).children;
+  assert.equal(compact.tag, 'select');
+  assert.equal(compact.children.length, 7);
+  assert.equal(compact.selectedIndex, 0);
+  await host.click('accept');
+  assert.equal(host.document.activeElement, radios[0].children[0]);
+  assert.match(small.children.at(-1).textContent, /Select an option/);
+  assert.deepEqual(uiToolNames(host), []);
+  radios[2].children[0].checked = true;
+  compact.selectedIndex = 3;
+  compact.handlers.get('change')();
+  assert.equal(description.textContent, 'Review stage 2');
+  const note = free.children.at(-2).children[0];
+  note.value = 'Fixture note';
+  host.selectLanguage('zh-CN');
+  host.receive(hostContextChange({ theme: 'dark', styles: { variables: { '--font-sans': 'Arial' } } }));
+  assert.equal(radios[2].children[0].checked, true);
+  assert.equal(note.value, 'Fixture note');
+  const done = host.click('accept');
+  const { message } = host.sent.at(-1);
+  assert.equal(message.params.name, 'codex_interaction_answer');
+  assert.deepEqual(JSON.parse(JSON.stringify(message.params.arguments)), { ...scope, answers: {
+    two: { answers: ['None of the above'] }, six: { answers: ['Stage 2'] }, note: { answers: ['user_note: Fixture note'] }
+  } });
+  host.expireTimer(25000);
+  await done;
+  for (const state of ['pending', 'unknown', 'ready', 'alreadyResponded']) {
+    const reading = host.click('refresh');
+    const { message: read } = host.sent.at(-1);
+    assert.equal(read.params.name, 'codex_interaction_read');
+    assert.deepEqual(JSON.parse(JSON.stringify(read.params.arguments)), scope);
+    host.receive({ id: read.id, result: uiDetailResult(state === 'ready' ? card : { state, decision: 'answered' }) });
+    await reading;
+    assertUiActionsDisabled(host);
+    await host.click('accept');
+  }
+  assert.match(host.nodes.get('status').textContent, /已转发给 Codex（回答）.*核对原生状态/);
+  assert.equal(host.nodes.get('title').textContent, '原生问答状态');
+  assert.deepEqual(uiToolNames(host), ['codex_interaction_answer', ...Array(4).fill('codex_interaction_read')]);
+});
+
+test('CUI04 finite card deadlines expire locally and no receipt evidence stays read-only', async t => {
+  const { host, id, done } = await startUiDetail(t, { language: 'en-US' });
+  const expiresAt = Date.now() + 2500;
+  host.receive({ id, result: uiReadyDetail({ expiresAt }) });
+  await done;
+  assert.match(host.nodes.get('deadline').textContent, /Time remaining: [23] s/);
+  assert.equal(host.nodes.get('deadline').hidden, false);
+  host.advanceTime(3000);
+  host.expireTimer(1000);
+  assert.match(host.nodes.get('status').textContent, /expired/);
+  assert.equal(host.nodes.get('deadline').hidden, true);
+  assertUiActionsDisabled(host);
+  await host.click('accept');
+  assert.deepEqual(uiToolNames(host), ['codex_approval_read']);
+
+  const question = await approvalHost(t, 'https://fixture.invalid', { language: 'en-US' });
+  question.receive({ id: question.sent[0].message.id, result: uiInit });
+  await uiTick();
+  const scope = { ...uiScope, turnId: 'turn' };
+  question.receive({ ...uiSummary, params: uiDetailResult({ ...scope, state: 'ready', kind: 'userInput',
+    expiresAt: Date.now() + 60000, questions: [{ id: 'note', header: 'Note', question: 'What is the note?' }] }) });
+  assert.equal(question.nodes.get('deadline').hidden, false);
+  const read = question.click('refresh');
+  const request = question.sent.at(-1).message;
+  assert.equal(request.params.name, 'codex_interaction_read');
+  question.receive({ id: request.id, result: uiDetailResult({ state: 'noRetainedReceipt' }) });
+  await read;
+  assert.match(question.nodes.get('status').textContent, /No retained reply evidence/);
+  assert.equal(question.nodes.get('title').textContent, 'Native question status');
+  assert.equal(question.nodes.get('deadline').hidden, true);
+  assertUiActionsDisabled(question);
+  await question.click('accept');
+  assert.deepEqual(uiToolNames(question), ['codex_interaction_read']);
 });
 
 test('R08 separates native questions from application authorization and exposes no key issuer', async t => {
@@ -2392,9 +2514,11 @@ test('R08 separates native questions from application authorization and exposes 
   ];
   const bridge = {
     protocol: { supportsUserInput: true }, userInputCard: () => ({}),
+    userInputRead: scope => { readScope = scope; return { state: 'alreadyResponded', decision: 'answered' }; },
     browserApprovals: true,
     receive: async () => ({ pendingRequests }),
   };
+  let readScope;
   const token = randomBytes(32).toString('base64url');
   const approvalHtml = await readFile(new URL('../src/approval.html', import.meta.url), 'utf8');
   const http = await startMcp({ bridge, token, port: 0, approvalHtml });
@@ -2408,6 +2532,13 @@ test('R08 separates native questions from application authorization and exposes 
   assert.equal((await client.callTool({ name: 'codex_approval_pair',
     arguments: { epoch, threadId, requestHandle: 'file' } })).isError, true);
   assert.equal(tools.find(tool => tool.name === 'codex_interaction_card')._meta.ui.resourceUri, 'ui://codex-bridge/approval-v4.html');
+  const readTool = tools.find(tool => tool.name === 'codex_interaction_read');
+  assert.equal(readTool.annotations.readOnlyHint, true);
+  assert.deepEqual(readTool._meta.ui.visibility, ['app']);
+  const request = { epoch, threadId, turnId, requestHandle: 'question' };
+  assert.deepEqual((await client.callTool({ name: readTool.name, arguments: request })).structuredContent,
+    { state: 'alreadyResponded', decision: 'answered' });
+  assert.deepEqual(readScope, request);
   assert.deepEqual(tools.find(tool => tool.name === 'codex_interaction_answer')._meta.ui.visibility, ['app']);
   const result = await client.callTool({ name: 'codex_receive', arguments: { epoch, threadId, waitMs: 0 } });
   const cards = result.structuredContent.cards;
