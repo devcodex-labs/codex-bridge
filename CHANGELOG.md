@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.1.1
+
+- Allow an explicitly new task to use its selected, verified device when another connector is offline or its task ownership is unknown. Existing bindings and unresolved native writes keep their original device and Thread.
+- Add opt-in managed Dedicated Chrome for Windows. A demand-start Windows task keeps a dedicated profile available across MCP sessions. The feature is off until configured. Independent review and live acceptance are pending.
+- Retry transient npm registry reads in the release workflow after publishing. Keep the frozen tarball size and digest checks.
+- 对于明确新建的任务，即使其他 Connector 离线或任务归属未知，仍可派往选定且已核验的设备。已有绑定及结果未知的原生写入继续沿用原设备与 Thread。
+- Windows 新增可选的托管 Dedicated Chrome。按需启动的任务计划可在多个 MCP 会话间沿用专用 profile，显式配置后才启用。独立复审和真实环境验收仍待进行。
+- 发布工作流在 npm 发布后重试暂时失败的 registry 读取，继续核验冻结包的大小及摘要。
+
 ## 1.1.0
 
 - Show actionable Codex errors in progress, events and history, including how to sign in again when authentication fails.
