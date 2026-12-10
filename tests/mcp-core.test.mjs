@@ -197,6 +197,8 @@ test('MCP progress resource opens and refreshes only through read-only tools', a
   const refresh = tools.find(tool => tool.name === 'codex_progress_read');
   assert.equal(card?._meta.ui.resourceUri, 'ui://codex-bridge/progress.html');
   assert.deepEqual(refresh._meta.ui, { visibility: ['model', 'app'] });
+  assert.match(refresh.description, /A verified empty plan clears prior steps/);
+  assert.match(refresh.description, /Only activity\.state current.*State observed is historical evidence/);
   for (const tool of [card, refresh]) {
     assert.equal(tool.annotations.readOnlyHint, true);
     assert.equal(tool.annotations.destructiveHint, false);
@@ -325,7 +327,10 @@ async function approvalHost(t, origin, { language = 'zh-CN', resource = 'approva
       this.attributes.set(name, value);
       if (name === 'data-tone' && this === nodes.get('status')) outgoing.emit('status');
     },
-    removeAttribute(name) { this.attributes.delete(name); if (name === 'href') delete this.href; },
+    removeAttribute(name) {
+      this.attributes.delete(name);
+      if (name === 'href' || tag === 'progress' && (name === 'value' || name === 'max')) delete this[name];
+    },
     focus() {},
     addEventListener(type, handler) { this.handlers.set(type, handler); }
   });
@@ -809,6 +814,100 @@ test('V4-R02 progress UI separates partial plans from stale plans and never infe
   await refresh(partial);
   partialLabels(/Partial list/);
   assert.equal(elements.get('stageSection').hidden, true);
+});
+
+test('CUI02 progress UI clears an empty Plan and describes only verified activity as current', async t => {
+  const current = { kind: 'commandExecution', phase: 'started', sequence: 2, state: 'current' };
+  const plan = [{ step: 'Prior native stage', status: 'inProgress' }];
+  const host = await openProgress(t, undefined, progressResult({ plan, activity: current }));
+  const n = id => host.nodes.get(id);
+  const refresh = async data => {
+    const done = host.click('refresh');
+    host.receive({ id: host.sent.at(-1).message.id, result: progressResult(data) });
+    await done;
+  };
+  assert.equal(n('stage').textContent, plan[0].step);
+  assert.equal(n('planCount').hidden, false);
+  assert.equal(n('planProgress').value, 0);
+  assert.equal(n('planProgress').max, 1);
+
+  await refresh({ plan: [], activity: current });
+  assert.equal(n('plan').children.length, 0);
+  assert.equal(n('planCount').hidden, true);
+  assert.equal(n('planCount').textContent, '');
+  assert.equal(n('planProgress').hidden, true);
+  assert.equal(n('planProgress').value, undefined);
+  assert.equal(n('planProgress').max, undefined);
+  assert.equal(n('planSection').hidden, true);
+  assert.equal(n('stage').textContent, '当前活动 · 命令执行');
+
+  await refresh({ plan: [], planPartial: true, activity: current });
+  assert.equal(n('planSection').hidden, false);
+  assert.match(n('planLabel').textContent, /部分列表/);
+  assert.equal(n('planCount').hidden, true);
+  await refresh({ plan, planPartial: true, activity: current });
+  assert.equal(n('stage').textContent, '当前活动 · 命令执行');
+  assert.equal(n('planCount').hidden, true);
+  await refresh({ plan, planStale: true, activity: current, notices: ['gap'] });
+  assert.equal(n('stage').textContent, '最近观察到的开始 · 命令执行');
+  assert.match(n('alerts').textContent, /事件窗口存在缺口/);
+  const observed = { ...current, phase: 'finished', sequence: 3, state: 'observed' };
+  await refresh({ plan: [], activity: observed });
+  assert.equal(n('stage').textContent, '最近观察到的结束 · 命令执行');
+  await refresh({ plan: [], activity: current, waiting: 'form' });
+  assert.equal(n('stage').textContent, '最近观察到的开始 · 命令执行');
+  assert.equal(n('status').textContent, '等待处理 MCP 表单请求');
+
+  host.selectLanguage('en');
+  await refresh({ plan: [], activity: null });
+  assert.equal(n('stage').textContent, 'Task accepted. Waiting for the first verified execution event.');
+  await refresh({ plan: [] });
+  assert.equal(n('stage').textContent, 'Waiting for verified stage information.');
+  await refresh({ plan: [], activity: current });
+  assert.equal(n('stage').textContent, 'Current activity · Command execution');
+  await refresh({ status: 'completed', plan: [], activity: observed, durationMs: 420 });
+  assert.equal(n('stageSection').hidden, true);
+  assert.equal(n('planCount').hidden, true);
+});
+
+test('CUI02 progress reserves the signed 16 KiB budget for native plan and history receipts', async () => {
+  const scope = { ...progressScope, threadId: '界'.repeat(512), turnId: '行'.repeat(512) };
+  const binding = { ...scope, deviceId: 'a'.repeat(64), admissionGeneration: 'generation-1' };
+  const codec = progressContinuations();
+  const plan = Array.from({ length: 8 }, () => ({ step: '证'.repeat(180), status: 'pending' }));
+  const pending = { method: 'thread/turns/list', rpcId: 'existing-query', remaining: 1,
+    params: { threadId: scope.threadId, limit: 8, cursor: 'x'.repeat(2450) } };
+  const messages = Array.from({ length: 8 }, (_, index) => ({ sequence: index + 1, message: {
+    method: 'item/started', params: { ...scope, item: { id: 'command-' + index, type: 'commandExecution', status: 'inProgress' } }
+  } }));
+  const sealAttempts = [];
+  const view = await readProgress(scope, 'prior-progress-cursor', {
+    receive: () => ({ messages, pendingRequests: [], nextCursor: 'event-tail' }),
+    active: () => true,
+    supports: () => true,
+    resume: original => {
+      assert.equal(original.rpcId, pending.rpcId);
+      return { state: 'pending', rpcId: original.rpcId };
+    },
+    query: () => assert.fail('a pending receipt should not be sent again'),
+    itemKey: id => codec.itemKey(binding, id),
+    seal: (cursor, data) => {
+      const token = codec.seal(binding, cursor, data);
+      sealAttempts.push({ withActivity: Object.hasOwn(data, 'activity'), signed: !!token });
+      return token;
+    }
+  }, { ...pending, plan, eventCursor: 'prior-event-cursor' });
+  const facts = progressFacts(view);
+  assert.deepEqual(sealAttempts, [{ withActivity: true, signed: false }, { withActivity: false, signed: true }]);
+  assert.equal(facts.status, 'inProgress');
+  assert.equal(facts.activity.state, 'observed');
+  assert.ok(view.notices.includes('historyPending'));
+  assert.ok(facts.continuation.length <= 16 * 1024);
+  const checkpoint = codec.open(facts.continuation, binding, facts.cursor);
+  assert.deepEqual(checkpoint.plan, plan);
+  assert.deepEqual(checkpoint.params, pending.params);
+  assert.equal(checkpoint.rpcId, pending.rpcId);
+  assert.equal(checkpoint.activity, undefined);
 });
 
 test('F01-R01 progress UI follows the actual unverified cursor from open or an existing binding', async t => {

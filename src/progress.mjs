@@ -7,6 +7,7 @@ const turns = 'thread/turns/list', items = 'thread/items/list';
 const itemKinds = new Set(['agentMessage', 'commandExecution', 'fileChange', 'mcpToolCall', 'dynamicToolCall']);
 const itemStatuses = new Set(['inProgress', 'completed', 'failed', 'declined']);
 const planStatuses = new Set(['pending', 'inProgress', 'completed']);
+const activeItemLimit = 8;
 const own = (value, key) => Object.hasOwn(value, key);
 const clip = (value, limit) => value.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/gu, '').slice(0, limit);
 const time = value => Number.isSafeInteger(value) && value >= 0;
@@ -21,7 +22,7 @@ export function progressFacts(view) {
   const facts = {};
   for (const key of ['state', 'scope', 'status', 'pendingApprovals', 'waiting', 'plan',
     'deviceId', 'admissionGeneration', 'activeTurnVerified',
-    'planStale', 'planPartial', 'verification', 'cursor', 'continuation', 'nativeError', 'nativeErrorDetails', 'terminalUnconfirmed']) {
+    'planStale', 'planPartial', 'activity', 'verification', 'cursor', 'continuation', 'nativeError', 'nativeErrorDetails', 'terminalUnconfirmed']) {
     if (own(view, key)) facts[key] = view[key];
   }
   if (view.terminalUnconfirmed && terminal.has(view.status)) {
@@ -54,6 +55,9 @@ export function progressContinuations() {
   const key = randomBytes(32);
   const mac = body => createHmac('sha256', key).update('codex-progress-history-v1\0').update(body).digest('base64url');
   return {
+    itemKey(scope, id) {
+      return createHmac('sha256', key).update('codex-progress-item-v1\0').update(JSON.stringify([scope, id])).digest('base64url');
+    },
     seal(scope, cursor, history) {
       const body = Buffer.from(JSON.stringify({
         scope, cursor, history, expires: Date.now() + progressContinuationTtlMs
@@ -133,18 +137,58 @@ function turnEvidence(turn, view, notices) {
   }
 }
 
-function eventEvidence(page, scope, view, notices) {
+function loseActivityContinuity(activity) {
+  if (!activity) return;
+  activity.open.clear();
+  activity.incomplete = true;
+}
+
+function observeActivity(activity, itemKey, id, event, sequence) {
+  if (!activity) return;
+  const observation = { kind: event.kind, phase: event.phase, sequence };
+  activity.last = observation;
+  // The event window is already sanitized. An altered or missing ID cannot pair native events.
+  if (typeof id !== 'string' || !id || id.length > 512 || id.includes('[REDACTED]') || id.includes('[TRUNCATED]')) {
+    loseActivityContinuity(activity);
+    return;
+  }
+  const key = itemKey(id);
+  const previous = activity.open.get(key);
+  if (previous && previous.kind !== event.kind) {
+    loseActivityContinuity(activity);
+    return;
+  }
+  activity.open.delete(key);
+  if (event.phase === 'finished' || (event.status !== undefined && event.status !== 'inProgress')) return;
+  if (activity.open.size === activeItemLimit) {
+    loseActivityContinuity(activity);
+    return;
+  }
+  activity.open.set(key, observation);
+}
+
+function sealCheckpoint(reads, scope, checkpoint) {
+  const cursor = 'progress:' + createHash('sha256').update(JSON.stringify([scope, checkpoint])).digest('base64url');
+  const continuation = reads.seal(cursor, checkpoint);
+  return continuation ? { cursor, continuation } : undefined;
+}
+
+function eventEvidence(page, scope, view, notices, activity, itemKey) {
   let verified = false;
   const windowGap = (page.windowGap ?? page.gap) === true;
   const windowTerminalGap = terminal.has(view.status) && page.windowGap === true;
   let terminalGap = terminal.has(view.status) && windowGap && !windowTerminalGap;
-  if (windowGap) notices.add('gap');
+  if (windowGap) {
+    notices.add('gap');
+    loseActivityContinuity(activity);
+  }
   for (const entry of page.messages) {
     const { method, params } = entry.message ?? {};
     if (entry.truncated) {
       if (params?.turnId === undefined || params.turnId === scope.turnId) {
         notices.add('gap');
         notices.add('eventTruncated');
+        loseActivityContinuity(activity);
         terminalGap ||= terminal.has(view.status);
       }
       continue;
@@ -153,6 +197,7 @@ function eventEvidence(page, scope, view, notices) {
     if (method === 'bridge/eventGap' || method === 'bridge/threadUncertain') {
       if (params.turnId === undefined || params.turnId === scope.turnId) {
         notices.add('gap');
+        loseActivityContinuity(activity);
         terminalGap ||= terminal.has(view.status);
       }
       continue;
@@ -174,6 +219,7 @@ function eventEvidence(page, scope, view, notices) {
     } else if ((method === 'item/started' || method === 'item/completed') && itemKinds.has(params.item?.type)) {
       event = { kind: params.item.type, phase: method === 'item/started' ? 'started' : 'finished',
         ...(itemStatuses.has(params.item.status) && { status: params.item.status }) };
+      observeActivity(activity, itemKey, params.item.id, event, entry.sequence);
       if (method === 'item/completed') {
         view.result = finalMessage(params.item) ?? view.result;
         if (params.item.type === 'commandExecution' && ['completed', 'failed'].includes(params.item.status) &&
@@ -259,6 +305,11 @@ export async function readProgress(scope, cursor, reads, resume) {
   const { epoch, threadId, turnId } = scope;
   const readWindow = cursor => reads.receive({ epoch, threadId, cursor, limit: 16, waitMs: 0, detail: 'key' });
   const eventCursor = resume?.eventCursor ?? cursor;
+  const activity = reads.itemKey && {
+    open: new Map(resume?.activity?.open),
+    last: resume?.activity?.last,
+    incomplete: resume?.activity?.incomplete ?? (eventCursor !== undefined && !resume?.activity)
+  };
   const wasActive = reads.active();
   let page = await readWindow(eventCursor);
   const view = { state: 'ready', scope, status: 'unknown', events: [], cursor: page.nextCursor };
@@ -288,7 +339,7 @@ export async function readProgress(scope, cursor, reads, resume) {
   // A gap is lost or truncated evidence. hasMore is a bounded unread suffix.
   for (let count = 0; ; count++) {
     if (page.threadFault) notices.add('threadFault');
-    const evidence = eventEvidence(page, scope, view, notices);
+    const evidence = eventEvidence(page, scope, view, notices, activity, reads.itemKey);
     historyGap ||= evidence.windowTerminalGap;
     verified ||= evidence.verified;
     terminalGap ||= evidence.terminalGap;
@@ -358,6 +409,13 @@ export async function readProgress(scope, cursor, reads, resume) {
     if (!cursor && !page.hasMore && !pending) return { state: 'unavailable', notices: [...notices] };
     view.state = 'unverified';
   }
+  let currentActivity;
+  if (activity) {
+    const running = view.state === 'ready' && view.status === 'inProgress' && reads.active() && !view.nativeError && !threadFault;
+    if (!running) loseActivityContinuity(activity);
+    if (running && !page.hasMore && !lostEvents) currentActivity = [...activity.open.values()].at(-1);
+    if (running && !page.hasMore && !activity.incomplete && !activity.last) view.activity = null;
+  }
   if (reads.seal && typeof view.cursor === 'string') {
     const checkpoint = { eventCursor: view.cursor, ...pending };
     if (view.startedAt !== undefined && !terminal.has(view.status)) checkpoint.startedAt = view.startedAt;
@@ -368,13 +426,16 @@ export async function readProgress(scope, cursor, reads, resume) {
     if (notices.has('conflictingDuration')) checkpoint.durationConflict = true;
     if (view.plan) Object.assign(checkpoint, { plan: view.plan, planPartial: view.planPartial, planUncertain });
     if (provisional || conflict) Object.assign(checkpoint, { provisional, conflict, terminalGap, ...(historyGap && { historyGap }) });
-    // Every exposed cursor is inseparable from its signed, Turn-bound checkpoint.
-    const nextCursor = 'progress:' + createHash('sha256').update(JSON.stringify([scope, checkpoint])).digest('base64url');
-    const continuation = reads.seal(nextCursor, checkpoint);
-    if (continuation) {
-      view.cursor = nextCursor;
-      view.continuation = continuation;
-    } else {
+    if (activity) checkpoint.activity = { open: [...activity.open], last: activity.last, incomplete: activity.incomplete };
+    // Keep the existing terminal, history and plan checkpoint if the optional activity facts do not fit.
+    let position = sealCheckpoint(reads, scope, checkpoint);
+    if (!position && activity) {
+      delete checkpoint.activity;
+      position = sealCheckpoint(reads, scope, checkpoint);
+      currentActivity = undefined;
+    }
+    if (position) Object.assign(view, position);
+    else {
       delete view.cursor;
       notices.add('historyUnavailable');
     }
@@ -395,5 +456,8 @@ export async function readProgress(scope, cursor, reads, resume) {
     view.waiting = ['userInput', 'form', 'url', 'approval'].find(kind => waiting.includes(kind));
     if (!view.waiting) delete view.waiting;
   }
+  if (currentActivity && !view.waiting) view.activity = { ...currentActivity, state: 'current' };
+  else if (activity?.last) view.activity = { ...activity.last, state: 'observed' };
+  else if (view.waiting) delete view.activity;
   return { ...view, ...(provisional && { terminalUnconfirmed: true }), notices: [...notices] };
 }

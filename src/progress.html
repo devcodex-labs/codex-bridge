@@ -210,6 +210,11 @@
     planLabel: ['Current plan', '当前计划'], planned: ['Pending', '待处理'],
     stageLabel: ['Current stage', '当前阶段'], completedLabel: ['Completed plan steps', '已完成计划项'],
     stageUnavailable: ['Waiting for verified stage information.', '等待可核实的阶段信息。'],
+    stageAwaitingEvent: ['Task accepted. Waiting for the first verified execution event.', '任务已接收，等待首条可核实的执行事件。'],
+    activityLabel: ['Execution activity', '执行活动'],
+    activityCurrent: ['Current activity', '当前活动'],
+    activityStarted: ['Last observed start', '最近观察到的开始'],
+    activityFinished: ['Last observed end', '最近观察到的结束'],
     nextLabel: ['Pending plan steps', '待处理计划项'], planOutdated: ['May be outdated', '可能已过时'],
     planPartial: ['Partial list', '部分列表'],
     planCount: ['Plan steps completed', '计划步骤已完成'],
@@ -244,6 +249,7 @@
     actionUnknown: ['Delivery is unknown. Check the conversation before trying again.', '送达状态未知。再次操作前请核对当前会话。'],
     gap: ['The event window has a gap.', '事件窗口存在缺口。'],
     eventTruncated: ['Some event details were truncated.', '部分事件详情已截断。'],
+    eventMore: ['More execution events are available on the next read.', '下次读取可查看后续执行事件。'],
     historyPending: ['A native history query is pending. Wait and refresh manually.', '原生历史查询仍在等待。稍后手动刷新。'],
     historyUnavailable: ['A history read could not be verified.', '有一项历史读取无法核实。'],
     threadFault: ['Bridge could not verify the task state. Check the conversation.', 'Bridge 无法确认任务状态。请核对会话记录。'],
@@ -295,6 +301,14 @@
     status: elements.statusRow, stage: elements.stageSection, plan: elements.planSection,
     completed: elements.completedSection, next: elements.nextSection, waiting: elements.waitHint,
     verification: elements.verificationSection, updated: elements.lastRead
+  };
+  const activityEvidenceWarnings = new Set(['gap', 'eventTruncated', 'eventMore']);
+  const activityKinds = {
+    agentMessage: ['Codex message', 'Codex 消息'],
+    commandExecution: ['Command execution', '命令执行'],
+    fileChange: ['File change', '文件变更'],
+    mcpToolCall: ['MCP tool call', 'MCP 工具调用'],
+    dynamicToolCall: ['Dynamic tool call', '动态工具调用']
   };
   const defaultLayout = ['status', 'stage', 'waiting', 'updated', 'plan', 'verification'];
   let layout = defaultLayout;
@@ -428,7 +442,7 @@
     const partial = view?.planPartial ? ' · ' + label('planPartial') : '';
     elements.planLabel.textContent = label(stalePlan || terminal.has(view?.status) ? 'priorPlan' : 'planLabel') +
       (stalePlan ? ' · ' + label('planOutdated') : '') + partial;
-    elements.planSection.hidden = !layout.includes('plan') || !plan?.length;
+    elements.planSection.hidden = !layout.includes('plan') || !plan || (!plan.length && !view.planPartial);
     const shownPlan = elements.planSection.hidden ? [] : plan;
     const showCount = shownPlan.length > 0 && !stalePlan && !view.planPartial;
     elements.planCount.hidden = elements.planProgress.hidden = !showCount;
@@ -437,15 +451,30 @@
       elements.planCount.textContent = label('planCount') + ' · ' + done + ' / ' + shownPlan.length;
       elements.planProgress.max = shownPlan.length;
       elements.planProgress.value = done;
+    } else {
+      elements.planCount.textContent = '';
+      elements.planProgress.removeAttribute('value');
+      elements.planProgress.removeAttribute('max');
     }
     elements.plan.replaceChildren(...shownPlan.map(({ step, status }) =>
       row(step + ' · ' + label(status === 'pending' ? 'planned' : status))));
     const activeSteps = plan?.filter(step => step.status === 'inProgress');
     const hasStage = !stalePlan && !view?.planPartial && activeSteps?.length === 1;
+    const activity = !blocked && !closed ? view?.activity : undefined;
     const waitingForStage = activeView && !plan?.length;
-    elements.stageSection.hidden = !layout.includes('stage') || view?.status !== 'inProgress' || (!hasStage && !waitingForStage);
-    elements.stageLabel.textContent = label('stageLabel');
-    elements.stage.textContent = elements.stageSection.hidden ? '' : hasStage ? activeSteps[0].step : label('stageUnavailable');
+    elements.stageSection.hidden = !layout.includes('stage') || view?.status !== 'inProgress' ||
+      (!hasStage && !activity && !waitingForStage);
+    elements.stageLabel.textContent = label(!hasStage && activity ? 'activityLabel' : 'stageLabel');
+    let stageText = label(activity === null && current && activeView && !shownOutdated && !view.waiting
+      ? 'stageAwaitingEvent' : 'stageUnavailable');
+    if (hasStage) stageText = activeSteps[0].step;
+    else if (activity) {
+      const activityCurrent = activity.state === 'current' && current && activeView && !shownOutdated && !view.waiting &&
+        !view.notices.some(n => activityEvidenceWarnings.has(n));
+      const key = activityCurrent ? 'activityCurrent' : activity.phase === 'started' ? 'activityStarted' : 'activityFinished';
+      stageText = label(key) + ' · ' + activityKinds[activity.kind][language === 'zh-CN' ? 1 : 0];
+    }
+    elements.stage.textContent = elements.stageSection.hidden ? '' : stageText;
     for (const [key, status] of [['completed', 'completed'], ['next', 'pending']]) {
       const steps = plan?.filter(step => step.status === status) ?? [];
       elements[key + 'Section'].hidden = !layout.includes(key) || shownPlan.length > 0 || !steps.length ||
@@ -463,10 +492,13 @@
     elements.acceptance.textContent = label('acceptance');
     const alerts = [...new Set([...issues, ...(view?.notices ?? []).filter(n => caution.has(n)), ...(view?.nativeError ? ['nativeError'] : [])])];
     const warnReplay = display === 'unknown' || alerts.some(k => !['nativeError', 'historyPending', 'conflictingDuration'].includes(k));
-    elements.warning.hidden = !alerts.length && !warnReplay;
+    const evidenceWarnings = activity && !wait && !alerts.length ? view.notices.filter(n => activityEvidenceWarnings.has(n) &&
+      (n !== 'gap' || !view.notices.includes('eventTruncated'))) : [];
+    const visibleAlerts = [...alerts, ...evidenceWarnings];
+    elements.warning.hidden = !visibleAlerts.length && !warnReplay;
     elements.warning.setAttribute('data-tone', view?.nativeError ? 'danger' : '');
-    elements.alerts.replaceChildren(...alerts.map(k => row(k === 'nativeError' ? taskErrorLabel(view?.nativeErrorDetails) : label(k))));
-    elements.alerts.hidden = !alerts.length;
+    elements.alerts.replaceChildren(...visibleAlerts.map(k => row(k === 'nativeError' ? taskErrorLabel(view?.nativeErrorDetails) : label(k))));
+    elements.alerts.hidden = !visibleAlerts.length;
     elements.noReplay.hidden = !warnReplay;
     scheduleClock();
   }
@@ -601,9 +633,15 @@
 
   function apply(data) {
     ({ cursor, continuation } = data);
-    const facts = Array.isArray(data.notices) ? data.notices.filter(n => caution.has(n)) : [];
+    const facts = Array.isArray(data.notices) ? data.notices.filter(n =>
+      caution.has(n) || activityEvidenceWarnings.has(n)) : [];
     const notices = new Set([...(view?.notices ?? []).filter(n =>
       n === 'conflictingStatus' || n === 'conflictingDuration' || n === 'nativeError'), ...facts]);
+    const observation = data.activity;
+    const activity = record(observation) && Object.hasOwn(activityKinds, observation.kind) && number(observation.sequence) &&
+      (observation.state === 'current' && observation.phase === 'started' ||
+        observation.state === 'observed' && ['started', 'finished'].includes(observation.phase))
+      ? observation : observation === null ? null : undefined;
     const priorTerminal = view?.observedTerminal;
     const newTerminal = terminal.has(data.status) ? data.status :
       data.terminalUnconfirmed === true && terminal.has(data.provisionalTerminal) ? data.provisionalTerminal : undefined;
@@ -643,7 +681,8 @@
       ? details : undefined;
     const verifiedTerminal = confirmed && terminal.has(status) ? status : view?.verifiedTerminal;
     const verifiedDuration = confirmed && terminal.has(status) && number(durationMs) ? durationMs : view?.verifiedDuration;
-    view = { status, observedTerminal, verifiedTerminal, verifiedDuration, plan, planStale, planPartial, verification, unverified: data.state === 'unverified' || provisional, notices: [...notices],
+    view = { status, observedTerminal, verifiedTerminal, verifiedDuration, plan, planStale, planPartial, activity, verification,
+      unverified: data.state === 'unverified' || provisional, notices: [...notices],
       durationMs, durationSource,
       pendingApprovals: data.pendingApprovals,
       elapsedBase: confirmed && status === 'inProgress' && !data.nativeError && number(data.elapsedMsAtRead)

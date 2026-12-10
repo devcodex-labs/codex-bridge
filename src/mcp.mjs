@@ -195,7 +195,8 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
         'Read a bounded snapshot for the exact native Turn without opening a card or dispatching work. ' +
         'For an automatic card decision verify activeTurnVerified: true on the exact original Connector, epoch, Thread, Turn, device and admission. Use scoped text if evidence is missing. This fact is separate from acceptance and pending native requests. Event reads do not long-poll. ' +
         'A provisional terminal state, stale plan, or missing evidence does not establish a current fact. ' +
-        'When planPartial is true, treat plan lists as partial and do not infer a unique current stage or complete lists. ' +
+        'A verified empty plan clears prior steps. When planPartial is true or the plan is stale, do not infer a unique current stage or complete lists. ' +
+        'Activity describes one scoped native item observation. Only activity.state current establishes an active item at read time. State observed is historical evidence. ' +
         'A native command exit code describes execution only, without test counts or acceptance. Use text when cards are unsupported. ' +
         'For a follow-up read, pass the cursor and signed continuation from the same progress response and Turn. ' +
         'Event cursors from codex_receive are not accepted. Start a fresh read with only the Turn scope when the pair is unavailable.',

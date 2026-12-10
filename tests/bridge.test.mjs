@@ -1410,6 +1410,178 @@ test('bound progress distinguishes verified activity from history and same-versi
   assert.deepEqual(connection.sent, []);
 });
 
+test('CUI02 progress pairs interleaved items across pages and empty refreshes', async t => {
+  const deviceId = 'a'.repeat(64);
+  const { bridge, connection, a, start, call } = await fixture(t, { deviceId });
+  const threadId = await start(a);
+  const receipt = await call('turn/start', { threadId, input: turnInput });
+  const scope = receipt.card.scope;
+  const { read } = await progressSdk(t, bridge);
+  let snapshot;
+  const refresh = async () => {
+    snapshot = (await read({ ...scope, ...(snapshot && progressPosition(snapshot)) })).structuredContent;
+    assert.equal(snapshot.status, 'inProgress');
+    assert.equal(snapshot.activeTurnVerified, true);
+    return snapshot.activity;
+  };
+  const emit = (phase, id, extra = {}, turnId = scope.turnId) => connection.emit('notification', {
+    method: 'item/' + phase, params: { threadId, turnId,
+      item: { id, type: 'commandExecution', status: phase === 'started' ? 'inProgress' : 'completed', ...extra } }
+  });
+  assert.equal(await refresh(), null);
+  const windows = [];
+  const receive = bridge.receive.bind(bridge);
+  t.mock.method(bridge, 'receive', async args => {
+    windows.push(args);
+    return receive(args);
+  });
+  emit('started', 'command-A');
+  const first = await refresh();
+  assert.equal(first.state, 'current');
+  assert.ok(Number.isSafeInteger(first.sequence));
+  windows.length = 0;
+  emit('started', 'command-B');
+  emit('completed', 'command-A', { exitCode: 99 }, 'different-turn');
+  for (let i = 0; i < 14; i++) emit('completed', 'other-' + i);
+  emit('completed', 'command-B', { exitCode: 0, aggregatedOutput: 'fixture-command-output' });
+  const ongoing = await refresh();
+  assert.deepEqual(windows.map(({ limit, waitMs }) => [limit, waitMs]), [[16, 0], [16, 0]]);
+  assert.deepEqual(ongoing, { kind: 'commandExecution', phase: 'started', sequence: first.sequence, state: 'current' });
+  assert.deepEqual(snapshot.verification, { exitCode: 0 });
+  assert.doesNotMatch(JSON.stringify(snapshot), /command-A|command-B|fixture-command-output|testCount/);
+  const continued = JSON.parse(Buffer.from(snapshot.continuation.split('.')[0], 'base64url'));
+  assert.doesNotMatch(JSON.stringify(continued.history.activity), /command-A|command-B|fixture-command-output/);
+  assert.deepEqual(await refresh(), ongoing, 'an empty read retains the unmatched start');
+
+  emit('completed', 'command-A');
+  const ended = await refresh();
+  assert.equal(ended.state, 'observed');
+  assert.equal(ended.phase, 'finished');
+  assert.ok(ended.sequence > ongoing.sequence);
+  assert.deepEqual(await refresh(), ended, 'an empty read retains the latest completed observation');
+
+  emit('started', 'still-open-at-terminal');
+  connection.emit('notification', { method: 'turn/completed', params: { threadId,
+    turn: { id: scope.turnId, status: 'completed', durationMs: 420 } } });
+  const terminal = (await read({ ...scope, ...progressPosition(snapshot) })).structuredContent;
+  assert.equal(terminal.status, 'completed');
+  assert.equal(terminal.durationMs, 420);
+  assert.equal(terminal.activeTurnVerified, undefined);
+  assert.deepEqual(terminal.activity, { kind: 'commandExecution', phase: 'started', sequence: ended.sequence + 1, state: 'observed' });
+  assert.equal(connection.history.filter(entry => entry.method === 'turn/start').length, 1);
+  assert.deepEqual(connection.sent, []);
+});
+
+test('CUI02 progress downgrades unapplied or incomplete activity evidence without losing Turn state', async t => {
+  for (const reason of ['unread suffix', 'window gap', 'truncation', 'activity limit', 'uncorrelatable identity']) {
+    await t.test(reason, async t => {
+      const { bridge, connection, a, start, call } = await fixture(t);
+      const threadId = await start(a);
+      const receipt = await call('turn/start', { threadId, input: turnInput });
+      const { scope } = receipt.card;
+      const { read } = await progressSdk(t, bridge);
+      const emit = (phase, id, properties = {}) => connection.emit('notification', {
+        method: 'item/' + phase, params: { threadId, turnId: scope.turnId,
+          item: { id, type: 'commandExecution', status: phase === 'started' ? 'inProgress' : 'completed', ...properties } }
+      });
+      emit('started', 'first-command');
+      const initial = (await read(scope)).structuredContent;
+      assert.equal(initial.activity.state, 'current');
+
+      if (reason === 'unread suffix') {
+        for (let i = 0; i < 48; i++) emit('completed', 'other-' + i);
+        emit('completed', 'first-command');
+      } else if (reason === 'window gap') {
+        bridge.events.maxEvents = 1;
+        for (let i = 0; i < 2; i++) emit('completed', 'other-' + i);
+      } else if (reason === 'truncation') {
+        emit('completed', 'first-command', { aggregatedOutput: 'x'.repeat(28_000) });
+      } else if (reason === 'activity limit') {
+        for (let i = 0; i < 8; i++) emit('started', 'extra-' + i);
+      } else {
+        emit('completed', 'private-test-secret');
+      }
+
+      const next = (await read({ ...scope, ...progressPosition(initial) })).structuredContent;
+      assert.equal(next.status, 'inProgress');
+      assert.equal(next.activity.state, 'observed');
+      assert.ok(next.continuation.length <= 16 * 1024);
+      if (reason === 'unread suffix') assert.ok(next.notices.includes('eventMore'));
+      if (reason === 'window gap') assert.ok(next.notices.includes('gap'));
+      if (reason === 'truncation') assert.ok(next.notices.includes('eventTruncated'));
+      const continued = (await read({ ...scope, ...progressPosition(next) })).structuredContent;
+      assert.equal(continued.activity.state, 'observed');
+      if (reason === 'unread suffix') {
+        assert.equal(continued.activity.phase, 'finished');
+        assert.ok(!continued.notices.includes('eventMore'));
+        emit('started', 'verified-after-drain');
+        const resumed = (await read({ ...scope, ...progressPosition(continued) })).structuredContent;
+        assert.equal(resumed.activity.state, 'current');
+        assert.ok(resumed.activity.sequence > continued.activity.sequence);
+      }
+      assert.equal(connection.history.filter(entry => entry.method === 'turn/start').length, 1);
+    });
+  }
+});
+
+test('CUI02 progress rechecks current activity when completion follows the last event read', async t => {
+  const { bridge, connection, a, start, call } = await fixture(t, { deviceId: 'a'.repeat(64) });
+  const threadId = await start(a);
+  const { card: { scope } } = await call('turn/start', { threadId, input: turnInput });
+  const { read } = await progressSdk(t, bridge);
+  connection.emit('notification', { method: 'item/started', params: { threadId, turnId: scope.turnId,
+    item: { id: 'late-command', type: 'commandExecution', status: 'inProgress' } } });
+  const receive = bridge.receive.bind(bridge);
+  const pending = bridge.pending.list.bind(bridge.pending);
+  t.mock.method(bridge, 'receive', async args => {
+    const page = await receive(args);
+    t.mock.method(bridge.pending, 'list', id => {
+      queueMicrotask(() => connection.emit('notification', { method: 'turn/completed', params: { threadId,
+        turn: { id: scope.turnId, status: 'completed', durationMs: 420 } } }));
+      return pending(id);
+    });
+    return page;
+  });
+  const lastRunningRead = (await read(scope)).structuredContent;
+  assert.equal(lastRunningRead.activity.state, 'observed');
+  assert.equal(lastRunningRead.activeTurnVerified, undefined);
+
+  t.mock.restoreAll();
+  const completed = (await read({ ...scope, ...progressPosition(lastRunningRead) })).structuredContent;
+  assert.equal(completed.status, 'completed');
+  assert.equal(completed.durationMs, 420);
+  assert.equal(completed.activity.state, 'observed');
+  assert.equal(connection.history.filter(entry => entry.method === 'turn/start').length, 1);
+  assert.deepEqual(connection.sent, []);
+});
+
+test('CUI02 progress preserves an explicit empty Plan through missing updates and refreshes', async t => {
+  const nativeProtocol = { ...protocol, events: [...protocol.events, 'turn/plan/updated'],
+    notification: m => protocol.notification(m) || m === 'turn/plan/updated' };
+  const { bridge, connection, a, start, call } = await fixture(t, { nativeProtocol });
+  const threadId = await start(a);
+  const { card: { scope } } = await call('turn/start', { threadId, input: turnInput });
+  const { read } = await progressSdk(t, bridge);
+  const notify = params => connection.emit('notification', {
+    method: 'turn/plan/updated', params: { threadId, turnId: scope.turnId, ...params }
+  });
+  const steps = [{ step: 'Verify fixture', status: 'inProgress' }];
+  notify({ plan: steps });
+  const first = (await read(scope)).structuredContent;
+  assert.deepEqual(first.plan, steps);
+  notify({});
+  const missing = (await read({ ...scope, ...progressPosition(first) })).structuredContent;
+  assert.deepEqual(missing.plan, steps);
+
+  notify({ plan: [] });
+  const cleared = (await read({ ...scope, ...progressPosition(missing) })).structuredContent;
+  assert.deepEqual(cleared.plan, []);
+  assert.equal(cleared.planPartial, false);
+  const unchanged = (await read({ ...scope, ...progressPosition(cleared) })).structuredContent;
+  assert.deepEqual(unchanged.plan, []);
+  assert.equal(unchanged.planPartial, false);
+});
+
 test('V4-R01 SDK progress reconciles terminal pages and rejects cross-tool event cursors', async t => {
   let now = Date.now();
   t.mock.method(Date, 'now', () => now);

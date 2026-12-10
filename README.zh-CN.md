@@ -230,7 +230,7 @@ codex-bridge configure --config .\bridge-config.json
 
 ### 历史 1.1.0 升级与回退示例
 
-以下保留 1.1.0 的历史操作示例。交接记录中的 Windows 已安装构建为 1.1.1，sourceBase 为 `90fd3c22f42b720da13ba99516b648ca3a983dc2`。本仓库的 CUI01/CUI08 是源码候选，有独立的验证证据。升级前请核对实际安装构建及目标包。 [支持矩阵](docs/support-matrix.zh-CN.md)
+以下保留 1.1.0 的历史操作示例。交接记录中的 Windows 已安装构建为 1.1.1，sourceBase 为 `90fd3c22f42b720da13ba99516b648ca3a983dc2`。本仓库的 CUI01/CUI08 和 CUI02 属于源码候选，有独立的验证证据。CUI02 进度数据已有定向 fixture、SDK 和 iframe 模拟证据，真实宿主验收留待 CUI06。升级前请核对实际安装构建及目标包。 [支持矩阵](docs/support-matrix.zh-CN.md)
 
 1. 记录当前可用安装版本、配置路径和设备身份，备份配置。停止前检查共用该 Bridge 的所有 Chat，确认没有在途 RPC 或待审批请求。结果未知的写入先按原生回执或历史核对。已启用自启时先取消登记，再用原有 `--config`（如适用）执行 `codex-bridge stop`；前台模式在原终端按 Ctrl+C。
 2. 安装已经核验的目标版本包。历史 1.1.0 的 npm 命令为 `npm install -g @devcodex/codex-bridge@1.1.0`。继续使用原配置和已保存的 Tunnel 凭据。省略 `threadReleaseThreshold` 时默认在 32 个接入时给出释放建议，Bridge 不会自动修改配置文件。

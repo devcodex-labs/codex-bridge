@@ -230,7 +230,7 @@ Optional auto-start starts the instance at Windows sign-in or Ubuntu user-manage
 
 ### Historical 1.1.0 upgrade and rollback example
 
-The steps below document the 1.1.0 example. The handoff records Windows 1.1.1 installed from source base `90fd3c22f42b720da13ba99516b648ca3a983dc2`. This repository's CUI01/CUI08 work is a source candidate with separate evidence. For an upgrade, identify the actual installed build and verify the intended package. [Support matrix](docs/support-matrix.md)
+The steps below document the 1.1.0 example. The handoff records Windows 1.1.1 installed from source base `90fd3c22f42b720da13ba99516b648ca3a983dc2`. This repository's CUI01/CUI08 and CUI02 work is a source candidate with separate evidence. The CUI02 progress data has targeted fixture, SDK and iframe simulation evidence. Live-host acceptance remains in CUI06. For an upgrade, identify the actual installed build and verify the intended package. [Support matrix](docs/support-matrix.md)
 
 1. Record the working installation, config path and device identity, and back up the configuration. Across all Chats sharing that Bridge, confirm that no RPC is in flight or approval is pending. Reconcile unknown writes against native receipts or history before stopping. Disable auto-start if enabled. Stop the instance with `codex-bridge stop` and its original `--config` if applicable, or use Ctrl+C in its original foreground terminal.
 2. Install the verified package for the intended version. The historical npm command for 1.1.0 is `npm install -g @devcodex/codex-bridge@1.1.0`. Keep the existing configuration and saved Tunnel credentials. If `threadReleaseThreshold` is omitted, the release suggestion defaults to 32 and Bridge leaves the config file untouched.

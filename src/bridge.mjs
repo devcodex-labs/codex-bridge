@@ -1174,15 +1174,18 @@ export class Bridge {
       },
       isolated: () => { checkBinding(); return !!admission.isolation; },
       seal: (cursor, history) => this.#progressContinuations.seal(admissionScope, cursor, history),
+      itemKey: id => this.#progressContinuations.itemKey(admissionScope, id),
       supports: (method, field) => this.boundary.methods.includes(method) &&
         (field === undefined || this.protocol.fields.get(method)?.has(field)),
       active: () => this.#activeTurn(threadId, admission, turnId)
     }, resume);
     checkBinding();
     // Report current activity only after the final admission check, never from history alone.
-    const activeTurnVerified = this.deviceId && args.expectedAdmissionGeneration === admission.generation &&
-      view.state === 'ready' && view.status === 'inProgress' && !view.terminalUnconfirmed && !view.nativeError &&
+    const stillActive = view.state === 'ready' && view.status === 'inProgress' && !view.terminalUnconfirmed && !view.nativeError &&
       this.#activeTurn(threadId, admission, turnId);
+    if (!stillActive && view.activity?.state === 'current') view.activity.state = 'observed';
+    if (!stillActive && view.activity === null) delete view.activity;
+    const activeTurnVerified = stillActive && this.deviceId && args.expectedAdmissionGeneration === admission.generation;
     return { ...view, ...(this.deviceId && { deviceId: this.deviceId, admissionGeneration: admission.generation }),
       ...(activeTurnVerified && { activeTurnVerified: true }) };
   }
