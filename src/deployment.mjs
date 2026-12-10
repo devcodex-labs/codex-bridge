@@ -12,6 +12,7 @@ const root = fileURLToPath(new URL('..', import.meta.url));
 const approvalHelperFile = 'scripts/local-approval.ps1';
 const files = [
   'package.json', 'package-lock.json', 'config.example.json', 'scripts/cli.mjs', 'scripts/chrome-doctor.mjs', approvalHelperFile,
+  'scripts/managed-chrome.mjs', 'scripts/managed-chrome.ps1',
   'src/launcher/commands.mjs',
   'src/launcher/config-schema.mjs',
   'src/launcher/config.mjs',

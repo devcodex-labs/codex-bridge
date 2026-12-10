@@ -57,13 +57,25 @@ function Assert-Task($Task) {
         $account -ne $script:Sid -or $definition.Principal.LogonType -ne 3 -or
         $definition.Principal.RunLevel -ne 0 -or $settings.MultipleInstances -ne 2 -or
         $settings.RestartCount -ne 0 -or !$settings.AllowDemandStart -or $settings.ExecutionTimeLimit -ne 'PT0S' -or
-        $settings.DisallowStartIfOnBatteries -or $settings.StopIfGoingOnBatteries -or !$Task.Enabled) { Refuse 'task-mismatch' }
+        $settings.DisallowStartIfOnBatteries -or $settings.StopIfGoingOnBatteries) { Refuse 'task-mismatch' }
     $acl = [Security.AccessControl.RawSecurityDescriptor]::new($Task.GetSecurityDescriptor(5))
     if ($acl.Owner.Value -notin $script:SafeSids -or
         !$acl.DiscretionaryAcl -or !($acl.ControlFlags -band [Security.AccessControl.ControlFlags]::DiscretionaryAclProtected)) { Refuse 'task-access' }
     foreach ($ace in $acl.DiscretionaryAcl) {
         if ($ace.AceType -ne 'AccessAllowed' -or $ace.SecurityIdentifier.Value -notin $script:SafeSids) { Refuse 'task-access' }
     }
+}
+
+function Observe-Task($Task) {
+    $state = $Task.State
+    if (!$Task.Enabled -or $state -eq 1) { Refuse 'task-disabled' }
+    if ($state -notin 2,3,4) { Refuse 'task-state-unknown' }
+    $running = $Task.GetInstances(0)
+    if ($running.Count -gt 1) { Refuse 'task-instances-unknown' }
+    if ($state -eq 4 -and $running.Count -eq 1 -and $running.Item(1).State -eq 4) { return 'running' }
+    if ($state -eq 3 -and $running.Count -eq 0) { return 'ready' }
+    # Task state and instance collection can briefly lag one another.
+    return 'starting'
 }
 
 function Register-Task {
@@ -144,7 +156,14 @@ function Inspect-Browser($Definition) {
 function Start-OwnedBrowser($Definition) {
     $task = Get-Task
     Assert-Task $task
-    if ($task.State -ne 4 -or (Get-Process -Id $PID).SessionId -eq 0) { Refuse 'not-interactive-task' }
+    if ((Get-Process -Id $PID).SessionId -eq 0) { Refuse 'not-interactive-task' }
+    $until = [datetime]::UtcNow.AddSeconds(2)
+    while ((Observe-Task $task) -ne 'running') {
+        if ([datetime]::UtcNow -ge $until) { Refuse 'not-interactive-task' }
+        Start-Sleep -Milliseconds 100
+        $task = Get-Task
+        Assert-Task $task
+    }
     if ((Inspect-Browser $Definition).state -ne 'idle') { return }
     Confirm-Private $script:Profile
     $token = [guid]::NewGuid().ToString('N')
@@ -198,7 +217,7 @@ try {
     try {
         $saved = Read-Record $script:Registration
         $task = Get-Task
-        if ($task) { Assert-Task $task }
+        if ($task -and $Operation -eq 'register') { Assert-Task $task; $null = Observe-Task $task }
         if ($Operation -eq 'register') {
             if ($saved -and ($saved.chrome -ine $inputRecord.chrome -or $saved.port -ne $inputRecord.port -or $saved.mcp -ine $inputRecord.mcp)) { Refuse 'registration-mismatch' }
             if (!$saved) {
@@ -221,16 +240,27 @@ try {
             Confirm-Private $script:Profile
             if ($Operation -eq 'owner') { Start-OwnedBrowser $saved; exit 0 }
             $seen = Inspect-Browser $saved
+            # Reopen the task after the OS process/listener observation. An
+            # uncertain transition does not authorize Run, attachment or delete.
+            $task = Get-Task
+            Assert-Task $task
+            $observed = Observe-Task $task
             if ($Operation -eq 'demand') {
-                if ($seen.state -eq 'idle' -and $task.State -notin 2,4) {
-                    $null = $task.Run($null)
-                    $seen.requested = $true
+                if ($seen.state -eq 'idle' -and $observed -eq 'ready') {
+                    if ((Observe-Task $task) -eq 'ready') {
+                        try { $null = $task.Run($null) } catch { Refuse 'task-demand-refused' }
+                        $seen.requested = $true
+                    }
                 }
             } elseif ($Operation -eq 'unregister') {
-                if ($seen.state -ne 'idle' -or $task.State -in 2,4) { Refuse 'close-browser-first' }
+                if ($seen.state -ne 'idle' -or $observed -ne 'ready' -or (Observe-Task $task) -ne 'ready') {
+                    Refuse 'close-browser-first'
+                }
                 $script:Folder.DeleteTask($script:TaskName,0)
                 $seen = @{state='unregistered'}
             } elseif ($Operation -ne 'status') { Refuse 'operation' }
+            if (($seen.state -eq 'ready' -and $observed -ne 'running') -or
+                ($seen.state -eq 'idle' -and $observed -ne 'ready')) { $seen = @{state='starting'} }
             $seen | ConvertTo-Json -Compress
         }
     } finally { if ($lock) { if ($held) { $lock.ReleaseMutex() }; $lock.Dispose() } }

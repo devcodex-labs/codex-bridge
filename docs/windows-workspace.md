@@ -339,9 +339,9 @@ Chrome 检查沿用 N03。临时 npm `_npx` 缓存可能被清理。入口丢失
 
 ### Windows 可选的托管 Dedicated Chrome
 
-多个独立 MCP 会话可共享同一个 Chrome 和持久 Profile。当前 Windows 交互用户的按需计划任务持有 Chrome，窗口可以跨 Thread、MCP 或 App Server 退出继续运行。首次浏览器工具调用才启动 Chrome。关窗后先调用 `list_pages`，再使用页面或元素标识。工具失败会返回错误，已转发操作不重放。标签页、Cookie 和站点存储会共享。
+多个独立 MCP 会话可共享同一个 Chrome 和持久 Profile。当前 Windows 交互用户的按需计划任务持有 Chrome，窗口可以跨 Thread、MCP 或 App Server 退出继续运行。首次浏览器工具调用才启动 Chrome。浏览器关窗或上游 MCP 重建后，先调用 `list_pages`，再使用重新获取的页面或元素标识。取消只停止本次请求链路，已发出的操作可能已生效。适配器不会重放操作。单条 MCP stdio 消息最多 8 MiB（含 Base64 等编码），超限时返回错误。如需减小截图，可截取较小范围或使用压缩格式。标签页、Cookie 和站点存储会共享。
 
-使用新建的私有目录、未占用的回环端口，以及临时 npm 缓存之外已批准安装的 Chrome DevTools MCP 1.14.0。明确选择迁移前先保留原条目与 Profile。目录及计划任务仅授权当前 Windows 用户、SYSTEM 和管理员。使用此模式需要信任本机的 CDP 访问边界。
+使用新建的私有目录、未占用的回环端口，以及临时 npm 缓存之外已批准安装的 Chrome DevTools MCP 1.14.0。明确选择迁移前先保留原条目与 Profile。新 Profile 从空白开始，既有登录状态不会自动导入。目录及计划任务仅授权当前 Windows 用户、SYSTEM 和管理员。使用此模式需要信任本机的 CDP 访问边界。
 
 ```powershell
 $dir = Join-Path $env:LOCALAPPDATA 'CodexBridge\managed-chrome\dedicated'
@@ -361,4 +361,4 @@ codex-bridge chrome-dedicated status --config $config
 # codex mcp add chrome_dedicated -- <absolute-node.exe> <absolute-Bridge-scripts\cli.mjs> chrome-dedicated mcp --config $config
 ```
 
-注册和 Doctor 均不启动 Chrome。回退时恢复原 Codex 条目，关闭托管 Chrome 窗口，再运行 `codex-bridge chrome-dedicated unregister --config $config`。注销验证并删除计划任务，保留新 Profile。浏览器或启动方仍在运行时会拒绝注销。卸载或更换 npm 安装路径前先关闭 Chrome，再从旧安装注销。需要时从新路径注册。npm 卸载不会移除 Windows 计划任务或 Profile，同路径升级保留注册。原有外部附着、Headless、自定义及禁用条目沿用现有行为。
+注册和 Doctor 均不启动 Chrome。回退时恢复原 Codex 条目，关闭托管 Chrome 窗口，再运行 `codex-bridge chrome-dedicated unregister --config $config`。注销验证并删除计划任务，保留新 Profile。Chrome 或上游 MCP 文件缺失时，仍可注销归属明确且闲置的任务。浏览器或启动方仍在运行时会拒绝注销。卸载或更换 npm 安装路径前先关闭 Chrome，再从旧安装注销。需要时从新路径注册。npm 卸载不会移除 Windows 计划任务或 Profile，同路径升级保留注册。原有外部附着、Headless、自定义及禁用条目沿用现有行为。

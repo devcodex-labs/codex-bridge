@@ -127,6 +127,50 @@ test('source deployment snapshot releases only approval helper bytes matching th
   assert.equal((await readDeployment(root)).approvalHelper, undefined);
 });
 
+test('source deployment identity includes both managed Chrome scripts', async t => {
+  const fixture = await realpath(await mkdtemp(join(tmpdir(), 'codex-bridge-managed-source-')));
+  t.after(() => rm(fixture, { recursive: true, force: true }));
+  const git = (...args) => {
+    const result = spawnSync('git', ['-c', 'core.autocrlf=false', '-c', 'commit.gpgsign=false',
+      '-c', 'core.hooksPath=.git/no-hooks', '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', ...args],
+    { cwd: fixture, encoding: 'utf8', windowsHide: true });
+    assert.equal(result.status, 0, result.stderr);
+  };
+  for (const file of packageFiles) {
+    if (file === 'npm-shrinkwrap.json') continue;
+    const dest = join(fixture, file);
+    await mkdir(join(dest, '..'), { recursive: true });
+    await fs.copyFile(new URL('../' + file, import.meta.url), dest);
+  }
+  const lock = await readFile(new URL('../package-lock.json', import.meta.url));
+  await writeFile(join(fixture, 'package-lock.json'), lock);
+  const packages = JSON.parse(lock).packages;
+  for (const [name, version] of Object.entries(packages[''].dependencies)) {
+    const folder = join(fixture, 'node_modules', name);
+    await mkdir(folder, { recursive: true });
+    await writeFile(join(folder, 'package.json'), JSON.stringify({ name, version }));
+  }
+  git('init', '-q');
+  git('add', '--', 'scripts', 'src', 'package.json', 'package-lock.json', 'config.example.json');
+  git('commit', '-qm', 'Isolated managed source fixture');
+  const clean = (await readDeployment(fixture)).build;
+  assert.equal(clean.state, 'clean');
+  for (const name of ['managed-chrome.mjs', 'managed-chrome.ps1']) {
+    const file = join(fixture, 'scripts', name);
+    const bytes = await readFile(file);
+    await writeFile(file, Buffer.concat([bytes, Buffer.from('\n# isolated alteration\n')]));
+    const changed = (await readDeployment(fixture)).build;
+    assert.equal(changed.state, 'dirty');
+    assert.notEqual(changed.sha256, clean.sha256);
+    await rename(file, file + '.absent');
+    const absent = (await readDeployment(fixture)).build;
+    assert.equal(absent.state, 'unknown');
+    assert.notEqual(absent.sha256, clean.sha256);
+    await writeFile(file, bytes);
+  }
+});
+
+
 test('managed confirmation only accepts a fresh reply from the current helper invocation', async () => {
   const replies = [];
   const helper = Buffer.from('# fixed helper').toString('base64');
@@ -244,6 +288,13 @@ test('N01 staged package identity checks files and resolved dependency versions 
       await writeFile(identity, manifestBytes);
     }
   });
+  for (const name of ['managed-chrome.mjs', 'managed-chrome.ps1']) {
+    const script = join(stage, 'scripts', name);
+    assert.ok(JSON.parse(manifestBytes).files['scripts/' + name]);
+    await rename(script, script + '.absent');
+    assert.equal((await inspect()).state, 'mismatch');
+    await rename(script + '.absent', script);
+  }
   await writeFile(approval, 'tampered');
   assert.equal((await inspect()).state, 'mismatch');
   await writeFile(approval, original);

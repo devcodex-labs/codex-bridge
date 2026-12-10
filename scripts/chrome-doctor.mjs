@@ -361,7 +361,7 @@ export async function inspectOptionalMcp(codex, options = {}) {
     const row = inventory.rows.find(entry => entry.name === 'chrome_dedicated');
     try {
       const { loadManagedChrome, inspectManagedChrome } = await import('./managed-chrome.mjs');
-      const instance = await loadManagedChrome(row.transport.args[4]);
+      const instance = await loadManagedChrome(row.transport.args[4], { checkExecutables: false });
       const snapshot = await inspectManagedChrome(instance);
       dedicated.managed = { state: snapshot.state };
     } catch { dedicated.managed = { state: 'unverified' }; }
