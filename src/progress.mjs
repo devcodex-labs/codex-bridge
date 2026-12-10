@@ -1,6 +1,6 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { BridgeRequestError } from './boundary.mjs';
-import { nativeCardKind } from './elicitation.mjs';
+import { elicitationFormModes, nativeCardKind } from './elicitation.mjs';
 
 const terminal = new Set(['completed', 'interrupted', 'failed']);
 const turns = 'thread/turns/list', items = 'thread/items/list';
@@ -259,6 +259,7 @@ export async function readProgress(scope, cursor, reads, resume) {
   const { epoch, threadId, turnId } = scope;
   const readWindow = cursor => reads.receive({ epoch, threadId, cursor, limit: 16, waitMs: 0, detail: 'key' });
   const eventCursor = resume?.eventCursor ?? cursor;
+  const wasActive = reads.active();
   let page = await readWindow(eventCursor);
   const view = { state: 'ready', scope, status: 'unknown', events: [], cursor: page.nextCursor };
   if (resume?.startedAt !== undefined) view.startedAt = resume.startedAt;
@@ -283,6 +284,7 @@ export async function readProgress(scope, cursor, reads, resume) {
   let terminalGap = resume?.terminalGap === true;
   let historyGap = resume?.historyGap === true;
   const cursors = new Set([eventCursor]);
+  let checkedLateCompletion = false;
   // A gap is lost or truncated evidence. hasMore is a bounded unread suffix.
   for (let count = 0; ; count++) {
     if (page.threadFault) notices.add('threadFault');
@@ -291,7 +293,15 @@ export async function readProgress(scope, cursor, reads, resume) {
     verified ||= evidence.verified;
     terminalGap ||= evidence.terminalGap;
     view.cursor = page.nextCursor;
-    if (!page.hasMore || count === 2 || typeof page.nextCursor !== 'string' || cursors.has(page.nextCursor)) break;
+    if (count === 2 || typeof page.nextCursor !== 'string') break;
+    if (page.hasMore) {
+      if (cursors.has(page.nextCursor)) break;
+    } else {
+      // Completion may arrive while receive returns the last window. Use a spare page once.
+      if (checkedLateCompletion || !wasActive || reads.active() || terminal.has(view.status) ||
+          notices.has('threadFault') || notices.has('conflictingStatus')) break;
+      checkedLateCompletion = true;
+    }
     cursors.add(page.nextCursor);
     page = await readWindow(page.nextCursor);
   }
@@ -327,6 +337,9 @@ export async function readProgress(scope, cursor, reads, resume) {
   if (reads.active()) {
     verified = true;
     if (!terminal.has(view.status) && !notices.has('conflictingStatus')) view.status = 'inProgress';
+  } else if (view.status === 'inProgress') {
+    // History can verify a Turn without verifying that it is still running.
+    view.status = 'unknown';
   }
   if (!pending && (resume?.method === items || (terminal.has(view.status) && !view.result))) {
     const result = await historyResult(scope, history, notices, resume?.method === items ? resume : undefined);
@@ -373,8 +386,12 @@ export async function readProgress(scope, cursor, reads, resume) {
     .filter(({ params }) => params?.threadId === threadId && params?.turnId === turnId);
   view.pendingApprovals = pendingHere.filter(request => nativeCardKind(request) === 'approval').length;
   if (view.state === 'ready' && view.status === 'inProgress' && reads.active() && !view.nativeError && !threadFault) {
-    const waiting = pendingHere.map(request => nativeCardKind(request) === 'question'
-      ? (request.params.isBlocking === true ? 'userInput' : undefined) : nativeCardKind(request));
+    const waiting = pendingHere.map(request => {
+      const kind = nativeCardKind(request);
+      if (kind === 'question') return request.params.isBlocking === true ? 'userInput' : undefined;
+      if (kind === 'approval' && elicitationFormModes.has(request.params.mode)) return 'form';
+      return kind;
+    });
     view.waiting = ['userInput', 'form', 'url', 'approval'].find(kind => waiting.includes(kind));
     if (!view.waiting) delete view.waiting;
   }

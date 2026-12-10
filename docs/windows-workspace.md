@@ -52,7 +52,7 @@ Runtime Key 只在本机 Bridge 的 `start` 或 `configure` 流程中输入。�
 
 ### 管理运行实例
 
-在 ChatGPT 中，长任务可点击卡片上的 **刷新进度** 读取原 Turn。续接时沿用同一项目和任务键，便于 Host 沿用已有 Thread。 [Host 路由和进度](architecture.zh-CN.md#持久任务绑定)
+在 ChatGPT 中通过卡片顶部 **刷新进度** 原地读取原 Turn。宿主支持卡片消息时，底部按钮请求正文汇报，新增卡片和任务均为零。跟进时沿用原项目和任务键。 [宿主路由与进度](architecture.zh-CN.md#chat-只读进度)
 
 `codex-bridge start` 在后台启动 Bridge 和 Tunnel，核实本机就绪后退出，此时可关闭终端。Windows 需要人工审批时使用当前用户交互桌面的独立确认窗口。用 `codex-bridge start --foreground` 在当前终端运行并使用 TTY 确认。前台运行请保持终端打开，并在原终端按 Ctrl+C 停止。
 

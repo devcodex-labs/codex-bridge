@@ -205,7 +205,20 @@ test('MCP progress resource opens and refreshes only through read-only tools', a
   assert.equal(resource.contents[0].mimeType, 'text/html;profile=mcp-app');
   assert.equal(resource.contents[0].text, progressHtml);
   assert.match(resource.contents[0].text, /<button id="refresh"[^>]*type="button"[^>]*>[\s\S]*?<span id="refreshLabel">Refresh Progress<\/span>/);
-  assert.match(tools.find(tool => tool.name === 'codex_call').description, /immediately show codex_progress_card/);
+  for (const guidance of [client.getInstructions(), tools.find(tool => tool.name === 'codex_call').description]) {
+    assert.match(guidance, /turn\/start receipt confirms native acceptance/);
+    assert.match(guidance, /5 seconds is a suggested budget, not a protocol limit/);
+    assert.match(guidance, /read one bounded codex_receive Thread event window.*separately from the RPC receipt/);
+    assert.match(guidance, /verify current ready inProgress status in one bounded codex_progress_read/);
+    assert.match(guidance, /real user-visible text.*final content of that reply/);
+    assert.match(guidance, /repeated delivery, click, expired receipt or unknown outcome requires read-only reconciliation/);
+  }
+  assert.match(client.getInstructions(), /bottom refresh message requests text or a table.*Do not call codex_progress_card/);
+  assert.match(client.getInstructions(), /After browser close or upstream reconnect, use list_pages and fresh page\/element IDs/);
+  assert.match(client.getInstructions(), /each encoded stdio message at 8 MiB/);
+  assert.match(client.getInstructions(), /Only link to genuinely accessible files/);
+  assert.match(card.description, /explicit historical viewing/);
+  assert.doesNotMatch(card.description, /immediately after.*acceptance/);
   assert.doesNotMatch(resource.contents[0].text, /\bfetch\s*\(|\b(?:WebSocket|XMLHttpRequest|innerHTML|localStorage|indexedDB|codex_approval_submit)\b/);
   const scope = { epoch: 'fixture', threadId: 'thread', turnId: 'turn' };
   for (const args of [{ epoch: scope.epoch, threadId: scope.threadId }, { ...scope, cursor: 'unexpected' },
@@ -528,6 +541,7 @@ test('bottom progress refresh sends one scoped read-only request while top and t
   assert.equal(sent.params.content[0].type, 'text');
   const [instruction, scope] = sent.params.content[0].text.split('\n');
   assert.match(instruction, /progress report in this conversation.*only read-only queries.*native events and history/);
+  assert.match(instruction, /Return the report only as text or a table.*Do not call codex_progress_card, open any new card/);
   assert.match(instruction, /Do not dispatch or re-dispatch work, resume or steer, create a Thread or Turn, change task bindings, or perform any other write/);
   assert.deepEqual(JSON.parse(scope), { action: 'refreshProgress', scope: binding });
   host.receive({ id: sent.id, result: {} });
@@ -1674,6 +1688,29 @@ test('progress window gap recovers verified current waiting and never reconstruc
   assert.equal(view.planStale, true);
   assert.ok(view.notices.includes('gap'));
   assert.ok(!view.notices.includes('eventMore'));
+});
+
+test('progress first frame and existing refresh show terminal evidence with fixed duration', async t => {
+  const terminal = { status: 'completed', durationMs: 1250, durationSource: 'native' };
+  for (const atOpen of [true, false]) {
+    const host = await openProgress(t, undefined, progressResult(atOpen ? terminal : {}));
+    assert.equal(host.nodes.get('status').textContent, atOpen ? '已完成' : '执行中');
+    if (!atOpen) {
+      const refresh = host.click('refresh');
+      const { id, params } = host.sent.at(-1).message;
+      assert.equal(params.name, 'codex_progress_read');
+      assert.equal(params.arguments.turnId, progressScope.turnId);
+      host.receive({ id, result: progressResult(terminal) });
+      await refresh;
+    }
+    assert.equal(host.nodes.get('status').textContent, '已完成');
+    assert.match(host.nodes.get('elapsed').textContent, /1\.25/);
+    assert.equal(host.timerCount(60000), 0);
+    const calls = host.sent.length;
+    host.advanceTime(120000);
+    assert.match(host.nodes.get('elapsed').textContent, /1\.25/);
+    assert.equal(host.sent.length, calls);
+  }
 });
 
 test('progress auto refresh is single-flight, retries on the next tick, pauses hidden and stops at terminal', async t => {

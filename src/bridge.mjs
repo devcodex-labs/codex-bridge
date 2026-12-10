@@ -859,10 +859,10 @@ export class Bridge {
         }
       }
       const response = { state: 'ok', result: this.sanitize(publicResult(method, result)), ...scope };
-      if (start && !t.isolation && !t.uncertain &&
-          this.sanitize(prepared.threadId) === prepared.threadId && this.sanitize(result.turn.id) === result.turn.id &&
-          (t.verifiedTurn === result.turn.id || t.completedDuringStart === result.turn.id ||
-            ['completed', 'failed', 'interrupted'].includes(result.turn.status))) {
+      // The optional hint records state at receipt time. A retained receipt is not a live status read.
+      if (start && result.turn?.status === 'inProgress' && t.completedDuringStart !== result.turn.id &&
+          this.#activeTurn(prepared.threadId, t, result.turn.id) &&
+          this.sanitize(prepared.threadId) === prepared.threadId && this.sanitize(result.turn.id) === result.turn.id) {
         response.card = { view: 'progress', tool: 'codex_progress_card',
           scope: { epoch: this.epoch, threadId: prepared.threadId, turnId: result.turn.id,
             ...(this.deviceId && { expectedDeviceId: this.deviceId, expectedAdmissionGeneration: t.generation }) } };
@@ -1135,6 +1135,11 @@ export class Bridge {
     const pendingRequests = this.pending.list(args.threadId);
     return { ...r, ...eventScope(t.releaseRisk), pendingRequests, threadFault: t.isolation ?? null };
   }
+  #activeTurn(threadId, admission, turnId) {
+    return !!admission && this.#threads.get(threadId) === admission && !admission.isolation &&
+      !admission.releasing && !admission.releaseUnknown && !admission.uncertain &&
+      admission.active === turnId && admission.verifiedTurn === turnId;
+  }
   async progress(args) {
     fields(args, ['epoch', 'threadId', 'turnId', 'cursor', 'continuation', 'expectedAdmissionGeneration']);
     const scope = { epoch: identifier(args.epoch), threadId: identifier(args.threadId), turnId: identifier(args.turnId) };
@@ -1171,8 +1176,7 @@ export class Bridge {
       seal: (cursor, history) => this.#progressContinuations.seal(admissionScope, cursor, history),
       supports: (method, field) => this.boundary.methods.includes(method) &&
         (field === undefined || this.protocol.fields.get(method)?.has(field)),
-      active: () => !!admission && this.#threads.get(threadId) === admission && !admission.isolation &&
-        !admission.releasing && !admission.uncertain && admission.active === turnId && admission.verifiedTurn === turnId
+      active: () => this.#activeTurn(threadId, admission, turnId)
     }, resume);
     checkBinding();
     return { ...view, ...(this.deviceId && { deviceId: this.deviceId, admissionGeneration: admission.generation }) };

@@ -871,7 +871,8 @@ test('resumed Turn progress preserves the order of dropped early events and comp
     const accepted = await call('turn/start', { threadId, input: turnInput });
     assert.equal(accepted.state, 'ok');
     const scope = { epoch: 'e', threadId, turnId: accepted.result.turn.id };
-    assert.deepEqual(accepted.card.scope, scope);
+    assert.equal(accepted.result.turn.status, 'inProgress');
+    assert.equal(accepted.card, undefined, 'completion before the receipt precludes a tracking hint');
     const events = await bridge.receive({ epoch: scope.epoch, threadId, waitMs: 0 });
     assert.equal(events.gap, true);
     const completion = events.messages.find(entry => entry.message?.method === 'turn/completed' &&
@@ -1143,6 +1144,8 @@ test('asynchronous Turn receipt supplies a card before completion and exact-scop
   connection.threads.get(threadId).turns = [terminal];
   connection.threads.get(threadId).status = { type: 'idle' };
   connection.emit('notification', { method: 'turn/completed', params: { threadId, turn: terminal } });
+  assert.deepEqual(await received({ epoch: 'e', rpcId: accepted.rpcId, waitMs: 0 }), accepted,
+    'the immutable receipt is distinct from current status');
   for (const final of [await bridge.progress(scope), await bridge.progress({ ...scope, ...progressPosition(second) })]) {
     assert.equal(final.status, 'completed');
     assert.equal(final.durationMs, 1250);
@@ -1155,6 +1158,91 @@ test('asynchronous Turn receipt supplies a card before completion and exact-scop
   assert.ok(windows.every(read => read.threadId === threadId && read.epoch === scope.epoch && read.waitMs === 0));
   assert.deepEqual(connection.history.filter(x => ['thread/start', 'turn/start', 'turn/steer'].includes(x.method)).map(x => x.method),
     ['thread/start', 'turn/start']);
+});
+
+test('terminal native start receipts have no progress hint and preserve explicit historical viewing', async t => {
+  for (const status of ['completed', 'failed', 'interrupted']) {
+    const { bridge, connection, a, call, start } = await fixture(t);
+    const request = connection.request.bind(connection);
+    const threadId = await start(a);
+    t.mock.method(connection, 'request', (method, params, guard) => {
+      const outgoing = request(method, params, guard);
+      if (method !== 'turn/start') return outgoing;
+      return { ...outgoing, promise: outgoing.promise.then(({ result }) => {
+        const turn = { ...result.turn, status, durationMs: 1250, items: [] };
+        Object.assign(connection.threads.get(threadId), { turns: [turn], status: { type: 'idle' } });
+        return { result: { turn } };
+      }) };
+    });
+    const receipt = await call('turn/start', { threadId, input: turnInput });
+    assert.equal(receipt.state, 'ok');
+    assert.equal(receipt.result.turn.status, status);
+    assert.equal(receipt.card, undefined);
+    const { open } = await progressSdk(t, bridge);
+    const scope = { epoch: 'e', threadId, turnId: receipt.result.turn.id };
+    const card = (await open(scope)).structuredContent;
+    assert.deepEqual(card.scope, scope);
+    assert.equal(card.status, status);
+    assert.equal(card.durationMs, 1250);
+    assert.equal(connection.history.filter(entry => entry.method === 'turn/start').length, 1);
+  }
+});
+
+test('card open and refresh reconcile a completion at the event window boundary within budget', async t => {
+  for (const lateAt of ['open', 'refresh']) {
+    const { bridge, connection, a, call, start } = await fixture(t);
+    const threadId = await start(a);
+    const receipt = await call('turn/start', { threadId, input: turnInput });
+    const { scope } = receipt.card;
+    const { read, open } = await progressSdk(t, bridge);
+
+    const lastCheck = (await read(scope)).structuredContent;
+    assert.equal(lastCheck.status, 'inProgress');
+    const initialCard = lateAt === 'refresh' ? (await open(scope)).structuredContent : undefined;
+    if (initialCard) assert.equal(initialCard.status, 'inProgress');
+
+    const receive = bridge.receive.bind(bridge);
+    const windows = [];
+    bridge.receive = async args => {
+      const page = await receive(args);
+      windows.push(args);
+      if (windows.length === 1) {
+        assert.equal(page.hasMore, false);
+        assert.ok(!page.messages.some(entry => entry.message?.method === 'turn/completed'));
+        // History intentionally remains stale while the native notification arrives.
+        connection.threads.get(threadId).turns = [{ ...receipt.result.turn, items: [] }];
+        connection.emit('notification', { method: 'turn/completed', params: {
+          threadId, turn: { id: scope.turnId, status: 'completed', durationMs: 1250 }
+        } });
+      }
+      return page;
+    };
+    const snapshot = initialCard
+      ? await read({ ...scope, ...progressPosition(initialCard) }) : await open(scope);
+    assert.equal(snapshot.structuredContent.status, 'completed');
+    assert.equal(snapshot.structuredContent.durationMs, 1250);
+    assert.equal(snapshot.structuredContent.elapsedMsAtRead, undefined);
+    assert.equal(windows.length, 2);
+    assert.ok(windows.every(args => args.threadId === threadId && args.epoch === scope.epoch &&
+      args.limit === 16 && args.waitMs === 0));
+    assert.equal(connection.history.filter(entry => entry.method === 'turn/start').length, 1);
+    assert.deepEqual(connection.sent, []);
+  }
+});
+
+test('a history-only inProgress Turn does not verify current running status', async t => {
+  const { bridge, connection, a, start } = await fixture(t);
+  const threadId = await start(a);
+  const scope = { epoch: 'e', threadId, turnId: 'history-only' };
+  connection.threads.get(threadId).turns = [{ id: scope.turnId, status: 'inProgress', startedAt: 100, items: [] }];
+  const { read } = await progressSdk(t, bridge);
+  const { structuredContent: snapshot } = await read(scope);
+  assert.equal(snapshot.state, 'ready');
+  assert.deepEqual(snapshot.scope, scope);
+  assert.equal(snapshot.status, 'unknown');
+  assert.equal(snapshot.elapsedMsAtRead, undefined);
+  assert.equal(snapshot.waiting, undefined);
+  assert.equal(connection.history.filter(entry => entry.method === 'turn/start').length, 0);
 });
 
 test('Codex authentication errors remain actionable in events, history, and progress', async t => {
@@ -1245,14 +1333,15 @@ test('progress requires the exact verified Turn and projects native events witho
   assert.deepEqual(connection.sent, []);
 });
 
-async function progressSdk(t, bridge) {
-  const server = buildMcp(bridge, undefined, undefined, '<title>Progress fixture</title>');
+async function progressSdk(t, bridge, approvalHtml) {
+  const server = buildMcp(bridge, undefined, approvalHtml, '<title>Progress fixture</title>');
   const client = new Client({ name: 'progress-review', version: '1.0.0' });
   const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
   await server.connect(serverSide);
   await client.connect(clientSide);
   t.after(async () => { await client.close(); await server.close(); });
   return {
+    open: args => client.callTool({ name: 'codex_progress_card', arguments: args }),
     read: args => client.callTool({ name: 'codex_progress_read', arguments: args }),
     receive: args => client.callTool({ name: 'codex_receive', arguments: args })
   };
@@ -1381,7 +1470,9 @@ test('V4-R02 SDK progress carries a partial plan across pages until a new comple
 });
 
 test('progress marks only an exact blocking question on a verified active Turn and prefers terminal evidence', async t => {
-  const { bridge, connection, a, b, call, start } = await fixture(t, { nativeProtocol: inputProtocol });
+  const { bridge, connection, a, b, call, start } = await fixture(t, {
+    nativeProtocol: inputProtocol, browserApprovals: true
+  });
   const threadId = await start(a), otherThread = await start(b);
   const current = await call('turn/start', { threadId, input: turnInput });
   const separate = await call('turn/start', { threadId: otherThread, input: turnInput });
@@ -1404,10 +1495,30 @@ test('progress marks only an exact blocking question on a verified active Turn a
   assert.equal(waiting.pendingApprovals, 0);
   assert.doesNotMatch(JSON.stringify(waiting), /requestHandle|Which work|Plan the tests/);
 
+  connection.emit('notification', { method: 'serverRequest/resolved', params: { threadId, requestId: 103 } });
+  connection.emit('request', { id: 104, method: elicitation, params: {
+    threadId, turnId: scope.turnId, ...elicitationForm({ enabled: { type: 'boolean' } })
+  } });
+  await new Promise(resolve => setImmediate(resolve));
+  const { receive, read } = await progressSdk(t, bridge, '<title>Approval fixture</title>');
+  const { structuredContent: events } = await receive({ epoch: scope.epoch, threadId, waitMs: 0 });
+  assert.equal(events.pendingRequests.length, 2);
+  assert.deepEqual(events.pendingRequests.map(entry => entry.params.turnId), [scope.turnId, scope.turnId]);
+  assert.equal(events.pendingRequests[0].params.isBlocking, false);
+  assert.deepEqual(events.cards.map(card => [card.tool, card.turnId, card.scope.requestHandle]), [
+    ['codex_interaction_card', scope.turnId, events.pendingRequests[0].requestHandle],
+    ['codex_approval_card', scope.turnId, events.pendingRequests[1].requestHandle]
+  ]);
+  const { structuredContent: form } = await read({ ...scope, ...progressPosition(waiting) });
+  assert.equal(form.waiting, 'form');
+  assert.equal(form.pendingApprovals, 1, 'forms still route through the existing approval contract');
+  assert.deepEqual(connection.sent, []);
+  assert.equal(connection.history.filter(entry => entry.method === 'turn/start').length, 2);
+
   connection.emit('notification', { method: 'turn/completed', params: {
     threadId, turn: { id: scope.turnId, status: 'completed' }
   } });
-  const completed = await bridge.progress({ ...scope, ...progressPosition(waiting) });
+  const completed = await bridge.progress({ ...scope, ...progressPosition(form) });
   assert.equal(completed.status, 'completed');
   assert.equal(completed.waiting, undefined);
 });

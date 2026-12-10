@@ -25,7 +25,7 @@ Bridge does not own Codex login credentials, model inference, external MCP provi
 ### Tunnel, external MCP and host UI
 Bridge manages the local Tunnel Runtime lifecycle and its local credentials. The upstream hosted Tunnel/Connector service and remote access authorization belong to the platform provider. Each device uses its own Tunnel; local registries are not automatically shared, and native Threads do not migrate between machines.
 External MCP providers implement their own services. Browser automation is executed by Codex through configured browser MCP tools; Bridge is not a browser agent. Git commands are executed by Codex in the local workspace; Bridge does not decide branch, merge, or release policy.
-Bridge provides MCP Apps resources and interaction contracts; the host renders them. Client support must be verified per host and must not be assumed universal.
+Bridge provides MCP Apps resources and interaction contracts. The host owns rendering, placement, reuse and confirmation-to-receipt association. Verify these behaviors per host. Use scoped text when a required UI capability is unavailable or unverified. Treat native acceptance, latest Turn state and pending requests as separate evidence.
 
 ## Engineering rules
 - Read the current source, relevant tests, and applicable docs before changing behavior. Treat the current main branch as the source of truth.

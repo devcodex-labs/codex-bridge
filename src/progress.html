@@ -521,7 +521,7 @@
     try {
       const intent = { action: name, scope: { ...scope, ...binding }, ...(text && { instruction: text }) };
       const prompt = name === 'refreshProgress'
-        ? 'Please provide a new progress report in this conversation. Use only read-only queries on the original device and Connector. Verify the epoch, Thread, Turn and admission generation with codex_progress_read using the exact scope below. Read the latest native events and history for that Turn and report the verified state and evidence. If the scope cannot be verified, report that and stop. Do not dispatch or re-dispatch work, resume or steer, create a Thread or Turn, change task bindings, or perform any other write.'
+        ? 'Please provide a new progress report in this conversation. Use only read-only queries on the original device and Connector. Verify the epoch, Thread, Turn and admission generation with codex_progress_read using the exact scope below. Read the latest native events and history for that Turn and report the verified state and evidence. Return the report only as text or a table, including any verified native request that needs attention. Do not call codex_progress_card, open any new card, or claim this message refreshed the existing card. If the scope cannot be verified, report that and stop. Do not dispatch or re-dispatch work, resume or steer, create a Thread or Turn, change task bindings, or perform any other write.'
         : 'Codex Bridge progress card intent. Verify scope and authorization before acting.';
       const result = await ask('ui/message', { role: 'user', content: [{ type: 'text', text:
         prompt + '\n' + JSON.stringify(intent) }] });
