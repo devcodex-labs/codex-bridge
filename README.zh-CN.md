@@ -226,6 +226,8 @@ codex-bridge configure --config .\bridge-config.json
 
 可选自启在 Windows 登录时或 Ubuntu 用户管理器启动时触发。用 `codex-bridge autostart status`、`codex-bridge autostart enable` 或 `codex-bridge autostart disable` 管理同一实例。Ubuntu 需要用户管理器和 linger。 [Windows 指南](docs/windows-workspace.md#windows-登录自启) · [Ubuntu 指南](docs/ubuntu-workspace.md)
 
+<a name="110-升级与回退"></a>
+
 ### 历史 1.1.0 升级与回退示例
 
 以下保留 1.1.0 的历史操作示例。交接记录中的 Windows 已安装构建为 1.1.1，sourceBase 为 `90fd3c22f42b720da13ba99516b648ca3a983dc2`。本仓库的 CUI01/CUI08 是源码候选，有独立的验证证据。升级前请核对实际安装构建及目标包。 [支持矩阵](docs/support-matrix.zh-CN.md)

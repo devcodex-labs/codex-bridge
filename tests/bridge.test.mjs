@@ -3422,6 +3422,22 @@ const elicitationForm = (properties = {}, required) => ({
 });
 
 test('progress reports form waiting independently of open, restricted and responding native actions', async t => {
+  await t.test('restricted form alone waits with only cancel available', async t => {
+    const f = await cardFixture(t);
+    const restricted = await f.request('restricted-form', elicitation, elicitationForm({ accessToken: { type: 'string' } }));
+    const { pendingRequests } = await f.receive();
+    assert.deepEqual(pendingRequests.map(request => [request.requestHandle, request.responding]),
+      [[restricted.requestHandle, false]]);
+    const preview = await f.detail(restricted);
+    assert.equal(preview.state, 'ready');
+    assert.equal(preview.restriction, 'credentialHandoff');
+    assert.deepEqual(preview.decisions, ['cancel']);
+    const snapshot = await f.bridge.progress({ epoch: 'e', threadId: f.threadId, turnId: f.turn.id });
+    assert.equal(snapshot.waiting, 'form');
+    assert.equal(snapshot.pendingApprovals, 1);
+    assert.deepEqual(f.connection.sent, []);
+  });
+
   const entered = Promise.withResolvers(), confirmation = Promise.withResolvers();
   const f = await cardFixture(t, { confirmLocal: async () => {
     entered.resolve();
@@ -3450,6 +3466,20 @@ test('progress reports form waiting independently of open, restricted and respon
     const snapshot = await progress();
     assert.equal(snapshot.waiting, 'form');
     assert.equal(snapshot.pendingApprovals, 2);
+    assert.deepEqual(f.connection.sent, []);
+
+    f.connection.emit('notification', { method: 'serverRequest/resolved', params: {
+      threadId: f.threadId, requestId: 'restricted-form'
+    } });
+    const { pendingRequests } = await f.receive();
+    assert.deepEqual(pendingRequests.map(request => [request.requestHandle, request.responding]),
+      [[ordinary.requestHandle, true]]);
+    const responding = await f.detail(ordinary);
+    assert.equal(responding.state, 'pending');
+    assert.equal(responding.decisions, undefined);
+    const respondingOnly = await progress();
+    assert.equal(respondingOnly.waiting, 'form');
+    assert.equal(respondingOnly.pendingApprovals, 1);
     assert.deepEqual(f.connection.sent, []);
   } finally {
     confirmation.resolve(false);

@@ -226,6 +226,8 @@ Use `codex-bridge status` for local readiness and `codex-bridge logs` for recent
 
 Optional auto-start starts the instance at Windows sign-in or Ubuntu user-manager startup. Run `codex-bridge autostart status`, `codex-bridge autostart enable` or `codex-bridge autostart disable` with the same configuration path. On Ubuntu, verify the user manager and linger first. [Windows guide](docs/en/windows-workspace.md#start-at-windows-sign-in) · [Ubuntu guide](docs/en/ubuntu-workspace.md)
 
+<a name="110-upgrade-and-rollback"></a>
+
 ### Historical 1.1.0 upgrade and rollback example
 
 The steps below document the 1.1.0 example. The handoff records Windows 1.1.1 installed from source base `90fd3c22f42b720da13ba99516b648ca3a983dc2`. This repository's CUI01/CUI08 work is a source candidate with separate evidence. For an upgrade, identify the actual installed build and verify the intended package. [Support matrix](docs/support-matrix.md)
