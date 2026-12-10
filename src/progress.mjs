@@ -456,8 +456,12 @@ export async function readProgress(scope, cursor, reads, resume) {
     view.waiting = ['userInput', 'form', 'url', 'approval'].find(kind => waiting.includes(kind));
     if (!view.waiting) delete view.waiting;
   }
-  if (currentActivity && !view.waiting) view.activity = { ...currentActivity, state: 'current' };
-  else if (activity?.last) view.activity = { ...activity.last, state: 'observed' };
+  const lastObservedActivity = activity?.last && { ...activity.last, state: 'observed' };
+  if (currentActivity && !view.waiting) {
+    view.activity = { ...currentActivity, state: 'current' };
+    // Bridge may need the last observation if its final event window check invalidates the current item.
+    view.lastObservedActivity = lastObservedActivity;
+  } else if (lastObservedActivity) view.activity = lastObservedActivity;
   else if (view.waiting) delete view.activity;
   return { ...view, ...(provisional && { terminalUnconfirmed: true }), notices: [...notices] };
 }

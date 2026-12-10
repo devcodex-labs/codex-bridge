@@ -1162,7 +1162,7 @@ export class Bridge {
     if (args.continuation !== undefined && typeof resume?.eventCursor !== 'string') throw scopeError('Invalid progress continuation');
     const progress = { admission, turnId, fromReceipt: resume?.rpcId };
     let eventTail;
-    const view = await readProgress(scope, args.cursor, {
+    const { lastObservedActivity, ...view } = await readProgress(scope, args.cursor, {
       receive: async options => {
         const page = await this.receive(options);
         eventTail = page.window?.last;
@@ -1197,8 +1197,10 @@ export class Bridge {
         if (view.verification) view.verification.prior = true;
       }
       if (!stillActive || eventTail === undefined || latestTail !== eventTail) {
-        if (view.activity?.state === 'current') view.activity.state = 'observed';
-        if (view.activity === null) delete view.activity;
+        if (view.activity?.state === 'current' || view.activity === null) {
+          if (lastObservedActivity) view.activity = lastObservedActivity;
+          else delete view.activity;
+        }
       }
       if (!stillActive) {
         Object.assign(view, { state: 'unverified', status: 'unknown' });

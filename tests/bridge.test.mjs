@@ -1563,6 +1563,57 @@ test('CUI02-R02 progress downgrades an item that completes after its event windo
   assert.deepEqual(connection.sent, []);
 });
 
+test('CUI02-R03 progress keeps the latest observed item when an older current item loses verification', async t => {
+  const { bridge, connection, a, start, call } = await fixture(t, { deviceId: 'a'.repeat(64) });
+  const threadId = await start(a);
+  const { card: { scope } } = await call('turn/start', { threadId, input: turnInput });
+  const { read } = await progressSdk(t, bridge);
+  const emit = (phase, id) => connection.emit('notification', { method: 'item/' + phase,
+    params: { threadId, turnId: scope.turnId, item: {
+      id, type: 'commandExecution', status: phase === 'started' ? 'inProgress' : 'completed'
+    } } });
+
+  const positions = [];
+  let newerFinish;
+  const receive = bridge.events.receive.bind(bridge.events);
+  t.mock.method(bridge.events, 'receive', async args => {
+    const page = await receive(args);
+    positions.push([args.limit, args.maxBytes, args.waitMs]);
+    if (positions.length === 1) {
+      newerFinish = page.messages.find(({ message }) =>
+        message.method === 'item/completed' && message.params.item.id === 'newer-command').sequence;
+    }
+    if (positions.length === 2) {
+      assert.equal(page.messages.length, 0);
+      emit('completed', 'older-command');
+    }
+    return page;
+  });
+  emit('started', 'older-command');
+  emit('started', 'newer-command');
+  emit('completed', 'newer-command');
+
+  const initial = (await read(scope)).structuredContent;
+  assert.equal(initial.activity.state, 'current');
+  assert.equal(initial.activity.phase, 'started');
+  assert.ok(initial.activity.sequence < newerFinish);
+  const raced = (await read({ ...scope, ...progressPosition(initial) })).structuredContent;
+  assert.equal(raced.status, 'inProgress');
+  assert.equal(raced.activeTurnVerified, true);
+  assert.ok(raced.notices.includes('eventMore'));
+  assert.deepEqual(raced.activity, { kind: 'commandExecution', phase: 'finished', sequence: newerFinish, state: 'observed' });
+  assert.equal(Object.hasOwn(raced, 'lastObservedActivity'), false);
+
+  const refreshed = (await read({ ...scope, ...progressPosition(raced) })).structuredContent;
+  assert.equal(refreshed.activity.state, 'observed');
+  assert.equal(refreshed.activity.phase, 'finished');
+  assert.ok(refreshed.activity.sequence > newerFinish);
+  assert.ok(!refreshed.notices.includes('eventMore'));
+  assert.deepEqual(positions, [[16, 24 * 1024, 0], [16, 24 * 1024, 0], [16, 24 * 1024, 0]]);
+  assert.equal(connection.history.filter(({ method }) => method === 'turn/start').length, 1);
+  assert.deepEqual(connection.sent, []);
+});
+
 test('CUI02 progress rechecks current activity when completion follows the last event read', async t => {
   const { bridge, connection, a, start, call } = await fixture(t, { deviceId: 'a'.repeat(64) });
   const threadId = await start(a);
