@@ -1524,6 +1524,45 @@ test('CUI02 progress downgrades unapplied or incomplete activity evidence withou
   }
 });
 
+test('CUI02-R02 progress downgrades an item that completes after its event window is read', async t => {
+  const { bridge, connection, a, start, call } = await fixture(t, { deviceId: 'a'.repeat(64) });
+  const threadId = await start(a);
+  const { card: { scope } } = await call('turn/start', { threadId, input: turnInput });
+  const { read } = await progressSdk(t, bridge);
+  const item = { id: 'late-command', type: 'commandExecution' };
+  connection.emit('notification', { method: 'item/started', params: { threadId, turnId: scope.turnId,
+    item: { ...item, status: 'inProgress' } } });
+  const positions = [];
+  const receive = bridge.events.receive.bind(bridge.events);
+  t.mock.method(bridge.events, 'receive', async args => {
+    const page = await receive(args);
+    positions.push([args.limit, args.maxBytes, args.waitMs]);
+    if (positions.length === 1) connection.emit('notification', { method: 'item/completed',
+      params: { threadId, turnId: scope.turnId, item: { ...item, status: 'completed', exitCode: 0 } } });
+    return page;
+  });
+
+  const first = (await read(scope)).structuredContent;
+  assert.equal(first.state, 'ready');
+  assert.equal(first.status, 'inProgress');
+  assert.equal(first.activeTurnVerified, true);
+  assert.equal(first.activity.state, 'observed');
+  assert.equal(first.activity.phase, 'started');
+  assert.ok(first.notices.includes('eventMore'));
+  assert.deepEqual(positions, [[16, 24 * 1024, 0]]);
+  const refreshed = (await read({ ...scope, ...progressPosition(first) })).structuredContent;
+  assert.equal(refreshed.activity.state, 'observed');
+  assert.equal(refreshed.activity.phase, 'finished');
+  assert.ok(refreshed.activity.sequence > first.activity.sequence);
+  assert.deepEqual(refreshed.verification, { exitCode: 0 });
+  assert.equal(refreshed.status, 'inProgress');
+  assert.equal(refreshed.activeTurnVerified, true);
+  assert.ok(!refreshed.notices.includes('eventMore'));
+  assert.deepEqual(positions, [[16, 24 * 1024, 0], [16, 24 * 1024, 0]]);
+  assert.deepEqual(connection.history.filter(({ method }) => method === 'turn/start').length, 1);
+  assert.deepEqual(connection.sent, []);
+});
+
 test('CUI02 progress rechecks current activity when completion follows the last event read', async t => {
   const { bridge, connection, a, start, call } = await fixture(t, { deviceId: 'a'.repeat(64) });
   const threadId = await start(a);
@@ -1545,6 +1584,13 @@ test('CUI02 progress rechecks current activity when completion follows the last 
   const lastRunningRead = (await read(scope)).structuredContent;
   assert.equal(lastRunningRead.activity.state, 'observed');
   assert.equal(lastRunningRead.activeTurnVerified, undefined);
+  assert.equal(lastRunningRead.state, 'unverified');
+  assert.equal(lastRunningRead.status, 'unknown');
+  assert.equal(lastRunningRead.waiting, undefined);
+  assert.equal(lastRunningRead.elapsedMsAtRead, undefined);
+  assert.equal(lastRunningRead.durationMs, undefined);
+  assert.ok(lastRunningRead.notices.includes('eventMore'));
+  assert.ok(lastRunningRead.cursor && lastRunningRead.continuation);
 
   t.mock.restoreAll();
   const completed = (await read({ ...scope, ...progressPosition(lastRunningRead) })).structuredContent;

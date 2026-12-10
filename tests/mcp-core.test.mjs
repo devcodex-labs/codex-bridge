@@ -240,6 +240,7 @@ test('MCP progress resource opens and refreshes only through read-only tools', a
   assert.match(client.getInstructions(), /each encoded stdio message at 8 MiB/);
   assert.match(client.getInstructions(), /Only link to genuinely accessible files/);
   assert.match(card.description, /explicit historical viewing/);
+  assert.match(card.description, /stage \(current native plan step with a fallback to current or last observed execution activity when no usable plan is available\)/);
   assert.doesNotMatch(card.description, /immediately after.*acceptance/);
   assert.doesNotMatch(resource.contents[0].text, /\bfetch\s*\(|\b(?:WebSocket|XMLHttpRequest|innerHTML|localStorage|indexedDB|codex_approval_submit)\b/);
   const scope = { epoch: 'fixture', threadId: 'thread', turnId: 'turn' };
@@ -858,9 +859,10 @@ test('CUI02 progress UI clears an empty Plan and describes only verified activit
   assert.equal(n('stage').textContent, '最近观察到的开始 · 命令执行');
   assert.equal(n('status').textContent, '等待处理 MCP 表单请求');
 
-  host.selectLanguage('en');
   await refresh({ plan: [], activity: null });
-  assert.equal(n('stage').textContent, 'Task accepted. Waiting for the first verified execution event.');
+  assert.equal(n('stage').textContent, '任务已接收，等待可核实且可在此卡片显示的执行活动。');
+  host.selectLanguage('en');
+  assert.equal(n('stage').textContent, 'Task accepted. Waiting for a verified execution activity this card can show.');
   await refresh({ plan: [] });
   assert.equal(n('stage').textContent, 'Waiting for verified stage information.');
   await refresh({ plan: [], activity: current });
@@ -868,6 +870,68 @@ test('CUI02 progress UI clears an empty Plan and describes only verified activit
   await refresh({ status: 'completed', plan: [], activity: observed, durationMs: 420 });
   assert.equal(n('stageSection').hidden, true);
   assert.equal(n('planCount').hidden, true);
+});
+
+test('CUI02-R02 progress shows incomplete evidence without Plan or displayable activity', async t => {
+  for (const [notices, expected] of [
+    [['gap'], /事件窗口存在缺口/],
+    [['eventTruncated'], /部分事件详情已截断/],
+    [['eventMore'], /下次读取可查看后续执行事件/],
+    [['gap', 'eventTruncated', 'eventMore'], /部分事件详情已截断.*下次读取可查看后续执行事件/]
+  ]) {
+    const host = await openProgress(t, undefined, progressResult({ notices }));
+    const n = id => host.nodes.get(id);
+    assert.equal(n('planSection').hidden, true);
+    assert.equal(n('stage').textContent, '执行活动证据不完整。');
+    assert.equal(n('warning').hidden, false);
+    assert.match(n('alerts').textContent, expected);
+    assert.equal(n('noReplay').hidden, true);
+    host.hide();
+  }
+
+  const wait = await openProgress(t, undefined, progressResult({ notices: ['gap'], waiting: 'userInput', activity: null }));
+  assert.equal(wait.nodes.get('status').textContent, '等待用户回答');
+  assert.match(wait.nodes.get('waitHint').textContent, /回答原生问题.*事件窗口存在缺口/);
+  assert.equal(wait.nodes.get('warning').hidden, true);
+  assert.doesNotMatch(wait.nodes.get('stage').textContent, /任务已接收/);
+  wait.hide();
+
+  const priority = await openProgress(t, undefined, progressResult({
+    notices: ['threadFault', 'eventTruncated'], components: ['updated']
+  }));
+  assert.equal(priority.nodes.get('status').textContent, '状态未知');
+  assert.match(priority.nodes.get('alerts').children[0].textContent, /无法确认任务状态/);
+  assert.equal(priority.nodes.get('alerts').children[1].textContent, '执行活动证据不完整。');
+  assert.match(priority.nodes.get('noReplay').textContent, /请勿重复派发/);
+  priority.hide();
+});
+
+test('CUI02-R02 progress first frame of an unverified Turn allows only scoped verification', async t => {
+  const admission = { deviceId: 'a'.repeat(64), admissionGeneration: 'generation-1' };
+  const host = await openProgress(t, undefined, progressResult({ ...admission, state: 'unverified', status: 'unknown',
+    notices: ['eventMore'], activity: { kind: 'commandExecution', phase: 'started', sequence: 2, state: 'observed' } }),
+  { message: { text: {} } });
+  const n = id => host.nodes.get(id);
+  assert.equal(n('status').textContent, '状态未知');
+  assert.equal(n('stageSection').hidden, true);
+  assert.equal(n('elapsedRow').hidden, true);
+  assert.equal(n('inspect').hidden, false);
+  for (const action of ['supplement', 'interrupt', 'handlePending', 'continueTask', 'viewResult']) assert.equal(n(action).hidden, true);
+  assert.equal(n('messageRefresh').disabled, true);
+  assert.match(n('noReplay').textContent, /请勿重复派发/);
+  const refresh = host.click('refresh');
+  assert.equal(host.sent.at(-1).message.method, 'tools/call');
+  assert.deepEqual(JSON.parse(JSON.stringify(host.sent.at(-1).message.params)), {
+    name: 'codex_progress_read', arguments: { ...progressScope, expectedDeviceId: admission.deviceId,
+      expectedAdmissionGeneration: admission.admissionGeneration, cursor: 'first-cursor', continuation: fixtureContinuation }
+  });
+  host.receive({ id: host.sent.at(-1).message.id, result: progressResult({ ...admission, status: 'completed', durationMs: 420 }) });
+  await refresh;
+  assert.equal(n('status').textContent, '已完成');
+  assert.match(n('elapsed').textContent, /0\.42/);
+  assert.equal(n('viewResult').hidden, false);
+  assert.equal(n('interrupt').hidden, true);
+  assert.equal(host.timerCount(60000), 0);
 });
 
 test('CUI02 progress reserves the signed 16 KiB budget for native plan and history receipts', async () => {

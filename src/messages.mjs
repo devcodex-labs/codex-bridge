@@ -303,6 +303,10 @@ export class ThreadEvents {
     return t.generation;
   }
   generation(id) { return this.#threads.get(id)?.admitted ? this.#threads.get(id).generation : undefined; }
+  lastSequence(id) {
+    const thread = this.#threads.get(id);
+    return thread?.admitted ? thread.sequence : undefined;
+  }
   get usage() { return { bytes: this.#bytes, budget: this.contentBudget, earlyWindows: this.#early.size }; }
   get windowCount() { return this.#threads.size; }
   release(id) {

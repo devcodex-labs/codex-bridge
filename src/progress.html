@@ -210,7 +210,9 @@
     planLabel: ['Current plan', '当前计划'], planned: ['Pending', '待处理'],
     stageLabel: ['Current stage', '当前阶段'], completedLabel: ['Completed plan steps', '已完成计划项'],
     stageUnavailable: ['Waiting for verified stage information.', '等待可核实的阶段信息。'],
-    stageAwaitingEvent: ['Task accepted. Waiting for the first verified execution event.', '任务已接收，等待首条可核实的执行事件。'],
+    stageAwaitingActivity: ['Task accepted. Waiting for a verified execution activity this card can show.',
+      '任务已接收，等待可核实且可在此卡片显示的执行活动。'],
+    stageIncomplete: ['Execution activity evidence is incomplete.', '执行活动证据不完整。'],
     activityLabel: ['Execution activity', '执行活动'],
     activityCurrent: ['Current activity', '当前活动'],
     activityStarted: ['Last observed start', '最近观察到的开始'],
@@ -422,9 +424,12 @@
     elements.status.setAttribute('data-tone', tones[display] ?? '');
     elements.statusRow.hidden = !!scope && !layout.includes('status') && !closed && !blocked && !issues.length &&
       !view?.unverified && view?.status !== 'unknown';
+    const evidenceWarnings = blocked || closed ? [] : (view?.notices ?? []).filter(n => activityEvidenceWarnings.has(n) &&
+      (n !== 'gap' || !view.notices.includes('eventTruncated')));
+    const evidenceText = evidenceWarnings.map(label).join(' ');
     elements.waitHint.hidden = !layout.includes('waiting') || !wait || display !== wait[0];
     if (!elements.waitHint.hidden) elements.waitHint.textContent =
-      (elements.statusRow.hidden ? label(wait[0]) + ' · ' : '') + label(wait[1]);
+      (elements.statusRow.hidden ? label(wait[0]) + ' · ' : '') + label(wait[1]) + (evidenceText ? ' ' + evidenceText : '');
     elements.refresh.disabled = !scope || blocked || busy || closed;
     elements.metrics.hidden = !view || blocked || closed || (view.unverified || issues.length > 0) && !view.verifiedTerminal;
     if (view) {
@@ -465,8 +470,8 @@
     elements.stageSection.hidden = !layout.includes('stage') || view?.status !== 'inProgress' ||
       (!hasStage && !activity && !waitingForStage);
     elements.stageLabel.textContent = label(!hasStage && activity ? 'activityLabel' : 'stageLabel');
-    let stageText = label(activity === null && current && activeView && !shownOutdated && !view.waiting
-      ? 'stageAwaitingEvent' : 'stageUnavailable');
+    let stageText = label(evidenceWarnings.length ? 'stageIncomplete' :
+      activity === null && current && activeView && !shownOutdated && !view.waiting ? 'stageAwaitingActivity' : 'stageUnavailable');
     if (hasStage) stageText = activeSteps[0].step;
     else if (activity) {
       const activityCurrent = activity.state === 'current' && current && activeView && !shownOutdated && !view.waiting &&
@@ -492,9 +497,8 @@
     elements.acceptance.textContent = label('acceptance');
     const alerts = [...new Set([...issues, ...(view?.notices ?? []).filter(n => caution.has(n)), ...(view?.nativeError ? ['nativeError'] : [])])];
     const warnReplay = display === 'unknown' || alerts.some(k => !['nativeError', 'historyPending', 'conflictingDuration'].includes(k));
-    const evidenceWarnings = activity && !wait && !alerts.length ? view.notices.filter(n => activityEvidenceWarnings.has(n) &&
-      (n !== 'gap' || !view.notices.includes('eventTruncated'))) : [];
-    const visibleAlerts = [...alerts, ...evidenceWarnings];
+    const visibleAlerts = !elements.waitHint.hidden || !evidenceWarnings.length ? alerts :
+      alerts.length ? [...alerts, 'stageIncomplete'] : evidenceWarnings;
     elements.warning.hidden = !visibleAlerts.length && !warnReplay;
     elements.warning.setAttribute('data-tone', view?.nativeError ? 'danger' : '');
     elements.alerts.replaceChildren(...visibleAlerts.map(k => row(k === 'nativeError' ? taskErrorLabel(view?.nativeErrorDetails) : label(k))));

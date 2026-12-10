@@ -1161,8 +1161,13 @@ export class Bridge {
     const resume = args.continuation === undefined ? undefined : this.#progressContinuations.open(args.continuation, admissionScope, args.cursor);
     if (args.continuation !== undefined && typeof resume?.eventCursor !== 'string') throw scopeError('Invalid progress continuation');
     const progress = { admission, turnId, fromReceipt: resume?.rpcId };
+    let eventTail;
     const view = await readProgress(scope, args.cursor, {
-      receive: options => this.receive(options),
+      receive: async options => {
+        const page = await this.receive(options);
+        eventTail = page.window?.last;
+        return page;
+      },
       pending: () => { checkBinding(); return this.pending.list(threadId); },
       query: (method, params) => {
         checkBinding();
@@ -1180,12 +1185,29 @@ export class Bridge {
       active: () => this.#activeTurn(threadId, admission, turnId)
     }, resume);
     checkBinding();
-    // Report current activity only after the final admission check, never from history alone.
-    const stillActive = view.state === 'ready' && view.status === 'inProgress' && !view.terminalUnconfirmed && !view.nativeError &&
-      this.#activeTurn(threadId, admission, turnId);
-    if (!stillActive && view.activity?.state === 'current') view.activity.state = 'observed';
-    if (!stillActive && view.activity === null) delete view.activity;
-    const activeTurnVerified = stillActive && this.deviceId && args.expectedAdmissionGeneration === admission.generation;
+    const projectedRunning = view.state === 'ready' && view.status === 'inProgress';
+    const stillActive = projectedRunning && this.#activeTurn(threadId, admission, turnId);
+    if (projectedRunning) {
+      // Compare the position captured by the read, leaving any newer events to the existing cursor.
+      const latestTail = this.events.lastSequence(threadId);
+      const unread = latestTail > eventTail;
+      if (unread && !view.notices.includes('eventMore')) view.notices.push('eventMore');
+      if (unread) {
+        if (view.plan) view.planStale = true;
+        if (view.verification) view.verification.prior = true;
+      }
+      if (!stillActive || eventTail === undefined || latestTail !== eventTail) {
+        if (view.activity?.state === 'current') view.activity.state = 'observed';
+        if (view.activity === null) delete view.activity;
+      }
+      if (!stillActive) {
+        Object.assign(view, { state: 'unverified', status: 'unknown' });
+        delete view.waiting;
+        delete view.pendingApprovals;
+      }
+    }
+    const activeTurnVerified = stillActive && !view.terminalUnconfirmed && !view.nativeError &&
+      this.deviceId && args.expectedAdmissionGeneration === admission.generation;
     return { ...view, ...(this.deviceId && { deviceId: this.deviceId, admissionGeneration: admission.generation }),
       ...(activeTurnVerified && { activeTurnVerified: true }) };
   }
