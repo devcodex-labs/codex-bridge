@@ -9,7 +9,7 @@ Codex Bridge connects ChatGPT to your local Codex so you can turn a design discu
 ## Why Codex Bridge?
 
 1. **Combine analysis and execution.** Discuss requirements, compare designs and weigh risks in ChatGPT, then use local Codex to inspect code, make changes and run tests. Either can help with planning. Choose the division of work that fits the task.
-2. **Check the implementation independently.** Ask the host to use a separate Codex session to review the agreed requirements, actual diff and test evidence. This reduces reliance on the implementer's own account. Native Codex can also review changes. A separate session alone guarantees neither independence nor correctness.
+2. **Check the implementation independently.** Ask the host to check the agreed requirements, actual source changes and test evidence directly where authorized. Codex can bring back original evidence and help challenge the analysis. The host makes its own judgment, states any evidence gaps and adds separate verification as the risk warrants.
 3. **Turn project context into a task.** Use the conversation history, memory, project information, preferences and decisions actually available to ChatGPT. Confirm key constraints before dispatch. Codex may have its own memory. Bridge neither retrieves ChatGPT memory nor synchronizes all conversations.
 4. **Separate development, review and verification.** The host can assign different roles to different native sessions. If work runs in parallel, the host or user coordinates it and isolates workspaces where needed. Bridge relays requests and results.
 5. **Decide with evidence from the machine.** Read the current repository, uncommitted diff, dependencies, environment, command output, test results and native task state where available. Ask for direct readback when a summary is insufficient. Evidence can be partial.
@@ -23,7 +23,7 @@ Bridge is useful for maintainers, technical leads and solo developers who discus
 
 - **Work in an existing repository.** Have local Codex inspect code, implement a change or run tests under its native permissions. Read back actual task state, command output and test evidence when available.
 - **Follow and resume native work.** Start or resume Codex threads and turns, and choose models, reasoning effort and collaboration modes supported by your local Codex. Answer supported native Plan questions in ChatGPT. The progress card can refresh task state and display native duration when available. Refresh behavior varies by host and client.
-- **Organize development and review.** Ask the host to keep separate Codex sessions for implementation and independent verification. The host or user decides how to coordinate them. Bridge relays scoped requests and results.
+- **Organize development and review.** The host or user can choose separate Codex sessions when the task calls for them. Bridge relays scoped requests and results.
 - **Keep work running in the background.** The managed launcher supports status checks, logs and optional sign-in startup. Supported native approvals are forwarded, with independent local confirmation when required.
 
 ## How it fits with other Codex tools
@@ -72,7 +72,7 @@ Bridge provides no agent loop, execution engine, remote desktop or separate file
 
 ### Example: from design to review
 
-> Use the architecture constraints we agreed on in this project. Restate the ones you can actually see and ask me to confirm anything missing. Have local Codex read the authorized repository and compare two approaches before editing. After I choose an approach, dispatch the implementation to a Codex session. Then ask a separate session to review the agreed requirements and actual diff and rerun the relevant tests. Bring back the commands, test outcomes, discrepancies and open questions so I can make the decision. Do not commit or publish.
+> Use our agreed architecture constraints and identify any that need confirmation. Compare the approaches yourself using the authorized sources. Ask local Codex for scoped original evidence or a technical challenge where useful. Once I choose an approach, have Codex implement and test it. Review the actual diff and test results yourself. Add a separate check only if the risk or evidence warrants it. Report the commands, outcomes and open questions. Wait for my authorization to commit or publish.
 
 ### Before you connect
 
@@ -139,7 +139,7 @@ If a conversation can access only one connector, select the intended connector i
 
 Ordinary queries and verified synchronous results use text. For longer work that needs tracking, the host checks the original Turn and pending requests after native acceptance. With supported placement, the host explains the verified state in visible text first and puts only the necessary progress cards at the end. Use the same project and task key when following up. [Progress and task routing](docs/architecture.md#read-only-chat-progress)
 
-The top **Refresh Progress** button and timer read the Turn in place. The bottom **Refresh Progress** button asks a host with card text-message support for a report on the same scope. The host must reply in text without creating cards or Turns or sending writes. For this candidate, evidence comes from fixtures, the SDK and iframe simulation. CUI06 covers actual message delivery, tool calls and visible order. [Support matrix](docs/support-matrix.md)
+The top **Refresh Progress** button and timer read the original Turn in place. The card shows whether the last verified check was initial, automatic or manual. When visible and supported by the host, it schedules a check every 60 seconds. The bottom button asks a host with card text-message support for a concise text or table report in the user's language. The report distinguishes native status from engineering acceptance and covers relevant evidence, blockers and next steps. The request uses the same scope and authorizes zero new cards, Turns or writes. Fixture, SDK and iframe evidence covers the local paths. Live report rendering and Android automatic delivery still need host verification. [Support matrix](docs/support-matrix.md)
 
 If a refresh reports an unknown state after completion, the card shows the current state as unknown and labels the last verified terminal evidence as history. Inspect the original Turn before deciding what to do next.
 

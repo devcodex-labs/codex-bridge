@@ -227,9 +227,13 @@
     acceptance: ['Task acceptance is unconfirmed. Check test results and final evidence in the conversation.',
       '任务验收尚未确认。请在会话中核对测试结果和最终证据。'],
     lastRead: ['Last successful check', '最近成功查询'],
+    noSuccessfulRead: ['No verified check yet.', '尚无已核实的查询结果。'],
+    initialRead: ['Initial read', '初始读取'], automaticRead: ['Automatic read', '自动读取'], manualRead: ['Manual read', '手动读取'],
     readAgeWarning: ['No successful check for over two minutes. The displayed progress may be outdated.',
       '超过 2 分钟未成功查询，显示的进度可能已过时。'],
-    autoRefresh: ['Refreshes every 60 seconds while visible', '可见时每 60 秒自动刷新'],
+    autoRefresh: ['Scheduled to check every 60 seconds while visible if the host supports it.',
+      '卡片可见且宿主支持时，计划每 60 秒检查一次。'],
+    autoRefreshPaused: ['Automatic checks are paused while the card is hidden.', '卡片隐藏时暂停自动检查。'],
     priorPlan: ['Last verified plan', '上次核实的计划'],
     inputHint: ['Return to this conversation to answer the native question.', '请回到当前会话回答原生问题。'],
     approvalHint: ['Return to this conversation to review the pending request.', '请回到当前会话核对待审批请求。'],
@@ -355,7 +359,7 @@
   const actionNames = ['supplement', 'supplementSend', 'supplementCancel', 'interrupt', 'interruptConfirm', 'interruptCancel', 'handlePending', 'viewResult', 'nextStep', 'continueTask', 'inspectFailure', 'inspect'];
   const actionNodes = Object.fromEntries([...actionNames, 'actionArea', 'actionStatus', 'supplementText']
     .map(key => [key, document.getElementById(key)]));
-  let screen = 'connecting', view, issues = [], lastRead, lastReadTick;
+  let screen = 'connecting', view, issues = [], lastRead, lastReadTick, lastReadSource;
   const waitLabels = { userInput: ['waitingForInput', 'inputHint'], approval: ['waitingForApproval', 'approvalHint'],
     form: ['waitingForForm', 'formHint'], url: ['waitingForAuthorization', 'urlHint'] };
 
@@ -385,13 +389,14 @@
       elements.terminalHistory.textContent = `${label('historicalState')} · ${label(history)}` + (number(prior)
         ? ` · ${new Intl.NumberFormat(language, { maximumFractionDigits: 3 }).format(prior / 1000)}${language === 'zh-CN' ? ' 秒' : ' s'}` : '');
     }
-    elements.lastRead.hidden = !layout.includes('updated') || lastRead === undefined || closed;
-    if (!elements.lastRead.hidden) {
+    elements.lastRead.hidden = !layout.includes('updated') || !scope || closed;
+    if (!elements.lastRead.hidden && lastRead === undefined) elements.lastRead.textContent = label('noSuccessfulRead');
+    if (!elements.lastRead.hidden && lastRead !== undefined) {
       const age = since(lastReadTick);
       const unit = age >= 3_600_000 ? 'hour' : age >= 60_000 ? 'minute' : 'second';
       const divisor = unit === 'hour' ? 3_600_000 : unit === 'minute' ? 60_000 : 1000;
       const relative = new Intl.RelativeTimeFormat(language, { numeric: 'auto' }).format(-Math.floor(age / divisor), unit);
-      elements.lastRead.textContent = label('lastRead') + ' · ' + new Date(lastRead).toLocaleString(language) + ' · ' + relative;
+      elements.lastRead.textContent = label('lastRead') + ' · ' + new Date(lastRead).toLocaleString(language) + ' · ' + relative + ' · ' + label(lastReadSource);
     }
     elements.readAgeWarning.hidden = !shownOutdated;
     elements.readAgeWarning.textContent = label('readAgeWarning');
@@ -439,8 +444,8 @@
     shownOutdated = readIsOld();
     renderActions();
     renderClock();
-    elements.autoRefresh.hidden = !activeView || !canRefreshAutomatically();
-    elements.autoRefresh.textContent = label('autoRefresh');
+    elements.autoRefresh.hidden = !automaticRefreshEnabled();
+    elements.autoRefresh.textContent = label(document.visibilityState === 'hidden' ? 'autoRefreshPaused' : 'autoRefresh');
     const current = !blocked && !closed && !view?.unverified && !issues.length && view?.status !== 'unknown';
     const stalePlan = !current || view?.planStale || shownOutdated || view?.notices.includes('threadFault');
     const plan = !blocked && !closed ? view?.plan : undefined;
@@ -557,7 +562,8 @@
     try {
       const intent = { action: name, scope: { ...scope, ...binding }, ...(text && { instruction: text }) };
       const prompt = name === 'refreshProgress'
-        ? 'Please provide a new progress report in this conversation. Use only read-only queries on the original device and Connector. Verify the epoch, Thread, Turn and admission generation with codex_progress_read using the exact scope below. Read the latest native events and history for that Turn and report the verified state and evidence. Return the report only as text or a table, including any verified native request that needs attention. Do not call codex_progress_card, open any new card, or claim this message refreshed the existing card. If the scope cannot be verified, report that and stop. Do not dispatch or re-dispatch work, resume or steer, create a Thread or Turn, change task bindings, or perform any other write.'
+        ? 'Please provide a new progress report in this conversation. Use only read-only queries on the original device and Connector. Verify the epoch, Thread, Turn and admission generation with codex_progress_read using the exact scope below. Read the latest native events and history for that Turn and report the verified state and evidence. Return the report only as text or a table, including any verified native request that needs attention. Do not call codex_progress_card, open any new card, or claim this message refreshed the existing card. If the scope cannot be verified, report that and stop. Do not dispatch or re-dispatch work, resume or steer, create a Thread or Turn, change task bindings, or perform any other write. A refresh does not authorize further work. ' +
+          'Use the language the user is currently using and the task context. Start with verified native status and distinguish it from engineering acceptance. Summarize completed, current and remaining work, key evidence, unknowns or blockers, and the next step and whether the user needs to act. Omit inapplicable details. Keep intermediate work notes, raw diagnostics, parameters and unrelated IDs out of the visible reply. When explicitly requested, include only relevant, authorized and redacted evidence.'
         : 'Codex Bridge progress card intent. Verify scope and authorization before acting.';
       const result = await ask('ui/message', { role: 'user', content: [{ type: 'text', text:
         prompt + '\n' + JSON.stringify(intent) }] });
@@ -635,7 +641,7 @@
     try { const url = new URL(origin); return /^https?:$/.test(url.protocol) && origin === url.origin; } catch { return false; }
   }
 
-  function apply(data) {
+  function apply(data, readSource) {
     ({ cursor, continuation } = data);
     const facts = Array.isArray(data.notices) ? data.notices.filter(n =>
       caution.has(n) || activityEvidenceWarnings.has(n)) : [];
@@ -662,6 +668,7 @@
     if (confirmed) {
       lastRead = Date.now();
       lastReadTick = performance.now();
+      lastReadSource = readSource;
     }
     const planStale = data.planStale === true || (data.plan === undefined && !!view?.plan) ||
       data.notices?.includes?.('eventTruncated') || (data.plan === undefined && data.notices?.includes?.('gap'));
@@ -791,7 +798,7 @@
       const order = layout.includes('status') ? layout : ['status', ...layout];
       elements.components.replaceChildren(...order.map(key => componentNodes[key]));
       blocked = false;
-      apply(data);
+      apply(data, 'initialRead');
       nextRefresh = Date.now() + refreshInterval;
       scheduleRefresh();
     } catch (error) {
@@ -800,8 +807,11 @@
     }
     render();
   }
+  function automaticRefreshEnabled() {
+    return initialized && !!scope && !closed && !blocked && !terminal.has(view?.status);
+  }
   function canRefreshAutomatically() {
-    return initialized && !!scope && !closed && !blocked && !terminal.has(view?.status) && document.visibilityState !== 'hidden';
+    return automaticRefreshEnabled() && document.visibilityState !== 'hidden';
   }
   function scheduleRefresh() {
     clearTimeout(refreshTimer);
@@ -834,7 +844,7 @@
       if (closed) return;
       if (!sameScope(data.scope) || (binding && (binding.expectedDeviceId !== data.deviceId ||
           binding.expectedAdmissionGeneration !== data.admissionGeneration))) readFailure('scopeChanged');
-      else apply(data);
+      else apply(data, automatic ? 'automaticRead' : 'manualRead');
     } catch (error) {
       if (!closed) readFailure(error.message);
     } finally {

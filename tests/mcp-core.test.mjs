@@ -46,6 +46,16 @@ test('progress and approval cards fill their iframe and wrap long content at nar
 });
 
 // Real SDK, fixture Bridge: verifies transport/tool metadata, not native Codex execution.
+function assertProgressReportGuidance(guidance) {
+  assert.match(guidance, /language the user is currently using and the task context/);
+  assert.match(guidance, /verified native status and distinguish it from engineering acceptance/);
+  assert.match(guidance, /completed, current and remaining work, key evidence, unknowns or blockers, and the next step and whether the user needs to act/);
+  assert.match(guidance, /Omit inapplicable details/);
+  assert.match(guidance, /Keep intermediate work notes, raw diagnostics, parameters and unrelated IDs out of the visible reply/);
+  assert.match(guidance, /When explicitly requested, include only relevant, authorized and redacted evidence/);
+  assert.match(guidance, /A refresh does not authorize further work/);
+}
+
 test('official MCP HTTP discovery, auth, four tools and reconnect', async t => {
   const history = [];
   const bridge = { sanitize: v => v };
@@ -72,13 +82,19 @@ test('official MCP HTTP discovery, auth, four tools and reconnect', async t => {
   const advisory = a.getInstructions();
   assert.match(advisory, /host independently analyzes requirements and architecture/);
   assert.match(advisory, /Codex performs native local execution, tests and verification/);
+  assert.match(advisory, /Use authorized requirements, source, diffs and test evidence directly when available/);
+  assert.match(advisory, /Ask Codex for scoped original evidence when needed/);
+  assert.match(advisory, /Delegation, summaries, review votes and native completion cannot establish an independent host judgment/);
+  assert.match(advisory, /State material evidence gaps and choose extra verification according to risk/);
+  assert.match(advisory, /assist analysis, challenge assumptions and implement changes/);
+  assert.match(advisory, /Simple tasks can run directly in Default/);
   assert.match(advisory, /methods advertised by bridge\/status/);
   assert.match(advisory, /does not expose Goal mutations or native Review dispatch/);
-  assert.match(advisory, /Reconcile unknown writes/);
+  assert.match(advisory, /Reconcile unknown or expired writes read-only in the original scope/);
   assert.match(advisory, /chrome_dedicated by default/);
   assert.match(advisory, /chrome_headless for explicitly requested isolated work without human interaction/);
-  assert.match(advisory, /ask before switching profiles/);
-  assert.match(advisory, /Native Codex selects the actual MCP tools/);
+  assert.match(advisory, /Honor the selected profile.*get authorization before switching/);
+  assert.match(advisory, /Native Codex selects browser tools/);
   assert.equal(b.getInstructions(), advisory);
   const { tools } = await a.listTools();
   assert.deepEqual(tools.map(x => x.name).sort(), ['codex_call', 'codex_query', 'codex_receive', 'codex_respond']);
@@ -236,6 +252,7 @@ test('MCP progress resource opens and refreshes only through read-only tools', a
   }
   assert.match(refresh.description, /verify activeTurnVerified: true on the exact original Connector/);
   assert.match(client.getInstructions(), /bottom refresh message requests text or a table.*Do not call codex_progress_card/);
+  assertProgressReportGuidance(client.getInstructions());
   assert.match(client.getInstructions(), /After browser close or upstream reconnect, use list_pages and fresh page\/element IDs/);
   assert.match(client.getInstructions(), /each encoded stdio message at 8 MiB/);
   assert.match(client.getInstructions(), /Only link to genuinely accessible files/);
@@ -539,11 +556,13 @@ test('bottom progress refresh sends one scoped read-only request while top and t
   assert.equal(host.nodes.get('messageRefreshLabel').textContent, '刷新进度');
   host.selectLanguage('en');
   assert.equal(host.nodes.get('messageRefreshLabel').textContent, 'Refresh Progress');
+  assert.match(host.nodes.get('lastRead').textContent, /Initial read$/);
   const manual = host.click('refresh');
   await host.click('messageRefresh');
   assert.equal(messages().length, 1);
   host.receive({ id: messages()[0].id, result: facts });
   await manual;
+  assert.match(host.nodes.get('lastRead').textContent, /Manual read$/);
   host.advanceTime(60000);
   host.expireTimer(60000);
   assert.equal(messages().length, 2);
@@ -554,6 +573,7 @@ test('bottom progress refresh sends one scoped read-only request while top and t
   }
   host.receive({ id: messages()[1].id, result: facts });
   await uiTick();
+  assert.match(host.nodes.get('lastRead').textContent, /Automatic read$/);
   await host.click('messageRefresh', false);
   assert.equal(messages().length, 2);
   const sending = host.click('messageRefresh');
@@ -569,6 +589,7 @@ test('bottom progress refresh sends one scoped read-only request while top and t
   assert.match(instruction, /progress report in this conversation.*only read-only queries.*native events and history/);
   assert.match(instruction, /Return the report only as text or a table.*Do not call codex_progress_card, open any new card/);
   assert.match(instruction, /Do not dispatch or re-dispatch work, resume or steer, create a Thread or Turn, change task bindings, or perform any other write/);
+  assertProgressReportGuidance(instruction);
   assert.deepEqual(JSON.parse(scope), { action: 'refreshProgress', scope: binding });
   host.receive({ id: sent.id, result: {} });
   await sending;
@@ -915,6 +936,7 @@ test('CUI02-R02 progress first frame of an unverified Turn allows only scoped ve
   assert.equal(n('status').textContent, '状态未知');
   assert.equal(n('stageSection').hidden, true);
   assert.equal(n('elapsedRow').hidden, true);
+  assert.equal(n('lastRead').textContent, '尚无已核实的查询结果。');
   assert.equal(n('inspect').hidden, false);
   for (const action of ['supplement', 'interrupt', 'handlePending', 'continueTask', 'viewResult']) assert.equal(n(action).hidden, true);
   assert.equal(n('messageRefresh').disabled, true);
@@ -1902,6 +1924,105 @@ test('progress first frame and existing refresh show terminal evidence with fixe
   }
 });
 
+test('P0 progress auto refresh advances native evidence and stops at terminal without manual input', async t => {
+  const codec = progressContinuations();
+  const page = (nextCursor, messages = []) => ({ nextCursor, messages, pendingRequests: [] });
+  const pages = new Map([
+    [undefined, page('native-first')],
+    ['native-first', page('native-next')],
+    ['native-next', page('native-terminal', [{ sequence: 1, message: {
+      method: 'turn/completed', params: { threadId: progressScope.threadId,
+        turn: { id: progressScope.turnId, status: 'completed', durationMs: 4200 } }
+    } }])]
+  ]);
+  let active = true;
+  const snapshot = async ({ cursor, continuation } = {}) => ({ structuredContent: progressFacts(await readProgress(progressScope,
+    cursor, {
+      receive: ({ cursor }) => {
+        assert.ok(pages.has(cursor));
+        return pages.get(cursor);
+      },
+      active: () => active,
+      supports: () => false,
+      seal: (key, checkpoint) => codec.seal(progressScope, key, checkpoint)
+    }, continuation && codec.open(continuation, progressScope, cursor))) });
+  const initial = await snapshot();
+  const host = await openProgress(t, undefined, initial);
+  assert.match(host.nodes.get('lastRead').textContent, /初始读取$/);
+  assert.equal(host.nodes.get('autoRefresh').textContent, '卡片可见且宿主支持时，计划每 60 秒检查一次。');
+  const requests = () => host.sent.map(({ message }) => message).filter(message => message.method === 'tools/call');
+  const tick = () => {
+    host.advanceTime(60_000);
+    host.expireTimer(60_000);
+    const message = requests().at(-1);
+    assert.equal(message.params.name, 'codex_progress_read');
+    const args = JSON.parse(JSON.stringify(message.params.arguments));
+    assert.deepEqual({ epoch: args.epoch, threadId: args.threadId, turnId: args.turnId }, progressScope);
+    return { message, args };
+  };
+
+  const first = tick();
+  assert.equal(first.args.continuation, initial.structuredContent.continuation);
+  const next = await snapshot(first.args);
+  assert.notEqual(next.structuredContent.continuation, first.args.continuation);
+  host.receive({ id: first.message.id, result: next });
+  await uiTick();
+  assert.equal(host.nodes.get('status').textContent, '执行中');
+  assert.equal(requests().length, 1);
+  assert.match(host.nodes.get('lastRead').textContent, /自动读取$/);
+  const checked = successfulTime(host);
+
+  const timed = tick();
+  assert.deepEqual(timed.args, { ...progressScope, cursor: next.structuredContent.cursor, continuation: next.structuredContent.continuation });
+  host.advanceTime(25_000);
+  host.expireTimer(25_000);
+  await uiTick();
+  assert.equal(requests().length, 2);
+  assert.match(host.nodes.get('alerts').textContent, /超时/);
+  assert.equal(successfulTime(host), checked);
+  assert.match(host.nodes.get('lastRead').textContent, /自动读取$/);
+  assert.equal(host.timerCount(60_000), 1);
+
+  active = false;
+  const final = tick();
+  assert.deepEqual(final.args, timed.args);
+  host.receive({ id: final.message.id, result: await snapshot(final.args) });
+  await uiTick();
+  assert.equal(host.nodes.get('status').textContent, '已完成');
+  assert.match(host.nodes.get('elapsed').textContent, /4\.2/);
+  assert.match(host.nodes.get('lastRead').textContent, /自动读取$/);
+  assert.notEqual(successfulTime(host), checked);
+  assert.equal(host.timerCount(60_000), 0);
+  assert.equal(requests().length, 3);
+  assert.equal(host.sent.some(({ message }) => message.method === 'ui/message'), false);
+});
+
+test('P0 progress auto refresh waits for an in-flight report message and reads once when it settles', async t => {
+  const binding = { deviceId: 'a'.repeat(64), admissionGeneration: 'generation-1' };
+  const host = await openProgress(t, undefined, progressResult(binding), { message: { text: {} } });
+  const messages = () => host.sent.slice(2).map(({ message }) => message);
+  host.advanceTime(59_000);
+  const report = host.click('messageRefresh');
+  assert.deepEqual(messages().map(({ method }) => method), ['ui/message']);
+  host.advanceTime(1_000);
+  host.expireTimer(60_000);
+  assert.equal(messages().length, 1);
+  host.receive({ id: messages()[0].id, result: {} });
+  await report;
+  assert.deepEqual(messages().map(({ method }) => method), ['ui/message', 'tools/call']);
+  assert.equal(messages()[1].params.name, 'codex_progress_read');
+  assert.deepEqual(JSON.parse(JSON.stringify(messages()[1].params.arguments)), {
+    ...progressScope, expectedDeviceId: binding.deviceId, expectedAdmissionGeneration: binding.admissionGeneration,
+    cursor: 'first-cursor', continuation: fixtureContinuation
+  });
+  host.receive({ id: messages()[1].id, result: progressResult(binding) });
+  await uiTick();
+  assert.equal(host.timerCount(60_000), 1);
+  host.hide();
+  assert.equal(host.timerCount(60_000), 0);
+  assert.equal(messages().length, 2);
+});
+
 test('progress auto refresh is single-flight, retries on the next tick, pauses hidden and stops at terminal', async t => {
   const host = await openProgress(t);
   const readRequests = () => host.sent.filter(({ message }) => message.method === 'tools/call').map(({ message }) => message);
@@ -1916,8 +2037,10 @@ test('progress auto refresh is single-flight, retries on the next tick, pauses h
   reply({ isError: true });
   await uiTick();
   assert.equal(host.nodes.get('status').textContent, '刷新失败');
+  assert.match(host.nodes.get('lastRead').textContent, /初始读取$/);
   assert.equal(host.timerCount(60000), 1);
   host.setVisibility('hidden');
+  assert.equal(host.nodes.get('autoRefresh').textContent, '卡片隐藏时暂停自动检查。');
   assert.equal(host.timerCount(60000), 0);
   host.advanceTime(60001);
   assert.equal(readRequests().length, 1);
@@ -1992,6 +2115,7 @@ test('progress keeps scanning for a fourth-page terminal conflict and stops on w
   const reconciled = await deliver();
   assert.ok(reconciled.notices.includes('conflictingStatus'));
   assert.equal(host.nodes.get('status').textContent, '状态未知');
+  assert.match(host.nodes.get('lastRead').textContent, /初始读取$/);
   assert.match(host.nodes.get('alerts').textContent, /终态不一致/);
   const wrong = host.click('refresh');
   const { id } = host.sent.at(-1).message;
