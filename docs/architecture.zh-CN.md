@@ -103,7 +103,7 @@ Bridge 不自建 OS 沙箱、防火墙、网络过滤、提权组件、第二执
 ### 调用和观察
 
 1. 使用 `codex_query` 调用 `{"method":"bridge/status"}`，记录就绪状态、Codex 版本、`epoch` 和可用方法。发现工具和读取状态不会新建 Thread。
-2. 派发前用 `codex_task_registry` 查询显式任务标识，遵循[持久任务绑定](#持久任务绑定)契约。空闲 Thread 上用新的请求 key 执行 `turn/start`。需要写临时文件时，在任务原文注明用户指定的位置或返回的 `artifactDirectory`。写入仍受本机策略控制。
+2. 派发前用 `codex_task_registry` 查询显式任务标识，遵循[持久任务绑定](#持久任务绑定)契约。空闲 Thread 上用新的请求 key 执行 `turn/start`。需要写临时文件时，在任务原文注明用户指定的位置或返回的 `artifactDirectory`。该字段提供目标路径，可按需初始化。写入仍受本机策略控制。
 3. 按[进度展示契约](#chat-只读进度)选择同步或异步。分别核实接受回执、最新 Turn 状态和原生待处理请求，再决定是否需要自动开卡。后续核对原 Turn。
 4. 遇到 gap、截断或结果未知时，通过原生历史核对。同一 key 的保留仅限本 `epoch`。避免重放未知结果或已过期的写入。查找或恢复未接入 Thread 要求已安装 schema 提供账户作用域字段。
 5. `turn/steer` 需要 `expectedTurnId`，`turn/interrupt` 需要显式 `turnId`。`codex_respond` 需要该 Thread 待处理的句柄和原生决定。回复后检查原生事件或 Turn 状态。
@@ -127,10 +127,12 @@ Host 为任务指定稳定且显式的 `projectId` 和 `taskKey`。Registry 按�
 
 | `codex_task_registry` 操作 | 参数与结果 |
 | --- | --- |
-| `lookup` | 传入 `projectId`、`taskKey` 和 `cwd`。命中返回 `found` 和绑定，归档记录也会返回。键相同但 cwd 不同，返回 `cwd-mismatch`。同一 cwd 的同一任务键已绑定到另一项目，返回 `project-mismatch`。目录未授权时返回 `cwd-not-authorized`。只有成功查明无绑定才返回 `notFound`。 |
+| `lookup` | 必须传入 `projectId` 和 `taskKey`。派发前核对特定目录时传入 `cwd`。命中返回 `found` 和绑定，归档记录也会返回。键相同但 cwd 不同，返回 `cwd-mismatch`。同一 cwd 的同一任务键已绑定到另一项目，返回 `project-mismatch`。目录未授权时返回 `cwd-not-authorized`。只有成功查明无绑定才返回 `notFound`。 |
 | `bind` | 传入任务标识、cwd、当前 `expectedEpoch` 和已接入的 `threadId`。可选传入 `lastTurnId`、`status` 或 `relatedThreadIds`。仅在键不存在时创建修订 1。同一 Thread 返回原绑定，其他 Thread 会冲突。 |
 | `update` | 传入任务标识、cwd、绑定的 `threadId` 和 `expectedRevision`，并提供 `lastTurnId` 和/或 `status`。任务状态可为 `idle`、`active`、`blocked` 或 `completed`。成功后修订号加一，旧修订号或错误 Thread 会冲突。 |
 | `archive` | 传入任务标识、cwd、绑定的 `threadId` 和 `expectedRevision`。归档后仍可读取原绑定及最近 Turn，状态为 `archived`。归档仅作用于 registry 元数据，不能用同一键绑定替代 Thread。 |
+
+四种操作都可选传入 `expectedDeviceId`，由 MCP 核对所选 Connector。每次仅传所选操作列出的字段。扁平工具 schema 列出全部受支持字段，按操作验证失败时返回 `registryInvalid` 及固定指引，诊断省略输入值和任意字段名。
 
 Host 在各派发端之间按任务串行执行查询、新建及绑定。只有 `lookup` 返回 `notFound` 才能用目标 cwd 调用 `thread/start`。在当前 epoch 验证回执后再绑定。若用户明确要求登记已有 Thread，先核实该 Thread 的身份、作用域及接入状态。遇到并发创建且绑定冲突时，保留已绑定的 Thread，报告多建的 Thread 以便核对。
 

@@ -103,7 +103,7 @@ Bridge does not implement an OS sandbox, firewall, network filter, `elevated` he
 ### Call and observe
 
 1. Call `codex_query` with `{"method":"bridge/status"}` and record readiness, Codex version, epoch, and methods. Discovery and status do not create a Thread.
-2. Look up the explicit task identity with `codex_task_registry` before dispatch. Follow the [task binding contract](#persistent-task-bindings). For an idle Thread use `turn/start` with a fresh request key. When a task needs a temporary file, pass the user's destination or the returned `artifactDirectory` in the task input. Existing sandbox and approval settings govern writes.
+2. Look up the explicit task identity with `codex_task_registry` before dispatch. Follow the [task binding contract](#persistent-task-bindings). For an idle Thread use `turn/start` with a fresh request key. When a task needs a temporary file, pass the user's destination or the returned `artifactDirectory` in the task input. It is a destination path that can be initialized when needed. Existing sandbox and approval settings govern writes.
 3. Choose synchronous or asynchronous presentation using the [progress contract](#read-only-chat-progress). Verify acceptance, latest Turn state and native pending requests independently before deciding whether an automatic card is useful. Reuse the exact Turn for follow-up.
 4. On a gap, truncation, or unknown outcome, use scoped native history to reconcile. The request-key retention applies to one epoch. Avoid replaying an unknown or expired write. Previously unseen Threads require installed native account-scoping fields for history and resume.
 5. For an active Turn, `turn/steer` requires its expected ID and `turn/interrupt` requires its explicit ID. `codex_respond` takes a pending Thread-bound handle and a native decision. Check the native event or final Turn state after the reply.
@@ -127,10 +127,12 @@ The host assigns a stable, explicit `projectId` and `taskKey`. The registry stor
 
 | Action on `codex_task_registry` | Arguments and result |
 | --- | --- |
-| `lookup` | Pass `projectId`, `taskKey` and `cwd`. A match returns `found` and its binding, including archived records. A different cwd for the pair returns `cwd-mismatch`. The same cwd and task key already bound under another project returns `project-mismatch`. An unauthorized cwd returns `cwd-not-authorized`. Only a successful lookup of an absent binding returns `notFound`. |
+| `lookup` | Pass `projectId` and `taskKey`. Pass `cwd` when checking a specific directory for dispatch. A match returns `found` and its binding, including archived records. A different cwd for the pair returns `cwd-mismatch`. The same cwd and task key already bound under another project returns `project-mismatch`. An unauthorized cwd returns `cwd-not-authorized`. Only a successful lookup of an absent binding returns `notFound`. |
 | `bind` | Pass the same identity and cwd, the current `expectedEpoch` and an admitted `threadId`. Optionally pass `lastTurnId`, `status` or `relatedThreadIds`. It writes revision 1 only if absent, returns the existing binding on the same Thread, and rejects a different Thread. |
 | `update` | Pass the identity and cwd, the bound `threadId` and `expectedRevision`, plus `lastTurnId` and/or `status`. Valid task statuses are `idle`, `active`, `blocked` and `completed`. The revision increments on success. A stale revision or wrong Thread returns a conflict. |
 | `archive` | Pass the identity and cwd, the bound `threadId` and `expectedRevision`. The binding and last Turn remain readable with status `archived`. Archive affects registry metadata only and does not permit a replacement Thread under that key. |
+
+All four actions accept an optional `expectedDeviceId` that MCP checks against the selected Connector. Send only the listed fields for the selected action. The flat tool schema describes the union of supported fields. Action-level validation returns `registryInvalid` with fixed guidance and keeps supplied values and arbitrary field names out of diagnostics.
 
 The host serializes lookup, creation and bind for each task across dispatchers. Only `lookup` returning `notFound` permits `thread/start` with the intended cwd. Bind only after a verified receipt in the current epoch. For an explicitly authorized historical binding, first confirm that existing Thread's identity and scope and ensure it is admitted. If a concurrent creation loses the bind, keep the winning mapping and report the extra Thread for reconciliation.
 

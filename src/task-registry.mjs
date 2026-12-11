@@ -27,6 +27,12 @@ const schemas = {
     lastTurnId: nativeId.optional(), status: status.optional() }),
   archive: z.strictObject({ action: z.literal('archive'), ...scope, ...binding })
 };
+export const taskRegistryActionFields = {
+  lookup: 'lookup requires projectId and taskKey; cwd is optional.',
+  bind: 'bind requires projectId, taskKey, cwd, expectedEpoch and threadId; lastTurnId, status and relatedThreadIds are optional.',
+  update: 'update requires projectId, taskKey, cwd, threadId and expectedRevision, plus at least one of lastTurnId or status.',
+  archive: 'archive requires projectId, taskKey, cwd, threadId and expectedRevision.'
+};
 export const taskRegistryInput = z.strictObject({ action, ...taskIdentity, cwd: cwd.optional(),
   expectedDeviceId: deviceIdentifier.optional(), threadId: nativeId.optional(),
   expectedEpoch: nativeId.optional(), expectedRevision: revision.optional(),
@@ -41,7 +47,7 @@ const recordSchema = z.strictObject({ ...scope, deviceId: deviceIdentifier.optio
 const fileSchema = z.strictObject({ version: z.literal(1), records: z.array(recordSchema).max(limit) });
 const recordKey = (project, task) => JSON.stringify([project, task]);
 const conflict = reason => ({ state: 'conflict', reason });
-const invalid = () => new BridgeRequestError('Invalid task registry parameters', 'registryInvalid');
+const invalid = hint => new BridgeRequestError(hint ? 'Invalid task registry parameters. ' + hint : 'Invalid task registry parameters', 'registryInvalid');
 const unavailable = () => new BridgeRequestError('Task registry storage is unavailable', 'registryUnavailable');
 
 export function createTaskRegistry({ dataRoot, directory, sanitize, deviceId }) {
@@ -82,11 +88,13 @@ export function createTaskRegistry({ dataRoot, directory, sanitize, deviceId }) 
   }
 
   async function apply(args, assertAdmission) {
-    const parsed = Object.hasOwn(schemas, args?.action) && schemas[args.action].safeParse(args);
-    if (!parsed?.success || containsSecret(parsed.data)) throw invalid();
+    if (!Object.hasOwn(schemas, args?.action)) throw invalid();
+    const parsed = schemas[args.action].safeParse(args);
+    if (!parsed.success) throw invalid(taskRegistryActionFields[args.action]);
+    if (containsSecret(parsed.data)) throw invalid();
     const { action, projectId, taskKey, threadId, expectedRevision, lastTurnId, status, relatedThreadIds = [] } = parsed.data;
-    if ((action === 'update' && lastTurnId === undefined && status === undefined) ||
-        !validRelated(relatedThreadIds, threadId)) throw invalid();
+    if (action === 'update' && lastTurnId === undefined && status === undefined) throw invalid(taskRegistryActionFields.update);
+    if (!validRelated(relatedThreadIds, threadId)) throw invalid('relatedThreadIds must be distinct and exclude the bound Thread.');
     let cwd;
     if (parsed.data.cwd !== undefined) {
       try { cwd = await directory(parsed.data.cwd); } catch { return conflict('cwd-not-authorized'); }

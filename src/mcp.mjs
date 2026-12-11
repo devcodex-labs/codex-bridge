@@ -4,7 +4,7 @@ import { bridgeVersion } from './deployment.mjs';
 import { BridgeRequestError } from './boundary.mjs';
 import { nativeCardKind } from './elicitation.mjs';
 import { progressComponents, progressContinuationLimit, progressFacts } from './progress.mjs';
-import { deviceIdentifier, taskRegistryInput } from './task-registry.mjs';
+import { deviceIdentifier, taskRegistryActionFields, taskRegistryInput } from './task-registry.mjs';
 import { deviceProbeInput, deviceSelectInput, probeDevice, selectDevice } from './device-routing.mjs';
 import { admissionList, releaseAction } from './thread-resources.mjs';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -137,9 +137,9 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
   }
   if (taskRegistry) {
     mcp.registerTool('codex_task_registry', {
-      description: 'Manage one durable task binding using lookup, bind, update, or archive. ' + taskRouting +
-        ' Bind is create-only and requires the current expectedEpoch and an admitted threadId. Update and archive require the bound threadId and expectedRevision. ' +
-        'Update changes lastTurnId and/or status. Archive retains the binding. Use explicit task keys and never include secrets.',
+      description: 'Manage one durable task binding using lookup, bind, update, or archive. ' + taskRouting + ' ' +
+        Object.values(taskRegistryActionFields).join(' ') + ' expectedDeviceId is optional for all four actions and is checked by MCP. ' +
+        'Send only the fields listed for the selected action. Bind is create-only and requires current admission. Archive retains the binding. Never include secrets.',
       inputSchema: taskRegistryInput,
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }
     }, async args => {

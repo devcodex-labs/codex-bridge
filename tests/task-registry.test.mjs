@@ -161,6 +161,65 @@ test('MCP exposes one registry schema, requires admission for bind, and keeps se
   assert.equal((await call({ ...f.key, action: 'lookup' })).structuredContent.error.code, 'registryUnavailable');
 });
 
+test('unified R-02 SDK accepts only the selected action fields and checks optional device scope for every action', async t => {
+  const f = await fixture(t);
+  const deviceId = 'a'.repeat(64);
+  const [frontend, backend] = InMemoryTransport.createLinkedPair();
+  const server = buildMcp({ assertTaskRegistryAdmission: f.assertAdmission }, undefined, undefined, undefined, f.registry, { deviceId });
+  const client = new Client({ name: 'registry-action-fixture', version: '0.0.0' });
+  t.after(async () => { await client.close(); await server.close(); });
+  await server.connect(backend);
+  await client.connect(frontend);
+  const { tools } = await client.listTools();
+  const { inputSchema, description } = tools.find(tool => tool.name === 'codex_task_registry');
+  assert.equal(inputSchema.type, 'object');
+  assert.equal(inputSchema.additionalProperties, false);
+  assert.deepEqual(inputSchema.required, ['action', 'projectId', 'taskKey']);
+  assert.equal(inputSchema.oneOf ?? inputSchema.anyOf, undefined);
+  assert.match(description, /lookup requires projectId and taskKey; cwd is optional/);
+  assert.match(description, /bind requires projectId, taskKey, cwd, expectedEpoch and threadId; lastTurnId, status and relatedThreadIds are optional/);
+  assert.match(description, /update requires projectId, taskKey, cwd, threadId and expectedRevision, plus at least one of lastTurnId or status/);
+  assert.match(description, /archive requires projectId, taskKey, cwd, threadId and expectedRevision/);
+  assert.match(description, /expectedDeviceId is optional for all four actions/);
+  const call = args => client.callTool({ name: 'codex_task_registry', arguments: args });
+  const lookup = { projectId: f.key.projectId, taskKey: f.key.taskKey, action: 'lookup' };
+  const update = { ...f.key, action: 'update', threadId: f.args.threadId, expectedRevision: 1 };
+  const archive = { ...update, action: 'archive', expectedRevision: 2 };
+  for (const request of [lookup, f.args, { ...update, status: 'active' }, archive]) {
+    const wrong = await call({ ...request, expectedDeviceId: 'b'.repeat(64) });
+    assert.equal(wrong.isError, true);
+    assert.equal(wrong.structuredContent.error.code, 'scopeRejected');
+  }
+  for (const [args, guidance] of [
+    [{ ...lookup, expectedEpoch: fixtureEpoch }, /lookup requires projectId and taskKey; cwd is optional/],
+    [{ ...f.args, expectedRevision: 1 }, /bind requires/],
+    [{ ...f.args, expectedEpoch: undefined }, /bind requires/],
+    [update, /at least one of lastTurnId or status/],
+    [{ ...update, status: 'active', relatedThreadIds: [] }, /update requires/],
+    [{ ...archive, lastTurnId: randomUUID() }, /archive requires/]
+  ]) {
+    const result = await call({ ...args, expectedDeviceId: deviceId });
+    assert.equal(result.isError, true);
+    assert.equal(result.structuredContent.error.code, 'registryInvalid');
+    assert.match(result.structuredContent.error.message, guidance);
+    assert.equal(JSON.stringify(result).includes(fixtureEpoch), false);
+  }
+  const foreignField = 'unlisted_' + f.secret;
+  const rejected = await call({ ...lookup, [foreignField]: f.secret });
+  assert.equal(rejected.isError, true);
+  assert.doesNotMatch(JSON.stringify(rejected), new RegExp(f.secret));
+  await assert.rejects(access(f.dir), { code: 'ENOENT' });
+  assert.equal((await call({ ...lookup, expectedDeviceId: deviceId })).structuredContent.state, 'notFound');
+  assert.equal((await call({ ...f.args, expectedDeviceId: deviceId })).structuredContent.state, 'bound');
+  assert.deepEqual((await call({ ...update, cwd: f.other, status: 'active' })).structuredContent,
+    { state: 'conflict', reason: 'cwd-mismatch' });
+  assert.equal((await call({ ...update, status: 'active', expectedDeviceId: deviceId })).structuredContent.binding.revision, 2);
+  assert.deepEqual((await call({ ...archive, expectedRevision: 1 })).structuredContent,
+    { state: 'conflict', reason: 'revision-mismatch' });
+  assert.equal((await call({ ...archive, expectedDeviceId: deviceId })).structuredContent.binding.status, 'archived');
+  assert.equal((await call(lookup)).structuredContent.binding.revision, 3);
+});
+
 test('two device connectors select a compatible device, ask on ambiguity and keep the original Thread', async t => {
   const first = await fixture(t), second = await fixture(t);
   const task = { projectId: first.key.projectId, taskKey: first.key.taskKey };
