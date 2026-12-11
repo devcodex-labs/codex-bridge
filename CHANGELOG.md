@@ -1,5 +1,25 @@
 # Changelog
 
+## 1.1.2
+
+- Scope MCP App progress to the original Connector, admission and Turn. Distinguish current native activity, prior evidence and unknown states. Show only verified native plans and clear prior steps when the native plan is explicitly empty.
+- Use text for verified terminal results and support read-only follow-up without dispatching work. The progress card distinguishes its last verified read from the next scheduled check. Its conversation refresh asks for a concise, evidence-based report in the user's language. Document how hosts, Codex and Bridge share responsibility for review and acceptance.
+- Align the bilingual progress, approval and resource cards with the shared design. Honor supported host theme and typography settings, with local font fallbacks and consistent control spacing and focus.
+- Show short native question choices directly and longer lists in a compact selector. Let users explicitly include optional form fields. Distinguish unsent answers, unknown submission outcomes and retained receipts. A verified forwarded reply can request one scoped read-only status update when the host supports it. Allow decisions still require independent local confirmation.
+- Improve Thread resource browsing and filtering. Require all pages of the exact fixed selection to be read before enabling release confirmation. Show the effect on other chats and distinguish each release outcome, including unknown and unsent operations.
+- Clarify the allowed fields for each Task Registry action, including the optional device check. Invalid action parameters return fixed guidance without echoing input values.
+- Improve recovery for opt-in managed Dedicated Chrome after cancellation, browser close and MCP reconnection. Add opt-in test diagnostics for the Windows loopback listener probe and retain its existing 15-second timeout.
+- Windows and Ubuntu regression and isolated native App Server smoke passed on the pre-release source baseline. The historical listener failure did not recur in that run and its cause remains unverified. Real-host message delivery, Android refresh, real approval and form flows, and Ubuntu end-to-end acceptance remain pending.
+
+- MCP App 进度绑定原 Connector、接入代次和 Turn，区分当前原生活动、历史证据与未知状态。只展示已核实的原生计划，原生计划明确为空时清除旧步骤。
+- 已核实的终态可用正文汇报，只读追踪不会派发任务。进度卡区分上次已核实查询与下次计划检查。对话刷新按用户语言请求基于证据的简洁汇报。文档明确宿主、Codex 和 Bridge 在复审和验收中的职责。
+- 进度、审批和资源双语卡片采用统一视觉规范，使用受支持的宿主主题和字体设置，保留本地字体回退，并统一控件间距与焦点样式。
+- 原生问答直接展示较少的选项，较长列表用紧凑选择器。表单选填字段由用户明确纳入。区分回答未发送、提交结果未知及留存回执。宿主支持时，已核实的转发可请求一次同作用域只读查询。批准仍需独立本机确认。
+- 改善会话资源浏览与筛选。固定释放目标的所有分页均已核对后才允许确认。显示对其他对话的影响，并区分逐项释放结果，包括未知和未发送。
+- 明确任务登记表各操作可用的字段，以及可选设备核对。参数无效时返回固定指引，省略输入值。
+- 改善显式启用的托管 Dedicated Chrome 在取消、浏览器关闭和 MCP 重连后的恢复。在 Windows 回环监听探针加入按需启用的测试诊断，保留现有 15 秒超时。
+- 发布前源码基线已通过 Windows 和 Ubuntu 回归及隔离原生 App Server 冒烟测试。该轮未复现历史监听故障，根因仍未核实。真实宿主消息送达、Android 刷新、实际审批和表单流程、Ubuntu 端到端验收仍待验证。
+
 ## 1.1.1
 
 - Allow an explicitly new task to use its selected, verified device when another connector is offline or its task ownership is unknown. Existing bindings and unresolved native writes keep their original device and Thread.
