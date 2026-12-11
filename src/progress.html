@@ -120,13 +120,16 @@
   #alerts li + li { margin-top: 3px; }
   #actionArea { min-width: 0; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
   #actionArea p, #actionArea textarea { flex: 1 0 100%; min-width: 0; margin: 0; }
+  /* Keep the empty live region exposed without consuming a flex row. */
+  #actionStatus:empty { position: absolute; }
   #actionArea textarea { width: 100%; min-height: 76px; resize: vertical; padding: 8px; color: inherit; background: var(--card); font: inherit; }
-  #actionArea button { min-height: 44px; min-width: 0; max-width: 100%; padding: 7px 10px; border: 1px solid var(--line);
-    border-radius: 9px; color: inherit; background: var(--card); font: inherit; overflow-wrap: anywhere; }
+  #actionArea button, #messageRefresh { min-height: 44px; min-width: 0; max-width: 100%;
+    padding: 9px 13px; border-radius: 10px; overflow-wrap: anywhere; }
+  #actionArea button { border: 1px solid var(--line); color: inherit; background: var(--card); font: inherit; }
   #actionArea .primary { color: var(--primary-text); background: var(--primary); }
   #actionArea #interrupt, #actionArea #interruptConfirm { border-color: var(--red); color: var(--red); }
-  #messageRefresh { width: 100%; min-height: 44px; border-radius: 12px; }
-  #messageRefreshStatus { margin-top: 5px; }
+  #messageRefreshArea { display: grid; gap: 9px; min-width: 0; margin-top: 9px; }
+  #messageRefresh { width: 100%; }
 </style>
 </head>
 <body>
@@ -191,7 +194,7 @@
     <button id="inspectFailure" type="button" hidden></button>
     <button id="inspect" type="button" hidden></button>
   </section>
-  <section id="messageRefreshArea" class="rule" hidden>
+  <section id="messageRefreshArea" hidden>
     <button id="messageRefresh" class="refresh" type="button" aria-describedby="messageRefreshStatus" disabled>
       <svg class="icon" aria-hidden="true"><use href="#icon-refresh"></use></svg><span id="messageRefreshLabel">Refresh Progress</span>
     </button>
