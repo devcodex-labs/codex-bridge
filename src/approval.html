@@ -80,6 +80,7 @@
   [data-tone="waiting"] { --tone: var(--amber); }
   [data-tone="complete"] { --tone: var(--green); }
   [data-tone="danger"] { --tone: var(--red); }
+  #handoff-status { margin-top: 8px; font-size: var(--meta-size); line-height: var(--meta-leading); color: var(--muted); }
   .rule { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line); }
   .notice { margin-top: 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px;
     background: var(--warn-bg); font-size: var(--section-size); line-height: var(--section-leading); }
@@ -157,6 +158,7 @@
     </div>
   </header>
   <p id="status" class="status" role="status">Loading the pending request.</p>
+  <p id="handoff-status" role="status" hidden></p>
   <p id="deadline" hidden></p>
   <div id="request" hidden>
     <dl id="facts" class="facts rule">
@@ -181,12 +183,12 @@
 <script type="module">
   const elements = Object.fromEntries(['title', 'titleIcon', 'language', 'status', 'request', 'facts', 'cwd', 'cwd-row', 'network-row', 'network', 'changes',
     'server-row', 'server', 'message', 'fields', 'restriction', 'deadline', 'local-detail',
-    'accept', 'decline', 'cancel', 'refresh', 'scope-row', 'grant-scope', 'file-count']
+    'accept', 'decline', 'cancel', 'refresh', 'scope-row', 'grant-scope', 'file-count', 'handoff-status']
     .map(id => [id, document.getElementById(id)]));
   const requests = new Map();
   const hostWindow = window.parent;
   const protocolVersion = '2026-01-26';
-  let hostOrigin;
+  let hostOrigin, hostCapabilities, handoffStatus;
   let initialized = false;
   let sequence = 0;
   let card;
@@ -267,6 +269,11 @@
     outcomeCancel: ["Cancellation reply","取消回复"],
     handledOutcome: ["Forwarded to Codex ({0}). Check native state for the operation outcome.","已转发给 Codex（{0}）。请核对原生状态以确认操作结果。"],
     handled: ["Reply forwarded to Codex. Check native state for the operation outcome.","回复已转发给 Codex。请核对原生状态以确认操作结果。"],
+    handoffChecking: ['Requesting a read-only status update in this conversation.', '正在请求在此会话中只读查询原生状态。'],
+    handoffReceived: ['The host acknowledged the status request. Check the conversation for its reply.', '宿主已接收状态查询请求。请在会话中查看回复。'],
+    handoffRejected: ['The host declined the status request. You can ask here to check the original Codex turn.', '宿主未接受状态查询请求。你可以在此会话中请宿主查询原 Codex 轮次。'],
+    handoffUnknown: ['Delivery of the status request is unconfirmed. You can ask here to check the original Codex turn.', '尚未确认状态查询请求是否送达。你可以在此会话中请宿主查询原 Codex 轮次。'],
+    handoffUnavailable: ['You can ask in this conversation for a read-only check of the original Codex turn.', '你可以在此会话中请宿主只读查询原 Codex 轮次。'],
     noRetainedReceipt: ["No retained reply evidence for this request. Check native state in the conversation before acting.","此请求无留存的回复证据。请先在会话里核对原生状态。"],
     pendingUnknown: ["The request is being handled. The write is unconfirmed. Do not submit again. Check the status.","请求正在处理。未确认是否写入，禁止重复提交。请重新查询状态。"],
     pending: ["The request is being handled. Check the status.","请求正在处理。请重新查询状态。"],
@@ -345,6 +352,7 @@
     for (const node of document.querySelectorAll('[data-i18n]')) node.textContent = translate(node.dataset.i18n);
     for (const node of document.querySelectorAll('[data-i18n-aria]')) node.setAttribute('aria-label', translate(node.dataset.i18nAria));
     elements.status.textContent = statusLabel();
+    if (handoffStatus) elements['handoff-status'].textContent = translate(handoffStatus);
     if (!elements.deadline.hidden) renderDeadline();
     for (const update of cardLabels.values()) update();
   }
@@ -732,6 +740,38 @@
     }
   }
 
+  function setHandoffStatus(key) {
+    if (tornDown) return;
+    handoffStatus = key;
+    elements['handoff-status'].textContent = translate(key);
+    elements['handoff-status'].hidden = false;
+  }
+
+  async function notifyForwarded(response, original) {
+    if (tornDown || handoffStatus || response?.state !== 'forwarded' || response.error !== undefined) return;
+    const forwarded = response.continuationScope;
+    const keys = ['epoch', 'deviceId', 'threadId', 'turnId', 'admissionGeneration', 'requestHandle'];
+    if (!record(hostCapabilities?.message?.text) || !record(original) || !record(forwarded) ||
+        !keys.every(key => typeof original[key] === 'string' && original[key].length > 0 &&
+          original[key].length <= 512 && original[key] === forwarded[key] &&
+          (!Object.hasOwn(scope, key) || scope[key] === original[key]))) {
+      return setHandoffStatus('handoffUnavailable');
+    }
+    setHandoffStatus('handoffChecking');
+    const intent = { action: 'interactionForwarded', state: 'forwarded',
+      scope: Object.fromEntries(keys.map(key => [key, original[key]])) };
+    try {
+      const result = await call('ui/message', { role: 'user', content: [{ type: 'text', text:
+        'A native interaction reply was forwarded to Codex. Verify the original Connector, device, epoch, Thread, Turn and admission generation using scoped read-only native state and history. The Bridge associated the handle with this original Turn when it forwarded the reply. Report the verified status in the user’s language. Forwarded does not mean executed or accepted. Report any different pending native request separately after verifying its own scope. Do not infer a new Turn or issue any write, including dispatch, resume, steer or reply again. If scope cannot be verified, report the limitation.\n' +
+        JSON.stringify(intent) }] });
+      setHandoffStatus(result?.isError === true ? 'handoffRejected' :
+        record(result) && Object.keys(result).every(key => key === 'isError') &&
+        (result.isError === undefined || result.isError === false) ? 'handoffReceived' : 'handoffUnknown');
+    } catch {
+      setHandoffStatus('handoffUnknown');
+    }
+  }
+
   function resumeActions(key) {
     if (tornDown) return;
     if (!startDeadline()) return;
@@ -744,6 +784,7 @@
   async function loadDetail() {
     try {
       const result = await call('tools/call', { name: 'codex_approval_read', arguments: scope });
+      if (tornDown) return;
       if (result?.isError || !record(result?.structuredContent)) return detailUnavailable();
       show(result.structuredContent);
     } catch {
@@ -898,11 +939,15 @@
     elements.refresh.hidden = true;
     setHeading('opQuestionStatus', 'form');
     setStatus('submitting');
+    const original = card.continuationScope;
     let sent = false;
     try {
       const result = await call('tools/call', { name: 'codex_interaction_answer', arguments: { ...scope, answers } },
         () => { sent = true; });
-      if (!tornDown) report(result?.structuredContent, submitUnknown);
+      if (tornDown) return;
+      const response = result && (result.isError === undefined || result.isError === false) ? result.structuredContent : undefined;
+      report(response, submitUnknown);
+      void notifyForwarded(response, original);
     } catch {
       if (!tornDown) sent ? submitUnknown() : showStatus('unsent', true);
     }
@@ -925,14 +970,14 @@
     elements.refresh.hidden = true;
     let sent = false;
     try {
-      const { previewDigest } = card;
+      const { previewDigest, continuationScope: original } = card;
       if (tornDown) return;
       if (card.expiresAt <= Date.now()) return report({ state: 'stale', reason: 'expired' });
       setStatus(decision === 'accept' ? 'waitingLocal' : 'submitting');
       const result = await call('tools/call', { name: 'codex_approval_submit', arguments: { ...scope, previewDigest, decision, content } },
         () => { sent = true; });
       if (tornDown) return;
-      const response = result?.isError ? undefined : result?.structuredContent;
+      const response = result && (result.isError === undefined || result.isError === false) ? result.structuredContent : undefined;
       if (response?.error?.code === 'localConfirmationRequired') return showStatus('localNotConfirmed', true);
       if (response?.error?.code === 'invalidContent') return resumeActions('invalidContent');
       if (response?.error?.code === 'previewChanged') {
@@ -945,6 +990,7 @@
         return;
       }
       report(response, submitUnknown);
+      void notifyForwarded(response, original);
     } catch {
       if (tornDown) return;
       if (sent) submitUnknown();
@@ -964,7 +1010,7 @@
       if (questionCard) {
         try {
           const result = await call('tools/call', { name: 'codex_interaction_read', arguments: scope });
-          showQuestion(result?.structuredContent);
+          if (!tornDown) showQuestion(result?.isError ? undefined : result?.structuredContent);
         } catch { if (!tornDown) detailUnavailable(); }
       } else await loadDetail();
     } finally {
@@ -976,6 +1022,7 @@
     protocolVersion })
     .then(result => {
       if (tornDown) return;
+      hostCapabilities = result.hostCapabilities;
       if (!languageOverride) {
         language = supportedLanguage(result.hostContext.locale) ?? language;
         applyLanguage();

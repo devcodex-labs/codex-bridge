@@ -238,6 +238,13 @@ export class PendingRequests {
       this.canRespond(threadId, r.turnId, r.method))
       .map(r => ({ requestHandle: r.handle, method: r.method, params: this.#publicParams(r), expiresAt: r.expiresAt, responding: r.responding }));
   }
+  continuationTurn(threadId, requestHandle) {
+    const r = this.#active.get(requestHandle);
+    if (this.#closed || !this.admitted(threadId) || this.isolated(threadId) || r?.threadId !== threadId ||
+        r.awaitingTurn || r.responding || !this.#live(r)) return;
+    // An inferred Turn can authorize the existing reply path without proving handoff ownership.
+    if (r.params.turnId && r.params.turnId === r.turnId && this.canRespond(threadId, r.turnId, r.method)) return r.turnId;
+  }
   confirmUserInputTurn(threadId, turnId) {
     let ready = false;
     for (const r of this.#active.values()) {

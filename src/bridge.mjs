@@ -1230,6 +1230,25 @@ export class Bridge {
       this.boundary.isCurrentDirectory(thread.cwd);
     return current;
   }
+  #interactionContinuation({ epoch, threadId, requestHandle }) {
+    const thread = this.#threads.get(threadId);
+    const admissionGeneration = thread?.generation;
+    const deviceId = this.deviceId;
+    if (!deviceId || !admissionGeneration) return;
+    const current = () => this.epoch === epoch && this.deviceId === deviceId &&
+      this.#threads.get(threadId) === thread && thread.generation === admissionGeneration &&
+      !thread.releasing && !thread.releaseUnknown && !thread.isolation && !thread.uncertain &&
+      !this.#accountRouting && !this.#accountScopeChanged && this.connection.state === 'ready' &&
+      this.boundary.isCurrentDirectory(thread.cwd);
+    if (!current()) return;
+    const turnId = this.pending.continuationTurn(threadId, requestHandle);
+    if (!turnId || thread.active !== turnId || thread.verifiedTurn !== turnId) return;
+    return { scope: { epoch, deviceId, threadId, turnId, admissionGeneration, requestHandle }, current };
+  }
+  #interactionResult(result, continuation) {
+    return result.state === 'forwarded' && continuation?.current()
+      ? { ...result, continuationScope: continuation.scope } : result;
+  }
   async #verifyCommandEnvironment({ threadId, turnId, cwd }) {
     const t = this.#threads.get(threadId);
     const current = () => t && this.#threads.get(threadId) === t && !t.releasing && !t.uncertain &&
@@ -1252,7 +1271,9 @@ export class Bridge {
     return this.pending.respond(args, { recheckScope });
   }
   async browserApprovalCard(args) {
-    return this.#approvalPreview(args);
+    const preview = await this.#approvalPreview(args);
+    const continuation = preview.state === 'ready' && this.#interactionContinuation(args);
+    return continuation ? { ...preview, continuationScope: continuation.scope } : preview;
   }
   async userInputCard(scope) {
     fields(scope, ['epoch', 'threadId', 'turnId', 'requestHandle']);
@@ -1263,7 +1284,9 @@ export class Bridge {
     if (!thread || thread.isolation || thread.uncertain || thread.active !== turnId || thread.verifiedTurn !== turnId) {
       return { state: 'stale' };
     }
-    return this.#pendingUserInputCard(scope) ?? { state: 'stale' };
+    const card = this.#pendingUserInputCard(scope) ?? { state: 'stale' };
+    const continuation = card.state === 'ready' ? this.#interactionContinuation(scope) : undefined;
+    return continuation?.scope.turnId === turnId ? { ...card, continuationScope: continuation.scope } : card;
   }
   #pendingUserInputCard(scope) {
     const { threadId, turnId, requestHandle } = scope;
@@ -1293,7 +1316,11 @@ export class Bridge {
     const card = await this.userInputCard(scope);
     if (card.state !== 'ready') return card;
     const { turnId, ...request } = scope;
-    return this.respond({ ...request, result: { answers } });
+    const recheckScope = await this.#approvalScopeGuard(request);
+    if (!recheckScope) return { state: 'stale' };
+    const continuation = this.#interactionContinuation(request);
+    const result = await this.pending.respond({ ...request, result: { answers } }, { recheckScope });
+    return this.#interactionResult(result, continuation?.scope.turnId === turnId ? continuation : undefined);
   }
   async #approvalPreview(args) {
     fields(args, ['epoch', 'threadId', 'requestHandle']);
@@ -1313,6 +1340,8 @@ export class Bridge {
     if (!validApprovalContent(content)) {
       return { state: 'error', error: { code: 'invalidContent', message: 'Invalid or oversized approval content' } };
     }
-    return this.pending.respond({ ...scope, previewDigest, decision, content }, { browser: true, recheckScope });
+    const continuation = this.#interactionContinuation(scope);
+    const result = await this.pending.respond({ ...scope, previewDigest, decision, content }, { browser: true, recheckScope });
+    return this.#interactionResult(result, continuation);
   }
 }

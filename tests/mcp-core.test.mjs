@@ -91,6 +91,8 @@ test('official MCP HTTP discovery, auth, four tools and reconnect', async t => {
   assert.match(advisory, /methods advertised by bridge\/status/);
   assert.match(advisory, /does not expose Goal mutations or native Review dispatch/);
   assert.match(advisory, /Reconcile unknown or expired writes read-only in the original scope/);
+  assert.match(advisory, /interactionForwarded card message reports a native reply forwarded for the original request/);
+  assert.match(advisory, /Never dispatch, resume, steer, or repeat a reply from this message/);
   assert.match(advisory, /chrome_dedicated by default/);
   assert.match(advisory, /chrome_headless for explicitly requested isolated work without human interaction/);
   assert.match(advisory, /Honor the selected profile.*get authorization before switching/);
@@ -1583,6 +1585,119 @@ async function startUiDetail(t, { language = 'zh-CN' } = {}) {
 }
 
 const uiToolNames = host => host.sent.filter(({ message }) => message.method === 'tools/call').map(({ message }) => message.params.name);
+
+test('unified R-01 trusted question, approval and form forwarding each request one scoped status update', async t => {
+  for (const [kind, action] of [['question', 'accept'], ['command', 'accept'], ['command', 'decline'],
+    ['command', 'cancel'], ['elicitation', 'accept'], ['elicitation', 'decline'], ['elicitation', 'cancel']]) {
+    await t.test(kind + ' ' + action, async t => {
+      const host = await approvalHost(t, 'https://fixture.invalid', { language: 'en' });
+      host.receive({ id: host.sent[0].message.id, result: { ...uiInit, hostCapabilities: { message: { text: {} } } } });
+      await uiTick();
+      const continuationScope = { ...uiScope, deviceId: 'a'.repeat(64), turnId: 'original', admissionGeneration: 'generation' };
+      const question = kind === 'question';
+      const card = question ? uiDetailResult({ ...uiScope, turnId: continuationScope.turnId, continuationScope,
+        state: 'ready', kind: 'userInput', questions: [
+          { id: 'choice', header: 'Choice', question: 'Choose', options: [{ label: 'First' }, { label: 'Second' }] },
+          { id: 'note', header: 'Note', question: 'Add a note' }
+        ] }) : uiReadyDetail({ kind, continuationScope, decisions: ['accept', 'decline', 'cancel'],
+        ...(kind === 'elicitation' && { fields: [{ name: 'opaque-fixture', required: true, type: 'string' }] }) });
+      host.receive({ ...uiSummary, params: card });
+      const fields = host.nodes.get('fields').children;
+      if (question) {
+        fields[0].children.at(-2).children[1].children[0].checked = true;
+        fields[1].children.at(-2).children[0].value = 'Note for native reply only';
+      } else if (fields.length) {
+        fields[0].children.at(-2).children[0].value = 'Value for native reply only';
+      }
+      host.selectLanguage('zh-CN');
+      host.receive(hostContextChange({ theme: 'dark' }));
+      const notifications = () => host.sent.filter(({ message }) => message.method === 'ui/message');
+      await host.click(action, false);
+      assert.equal(notifications().length, 0);
+      const submitted = host.click(action);
+      const request = host.sent.at(-1).message;
+      assert.equal(request.params.name, question ? 'codex_interaction_answer' : 'codex_approval_submit');
+      if (question) assert.deepEqual(JSON.parse(JSON.stringify(request.params.arguments.answers)), {
+        choice: { answers: ['Second'] }, note: { answers: ['user_note: Note for native reply only'] }
+      });
+      else if (kind === 'elicitation' && action === 'accept') {
+        assert.equal(request.params.arguments.content['opaque-fixture'], 'Value for native reply only');
+      }
+      await host.click(action);
+      assert.equal(notifications().length, 0);
+      host.receive({ id: request.id, result: uiDetailResult({ state: 'forwarded', decision: question ? 'answered' : action,
+        continuationScope: { ...continuationScope, details: 'not in message' } }) });
+      await submitted;
+      const [{ message }] = notifications();
+      assert.equal(message.params.role, 'user');
+      assert.equal(message.params.content.length, 1);
+      const { text } = message.params.content[0];
+      assert.deepEqual(JSON.parse(text.split('\n').at(-1)), { action: 'interactionForwarded', state: 'forwarded', scope: continuationScope });
+      assert.match(text, /scoped read-only native state/);
+      assert.doesNotMatch(text, /native reply only|not in message|opaque-fixture/);
+      assert.match(host.nodes.get('status').textContent, /已转发/);
+      host.receive({ id: message.id, result: {} });
+      await uiTick();
+      host.selectLanguage('en');
+      assert.match(host.nodes.get('handoff-status').textContent, /acknowledged the status request/);
+      await host.click(action);
+      assert.equal(notifications().length, 1);
+      assert.deepEqual(uiToolNames(host), [request.params.name]);
+    });
+  }
+});
+
+test('unified R-01 never retries handoff or treats history, mismatches or message ambiguity as success', async t => {
+  for (const scenario of ['history', 'pending', 'unknown', 'expired', 'invalid', 'isError', 'missing', 'changed',
+    'no capability', 'rejected', 'needs confirmation', 'timeout', 'closed before reply', 'closed during message']) {
+    await t.test(scenario, async t => {
+      const host = await approvalHost(t, 'https://fixture.invalid', { language: 'en' });
+      host.receive({ id: host.sent[0].message.id, result: { ...uiInit,
+        hostCapabilities: scenario === 'no capability' ? {} : { message: { text: {} } } } });
+      await uiTick();
+      const continuationScope = { ...uiScope, turnId: 'original', deviceId: 'device', admissionGeneration: 'generation' };
+      const card = uiDetailResult({ ...uiScope, turnId: 'original', continuationScope, state: 'ready', kind: 'userInput',
+        questions: [{ id: 'note', header: 'Note', question: 'Add a note' }] });
+      host.receive({ ...uiSummary, params: card });
+      host.nodes.get('fields').children[0].children.at(-2).children[0].value = 'Fixture note';
+      const submitted = host.click('accept');
+      const { id } = host.sent.at(-1).message;
+      const state = { history: 'alreadyResponded', pending: 'pending', unknown: 'unknown', expired: 'stale', invalid: 'error' }[scenario] ?? 'forwarded';
+      const result = { ...uiDetailResult({ state, reason: scenario, continuationScope: scenario === 'missing' ? undefined
+        : { ...continuationScope, ...(scenario === 'changed' && { turnId: 'new-turn' }) } }), ...(scenario === 'isError' && { isError: true }) };
+      if (scenario === 'closed before reply') host.hide();
+      host.receive({ id, result });
+      await submitted;
+      const messages = () => host.sent.filter(({ message }) => message.method === 'ui/message');
+      const delivered = ['rejected', 'needs confirmation', 'timeout', 'closed during message'].includes(scenario);
+      assert.equal(messages().length, Number(delivered));
+      if (delivered) {
+        const messageId = messages()[0].message.id;
+        if (scenario === 'timeout') host.expireTimer(25000);
+        else {
+          if (scenario === 'closed during message') host.hide();
+          host.receive({ id: messageId, result: scenario === 'rejected' ? { isError: true } : { requiresConfirmation: true } });
+        }
+        await uiTick();
+        assert.match(host.nodes.get('handoff-status').textContent, scenario === 'rejected' ? /declined/ :
+          scenario === 'closed during message' ? /Requesting/ : /unconfirmed/);
+        assert.match(host.nodes.get('status').textContent, /forwarded/i);
+      }
+      if (scenario === 'isError') assert.match(host.nodes.get('status').textContent, /Submission outcome unknown/);
+      if (['pending', 'unknown', 'isError'].includes(scenario)) {
+        const queried = host.click('refresh');
+        assert.equal(host.sent.at(-1).message.params.name, 'codex_interaction_read');
+        host.receive({ id: host.sent.at(-1).message.id,
+          result: uiDetailResult({ state: 'alreadyResponded', decision: 'answered', continuationScope }) });
+        await queried;
+      }
+      host.receive(hostContextChange({ theme: 'dark' }));
+      await host.click('accept');
+      assert.equal(messages().length, Number(delivered));
+      assert.equal(uiToolNames(host).filter(name => name === 'codex_interaction_answer').length, 1);
+    });
+  }
+});
 
 function assertUiActionsDisabled(host) {
   for (const id of ['accept', 'decline', 'cancel']) {

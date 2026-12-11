@@ -3116,6 +3116,43 @@ test('CUI04 reads only the original native question receipt after the one reply 
   });
 });
 
+test('unified R-01 keeps the forwarded question bound to the original Turn', async t => {
+  const deviceId = 'a'.repeat(64);
+  const { bridge, connection, a, call, start } = await fixture(t, { deviceId, nativeProtocol: inputProtocol });
+  const threadId = await start(a);
+  const { result: { turn } } = await call('turn/start', { threadId, input: turnInput });
+  connection.emit('request', inputNative(70, threadId, turn.id));
+  connection.emit('request', inputNative(71, threadId, turn.id));
+  await new Promise(resolve => setImmediate(resolve));
+  const epoch = 'e';
+  const [{ requestHandle }, other] = (await bridge.receive({ epoch, threadId, waitMs: 0 })).pendingRequests;
+  const scope = { epoch, threadId, turnId: turn.id, requestHandle };
+  const progress = await bridge.progress({ epoch, threadId, turnId: turn.id });
+  const original = { ...scope, deviceId, admissionGeneration: progress.admissionGeneration };
+  assert.ok(original.admissionGeneration);
+  assert.deepEqual((await bridge.userInputCard(scope)).continuationScope, original);
+  assert.equal((await bridge.userInputCard({ ...scope, requestHandle: other.requestHandle })).continuationScope.requestHandle, other.requestHandle);
+  const started = Promise.withResolvers(), write = Promise.withResolvers();
+  t.mock.method(connection, 'respond', (id, payload, beforeWrite) => {
+    if (id !== 70 || !beforeWrite()) return false;
+    connection.sent.push({ id, payload });
+    started.resolve();
+    return write.promise;
+  });
+  const answers = { path: { answers: ['Tests'] } };
+  const submission = bridge.userInputAnswer({ ...scope, answers });
+  await started.promise;
+  assert.deepEqual(await bridge.userInputRead(scope), { state: 'pending' });
+  assert.deepEqual(await bridge.userInputAnswer({ ...scope, answers }), { state: 'stale' });
+  connection.complete(threadId, turn.id);
+  const { result: next } = await call('turn/start', { threadId, input: turnInput });
+  assert.notEqual(next.turn.id, turn.id);
+  write.resolve(true);
+  assert.deepEqual(await submission, { state: 'forwarded', decision: 'answered', continuationScope: original });
+  assert.deepEqual(await bridge.userInputRead(scope), { state: 'alreadyResponded', decision: 'answered' });
+  assert.deepEqual(connection.sent, [{ id: 70, payload: { result: { answers } } }]);
+});
+
 test('CUI04 bounded native question history reports expiry and shares original cleanup', async t => {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1000 });
   const { p, sent, admitted } = pendingFixture(t, { protocol: inputProtocol });
@@ -3427,6 +3464,39 @@ async function cardFixture(t, options) {
     detail: scope => toolsFor(scope).detail(),
     submit: async args => bridge.browserRespond(await argsFor(args)) };
 }
+
+test('unified R-01 leaves turnless forms and changed device receipts forwarded without a continuation', async t => {
+  const deviceId = 'a'.repeat(64);
+  const f = await cardFixture(t, { deviceId });
+  const method = 'mcpServer/elicitation/request';
+  const form = { serverName: 'fixture', mode: 'form', message: 'Check scope',
+    requestedSchema: { type: 'object', properties: { enabled: { type: 'boolean' } } } };
+  const turnless = await f.request(70, method, { ...form, turnId: undefined });
+  assert.equal((await f.detail(turnless)).continuationScope, undefined);
+  assert.deepEqual(await f.submit({ ...turnless, decision: 'cancel' }), { state: 'forwarded', decision: 'cancel' });
+  const scoped = await f.request(71, method, form);
+  const { continuationScope } = await f.detail(scoped);
+  assert.deepEqual(continuationScope, { ...scoped, deviceId, turnId: f.turn.id,
+    admissionGeneration: (await f.bridge.progress({ epoch: scoped.epoch, threadId: scoped.threadId, turnId: f.turn.id })).admissionGeneration });
+  const forwarded = await f.request(72, method, form);
+  const original = (await f.detail(forwarded)).continuationScope;
+  assert.deepEqual(await f.submit({ ...forwarded, decision: 'accept', content: { enabled: false } }),
+    { state: 'forwarded', decision: 'accept', continuationScope: original });
+  const started = Promise.withResolvers(), write = Promise.withResolvers();
+  t.mock.method(f.connection, 'respond', (id, payload, beforeWrite) => {
+    if (!beforeWrite()) return false;
+    f.connection.sent.push({ id, payload });
+    started.resolve();
+    return write.promise;
+  });
+  const submission = f.submit({ ...scoped, decision: 'decline' });
+  await started.promise;
+  f.bridge.deviceId = 'b'.repeat(64);
+  write.resolve(true);
+  assert.deepEqual(await submission, { state: 'forwarded', decision: 'decline' });
+  assert.deepEqual(await f.submit({ ...scoped, decision: 'decline' }), { state: 'alreadyResponded', decision: 'decline' });
+  assert.deepEqual(f.connection.sent.map(({ id }) => id), [70, 72, 71]);
+});
 
 const localEnvironment = cwd => ({ environmentId: 'local', cwd, runtimeWorkspaceRoots: [cwd] });
 
