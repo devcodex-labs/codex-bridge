@@ -1,5 +1,67 @@
 param([Parameter(Mandatory)][string]$Operation)
 $ErrorActionPreference = 'Stop'
+$listenerDiagnostics = $Operation -ceq 'listener' -and $env:CODEX_BRIDGE_TEST_WINDOWS_LISTENER_DIAGNOSTICS -ceq '1'
+
+function Write-ListenerDiagnostic([string]$Stage, [hashtable]$Fields = @{}) {
+    try {
+        $Fields.stage = $Stage
+        [Console]::Error.WriteLine('codex-bridge-listener-ps ' + (ConvertTo-Json -InputObject $Fields -Compress))
+        [Console]::Error.Flush()
+    } catch { }
+}
+
+function Write-ListenerModuleDiagnostic {
+    try {
+        Write-ListenerDiagnostic 'module-start'
+        $watch = [Diagnostics.Stopwatch]::StartNew()
+        $command = Get-Command -Name Get-NetTCPConnection -ErrorAction SilentlyContinue
+        $elapsed = $watch.ElapsedMilliseconds
+        $version = [string]$command.Version
+        Write-ListenerDiagnostic 'module' @{
+            found = [bool]$command
+            source = if ($command.Source -eq 'NetTCPIP') { 'NetTCPIP' } elseif ($command.Source) { 'other' }
+            moduleName = if ($command.ModuleName -eq 'NetTCPIP') { 'NetTCPIP' } elseif ($command.ModuleName) { 'other' }
+            version = if ($version -match '^[0-9]{1,5}(?:\.[0-9]{1,5}){1,3}\z') { $version }
+            elapsedMs = $elapsed
+        }
+    } catch { }
+}
+
+function Write-ListenerQueryError($Record, [long]$ElapsedMs) {
+    try {
+        $type = $Record.Exception.GetType().FullName
+        $id = $Record.FullyQualifiedErrorId
+        $category = [string]$Record.CategoryInfo.Category
+        $name = $Record.InvocationInfo.MyCommand.Name
+        $message = [string]$Record.Exception.Message -replace '[\p{Cc}\p{Cf}]+', ' '
+        $message = $message -replace '(?i)["''](?:[A-Z]:[\\/]|\\\\|/)[^"'']+["'']', '[path]'
+        $message = $message -replace '(?i)(?:[A-Z]:[\\/]|\\\\|(?<!\w)/)[^\s"''<>|]+', '[path]'
+        # Report only known summaries. Free text can contain ports, paths, accounts or secrets.
+        $summary = switch -Regex ($message) {
+            'no .* objects? found|no matching' { 'No listener matched the query.'; break }
+            'access (is )?denied|拒绝访问' { 'Access denied.'; break }
+            'not recognized|command not found|无法识别' { 'Listener query command unavailable.'; break }
+            'timed out|timeout|超时' { 'Listener query timed out.'; break }
+            'service (is )?unavailable|RPC server is unavailable' { 'Listener query service unavailable.'; break }
+            default { 'PowerShell listener query failed.' }
+        }
+        Write-ListenerDiagnostic 'query-error' @{
+            elapsedMs = $ElapsedMs
+            exceptionType = if ($type -cin @('Microsoft.Management.Infrastructure.CimException',
+                'System.Management.Automation.CommandNotFoundException', 'System.Management.Automation.CmdletInvocationException',
+                'System.Management.Automation.ParameterBindingException', 'System.Management.Automation.RuntimeException',
+                'System.UnauthorizedAccessException')) { $type } else { 'other' }
+            fullyQualifiedErrorId = if ($id -match '^(?:CmdletizationQuery_NotFound(?:_(?:LocalPort|LocalAddress|State|OwningProcess))?,Get-NetTCPConnection|HRESULT 0x[0-9A-F]{8},Get-NetTCPConnection|CommandNotFoundException)\z') { $id } else { 'other' }
+            categoryInfo = if ($category -cin @('NotSpecified', 'ObjectNotFound', 'InvalidArgument', 'InvalidOperation',
+                'PermissionDenied', 'SecurityError', 'ResourceUnavailable', 'OperationTimeout', 'ConnectionError',
+                'MetadataError')) { $category } else { 'Other' }
+            commandName = if ($name -eq 'Get-NetTCPConnection') { 'Get-NetTCPConnection' } elseif ($name) { 'other' }
+            message = $summary
+        }
+    } catch { }
+}
+
+if ($listenerDiagnostics) { Write-ListenerDiagnostic 'start' }
 
 function Process-Identity([int]$ProcessId) {
     $process = Get-Process -Id $ProcessId -ErrorAction SilentlyContinue
@@ -129,13 +191,34 @@ try {
             $true
         }
         'listener' {
+            if ($listenerDiagnostics) {
+                Write-ListenerModuleDiagnostic
+                Write-ListenerDiagnostic 'query-start'
+                $queryWatch = [Diagnostics.Stopwatch]::StartNew()
+                $queryElapsed = $null
+            }
             try {
                 $matches = @(Get-NetTCPConnection -LocalPort ([uint16]$data.port) -State Listen -ErrorAction Stop)
             } catch {
+                if ($listenerDiagnostics) {
+                    $queryElapsed = $queryWatch.ElapsedMilliseconds
+                    Write-ListenerQueryError $_ $queryElapsed
+                }
                 if ($_.FullyQualifiedErrorId -notmatch '^CmdletizationQuery_NotFound(?:_[A-Za-z]+)?,Get-NetTCPConnection$') { throw }
                 $matches = @()
             }
-            $matches.Count -eq 1 -and $matches[0].LocalAddress -eq '127.0.0.1' -and $matches[0].OwningProcess -eq $data.pid
+            $matched = $matches.Count -eq 1 -and $matches[0].LocalAddress -eq '127.0.0.1' -and $matches[0].OwningProcess -eq $data.pid
+            if ($listenerDiagnostics) {
+                $matchKind = if ($matched) { 'match' } elseif (!$matches.Count) { 'no-match' }
+                    elseif ($matches.Count -gt 1) { 'multiple' } elseif ($matches[0].LocalAddress -ne '127.0.0.1') { 'address-mismatch' }
+                    else { 'owner-mismatch' }
+                Write-ListenerDiagnostic 'query-end' @{
+                    elapsedMs = $queryElapsed ?? $queryWatch.ElapsedMilliseconds
+                    count = $matches.Count
+                    match = $matchKind
+                }
+            }
+            $matched
         }
         'protect' { ConvertFrom-SecureString (ConvertTo-SecureString -String $data.value -AsPlainText -Force) }
         'unprotect' { [Net.NetworkCredential]::new('', (ConvertTo-SecureString -String $data.value)).Password }

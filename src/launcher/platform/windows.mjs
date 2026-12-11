@@ -1,4 +1,5 @@
 import { execFile, spawn } from 'node:child_process';
+import { writeSync } from 'node:fs';
 import { realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -8,8 +9,77 @@ import { readState, replaceState, runDirectory, writeExclusive } from '../state.
 import { checkedPid, checkLockFile, runEditor, sameProcess, waitChild } from './common.mjs';
 
 const helperFile = fileURLToPath(new URL('./windows.ps1', import.meta.url));
-const systemEnvironment = () => Object.fromEntries(Object.entries(process.env).filter(([key]) =>
-  /^(path|pathext|systemroot|windir|systemdrive|comspec|localappdata|appdata|userprofile|programfiles|temp|tmp)$/i.test(key)));
+const listenerDiagnosticFlag = 'CODEX_BRIDGE_TEST_WINDOWS_LISTENER_DIAGNOSTICS';
+const powerShellDiagnosticPrefix = 'codex-bridge-listener-ps ';
+const systemEnvironment = (listenerDiagnostics = false) => ({
+  ...Object.fromEntries(Object.entries(process.env).filter(([key]) =>
+    /^(path|pathext|systemroot|windir|systemdrive|comspec|localappdata|appdata|userprofile|programfiles|temp|tmp)$/i.test(key))),
+  ...(listenerDiagnostics && { [listenerDiagnosticFlag]: '1' })
+});
+
+const listenerDiagnosticFields = {
+  start: [], 'module-start': [], module: ['found', 'source', 'moduleName', 'version', 'elapsedMs'],
+  'query-start': [], 'query-end': ['elapsedMs', 'count', 'match'],
+  'query-error': ['elapsedMs', 'exceptionType', 'fullyQualifiedErrorId', 'categoryInfo', 'commandName', 'message']
+};
+const diagnosticValues = {
+  source: ['NetTCPIP', 'other'],
+  moduleName: ['NetTCPIP', 'other'],
+  match: ['match', 'no-match', 'multiple', 'address-mismatch', 'owner-mismatch'],
+  exceptionType: ['Microsoft.Management.Infrastructure.CimException', 'System.Management.Automation.CommandNotFoundException',
+    'System.Management.Automation.CmdletInvocationException', 'System.Management.Automation.ParameterBindingException',
+    'System.Management.Automation.RuntimeException', 'System.UnauthorizedAccessException', 'other'],
+  categoryInfo: ['NotSpecified', 'ObjectNotFound', 'InvalidArgument', 'InvalidOperation', 'PermissionDenied',
+    'SecurityError', 'ResourceUnavailable', 'OperationTimeout', 'ConnectionError', 'MetadataError', 'Other'],
+  commandName: ['Get-NetTCPConnection', 'other'],
+  message: ['No listener matched the query.', 'Access denied.', 'Listener query command unavailable.',
+    'Listener query timed out.', 'Listener query service unavailable.', 'PowerShell listener query failed.']
+};
+
+function validDiagnosticValue(key, value) {
+  if (value === null) return ['source', 'moduleName', 'version', 'commandName'].includes(key);
+  if (key === 'found') return typeof value === 'boolean';
+  if (key === 'count' || key === 'elapsedMs') return Number.isInteger(value) && value >= 0 && value <= 300000;
+  if (typeof value !== 'string' || value.length > 240 || /[^\x20-\x7e]/.test(value)) return false;
+  if (key === 'version') return /^\d{1,5}(?:\.\d{1,5}){1,3}$/.test(value);
+  if (key === 'fullyQualifiedErrorId') {
+    return /^(?:CmdletizationQuery_NotFound(?:_(?:LocalPort|LocalAddress|State|OwningProcess))?,Get-NetTCPConnection|HRESULT 0x[0-9A-F]{8},Get-NetTCPConnection|CommandNotFoundException|other)$/i.test(value);
+  }
+  return diagnosticValues[key]?.includes(value) ?? false;
+}
+
+export function parseListenerDiagnostics(stderr) {
+  const events = [];
+  for (const line of String(stderr).split(/\r?\n/)) {
+    if (events.length === 8) break;
+    if (!line.startsWith(powerShellDiagnosticPrefix) || line.length > 1024) continue;
+    let event;
+    try { event = JSON.parse(line.slice(powerShellDiagnosticPrefix.length)); } catch { continue; }
+    if (typeof event?.stage !== 'string' || !Object.hasOwn(listenerDiagnosticFields, event.stage)) continue;
+    const fields = listenerDiagnosticFields[event.stage].filter(key => validDiagnosticValue(key, event[key]));
+    events.push({ stage: event.stage, ...Object.fromEntries(fields.map(key => [key, event[key]])) });
+  }
+  return events;
+}
+
+function writeListenerDiagnostic(started, outcome, child, error, stdout = '', stderr = '') {
+  try {
+    const knownErrors = ['ENOENT', 'EACCES', 'EPERM', 'EINVAL', 'ENOMEM', 'EAGAIN', 'EBUSY', 'EIO', 'UNKNOWN',
+      'ERR_CHILD_PROCESS_STDIO_MAXBUFFER', 'ETIMEDOUT', 'platform-dependency-missing'];
+    const code = error?.code;
+    const signal = error?.signal ?? child?.signalCode;
+    writeSync(2, 'codex-bridge-listener ' + JSON.stringify({
+      operation: 'listener', outcome, elapsedMs: Math.round(performance.now() - started),
+      error: error ? { code: Number.isSafeInteger(code) || knownErrors.includes(code) ? code : code == null ? null : 'other' } : null,
+      killed: (error?.killed ?? child?.killed) === true,
+      signal: ['SIGTERM', 'SIGKILL', 'SIGINT', 'SIGBREAK', 'SIGHUP', 'SIGABRT', 'SIGQUIT'].includes(signal) ? signal : null,
+      exitCode: child?.exitCode ?? (Number.isSafeInteger(code) ? code : null),
+      stdoutBytes: Buffer.isBuffer(stdout) ? stdout.length : Buffer.byteLength(stdout),
+      stderrBytes: Buffer.isBuffer(stderr) ? stderr.length : Buffer.byteLength(stderr),
+      powershell: parseListenerDiagnostics(stderr)
+    }) + '\n');
+  } catch { /* Diagnostics must not change the listener result. */ }
+}
 
 async function systemExe(name) {
   const root = process.env.SystemRoot;
@@ -31,15 +101,43 @@ async function pwsh() {
 
 const argumentsFor = operation => ['-NoLogo', '-NoProfile', '-NonInteractive', '-File', helperFile, operation];
 async function helper(operation, input, timeout = 8000) {
-  const executable = await pwsh();
+  const diagnostic = operation === 'listener' && process.env[listenerDiagnosticFlag] === '1';
+  const started = diagnostic ? performance.now() : undefined;
+  const executable = await pwsh().catch(error => {
+    if (diagnostic) writeListenerDiagnostic(started, 'child-start-error', null, error);
+    throw error;
+  });
   return new Promise((resolve, reject) => {
-    const child = execFile(executable, argumentsFor(operation), { env: systemEnvironment(), windowsHide: true,
-      timeout, maxBuffer: 65536 }, (error, stdout) => {
-      if (error) reject(new LauncherError(operation + '-unavailable'));
-      else {
-        try { resolve(JSON.parse(stdout)); } catch { reject(new LauncherError(operation + '-unavailable')); }
+    let child;
+    const finish = (error, stdout, stderr) => {
+      if (error) {
+        if (diagnostic) {
+          // execFile can report its own timeout as killed with no numeric exit code.
+          const timedOut = error.code === 'ETIMEDOUT' || (error.killed === true && error.code == null);
+          const outcome = timedOut ? 'timeout' : !child?.pid ? 'child-start-error' :
+            Number.isInteger(error.code) ? 'nonzero-exit' : 'child-execution-error';
+          writeListenerDiagnostic(started, outcome, child, error, stdout, stderr);
+        }
+        reject(new LauncherError(operation + '-unavailable'));
+        return;
       }
-    });
+      let result;
+      try { result = JSON.parse(stdout); } catch {
+        if (diagnostic) writeListenerDiagnostic(started, 'json-parse-error', child, null, stdout, stderr);
+        reject(new LauncherError(operation + '-unavailable'));
+        return;
+      }
+      if (diagnostic) writeListenerDiagnostic(started, result === true ? 'json-true' : result === false ? 'json-false' : 'json-other',
+        child, null, stdout, stderr);
+      resolve(result);
+    };
+    try {
+      child = execFile(executable, argumentsFor(operation), { env: systemEnvironment(diagnostic), windowsHide: true,
+        timeout, maxBuffer: 65536, ...(diagnostic && { encoding: 'buffer' }) }, finish);
+    } catch (error) {
+      if (diagnostic) writeListenerDiagnostic(started, 'child-start-error', null, error);
+      throw error;
+    }
     child.stdin.on('error', () => {});
     child.stdin.end(JSON.stringify(input) + '\n');
   });

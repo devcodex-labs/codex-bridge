@@ -20,6 +20,7 @@ import { editConfig, LauncherError, loadInstanceConfig, selectInstance, userData
 import { collectCredentials, commitCredentials, savedCredentials, savedToken } from '../src/launcher/credentials.mjs';
 import { installLauncherCodex, linuxCodexVersion } from '../src/launcher/native.mjs';
 import { platform } from '../src/launcher/platform/index.mjs';
+import { parseListenerDiagnostics } from '../src/launcher/platform/windows.mjs';
 import { downloadReleaseAsset, launchRuntime, loopback, nativeProxySettings, pollState, runtimeEnvironment, runtimeSpec } from '../src/launcher/runtime.mjs';
 import { stateDirectory } from '../src/launcher/state.mjs';
 import { configure, ensureState, inspectInstance } from '../src/launcher/supervisor.mjs';
@@ -1100,16 +1101,47 @@ test('platform lock keeps ownership after the system lock request exits', { time
   await (await platform.lock(file))();
 });
 
+test('Windows listener diagnostics retain only bounded structured fields', () => {
+  const line = event => 'codex-bridge-listener-ps ' + JSON.stringify(event);
+  const privateText = 'C:\\Users\\Fixture\\private.ps1\nFixtureUser:fixture-secret';
+  const module = { stage: 'module', found: true, source: 'NetTCPIP', moduleName: 'NetTCPIP',
+    version: '1.0.0.0', elapsedMs: 18 };
+  const error = { stage: 'query-error', elapsedMs: 120, exceptionType: 'Microsoft.Management.Infrastructure.CimException',
+    fullyQualifiedErrorId: 'HRESULT 0x80041003,Get-NetTCPConnection', categoryInfo: 'PermissionDenied',
+    commandName: 'Get-NetTCPConnection', message: 'Access denied.' };
+  assert.deepEqual(parseListenerDiagnostics(Buffer.from([
+    privateText, line({ stage: 'start', cwd: privateText }), line({ stage: 'module-start' }), line(module),
+    line({ stage: 'query-start' }), line({ ...error, pid: 27, port: 12345, account: privateText }),
+    line({ ...error, elapsedMs: -1, exceptionType: privateText, fullyQualifiedErrorId: privateText,
+      categoryInfo: privateText, commandName: privateText, message: privateText }),
+    line({ stage: '__proto__', message: privateText }), 'codex-bridge-listener-ps {"stage":"query-end"'
+  ].join('\r\n'))), [
+    { stage: 'start' }, { stage: 'module-start' }, module, { stage: 'query-start' }, error, { stage: 'query-error' }
+  ]);
+  assert.deepEqual(parseListenerDiagnostics([
+    line({ stage: 'query-end', count: 1, match: 'match', elapsedMs: 7, excess: 'x'.repeat(1024) }),
+    line({ stage: 'query-end', count: 0, match: 'no-match', elapsedMs: 9 })
+  ].join('\n')), [{ stage: 'query-end', count: 0, match: 'no-match', elapsedMs: 9 }]);
+});
+
 test('local listener probes require the actual listening process', { timeout: 45000 }, async t => {
   const http = createServer(socket => socket.end());
   await new Promise(resolve => http.listen(0, '127.0.0.1', resolve));
   t.after(() => http.close());
   const { port } = http.address();
   const owner = await platform.identity(process.pid);
-  assert.equal(await platform.listener(owner, port, owner.image), true);
-  assert.equal(await platform.listener({ ...owner, birth: 'earlier' }, port, owner.image), false);
-  await new Promise((resolve, reject) => http.close(error => error ? reject(error) : resolve()));
-  assert.equal(await platform.listener(owner, port, owner.image), false);
+  const flag = 'CODEX_BRIDGE_TEST_WINDOWS_LISTENER_DIAGNOSTICS';
+  const previous = process.env[flag];
+  try {
+    if (windows) process.env[flag] = '1';
+    assert.equal(await platform.listener(owner, port, owner.image), true);
+    assert.equal(await platform.listener({ ...owner, birth: 'earlier' }, port, owner.image), false);
+    await new Promise((resolve, reject) => http.close(error => error ? reject(error) : resolve()));
+    assert.equal(await platform.listener(owner, port, owner.image), false);
+  } finally {
+    if (windows && previous === undefined) delete process.env[flag];
+    else if (windows) process.env[flag] = previous;
+  }
 });
 
 test('configuration MCP endpoint authenticates, discovers no tools and rejects task invocations', async t => {
