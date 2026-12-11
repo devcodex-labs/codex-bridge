@@ -194,6 +194,7 @@
   let card;
   let scope;
   let questionCard = false;
+  let questionAnswerSent = false;
   const questionReaders = [];
   let expirationTimer, resizeObserver;
   let actionsEnabled = false;
@@ -261,6 +262,8 @@
     credentialHandoff: ["This form cannot receive credentials. Cancel and use the trusted authorization channel.","此表单无法接收凭据。请取消并使用可信授权渠道。"],
     unsupportedForm: ["This form is outside the supported range. You can decline or cancel.","此表单超出支持范围。可以拒绝或取消。"],
     detailUnavailable: ["Approval details could not be loaded. No decision was submitted. Check the ChatGPT connection and try again.","未加载审批详情，本次尚未提交批准或拒绝。检查 ChatGPT 连接后重新查询。"],
+    questionDetailUnavailable: ['Could not load question details. Check the ChatGPT connection and refresh the status.', '未能加载问答详情。请检查 ChatGPT 连接后重新查询状态。'],
+    questionStatusUnavailable: ['Could not check answer status. Do not submit again. Check the ChatGPT connection and refresh the status.', '未能查询回答状态。禁止重复提交。请检查 ChatGPT 连接后重新查询状态。'],
     checkUnknown: ["Could not check submission status. The write is unconfirmed. Do not submit again. Check the ChatGPT connection and try again.","未能查询提交状态。未确认是否写入，禁止重复提交。检查 ChatGPT 连接后重新查询。"],
     submitUnknown: ["Submission outcome unknown. The write is unconfirmed. Do not submit again. Check the status or return to the conversation to check native state.","提交结果未知。未确认是否写入，禁止重复提交。请重新查询状态，或回到会话查询原生状态。"],
     outcomeAnswer: ['Answer','回答'],
@@ -288,6 +291,7 @@
     previewChanged: ["The request preview changed. Refresh and review it before approving.","请求预览已变更。重新查询并核对最新预览后才能批准。"],
     invalidDecision: ["The native request does not allow this action. Check again in the conversation.","原生请求不允许此操作。请在会话里重新查询。"],
     unsent: ["No decision was submitted. Check the ChatGPT connection and try again.","本次批准或拒绝未提交。检查 ChatGPT 连接后重新查询。"],
+    answerUnsent: ['No answer was submitted. Check the ChatGPT connection and refresh the status.', '本次回答尚未提交。请检查 ChatGPT 连接后重新查询状态。'],
     hostUnavailable: ["This conversation did not establish an approval view connection.","此会话未建立审批界面连接。"]
   };
   const outcomes = { answered: 'outcomeAnswer', accept: 'outcomeAccept', decline: 'outcomeDecline', cancel: 'outcomeCancel' };
@@ -296,9 +300,9 @@
   const statusTones = {
     loading: 'active', submitting: 'active', waitingLocal: 'waiting', confirm: 'waiting', confirmQuestion: 'waiting', pending: 'waiting',
     handledOutcome: 'complete', handled: 'complete', expired: 'waiting', stale: 'waiting', restricted: 'waiting', noRetainedReceipt: 'waiting',
-    hostUnavailable: 'danger', detailUnavailable: 'danger', invalidDecision: 'danger'
+    hostUnavailable: 'danger', detailUnavailable: 'danger', questionDetailUnavailable: 'danger', invalidDecision: 'danger'
   };
-  const unconfirmedStatuses = new Set(['submitUnknown', 'checkUnknown', 'pendingUnknown']);
+  const unconfirmedStatuses = new Set(['submitUnknown', 'checkUnknown', 'pendingUnknown', 'questionStatusUnavailable']);
 
   function supportedLanguage(locale) {
     if (typeof locale !== 'string') return undefined;
@@ -711,7 +715,9 @@
 
   function detailUnavailable() {
     elements.request.hidden = true;
-    const key = submitUnconfirmed ? 'checkUnknown' : 'detailUnavailable';
+    let key = 'detailUnavailable';
+    if (submitUnconfirmed) key = 'checkUnknown';
+    else if (questionCard) key = questionAnswerSent ? 'questionStatusUnavailable' : 'questionDetailUnavailable';
     showStatus(key, true);
   }
 
@@ -943,13 +949,13 @@
     let sent = false;
     try {
       const result = await call('tools/call', { name: 'codex_interaction_answer', arguments: { ...scope, answers } },
-        () => { sent = true; });
+        () => { sent = true; questionAnswerSent = true; });
       if (tornDown) return;
       const response = result && (result.isError === undefined || result.isError === false) ? result.structuredContent : undefined;
       report(response, submitUnknown);
       void notifyForwarded(response, original);
     } catch {
-      if (!tornDown) sent ? submitUnknown() : showStatus('unsent', true);
+      if (!tornDown) sent ? submitUnknown() : showStatus('answerUnsent', true);
     }
   }
 

@@ -319,12 +319,13 @@ test('deployment fingerprint includes the progress resource and its runtime code
   assert.notEqual((await readDeployment(dir)).build.sha256, second.build.sha256);
 });
 
-async function approvalHost(t, origin, { language = 'zh-CN', resource = 'approval' } = {}) {
+async function approvalHost(t, origin, { language = 'zh-CN', resource = 'approval', rejectPost } = {}) {
   const html = await readFile(new URL('../src/' + resource + '.html', import.meta.url), 'utf8');
   const script = html.match(/<script(?: type="module")?>([\s\S]*?)<\/script>/)[1];
   const sent = [];
   const outgoing = new EventEmitter();
   const parent = { postMessage(message, target) {
+    if (rejectPost?.(message)) throw new Error('Fixture could not post message');
     sent.push({ message, target });
     outgoing.emit('message', sent.at(-1));
   } };
@@ -1697,6 +1698,80 @@ test('unified R-01 never retries handoff or treats history, mismatches or messag
       assert.equal(uiToolNames(host).filter(name => name === 'codex_interaction_answer').length, 1);
     });
   }
+});
+
+test('R-01-R1 distinguishes unsent answers, unavailable details and unconfirmed replies', async t => {
+  const scope = { ...uiScope, turnId: 'fixture-turn' };
+  const detail = { ...scope, state: 'ready', kind: 'userInput',
+    questions: [{ id: 'note', header: 'Note', question: 'Enter a note' }] };
+  async function open(t, { summary = detail, rejectPost } = {}) {
+    const host = await approvalHost(t, 'https://fixture.invalid', { language: 'zh-CN', rejectPost });
+    host.receive({ id: host.sent[0].message.id, result: { ...uiInit, hostCapabilities: { message: { text: {} } } } });
+    await uiTick();
+    host.receive({ ...uiSummary, params: uiDetailResult(summary) });
+    return host;
+  }
+  function copy(host, zh, en) {
+    assert.match(host.nodes.get('status').textContent, zh);
+    host.selectLanguage('en');
+    assert.match(host.nodes.get('status').textContent, en);
+    host.selectLanguage('zh-CN');
+    assert.match(host.nodes.get('status').textContent, zh);
+  }
+  async function checkReadFailure(host) {
+    const read = host.click('refresh');
+    const { message } = host.sent.at(-1);
+    assert.equal(message.params.name, 'codex_interaction_read');
+    assert.equal(canonicalJson(message.params.arguments), canonicalJson(scope));
+    host.receive({ id: message.id, result: { isError: true } });
+    await read;
+  }
+  const rejectAnswer = message => message.params?.name === 'codex_interaction_answer';
+
+  await t.test('initial question details are unavailable', async t => {
+    const host = await open(t, { summary: { ...detail, state: 'pending' } });
+    await checkReadFailure(host);
+    copy(host, /未能加载问答详情/, /Could not load question details/);
+    assert.deepEqual(uiToolNames(host), ['codex_interaction_read']);
+  });
+  await t.test('answer was never posted', async t => {
+    const host = await open(t, { rejectPost: rejectAnswer });
+    host.nodes.get('fields').children[0].children.at(-2).children[0].value = 'Fixture note';
+    await host.click('accept');
+    copy(host, /本次回答尚未提交/, /No answer was submitted/);
+    assert.deepEqual(uiToolNames(host), []);
+    await checkReadFailure(host);
+    copy(host, /未能加载问答详情/, /Could not load question details/);
+  });
+  for (const result of ['timeout', 'pending']) await t.test(result + ' then a failed read', async t => {
+    const host = await open(t);
+    host.nodes.get('fields').children[0].children.at(-2).children[0].value = 'Fixture note';
+    const submit = host.click('accept');
+    if (result === 'timeout') host.expireTimer(25000);
+    else host.receive({ id: host.sent.at(-1).message.id, result: uiDetailResult({ state: 'pending' }) });
+    await submit;
+    if (result === 'timeout') copy(host, /提交结果未知/, /Submission outcome unknown/);
+    await checkReadFailure(host);
+    if (result === 'timeout') copy(host, /未能查询提交状态.*禁止重复提交/, /Could not check submission status.*Do not submit again/);
+    else copy(host, /未能查询回答状态.*禁止重复提交/, /Could not check answer status.*Do not submit again/);
+    assert.equal(host.nodes.get('accept').disabled, true);
+    await host.click('accept');
+    assert.deepEqual(uiToolNames(host), ['codex_interaction_answer', 'codex_interaction_read']);
+    assert.equal(host.sent.filter(({ message }) => message.method === 'ui/message').length, 0);
+  });
+  await t.test('approval retains decision wording', async t => {
+    const host = await open(t, { summary: uiReadyDetail({ kind: 'command' }).structuredContent,
+      rejectPost: message => message.params?.name === 'codex_approval_submit' });
+    await host.click('decline');
+    copy(host, /本次批准或拒绝未提交/, /No decision was submitted/);
+    const read = host.click('refresh');
+    const { message } = host.sent.at(-1);
+    assert.equal(message.params.name, 'codex_approval_read');
+    host.receive({ id: message.id, result: { isError: true } });
+    await read;
+    copy(host, /未加载审批详情.*尚未提交批准或拒绝/, /Approval details could not be loaded.*No decision was submitted/);
+    assert.deepEqual(uiToolNames(host), ['codex_approval_read']);
+  });
 });
 
 function assertUiActionsDisabled(host) {
