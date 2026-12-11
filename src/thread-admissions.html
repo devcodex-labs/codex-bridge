@@ -64,7 +64,11 @@
     border: 1px solid var(--line); background: var(--soft); }
   .icon { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor;
     stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
-  #status, .stats, #threshold, #selection { font-size: var(--meta-size); line-height: var(--meta-leading); }
+  #status, #device, .stats, #threshold, #selection, .row-meta, #detailStatus {
+    font-size: var(--meta-size); line-height: var(--meta-leading);
+  }
+  #device, .row-meta { color: var(--muted); }
+  #device { margin-bottom: 8px; }
   #status::before { content: ''; display: inline-block; width: 8px; height: 8px; border-radius: 50%;
     background: currentColor; margin-inline-end: 7px; }
   .stats { margin-top: 12px; }
@@ -84,83 +88,113 @@
     font-size: var(--section-size); line-height: var(--section-leading); }
   summary::before { content: '›'; color: var(--muted); }
   details[open] > summary::before { transform: rotate(90deg); }
-  #select, #selection, #threshold, #plan .toolbar { margin-top: 12px; }
+  #select, #threshold, #plan .toolbar, #detailStatus, #results { margin-top: 12px; }
+  #detailStatus:empty, #results:empty { display: none; }
+  #search { flex: 1 1 145px; }
+  #selection { flex: 1 1 auto; }
+  #browse details, .row-meta { margin-top: 4px; }
+  #browse .rows { margin-top: 8px; }
   #risk { margin-top: 12px; padding: 10px 12px; border-radius: 10px; background: var(--warn-bg);
     font-size: var(--section-size); line-height: var(--section-leading); }
-  .rows { max-height: 16rem; overflow: auto; overscroll-behavior: contain; margin: 0; padding-inline-start: 1.2rem; }
-  li { margin-block: 4px; }
-  label { display: block; min-height: 44px; }
-  label input[type=checkbox] { margin-inline-end: 7px; accent-color: var(--blue); }
+  .rows { max-height: 16rem; overflow: auto; overscroll-behavior: contain; margin: 0; padding: 4px; list-style: none; }
+  .rows > li { border-bottom: 1px solid var(--line); padding: 8px 4px; }
+  .rows:focus-visible { outline: 2px solid var(--blue); }
+  .row-main { display: flex; align-items: center; gap: 8px; min-height: 44px; }
+  .row-main input { flex: none; min-width: 18px; min-height: 18px; margin: 0; accent-color: var(--blue); }
+  .row-main strong { overflow-wrap: anywhere; }
+  .row-id { margin: 0; }
+  .row-id summary { color: var(--muted); }
   code { font-family: var(--mono); font-size: var(--meta-size); line-height: var(--meta-leading); }
   progress { width: 100%; }
 </style>
 <main aria-labelledby="title"><header><span class="tile"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="m12 3 9 5-9 5-9-5zm-9 9 9 5 9-5m-18 5 9 5 9-5"/></svg></span><h1 id="title">Thread resources</h1>
   <select id="language" aria-label="Language"><option value="en">English</option><option value="zh-CN">简中</option></select>
-  <button id="refresh" type="button">Refresh</button></header>
+  <button id="refresh" type="button">Refresh list</button></header>
+<p id="device" hidden></p>
 <p id="status" role="status">Connecting to host</p>
-<div class="stats" role="group"><p id="metricTotal"></p><p id="metricIdle"></p><p id="metricBusy"></p></div>
+<div class="stats" role="group" id="stats" hidden><p id="metricTotal"></p><p id="metricIdle"></p><p id="metricBusy"></p><p id="metricBlocked"></p></div>
 <p id="threshold" hidden></p>
 <fieldset id="browse" disabled>
   <legend id="findLabel">Find Threads</legend><div class="toolbar">
-  <input id="search" aria-label="Search name, directory or ID" placeholder="Name, directory or ID" maxlength="256">
+  <input id="search" type="search" aria-label="Search name, directory or ID" placeholder="Name, directory or ID" maxlength="256">
+  <button id="find">Find</button></div>
+  <details><summary id="filterLabel">Filters</summary><div class="toolbar">
   <input id="cwd" aria-label="Exact directory" placeholder="Exact directory" maxlength="4096">
   <select id="state" aria-label="Thread state"><option value="">Any state</option><option value="idleCandidate">Idle candidate</option><option value="active">Running</option><option value="blocked">Blocked</option></select>
   <select id="idle" aria-label="Idle for at least"><option value="">Any idle time</option><option value="24h">24h</option><option value="3d">3d</option><option value="7d">7d</option></select>
-  <button id="find">Find</button></div>
-  <div id="select" class="toolbar"><button id="all">Select all idle matches</button><button id="clear">Clear</button>
+  <button id="applyFilters">Apply filters</button></div></details>
+  <details id="batchOptions"><summary id="batchLabel">Batch selection</summary><div class="toolbar">
+    <button id="pageSelect">Select this page</button><button id="all">Select all idle matches</button><button id="clear">Clear</button>
     <button data-oldest="10">Oldest 10</button><button data-oldest="50">Oldest 50</button><button data-oldest="100">Oldest 100</button>
-    <button id="preview" class="primary">Preview release</button></div>
-  <p id="selection" aria-live="polite"></p>
-  <details><summary id="listLabel">Show Threads</summary><div class="toolbar">
+  </div></details>
+  <section aria-labelledby="listLabel"><h2 id="listLabel">Thread list</h2>
+  <ul id="rows" class="rows" tabindex="0" aria-labelledby="listLabel"></ul><div class="toolbar">
     <select id="pageSize" aria-label="Page size"><option>20</option><option>50</option></select>
-    <button id="previous">Previous page</button><button id="page">Next page</button><button id="pageSelect">Select this page</button>
-  </div><ul id="rows" class="rows"></ul></details>
+    <button id="previous">Previous page</button><button id="page">Next page</button>
+  </div></section>
+  <div id="select" class="toolbar"><p id="selection" aria-live="polite"></p>
+    <button id="preview" class="primary" disabled>Preview release</button></div>
 </fieldset>
 <section id="plan" hidden>
-  <h2 id="planTitle">Fixed release preview</h2><p id="summary" aria-live="polite"></p><progress id="releaseProgress" aria-label="Release progress" hidden></progress>
+  <h2 id="planTitle" tabindex="-1">Fixed release preview</h2><p id="summary" aria-live="polite"></p><progress id="releaseProgress" aria-label="Release progress" hidden></progress>
   <p id="risk">Release affects other Chats on this Bridge. History, task bindings and files remain available. Work is not cancelled.</p>
-  <div class="toolbar"><button id="back">Back</button><button id="confirm" class="danger">Confirm and release</button><button id="stop">Stop sending</button>
+  <p id="detailStatus" role="status"></p>
+  <ul id="results" class="rows" tabindex="0" aria-labelledby="planTitle"></ul>
+  <div class="toolbar"><button id="back">Back</button><button id="confirm" class="danger" disabled>Confirm and release</button><button id="stop">Stop sending</button>
   <button id="resumeRelease" hidden>Continue fixed preview</button><button id="closeResult" class="primary" hidden>Close result</button><button id="details">Read details</button><button id="detailsPrevious">Previous details page</button><button id="detailsNext">Next details page</button></div>
-  <ul id="results" class="rows"></ul>
 </section>
 </main>
 <script>
 (() => {
   const $ = id => document.getElementById(id);
   const version = '2026-01-26';
-  let origin, scope, pending, batch, list, detailCursor, filter = {}, sequence = 0, closed = false, running = false, locked = false;
+  let origin, scope, pending, batch, list, lastDetails, filter = {}, sequence = 0, closed = false, running = false, locked = false;
   let language = navigator.language?.startsWith('zh') ? 'zh-CN' : 'en', needsInspection = false, filtersDirty = false;
-  let listCursor, detailsCursor, previous = [], detailsPrevious = [];
+  let listCursor, previous = [], detailsPrevious = [];
   let mode = 'ids', oldest = 0, selectionVersion = 0, previewVersion;
+  let reviewedThrough = 0, detailsState = 'readingDetails', expiryTimer, scopeInvalid = false;
+  let confirmIssued = false, uncertainIndex;
   const chosen = new Map(), excluded = new Set();
   const send = message => parent.postMessage({ jsonrpc: '2.0', ...message }, origin && origin !== 'null' ? origin : '*');
   const status = message => { $('status').textContent = message; };
   const record = value => value && typeof value === 'object' && !Array.isArray(value);
   const labels = {
-    title: ['Thread resources','会话资源'], refresh: ['Refresh','刷新'], findLabel: ['Find Threads','查找会话'], find: ['Find','查询'],
-    listLabel: ['Show Threads','展开会话列表'], previous: ['Previous page','上一页'], page: ['Next page','下一页'],
+    title: ['Thread resources','会话资源'], refresh: ['Refresh list','刷新列表'], findLabel: ['Find Threads','查找会话'], find: ['Find','查询'],
+    listLabel: ['Thread list','会话列表'], filterLabel: ['Filters','筛选'], applyFilters: ['Apply filters','应用筛选'],
+    batchLabel: ['Batch selection','批量选择'], previous: ['Previous page','上一页'], page: ['Next page','下一页'],
     pageSelect: ['Select this page','全选本页'], all: ['Select all idle matches','选择全部匹配空闲候选'], clear: ['Clear','清空'],
     preview: ['Preview release','预览释放'], planTitle: ['Fixed release preview','固定释放预览'], back: ['Back','返回'],
     confirm: ['Confirm and release','确认并释放'], stop: ['Stop sending','停止发送'], resumeRelease: ['Continue fixed preview','继续固定预览'],
     closeResult: ['Close result','关闭结果'], details: ['Read details','核对详情'], detailsPrevious: ['Previous details page','上一页详情'], detailsNext: ['Next details page','下一页详情'],
-    risk: ['Release affects other Chats on this Bridge. History, Task Registry and files remain available. Work is not cancelled.',
-      '释放影响此 Bridge 上的其他会话。保留历史、任务注册表和文件，也不会取消任务。'],
+    risk: ['Release affects other Chats on this Bridge. History, task bindings and files remain available. Work is not cancelled.',
+      '释放影响此 Bridge 上的其他 Chat。保留历史、任务绑定和文件，也不会取消任务。'],
     total: ['Admissions','已接入'], idleCandidate: ['Idle candidate','空闲候选'], active: ['Running','运行中'], blocked: ['Blocked','暂不可释放'],
+    device: ['Device','设备'], fullId: ['Full ID','完整 ID'], noMatches: ['No matching Threads','没有匹配会话'],
     selected: ['selected','已选'], matching: ['All idle matches, exclusions: ','全部匹配空闲候选，排除：'], exact: ['Exact count in preview','准确数量见预览'],
     oldest: ['Oldest','最旧'], matches: ['Matches','匹配数'], threshold: ['Release suggested at threshold','已达到释放提醒阈值'],
     remaining: ['Estimated remaining','预计剩余'], done: ['Processed','已处理'], unavailable: ['Admission changed; refresh to select','接入已变化，刷新后可选择'],
+    selectionChanged: ['Selection changed. Review the list and select again.','所选接入已变化，请核对列表并重新选择。'],
     outsideFilter: ['No longer matches the filter','已不符合筛选'], activity: ['Last activity','最近活动'],
     success: ['Released','已释放'], skipped: ['Skipped','已跳过'], failed: ['Failed','失败'], unknown: ['Unknown','未知'], unsent: ['Unsent','未发送'], inFlight: ['In flight','在途'],
     pendingWork: ['Pending work','仍有待处理操作'], releasing: ['Releasing','正在释放'], isolated: ['Isolated','已隔离'], uncertain: ['Uncertain','状态待核实'],
     fallback: ['Use the conversation to request a scoped text preview or inspect a receipt.','请在会话中请求同作用域的文本预览或核对回执。'],
+    scopeChanged: ['Connection scope changed. Open a new resource card.','接入作用域已变更，请打开新的资源卡。'],
     ambiguous: ['Outcome unknown. Inspect the fixed preview before continuing.','结果未知，请先核对固定预览再继续。'],
+    readingDetails: ['Reading fixed target details…','正在读取固定目标明细…'],
+    detailsUnavailable: ['Target details could not be verified. Read details again or go back.','无法核实目标明细，请重新核对详情或返回。'],
+    targetUnavailable: ['Target details are no longer available. Review the selection again.','无法查看部分目标明细，请重新核对选择。'],
+    reviewPages: ['Review remaining target pages before confirming.','请先核对其余目标明细页。'],
+    reviewed: ['Fixed targets reviewed','已核对固定目标'],
+    previewExpired: ['The fixed preview expired. Go back to create a new preview.','固定预览已过期，请返回后重新预览。'],
+    releaseResults: ['Release results','会话释放结果'], releasingBatch: ['Release in progress','正在释放会话'],
+    unconfirmed: ['Confirmation has no verified receipt. Return before making a new preview.','尚无已核实的确认回执，请返回后再重新预览。'],
     stopped: ['Stopped sending. An issued request may still finish.','已停止后续发送。在途请求仍可能完成。']
   };
   const label = key => labels[key]?.[language === 'zh-CN' ? 1 : 0] ?? key;
   const limit = () => Number($('pageSize').value) === 50 ? 50 : 20;
   function translate() {
     document.documentElement.lang = language; document.title = label('title'); $('language').value = language;
-    for (const key of ['title','refresh','findLabel','find','listLabel','previous','page','pageSelect','all','clear','preview','planTitle','back',
+    for (const key of ['title','refresh','findLabel','find','listLabel','filterLabel','applyFilters','batchLabel','previous','page','pageSelect','all','clear','preview','planTitle','back',
       'confirm','stop','resumeRelease','closeResult','details','detailsPrevious','detailsNext','risk']) $(key).textContent = label(key);
     for (const button of document.querySelectorAll('[data-oldest]')) button.textContent = `${label('oldest')} ${button.dataset.oldest}`;
     for (const [key, en, zh] of [['language','Language','语言'],['search','Name, directory or ID','名称、目录或 ID'],
@@ -172,9 +206,10 @@
       ['idle', language === 'zh-CN' ? ['任意闲置时间','24 小时','3 天','7 天'] : ['Any idle time','24h','3d','7d']]]) {
       for (const [index, option] of Array.from($(id).options ?? []).entries()) option.textContent = values[index];
     }
-    if (list) renderPage(list);
+    if (list && !batch && !scopeInvalid) renderPage(list);
     if (batch) { renderBatch(batch); if (lastDetails) renderDetails(lastDetails); }
-    if (needsInspection) status(label('ambiguous'));
+    if (scopeInvalid) status(label('scopeChanged'));
+    else if (needsInspection) status(label('ambiguous'));
   }
   $('language').addEventListener('change', event => {
     if (!event.isTrusted || closed) return;
@@ -197,39 +232,74 @@
       const { result } = await rpc('tools/call', { name: 'codex_thread_resources', arguments: { ...scope, request: { action, ...params } } });
       const data = result?.structuredContent;
       if (result?.isError || data?.state === 'error') throw new Error(data?.error?.message || 'Request rejected');
-      if (data?.epoch !== scope.epoch || data?.deviceId !== scope.expectedDeviceId) throw new Error('Scope changed. Open a new resource card.');
+      if (data?.epoch !== scope.epoch || data?.deviceId !== scope.expectedDeviceId) {
+        scopeInvalid = true;
+        clearDetails();
+        throw new Error(label('scopeChanged'));
+      }
+      if (params.preview && data.preview !== params.preview) throw new Error(label('detailsUnavailable'));
       return data;
     } catch (cause) {
       if (['confirm', 'next'].includes(action)) needsInspection = true;
+      if (action === 'next') uncertainIndex = params.index;
       throw cause;
     }
   }
   function renderSelection() {
     $('selection').textContent = mode === 'matching' ? `${label('matching')}${excluded.size} · ${label('exact')}` : mode === 'oldest' ?
       `${label('oldest')} ${oldest} · ${label('exact')}` : `${chosen.size} ${label('selected')}`;
+    $('preview').disabled = !list?.canRelease || filtersDirty || (mode === 'ids' && !chosen.size);
+  }
+  function element(tag, text, className) {
+    const node = document.createElement(tag);
+    if (text) node.textContent = text;
+    if (className) node.className = className;
+    return node;
+  }
+  function threadName(row) {
+    return row.name?.trim() || row.cwd?.split(/[\\/]/).filter(Boolean).at(-1) || row.threadId.slice(0, 12);
+  }
+  function fullId(id) {
+    const details = element('details', null, 'row-id');
+    details.append(element('summary', label('fullId')), element('code', id));
+    return details;
   }
   function renderPage(data) {
+    let selectionChanged = false;
+    for (const [index, row] of data.items.entries()) {
+      const id = row.threadId || (data.pageCursor === list?.pageCursor && list?.items[index]?.threadId);
+      if (chosen.has(id) && (chosen.get(id) !== row.generation || row.status !== 'idleCandidate' || row.outsideFilter)) {
+        chosen.delete(id); selectionChanged = true;
+      }
+    }
+    if (selectionChanged) invalidate();
     list = data;
     $('page').disabled = !list.nextCursor;
     $('previous').disabled = !previous.length;
     $('pageSelect').disabled = !list.canRelease;
     $('select').hidden = !list.canRelease;
-    $('metricTotal').textContent = `${label('total')} ${list.visibleAdmissions ?? list.total}`;
-    $('metricIdle').textContent = `${label('idleCandidate')} ${list.counts?.idleCandidate ?? 0}`;
-    $('metricBusy').textContent = `${label('active')} ${list.counts?.active ?? 0} · ${label('blocked')} ${list.counts?.blocked ?? 0}`;
+    $('batchOptions').hidden = !list.canRelease;
+    $('stats').hidden = false;
+    $('device').hidden = false;
+    $('device').textContent = `${label('device')} ${scope.expectedDeviceId.slice(0, 12)}`;
+    $('device').setAttribute('title', scope.expectedDeviceId);
+    $('metricTotal').textContent = `${label('total')} ${list.visibleAdmissions ?? '—'}`;
+    $('metricIdle').textContent = `${label('idleCandidate')} ${list.counts?.idleCandidate ?? '—'}`;
+    $('metricBusy').textContent = `${label('active')} ${list.counts?.active ?? '—'}`;
+    $('metricBlocked').textContent = `${label('blocked')} ${list.counts?.blocked ?? '—'}`;
     $('threshold').hidden = !list.releaseSuggested;
     $('threshold').textContent = `${label('threshold')} ${list.releaseThreshold ?? ''}`;
     $('rows').replaceChildren();
     for (const row of list.items) {
       const item = document.createElement('li');
-      if (row.unavailable) { item.textContent = windowLabel('unavailable'); $('rows').append(item); continue; }
-      const rowLabel = document.createElement('label');
+      if (row.unavailable) { item.textContent = label('unavailable'); $('rows').append(item); continue; }
+      const rowLabel = element('label', null, 'row-main');
       const check = document.createElement('input');
       check.type = 'checkbox';
       check.disabled = !list.canRelease || row.status !== 'idleCandidate' || row.outsideFilter || mode === 'oldest';
       check.checked = !row.outsideFilter && row.status === 'idleCandidate' && (mode === 'matching' ? !excluded.has(row.threadId) : chosen.get(row.threadId) === row.generation);
       check.addEventListener('change', event => {
-        if (!event.isTrusted || locked) return;
+        if (!event.isTrusted || locked || scopeInvalid || check.disabled) return;
         const set = mode === 'matching' ? excluded : chosen;
         if (mode === 'ids' && check.checked) chosen.set(row.threadId, row.generation);
         else if (check.checked === (mode === 'ids')) excluded.add(row.threadId);
@@ -237,75 +307,152 @@
         invalidate();
       });
       const idle = Number.isFinite(row.lastBridgeActivityAt) ? new Intl.RelativeTimeFormat(language, { numeric: 'auto' })
-        .format(-Math.floor(Math.max(0, Date.now() - row.lastBridgeActivityAt) / 60000), 'minute') : windowLabel('unknown');
-      const path = document.createElement('code');
-      path.textContent = row.threadId + ' · ' + row.cwd;
-      rowLabel.append(check);
-      if (row.name) {
-        const name = document.createElement('strong');
-        name.textContent = row.name;
-        rowLabel.append(name, ' · ');
-      }
-      rowLabel.append(path, ' · ' + windowLabel('activity') + ' ' + idle + ' · ' +
-        windowLabel(row.blockedReason || row.status) + (row.outsideFilter ? ' · ' + windowLabel('outsideFilter') : ''));
-      item.append(rowLabel); $('rows').append(item);
+        .format(-Math.floor(Math.max(0, Date.now() - row.lastBridgeActivityAt) / 60000), 'minute') : label('unknown');
+      rowLabel.append(check, element('strong', threadName(row)));
+      const state = [label(row.status), row.blockedReason !== row.status && row.blockedReason && label(row.blockedReason),
+        row.outsideFilter && label('outsideFilter')].filter(Boolean).join(' · ');
+      item.append(rowLabel, element('p', state + ' · ' + label('activity') + ' ' + idle, 'row-meta'),
+        element('code', row.cwd), fullId(row.threadId));
+      $('rows').append(item);
     }
+    if (!list.items.length) $('rows').append(element('li', label('noMatches')));
     renderSelection();
-    status(`${label('matches')} ${list.total}`);
+    status(selectionChanged ? label('selectionChanged') : `${label('matches')} ${list.total}`);
   }
-  const windowLabel = label;
   function invalidate() {
     selectionVersion++;
-    $('confirm').disabled = true;
+    clearDetails();
+    if (batch) renderBatch(batch);
     renderSelection();
+  }
+  function clearDetails(state = 'readingDetails') {
+    lastDetails = undefined;
+    detailsPrevious = [];
+    detailsState = state;
+    reviewedThrough = 0;
+    $('results').replaceChildren();
+  }
+  function previewExpired(data) {
+    return !Number.isFinite(data.expiresAt) || data.expiresAt <= Date.now();
+  }
+  function canConfirm() {
+    return !!batch && !closed && !scopeInvalid && !batch.confirmed && !batch.stopped && !batch.closed &&
+      !previewExpired(batch) && !confirmIssued && !needsInspection && !filtersDirty &&
+      previewVersion === selectionVersion && lastDetails?.preview === batch.preview &&
+      reviewedThrough === batch.selected && detailsState === 'reviewed';
+  }
+  function canResume() {
+    return !!batch && !closed && !scopeInvalid && batch.confirmed && !batch.stopped && !batch.closed &&
+      batch.next < batch.selected && !previewExpired(batch) && !needsInspection && !running && !batch.counts.inFlight &&
+      !batch.counts.unknown && uncertainIndex === undefined;
   }
   function renderBatch(data) {
     batch = data;
     $('plan').hidden = false;
-    const terminal = data.stopped || data.next === data.selected;
+    const terminal = data.stopped || data.closed || data.next === data.selected;
     $('browse').hidden = true;
+    $('refresh').hidden = true;
+    $('stats').hidden = true;
+    $('threshold').hidden = true;
+    $('planTitle').textContent = label(data.confirmed ? (terminal ? 'releaseResults' : 'releasingBatch') : 'planTitle');
     $('summary').textContent = `${data.selected} ${label('selected')} · ${label('remaining')} ${data.estimatedRemaining ?? '—'} · ${label('done')} ${data.next}/${data.selected} · ${Object.entries(data.counts).map(([key, value]) => `${label(key)} ${value}`).join(' · ')}`;
     $('releaseProgress').hidden = !data.confirmed;
     $('releaseProgress').max = data.selected;
     $('releaseProgress').value = data.next;
-    $('confirm').disabled = data.confirmed || data.stopped || needsInspection || previewVersion !== selectionVersion;
-    $('confirm').hidden = data.confirmed || data.stopped;
+    $('confirm').disabled = !canConfirm();
+    $('confirm').hidden = data.confirmed || data.stopped || data.closed;
     $('back').hidden = data.confirmed;
-    $('stop').hidden = terminal || !data.confirmed;
-    $('resumeRelease').hidden = !data.confirmed || terminal || needsInspection || running || data.counts.inFlight > 0;
-    $('closeResult').hidden = !terminal || data.counts.inFlight > 0 || needsInspection;
+    $('stop').hidden = terminal || !data.confirmed || scopeInvalid;
+    $('resumeRelease').hidden = !canResume();
+    $('closeResult').hidden = !terminal || data.counts.inFlight > 0 || needsInspection || scopeInvalid;
+    $('details').disabled = scopeInvalid;
+    $('detailsNext').disabled = scopeInvalid || !lastDetails?.nextCursor;
+    $('detailsPrevious').disabled = scopeInvalid || !lastDetails || !detailsPrevious.length;
+    $('detailStatus').textContent = scopeInvalid ? label('scopeChanged') :
+      !data.confirmed && previewExpired(data) ? label('previewExpired') :
+      !data.confirmed && (previewVersion !== selectionVersion || filtersDirty) ? label('selectionChanged') :
+      !data.confirmed && confirmIssued && !needsInspection ? label('unconfirmed') :
+      data.confirmed && lastDetails ? '' : label(detailsState);
     if (data.stopped) running = false;
   }
-  async function showDetails(cursor) {
-    const data = await call('inspect', { preview: batch.preview, ...(cursor && { cursor }) });
-    needsInspection = false;
-    renderBatch(data);
-    lastDetails = data;
-    detailsCursor = data.pageCursor ?? cursor;
-    renderDetails(data);
+  function watchPreview(data) {
+    clearTimeout(expiryTimer);
+    if (previewExpired(data)) return;
+    expiryTimer = setTimeout(() => {
+      if (batch?.preview !== data.preview || batch.confirmed || closed) return;
+      clearDetails('previewExpired');
+      renderBatch(batch);
+    }, data.expiresAt - Date.now());
   }
-  let lastDetails;
+  async function showDetails(cursor, history = []) {
+    const { preview, selected } = batch;
+    lastDetails = undefined;
+    detailsState = 'readingDetails';
+    $('results').replaceChildren();
+    renderBatch(batch);
+    try {
+      const data = await call('inspect', { preview, ...(cursor && { cursor }) });
+      const first = data.items?.[0]?.index;
+      if (batch?.preview !== preview || data.selected !== selected || data.total !== selected ||
+          typeof data.pageCursor !== 'string' || (cursor && data.pageCursor !== cursor) ||
+          !Array.isArray(data.items) || !data.items.length || !Number.isInteger(first) || first < 0 ||
+          (!cursor && first !== 0) || first + data.items.length > selected ||
+          data.items.some((row, offset) => row.index !== first + offset) ||
+          (first + data.items.length < selected ? typeof data.nextCursor !== 'string' || !data.nextCursor ||
+            data.nextCursor === data.pageCursor : data.nextCursor !== null)) throw new Error(label('detailsUnavailable'));
+      needsInspection = false;
+      if (uncertainIndex !== undefined && data.next > uncertainIndex) uncertainIndex = undefined;
+      lastDetails = data;
+      detailsPrevious = history;
+      if (!data.confirmed && !data.stopped && !data.closed) {
+        if (previewExpired(data) || previewVersion !== selectionVersion || filtersDirty) {
+          clearDetails(previewExpired(data) ? 'previewExpired' : 'selectionChanged');
+        } else if (data.items.some(row => !row.threadId?.trim() || !row.cwd?.trim() || row.state !== 'unsent')) {
+          reviewedThrough = Math.min(reviewedThrough, first);
+          detailsState = 'targetUnavailable';
+        } else {
+          if (first <= reviewedThrough) reviewedThrough = Math.max(reviewedThrough, first + data.items.length);
+          detailsState = reviewedThrough === selected ? 'reviewed' : 'reviewPages';
+        }
+      }
+      renderBatch(data);
+      if (lastDetails) renderDetails(lastDetails);
+      if (!data.confirmed) status(label('planTitle'));
+      else if (data.stopped) status(label('stopped'));
+      else if (uncertainIndex !== undefined) status(label('ambiguous'));
+      else status(label(data.next === data.selected ? 'releaseResults' : 'releasingBatch'));
+    } catch (error) {
+      clearDetails('detailsUnavailable');
+      throw error;
+    }
+  }
   function renderDetails(data) {
-    detailCursor = data.nextCursor;
-    $('detailsNext').disabled = !detailCursor;
-    $('detailsPrevious').disabled = !detailsPrevious.length;
     $('results').replaceChildren(...data.items.map(row => {
-      const item = document.createElement('li');
-      item.textContent = `${row.index + 1} · ${row.threadId || ''} ${row.cwd || ''} · ${label(row.state)}${row.receipt?.error?.code ? ` · ${row.receipt.error.code}` : ''}`;
+      const item = element('li');
+      const state = label(row.state) + (row.receipt?.error?.code ? ` · ${row.receipt.error.code}` : '');
+      const title = row.threadId && row.cwd ? threadName(row) : label('unavailable');
+      item.append(element('strong', `${row.index + 1} · ${title}`), element('p', state, 'row-meta'));
+      if (row.threadId && row.cwd) item.append(element('code', row.cwd), fullId(row.threadId));
       return item;
     }));
   }
+  async function perform(event, execute) {
+    if (!event.isTrusted || !scope || scopeInvalid || closed || locked) return;
+    const wasPreview = !!batch;
+    locked = $('browse').disabled = true;
+    try { await execute(); } catch (error) {
+      if (running) needsInspection = true;
+      running = false;
+      if (batch) renderBatch(batch);
+      status(scopeInvalid ? label('scopeChanged') : needsInspection ? label('ambiguous') : error.message);
+    } finally {
+      locked = false;
+      $('browse').disabled = closed || scopeInvalid;
+      if (wasPreview && !batch && !closed && !scopeInvalid) ($('preview').disabled ? $('search') : $('preview')).focus();
+    }
+  }
   function on(id, execute) {
-    $(id).addEventListener('click', async event => {
-      if (!event.isTrusted || !scope || closed || locked) return;
-      locked = $('browse').disabled = true;
-      try { await execute(); } catch (error) {
-        if (running) needsInspection = true;
-        running = false;
-        if (batch) renderBatch(batch);
-        status(needsInspection ? label('ambiguous') : error.message);
-      } finally { locked = false; $('browse').disabled = closed; }
-    });
+    $(id).addEventListener('click', event => perform(event, execute));
   }
   function changeMode(next) { if (mode !== next) { chosen.clear(); excluded.clear(); mode = next; } }
   async function loadPage(cursor) {
@@ -317,17 +464,24 @@
     await loadPage();
   }
   for (const id of ['search', 'cwd', 'state', 'idle']) $(id).addEventListener('input', () => { filtersDirty = true; invalidate(); });
-  on('find', async () => {
+  async function find() {
     const applied = Object.fromEntries([['search', 'search'], ['cwd', 'cwd'], ['status', 'state'], ['idle', 'idle']]
       .map(([key, id]) => [key, $(id).value]).filter(([, value]) => value));
     if (JSON.stringify(applied) !== JSON.stringify(filter)) { mode = 'ids'; chosen.clear(); excluded.clear(); invalidate(); }
     filter = applied;
     await reload(); filtersDirty = false;
-    $('preview').disabled = false;
+    renderSelection();
+  }
+  on('find', find);
+  on('applyFilters', find);
+  $('search').addEventListener('keydown', event => {
+    if (event.key !== 'Enter' || event.isComposing) return;
+    event.preventDefault();
+    return perform(event, find);
   });
-  on('refresh', reload);
+  on('refresh', () => { if (!batch) return reload(); });
   $('pageSize').addEventListener('change', async event => {
-    if (!event.isTrusted || closed || locked || !scope) return;
+    if (!event.isTrusted || closed || locked || !scope || scopeInvalid || batch) return;
     locked = $('browse').disabled = true;
     try { await reload(); } catch (error) { status(error.message); }
     finally { locked = false; $('browse').disabled = closed; }
@@ -358,34 +512,42 @@
     });
   }
   on('preview', async () => {
-    if (filtersDirty || needsInspection) { status(label('fallback')); return; }
-    if (batch) return;
+    if (batch || $('preview').disabled || needsInspection) return;
     const selection = mode === 'matching' ? { kind: mode, except: [...excluded] } : mode === 'oldest' ?
       { kind: mode, count: oldest } : { kind: mode, targets: [...chosen].map(([threadId, generation]) => ({ threadId, generation })) };
-    const snapshot = await call('preview', { filter, selection });
     previewVersion = selectionVersion;
-    detailsPrevious = [];
+    const snapshot = await call('preview', { filter, selection });
+    clearDetails();
+    status(label('planTitle'));
     renderBatch(snapshot);
-    await showDetails();
+    $('planTitle').focus();
+    watchPreview(snapshot);
+    if (!previewExpired(snapshot) && previewVersion === selectionVersion) await showDetails();
   });
-  on('details', () => { detailsPrevious = []; return showDetails(); });
+  on('details', () => {
+    if (batch && (batch.confirmed || confirmIssued || !previewExpired(batch))) return showDetails();
+  });
   on('detailsNext', async () => {
-    if (!detailCursor) return;
-    detailsPrevious.push(detailsCursor);
-    try { await showDetails(detailCursor); } catch (error) { detailsPrevious.pop(); throw error; }
+    if (lastDetails?.nextCursor) await showDetails(lastDetails.nextCursor, [...detailsPrevious, lastDetails.pageCursor]);
   });
   on('detailsPrevious', async () => {
-    if (!detailsPrevious.length) return;
-    const cursor = detailsPrevious.pop();
-    try { await showDetails(cursor); } catch (error) { detailsPrevious.push(cursor); throw error; }
+    if (lastDetails && detailsPrevious.length) await showDetails(detailsPrevious.at(-1), detailsPrevious.slice(0, -1));
   });
   function leaveResult() {
-    batch = lastDetails = undefined;
-    $('plan').hidden = true; $('browse').hidden = false;
+    clearTimeout(expiryTimer);
+    clearDetails();
+    batch = undefined;
+    confirmIssued = needsInspection = false;
+    uncertainIndex = undefined;
+    $('plan').hidden = true; $('browse').hidden = false; $('refresh').hidden = false;
+    renderPage(list);
   }
   on('back', async () => {
-    if (batch?.confirmed || needsInspection) return;
-    await call('stop', { preview: batch.preview }); leaveResult();
+    if (!batch || batch.confirmed || needsInspection) return;
+    clearDetails();
+    renderBatch(batch);
+    if (!previewExpired(batch)) await call('stop', { preview: batch.preview });
+    leaveResult();
   });
   on('closeResult', async () => {
     const result = await call('close', { preview: batch.preview });
@@ -409,20 +571,33 @@
     if (!closed) await showDetails();
   }
   on('confirm', async () => {
-    if (previewVersion !== selectionVersion || batch.confirmed || batch.stopped || needsInspection || filtersDirty) return;
+    if (!canConfirm()) return;
+    confirmIssued = true;
+    needsInspection = true;
+    clearTimeout(expiryTimer);
+    clearDetails();
+    renderBatch(batch);
     running = true;
-    renderBatch(await call('confirm', { preview: batch.preview }));
+    const result = await call('confirm', { preview: batch.preview });
+    needsInspection = false;
+    renderBatch(result);
+    status(label(result.confirmed ? 'releasingBatch' : 'unconfirmed'));
+    if (!result.confirmed || result.stopped || result.closed) { running = false; return; }
     if (running && !closed) await execute();
     else if (!closed) { renderBatch(await call('stop', { preview: batch.preview })); await showDetails(); }
   });
-  on('resumeRelease', () => { if (!needsInspection && !batch.stopped && !batch.counts.inFlight) return execute(); });
+  on('resumeRelease', () => { if (canResume()) return execute(); });
   $('stop').addEventListener('click', async event => {
-    if (!event.isTrusted || !batch || closed) return;
+    if (!event.isTrusted || !batch?.confirmed || batch.stopped || batch.closed || closed || scopeInvalid) return;
     running = false;
     status(label('stopped'));
     if (!locked) {
       locked = true;
-      try { renderBatch(await call('stop', { preview: batch.preview })); }
+      try {
+        const result = await call('stop', { preview: batch.preview });
+        clearDetails();
+        renderBatch(result);
+      }
       catch (error) { status(error.message); }
       finally { locked = false; $('browse').disabled = closed; }
     }
@@ -432,6 +607,7 @@
   if (parent === window) { status(label('fallback')); return; }
   function close() {
     running = false; closed = true; $('browse').disabled = true; $('plan').hidden = true;
+    clearTimeout(expiryTimer);
     if (pending) { clearTimeout(pending.timer); pending.reject(new Error('Card closed; issued work may still finish')); pending = undefined; }
   }
   // Keep these roles in sync across the three standalone resources.

@@ -398,6 +398,7 @@ async function approvalHost(t, origin, { language = 'zh-CN', resource = 'approva
     hide() { listeners.get('pagehide')?.(); },
     setVisibility(value) { document.visibilityState = value; documentListeners.get('visibilitychange')?.(); },
     advanceTime(ms) { fixtureNow += ms; monotonicNow += ms; },
+    now() { return fixtureNow; },
     adjustWallTime(ms) { fixtureNow += ms; },
     timerCount(ms) { return [...timers.values()].filter(pending => pending.ms === ms).length; },
     expireTimer(ms) {
@@ -724,9 +725,11 @@ test('R01 Thread card VM replaces selection modes, pages with real cursors, and 
   const previewing = host.click('preview');
   assert.deepEqual(JSON.parse(JSON.stringify(args().selection)), { kind: 'ids', targets: [{ threadId: 'B', generation: 'B' }] });
   assert.equal(host.sent.at(-1).message.params.arguments.expectedDeviceId, deviceId);
-  const batch = { preview: 'preview-1', selected: 1, next: 0, counts: { unsent: 1, inFlight: 0, success: 0 }, estimatedRemaining: 1 };
+  const batch = { preview: 'preview-1', selected: 1, next: 0, counts: { unsent: 1, inFlight: 0, success: 0 },
+    estimatedRemaining: 1, expiresAt: Date.now() + 60000 };
+  const details = { items: [{ ...row('B'), index: 0, state: 'unsent' }], total: 1, pageCursor: 'details', nextCursor: null };
   reply(batch); await uiTick();
-  reply({ ...batch, items: [], nextCursor: null }); await previewing;
+  reply({ ...batch, ...details }); await previewing;
   const confirming = host.click('confirm');
   assert.equal(args().action, 'confirm');
   const sent = host.sent.length;
@@ -736,13 +739,173 @@ test('R01 Thread card VM replaces selection modes, pages with real cursors, and 
   assert.match(node('status').textContent, /Outcome unknown/);
   const inspecting = host.click('details');
   assert.equal(args().action, 'inspect');
-  reply({ ...batch, confirmed: true, stopped: true, items: [] }); await inspecting;
+  reply({ ...batch, ...details, confirmed: true, stopped: true }); await inspecting;
   assert.equal(node('closeResult').hidden, false);
   const closing = host.click('closeResult');
   assert.equal(args().action, 'close');
   reply({ ...batch, closed: true }); await closing;
   assert.equal(node('plan').hidden, true);
   assert.equal(args().action, 'close');
+});
+
+async function resourceCardFixture(t) {
+  const host = await approvalHost(t, 'https://fixture.invalid', { resource: 'thread-admissions', language: 'en' });
+  const scope = { epoch: 'fixture', deviceId: 'b'.repeat(64) };
+  const rows = [
+    { threadId: 'thread-a', name: 'Shared name', cwd: 'D:/fixture/A', generation: 'original-a', status: 'idleCandidate' },
+    { threadId: 'thread-b', cwd: 'D:/fixture/B', generation: 'original-b', status: 'idleCandidate' },
+    { threadId: 'thread-running', cwd: 'D:/fixture/Running', generation: 'original-c', status: 'active' }
+  ];
+  const page = { ...scope, canRelease: true, total: 3, visibleAdmissions: 5, counts: { idleCandidate: 2, active: 1, blocked: 2 },
+    items: rows, pageCursor: 'list', nextCursor: null };
+  const batch = { preview: 'fixture-preview', selected: 2, next: 0, estimatedRemaining: 3, confirmed: false, stopped: false, closed: false,
+    counts: { success: 0, skipped: 0, failed: 0, unknown: 0, unsent: 2, inFlight: 0 }, expiresAt: host.now() + 60000 };
+  const detail = (index, overrides = {}) => ({ ...batch, items: [{ ...rows[index], index, state: 'unsent' }], total: 2,
+    pageCursor: 'detail-' + index, nextCursor: index === 0 ? 'detail-1' : null, ...overrides });
+  const reply = data => host.receive({ id: host.sent.at(-1).message.id, result: { structuredContent: { ...scope, ...data } } });
+  const actions = () => host.sent.filter(entry => entry.message.method === 'tools/call').map(entry =>
+    JSON.parse(JSON.stringify(entry.message.params.arguments.request)));
+  host.receive({ id: host.sent[0].message.id, result: uiInit });
+  await uiTick();
+  host.receive({ method: 'ui/notifications/tool-result', params: { structuredContent: page } });
+  return { ...host, rows, page, batch, detail, reply, actions, node: id => host.nodes.get(id) };
+}
+
+test('CUI05 confirmation waits for matching fixed details and clears failed or expired evidence', async t => {
+  const h = await resourceCardFixture(t);
+  await h.click('pageSelect');
+  const opening = h.click('preview');
+  h.reply(h.batch);
+  await uiTick();
+  assert.equal(h.document.activeElement, h.node('planTitle'));
+  assert.equal(h.node('confirm').disabled, true);
+  assert.deepEqual(h.actions().map(x => x.action), ['preview', 'inspect']);
+  h.reply({ state: 'error', error: { message: 'Fixture read unavailable' } });
+  await opening;
+  assert.match(h.node('detailStatus').textContent, /could not be verified/);
+  assert.equal(h.node('results').children.length, 0);
+  await h.click('confirm');
+  assert.equal(h.actions().length, 2);
+  let read = h.click('details');
+  h.reply(h.detail(0, { preview: 'unrelated-preview' }));
+  await read;
+  assert.equal(h.node('confirm').disabled, true);
+  assert.equal(h.node('results').children.length, 0);
+  read = h.click('details');
+  h.reply(h.detail(0));
+  await read;
+  assert.match(h.node('detailStatus').textContent, /remaining target pages/);
+  assert.equal(h.node('confirm').disabled, true);
+  assert.match(h.node('results').textContent, /Shared name.*D:\/fixture\/A/);
+  read = h.click('detailsNext');
+  assert.equal(h.actions().at(-1).cursor, 'detail-1');
+  h.reply(h.detail(1, { items: [{ index: 1, state: 'unsent' }] }));
+  await read;
+  assert.equal(h.node('confirm').disabled, true);
+  assert.match(h.node('detailStatus').textContent, /no longer available/);
+  read = h.click('detailsPrevious');
+  assert.equal(h.actions().at(-1).cursor, 'detail-0');
+  h.reply(h.detail(0));
+  await read;
+  read = h.click('detailsNext');
+  h.reply(h.detail(1));
+  await read;
+  assert.equal(h.node('confirm').disabled, false);
+  assert.match(h.node('risk').textContent, /other Chats.*task bindings and files/);
+  assert.match(h.node('summary').textContent, /^2 selected.*Estimated remaining 3/);
+  read = h.click('details');
+  assert.equal(h.node('confirm').disabled, true);
+  assert.equal(h.node('results').children.length, 0);
+  h.expireTimer(25000);
+  await read;
+  assert.match(h.node('detailStatus').textContent, /could not be verified/);
+  assert.equal(h.node('confirm').disabled, true);
+  read = h.click('details');
+  h.reply(h.detail(0)); await read;
+  read = h.click('detailsNext');
+  h.reply(h.detail(1)); await read;
+  assert.equal(h.node('confirm').disabled, false);
+  h.advanceTime(61000);
+  h.expireTimer(60000);
+  await h.click('confirm');
+  assert(h.actions().every(x => x.action !== 'confirm' && x.action !== 'next'));
+  assert.equal(h.node('confirm').disabled, true);
+  assert.equal(h.node('results').children.length, 0);
+  assert.match(h.node('detailStatus').textContent, /preview expired/);
+  await h.click('back');
+  assert.equal(h.document.activeElement, h.node('preview'));
+});
+
+test('CUI05 list retains input and rechecks changed admissions before preview', async t => {
+  const h = await resourceCardFixture(t);
+  assert.equal(h.node('metricTotal').textContent, 'Admissions 5');
+  assert.equal(h.node('metricIdle').textContent, 'Idle candidate 2');
+  assert.equal(h.node('metricBusy').textContent, 'Running 1');
+  assert.equal(h.node('metricBlocked').textContent, 'Blocked 2');
+  assert.match(h.node('device').textContent, /^Device b{12}$/);
+  assert.equal(h.node('rows').children[2].children[0].children[0].disabled, true);
+  assert.equal(h.node('rows').children[1].children[0].children[1].textContent, 'B');
+  assert.equal(h.node('rows').children[1].children[3].tag, 'details');
+  await h.click('pageSelect');
+  const refresh = h.click('refresh');
+  h.reply({ ...h.page, items: [{ ...h.rows[0], generation: 'new-a' }, ...h.rows.slice(1)] });
+  await refresh;
+  assert.match(h.node('status').textContent, /Selection changed/);
+  assert.match(h.node('selection').textContent, /^1 selected/);
+  const search = h.node('search');
+  search.value = 'Fixture';
+  search.handlers.get('input')({ isTrusted: true });
+  h.receive(hostContextChange({ theme: 'dark', styles: { variables: { '--font-sans': 'Arial' } } }));
+  assert.equal(h.actions().length, 1);
+  assert.equal(search.value, 'Fixture');
+  assert.equal(h.node('preview').disabled, true);
+  h.node('state').value = 'idleCandidate';
+  const finding = search.handlers.get('keydown')({ isTrusted: true, key: 'Enter', preventDefault() {} });
+  assert.deepEqual(h.actions().at(-1), { action: 'list', filter: { search: 'Fixture', status: 'idleCandidate' }, limit: 20 });
+  h.reply({ ...h.page, items: [h.rows[1]], total: 1 });
+  await finding;
+  await h.click('pageSelect');
+  const opening = h.click('preview');
+  h.reply(h.batch); await uiTick();
+  h.reply(h.detail(0)); await opening;
+  const reading = h.click('detailsNext');
+  h.reply(h.detail(1, { epoch: 'retired' })); await reading;
+  assert.equal(h.node('confirm').disabled, true);
+  assert.equal(h.node('results').children.length, 0);
+  const count = h.actions().length;
+  await h.click('confirm');
+  await h.click('details');
+  assert.equal(h.actions().length, count);
+  assert.match(h.node('status').textContent, /scope changed/);
+});
+
+test('CUI05 stop preserves an issued item and the fixed preview remains inspectable', async t => {
+  const h = await resourceCardFixture(t);
+  await h.click('pageSelect');
+  const opening = h.click('preview');
+  h.reply(h.batch); await uiTick();
+  h.reply(h.detail(0, { items: h.rows.slice(0, 2).map((row, index) => ({ ...row, index, state: 'unsent' })), nextCursor: null }));
+  await opening;
+  const confirmation = h.click('confirm');
+  const confirmed = { ...h.batch, confirmed: true };
+  h.reply(confirmed); await uiTick();
+  assert.deepEqual(h.actions().at(-1), { action: 'next', preview: h.batch.preview, index: 0 });
+  h.reply({ ...confirmed, counts: { ...confirmed.counts, inFlight: 1, unsent: 1 } });
+  await uiTick();
+  await h.click('stop');
+  h.expireTimer(800); await uiTick();
+  assert.equal(h.actions().at(-1).action, 'stop');
+  const stopped = { ...confirmed, stopped: true, next: 1, counts: { ...confirmed.counts, unknown: 1, unsent: 1 } };
+  h.reply(stopped); await uiTick();
+  assert.equal(h.actions().at(-1).action, 'inspect');
+  h.reply(h.detail(0, { ...stopped, items: h.rows.slice(0, 2).map((row, index) =>
+    ({ ...row, index, state: index ? 'unsent' : 'unknown' })), nextCursor: null }));
+  await confirmation;
+  assert.match(h.node('status').textContent, /issued request may still finish/);
+  assert.match(h.node('results').textContent, /Shared name.*Unknown.*B.*Unsent/);
+  await h.click('resumeRelease');
+  await h.click('confirm');
+  assert.deepEqual(h.actions().map(x => x.action), ['preview', 'inspect', 'confirm', 'next', 'stop', 'inspect']);
 });
 
 test('R01 three standalone cards provide scoped themes, wrapping and touch controls', async () => {
