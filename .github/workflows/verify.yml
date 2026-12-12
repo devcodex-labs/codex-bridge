@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest, macos-15-intel, macos-15]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     steps:
@@ -32,7 +32,57 @@ jobs:
           node-version: '22.16.0'
           package-manager-cache: false
       - run: npm ci --ignore-scripts --no-audit --no-fund
-      - run: npm test
+      - if: runner.os != 'macOS'
+        run: npm test
+      - name: macOS launcher regression and native launchd smoke
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          EXPECTED_ARCH: ${{ runner.arch }}
+        run: |
+          umask 077
+          node -e 'if ({ X64: "x64", ARM64: "arm64" }[process.env.EXPECTED_ARCH] !== process.arch) throw new Error("Unexpected macOS Node architecture")'
+          npm test
+      - name: macOS native Codex and Tunnel Runtime smoke
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          umask 077
+          native_root=$(mktemp -d "$RUNNER_TEMP/bridge-codex.XXXXXX")
+          native_root=$(cd "$native_root" && pwd -P)
+          smoke_home=$(mktemp -d "$HOME/bridge-smoke-home.XXXXXX")
+          mkdir "$smoke_home/codex"
+          npm install --global --prefix "$native_root" --ignore-scripts --no-audit --no-fund @openai/codex@0.172.0
+          isolated() {
+            env -i PATH="$native_root/bin:$PATH" HOME="$smoke_home" CODEX_HOME="$smoke_home/codex" "$@"
+          }
+          executable=$(isolated node --input-type=module -e '
+            import { resolveCodexExecutable } from "./src/codex-executable.mjs";
+            console.log(await resolveCodexExecutable());')
+          case "$executable" in
+            "$native_root"/lib/node_modules/*/vendor/*/bin/codex) ;;
+            *) echo 'Expected native Codex from the isolated official npm installation'; exit 1 ;;
+          esac
+          doctor_exit=0
+          doctor=$(isolated node scripts/cli.mjs doctor) || doctor_exit=$?
+          printf '%s\n' "$doctor"
+          printf '%s\n' "$doctor" | node -e '
+            const { checks } = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+            if (process.argv[1] !== "1" || checks.native.detail !== "codex-cli 0.172.0" ||
+                checks.service.detail !== "stopped" || checks.credentials.ok !== false) {
+              throw new Error("Doctor must report the real Codex, the stopped instance, and missing credentials.");
+            }' "$doctor_exit"
+          isolated env BRIDGE_TEST_CODEX_EXECUTABLE="$executable" BRIDGE_APPROVAL_SCHEMA_EXECUTABLE="$executable" \
+            node --test --test-name-pattern 'installed native executable|installed Codex non-experimental schema' tests/startup.test.mjs tests/bridge.test.mjs
+          isolated node --input-type=module -e '
+            import { execFileSync } from "node:child_process";
+            import path from "node:path";
+            import { platform } from "./src/launcher/platform/index.mjs";
+            import { prepareRuntime, runtimeVersion } from "./src/launcher/runtime.mjs";
+            const spec = await prepareRuntime(path.join(process.env.HOME, "runtime-fixture"), platform);
+            const version = execFileSync(spec.executable, ["--version"], { encoding: "utf8", timeout: 10000 }).trim();
+            if (!version.includes(runtimeVersion)) throw new Error("Unexpected Tunnel Runtime version");'
+
       - name: Windows native App Server smoke
         if: runner.os == 'Windows'
         shell: pwsh

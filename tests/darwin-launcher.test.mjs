@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
@@ -147,4 +149,41 @@ test('native macOS kernel identity, listener and lock smoke', { skip: process.pl
   try { assert.equal(await darwin.listener(own, port, own.image), true); }
   finally { await new Promise(resolve => server.close(resolve)); }
   await portFree(port);
+});
+
+test('native macOS launchd registers, owns and stops a temporary user job', {
+  skip: process.platform !== 'darwin', timeout: 75000
+}, async t => {
+  const home = await workspace(t);
+  const adapter = createDarwin({ home });
+  await adapter.prerequisites();
+  const dataRoot = path.join(home, 'Application Support', 'CodexBridge');
+  const instanceId = randomBytes(32).toString('hex');
+  const instance = { dataRoot, instanceId, directory: path.join(dataRoot, 'instances', instanceId) };
+  await mkdir(instance.directory, { recursive: true, mode: 0o700 });
+  const entry = path.join(home, 'test supervisor.mjs');
+  await writeFile(entry, 'setTimeout(() => process.exit(0), 20000);\n', { mode: 0o600 });
+  const input = { node: await realpath(process.execPath), entry, configPath: path.join(home, 'config.json'),
+    instanceId, root: dataRoot, build: 'native-launchd-fixture' };
+  let owner;
+  t.after(async () => {
+    if (owner) await adapter.stopManaged(instance, { mode: 'manual', owner });
+  });
+  await adapter.startManaged(instance, input);
+  const deadline = Date.now() + 10000;
+  do {
+    const [job] = await adapter.inspectManaged(instance);
+    owner = job.pid ? await adapter.identity(job.pid) : null;
+    if (owner) {
+      assert.equal(adapter.matchesManaged(job, owner), true);
+      break;
+    }
+    await delay(100);
+  } while (Date.now() < deadline);
+  assert.ok(owner, 'launchd confirmed the temporary process');
+  assert.equal(await adapter.inspectAutostart(instance), 'disabled');
+  await adapter.stopManaged(instance, { mode: 'manual', owner });
+  assert.equal(await adapter.identity(owner.pid), null);
+  assert.equal((await adapter.inspectManaged(instance))[0].loaded, false);
+  owner = undefined;
 });

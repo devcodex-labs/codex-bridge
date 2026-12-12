@@ -223,7 +223,7 @@ export async function swapPackage(install, staged, workspace, { current, target,
 }
 
 export async function runUpdate(command, { deployment, invoked, io = process, current = pkg.version, request,
-  confirm = confirmDowngrade, locate = matchInstallation, adapter = platform } = {}) {
+  confirm = confirmDowngrade, locate = matchInstallation, adapter = platform, knownRoots } = {}) {
   const install = command.check ? null : await locate(deployment, invoked);
   const release = await officialVersion(command.version, { request });
   const comparison = compareVersions(release.version, current);
@@ -241,7 +241,7 @@ export async function runUpdate(command, { deployment, invoked, io = process, cu
   let preserve = false;
   try {
     await verifyCurrentPackage(install, deployment);
-    await assertInstallationIdle(install, adapter);
+    await assertInstallationIdle(install, adapter, knownRoots);
     workspace = await mkdtemp(path.join(install.control, 'stage-'));
     const file = path.join(workspace, 'release.tgz');
     await writeFile(file, archive, { flag: 'wx', mode: 0o600 });
@@ -250,7 +250,7 @@ export async function runUpdate(command, { deployment, invoked, io = process, cu
     await probePackage(install, current, workspace);
     const shims = await verifyShims(install, staged);
     if (!await privatePrefix(install, adapter)) throw new LauncherError('update-prefix-unverified');
-    await assertInstallationIdle(install, adapter);
+    await assertInstallationIdle(install, adapter, knownRoots);
     await swapPackage(install, staged, workspace, { current, target: release.version, shims });
     output({ previous: current, version: release.version, state: 'updated' });
     return 0;
