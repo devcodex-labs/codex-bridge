@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import fs, { chmod, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises';
+import fs, { chmod, copyFile, cp, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import test from 'node:test';
 import { parseCommand } from '../scripts/cli.mjs';
+import { createPackageManifest, packageFiles, readDeployment } from '../src/deployment.mjs';
 import { digest } from '../src/launcher/config.mjs';
 import { assertInstallationIdle, installationGate, installationLayout, privatePrefix,
   matchInstallation, readInstallation, throughGlobalShim, verifyShims } from '../src/launcher/installation.mjs';
@@ -365,17 +366,20 @@ test('only an idle, native-verified login registration in another prefix is excl
   const other = await createInstall(path.join(root, 'other prefix'), '1.1.2');
   const node = await realpath(process.execPath);
   const entry = path.join(other.packageRoot, 'src', 'launcher', 'supervisor.mjs');
-  const code = 'export const fixture = true;';
-  await mkdir(path.dirname(entry), { recursive: true, mode: 0o700 });
-  await writeFile(entry, code);
-  await writeFile(path.join(other.packageRoot, 'package.json'), JSON.stringify({
-    name: pkg, version: '1.1.2', bin: { 'codex-bridge': 'scripts/cli.mjs' } }));
-  await writeFile(path.join(other.packageRoot, 'package-integrity.json'), JSON.stringify({
-    name: pkg, version: '1.1.2', format: 1,
-    files: { 'src/launcher/supervisor.mjs': createHash('sha256').update(code).digest('hex') }
-  }));
+  const source = await realpath(new URL('..', import.meta.url));
+  for (const file of packageFiles) {
+    const dest = path.join(other.packageRoot, file);
+    await mkdir(path.dirname(dest), { recursive: true });
+    await copyFile(path.join(source, file === 'npm-shrinkwrap.json' ? 'package-lock.json' : file), dest);
+  }
+  await cp(path.join(source, 'node_modules'), path.join(other.packageRoot, 'node_modules'),
+    { recursive: true, verbatimSymlinks: true });
+  await writeFile(path.join(other.packageRoot, 'package-integrity.json'),
+    JSON.stringify(await createPackageManifest(other.packageRoot, 'b'.repeat(40))));
+  const { build } = await readDeployment(other.packageRoot, { installed: true });
+  assert.equal(build.state, 'package-match');
   const descriptor = path.join(instance.directory, 'autostart-input.json');
-  const definition = { entry, node, configPath: path.join(root, 'instance.json'), build: 'b'.repeat(64),
+  const definition = { entry, node, configPath: path.join(root, 'instance.json'), build: build.sha256,
     instanceId: instance.instanceId, root: instance.dataRoot };
   await writeExclusive(descriptor, definition);
   let registration = 'enabled', idle = true;
@@ -389,6 +393,8 @@ test('only an idle, native-verified login registration in another prefix is excl
   registration = 'mismatch';
   await assert.rejects(inspect(), /update-registration-unverified/);
   registration = 'enabled';
+  await replaceState(descriptor, { ...definition, build: '0'.repeat(64) });
+  await assert.rejects(inspect(), /update-registration-unverified/);
   await replaceState(descriptor, { ...definition, entry: path.join(install.packageRoot, 'src', 'launcher', 'supervisor.mjs') });
   await assert.rejects(inspect(), /update-autostart-enabled/);
   await replaceState(descriptor, { ...definition, entry: path.join(root, 'unknown', 'supervisor.mjs') });

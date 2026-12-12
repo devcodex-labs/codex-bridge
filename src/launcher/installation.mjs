@@ -1,10 +1,10 @@
 import { constants } from 'node:fs';
 import { access, lstat, readFile, readdir, readlink, realpath, unlink } from 'node:fs/promises';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { userInfo } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { packageManifestName, readDeployment } from '../deployment.mjs';
+import { readDeployment } from '../deployment.mjs';
 import { digest, LauncherError, userDataRoot } from './config.mjs';
 import { checkedPid, run, sameProcess } from './platform/common.mjs';
 import { platform } from './platform/index.mjs';
@@ -216,14 +216,11 @@ async function otherInstallation(install, descriptor) {
     if (!other || inside(install.packageRoot, other.packageRoot) || inside(other.packageRoot, install.packageRoot) ||
         !samePath(path.join(root, supervisor), entry) || !samePath(entry, await realpath(entry)) ||
         !samePath(node, await realpath(node))) return false;
-    const files = [entry, node, path.join(root, packageManifestName), path.join(root, 'package.json')];
-    const details = await Promise.all(files.map(file => lstat(file)));
-    if (details.some(info => !info.isFile()) || details[0].nlink !== 1) return false;
-    const [code, manifest, metadata] = await Promise.all([readFile(entry), readFile(files[2], 'utf8').then(JSON.parse),
-      readFile(files[3], 'utf8').then(JSON.parse)]);
-    if (metadata.name !== '@devcodex/codex-bridge' || metadata.bin?.['codex-bridge'] !== 'scripts/cli.mjs' ||
-        manifest.format !== 1 || manifest.name !== metadata.name || manifest.version !== metadata.version ||
-        manifest.files?.['src/launcher/supervisor.mjs'] !== createHash('sha256').update(code).digest('hex')) return false;
+    const [entryInfo, nodeInfo, { build }] = await Promise.all([
+      lstat(entry), lstat(node), readDeployment(other.packageRoot, { installed: true })
+    ]);
+    if (!entryInfo.isFile() || entryInfo.nlink !== 1 || !nodeInfo.isFile() ||
+        build.state !== 'package-match' || build.sha256 !== descriptor.build) return false;
     await verifyShims(other);
     return true;
   } catch { return false; }
