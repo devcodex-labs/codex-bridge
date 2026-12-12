@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
@@ -153,12 +154,7 @@ test('native macOS kernel identity, listener and lock smoke', { skip: process.pl
   await portFree(port);
 });
 
-test('native macOS launchd registers, owns and stops a temporary user job', {
-  skip: process.platform !== 'darwin', timeout: 75000
-}, async t => {
-  const home = await workspace(t);
-  const adapter = createDarwin({ home });
-  await adapter.prerequisites();
+async function temporaryUserJob(home) {
   const dataRoot = path.join(home, 'Application Support', 'CodexBridge');
   const instanceId = randomBytes(32).toString('hex');
   const instance = { dataRoot, instanceId, directory: path.join(dataRoot, 'instances', instanceId) };
@@ -167,11 +163,67 @@ test('native macOS launchd registers, owns and stops a temporary user job', {
   await writeFile(entry, 'setTimeout(() => process.exit(0), 20000);\n', { mode: 0o600 });
   const input = { node: await realpath(process.execPath), entry, configPath: path.join(home, 'config.json'),
     instanceId, root: dataRoot, build: 'native-launchd-fixture' };
+  const label = 'com.devcodex.codex-bridge.' + instanceId + '.manual';
+  return { instance, input, label, file: path.join(instance.directory, label + '.plist') };
+}
+
+// execFile errors include the command, paths and stderr. Keep only the stage and numeric results.
+function launchFailure(error, uid, file, run = spawnSync) {
+  if (!error.cmd) return error;
+  const exit = Number.isInteger(error.code) ? error.code : 'unknown';
+  if (error.cmd !== '/bin/launchctl bootstrap user/' + uid + ' ' + file) {
+    return new Error(`launchd ${process.arch} unexpected command failure, exit=${exit}`);
+  }
+  const lint = run('/usr/bin/plutil', ['-lint', '--', file], { stdio: 'ignore', timeout: 5000 });
+  return new Error(`launchd ${process.arch} user domain readable, bootstrap exit=${exit}, plist lint exit=${lint.status ?? 'unknown'}`);
+}
+
+test('Darwin simulated readable user domain does not imply bootstrap success', {
+  skip: process.platform === 'win32'
+}, async t => {
+  const home = await workspace(t);
+  const { instance, input, label, file } = await temporaryUserJob(home);
+  const calls = [];
+  const failure = Object.assign(new Error('Bootstrap failed: 5: Input/output error'), {
+    code: 5, cmd: '/bin/launchctl bootstrap user/501 ' + file, stderr: 'private fixture output'
+  });
+  const adapter = createDarwin({ home, uid: 501, invoke: async (tool, args) => {
+    assert.equal(tool, 'launchctl');
+    calls.push(args);
+    if (args[0] === 'print' && args[1] === 'user/501') return { stdout: '' };
+    if (args[0] === 'print') throw Object.assign(new Error('missing job'), { code: 113 });
+    throw failure;
+  } });
+  await adapter.prerequisites();
+  await assert.rejects(adapter.startManaged(instance, input), error => error === failure);
+  assert.deepEqual(calls[0], ['print', 'user/501']);
+  assert.deepEqual(calls.filter(([verb]) => verb !== 'print'), [['bootstrap', 'user/501', file]]);
+  const descriptor = path.join(instance.directory, 'service-input.json');
+  assert.deepEqual(JSON.parse(await readFile(descriptor, 'utf8')), input);
+  const plist = await readFile(file, 'utf8');
+  assert.ok(plist.includes('<key>Label</key><string>' + label + '</string>'));
+  const escaped = descriptor.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+  assert.ok(plist.includes('<string>--managed-darwin</string><string>' + escaped + '</string><string>manual</string>'));
+  const diagnostic = launchFailure(failure, 501, file, () => ({ status: 0 }));
+  assert.equal(diagnostic.message, `launchd ${process.arch} user domain readable, bootstrap exit=5, plist lint exit=0`);
+});
+
+test('native macOS launchd registers, owns and stops a temporary user job', {
+  skip: process.platform !== 'darwin', timeout: 75000
+}, async t => {
+  const home = await workspace(t);
+  const adapter = createDarwin({ home });
+  await adapter.prerequisites();
+  const { instance, input, file } = await temporaryUserJob(home);
   let owner;
   t.after(async () => {
     if (owner) await adapter.stopManaged(instance, { mode: 'manual', owner });
   });
-  await adapter.startManaged(instance, input);
+  try {
+    await adapter.startManaged(instance, input);
+  } catch (error) {
+    throw launchFailure(error, process.getuid(), file);
+  }
   const deadline = Date.now() + 10000;
   do {
     const [job] = await adapter.inspectManaged(instance);

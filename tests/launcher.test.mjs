@@ -752,9 +752,12 @@ test('local doctor network evidence covers only the Tunnel and control plane', a
 });
 
 test('doctor reports normalized local Codex authentication with the same executable and environment as its native check', async t => {
-  let executable = await realpath(process.execPath);
-  if (linuxNativeTests) {
-    const native = await linuxCodexFixture(t);
+  const node = await realpath(process.execPath);
+  // On both POSIX platforms the real resolver checks --version before pinCodex.
+  const useNativeFixture = linuxNativeTests || process.platform === 'darwin';
+  let executable = node;
+  if (useNativeFixture) {
+    const native = await posixCodexFixture(t);
     if (!native) return;
     executable = await realpath(await native.place('native/codex'));
   }
@@ -789,7 +792,18 @@ test('doctor reports normalized local Codex authentication with the same executa
   await once(listener, 'listening');
   const port = listener.address().port;
   await new Promise(resolve => listener.close(resolve));
-  await writeFile(configPath, JSON.stringify({ port, allowedRoots: [local.cwd], codexExecutable: executable }));
+  const selectExecutable = codexExecutable => writeFile(configPath,
+    JSON.stringify({ port, allowedRoots: [local.cwd], codexExecutable }), { mode: 0o600 });
+  if (useNativeFixture) {
+    await selectExecutable(node);
+    assert.equal(await local.command('doctor', { configPath }), 1);
+    const { checks } = JSON.parse(local.stdout());
+    assert.equal(checks.native.code, 'native-codex-path-invalid');
+    assert.equal(checks.codexAuth.state, 'unknown');
+    assert.equal(nativeOptions, undefined);
+    assert.equal(loginCalls, 0);
+  }
+  await selectExecutable(executable);
   const privateOutput = 'fixture-only@example.invalid fixture-token fixture-api-key fixture-cookie';
   const failure = (code, stderr, options = {}) => Object.assign(new Error(privateOutput), {
     code, stdout: '', stderr, ...options
@@ -813,8 +827,10 @@ test('doctor reports normalized local Codex authentication with the same executa
   ];
   for (const [result, expected] of cases) {
     response = result;
-    assert.equal(await local.command('doctor', { configPath }), expected === 'unauthenticated' ? 1 : 0, expected);
+    const exit = await local.command('doctor', { configPath });
     const checks = JSON.parse(local.stdout().trim().split('\n').at(-1)).checks;
+    const failed = Object.keys(checks).filter(name => checks[name].ok === false);
+    assert.equal(exit, expected === 'unauthenticated' ? 1 : 0, expected + ', failed checks: ' + failed.join(', '));
     assert.equal(checks.native.ok, true);
     assert.equal(checks.codexAuth.state, expected);
     assert.equal(checks.codexAuth.ok, expected !== 'unauthenticated');
@@ -880,7 +896,7 @@ test('an absent native Codex is reported as missing with an empty search path', 
   assert.equal(result.stdout.trim(), 'native-codex-not-found');
 });
 
-async function linuxCodexFixture(t) {
+async function posixCodexFixture(t) {
   const root = await fixture(t);
   const source = path.join(root, 'fixture.c');
   const binary = path.join(root, 'fixture');
@@ -900,11 +916,16 @@ async function linuxCodexFixture(t) {
     '  fclose(input); puts(result); return 0;',
     '}'
   ].join('\n'));
-  const compile = spawnSync('/usr/bin/cc', ['-o', binary, source], {
-    cwd: root, env: { PATH: '/usr/bin:/bin' }, encoding: 'utf8'
+  const arch = process.platform === 'darwin' ? ['-arch', { x64: 'x86_64', arm64: 'arm64' }[process.arch]] : [];
+  const compile = spawnSync('/usr/bin/cc', [...arch, '-o', binary, source], {
+    cwd: root, env: { PATH: '/usr/bin:/bin', TMPDIR: root }, encoding: 'utf8'
   });
-  if (compile.error?.code === 'ENOENT') { t.skip('Linux ELF fixture requires a C compiler'); return null; }
-  assert.equal(compile.status, 0, 'Linux ELF fixture failed to compile');
+  if (linuxNativeTests && compile.error?.code === 'ENOENT') {
+    t.skip('Linux ELF fixture requires a C compiler');
+    return null;
+  }
+  if (compile.error) throw compile.error;
+  assert.equal(compile.status, 0, 'Native Codex fixture failed to compile');
   async function place(relative) {
     const file = path.join(root, relative);
     await mkdir(path.dirname(file), { recursive: true });
@@ -931,7 +952,7 @@ async function linuxCodexFixture(t) {
 }
 
 test('Linux resolver checks ELF architecture, version, executable permissions and safe symlinks', { skip: !linuxNativeTests }, async t => {
-  const local = await linuxCodexFixture(t);
+  const local = await posixCodexFixture(t);
   if (!local) return;
   const native = await local.place('native/codex');
   await local.place('interop/codex');
@@ -954,7 +975,7 @@ test('Linux resolver checks ELF architecture, version, executable permissions an
 });
 
 test('Linux Volta resolver pins the native target and rejects broken or escaping shim paths', { skip: !linuxNativeTests }, async t => {
-  const local = await linuxCodexFixture(t);
+  const local = await posixCodexFixture(t);
   if (!local) return;
   const shim = await local.place('.volta/bin/volta-shim');
   await local.place('.volta/bin/volta');
@@ -982,7 +1003,7 @@ test('Linux Volta resolver pins the native target and rejects broken or escaping
 });
 
 test('Linux PATH skips broken npm candidates in order and reaches managed-cache verification', { skip: !linuxNativeTests }, async t => {
-  const local = await linuxCodexFixture(t);
+  const local = await posixCodexFixture(t);
   if (!local) return;
   const npmRoot = path.join(local.root, 'lib/node_modules/@openai/codex');
   await mkdir(path.join(npmRoot, 'bin'), { recursive: true });
