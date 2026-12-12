@@ -16,7 +16,7 @@ import { parseCommand } from '../scripts/cli.mjs';
 import { probeChromeAttachment } from '../scripts/chrome-doctor.mjs';
 import { filteredEnvironment } from '../src/app-server.mjs';
 import { runCommand } from '../src/launcher/commands.mjs';
-import { editConfig, LauncherError, loadInstanceConfig, selectInstance, userDataRoot } from '../src/launcher/config.mjs';
+import { digest, editConfig, LauncherError, loadInstanceConfig, selectInstance, userDataRoot } from '../src/launcher/config.mjs';
 import { collectCredentials, commitCredentials, savedCredentials, savedToken } from '../src/launcher/credentials.mjs';
 import { installLauncherCodex, linuxCodexVersion } from '../src/launcher/native.mjs';
 import { platform, platforms } from '../src/launcher/platform/index.mjs';
@@ -595,13 +595,15 @@ async function restartFixture(t, { mode = 'manual', state = 'active', os = 'linu
     }
   });
   const calls = [];
-  const snapshot = { config: { port: status.record.port } };
+  const snapshot = { config: { port: status.record.port }, build: deployment.build.sha256, instanceId: instance.instanceId };
   operations.prepareStartup = operations.startupSnapshot = async () => snapshot;
   operations.stopManaged = async () => { calls.push('stop'); };
-  operations.startManaged = async (target, build, next) => {
+  operations.startManaged = async (target, deployment, next) => {
     assert.equal(target.instanceId, instance.instanceId);
     calls.push('start-' + next);
-    return { state: 'active', mode: next };
+    const runId = '00000000-0000-4000-8000-000000000002';
+    return { state: 'active', mode: next, runId, config: 'match', bridge: 'ready', tunnel: 'ready', controlPlane: 'retrying',
+      record: { instanceId: instance.instanceId, runId, build: deployment.build.sha256, snapshotHash: digest({ ...snapshot, runId }) } };
   };
   const registrationBytes = () => Promise.all(Object.values(files).map(file =>
     readState(file, { optional: true, json: false })));
@@ -637,6 +639,13 @@ test('restart accepts an edited build at the same entry and targets manual after
       const local = await restartFixture(t, { os, mode });
       assert.equal(await local.restart(), 0);
       assert.deepEqual(local.calls, ['stop', 'start-manual']);
+      const output = JSON.parse(local.stdout());
+      assert.equal(output.runChanged, true);
+      assert.equal(output.runningBuildSha256, 'b'.repeat(64));
+      assert.equal(output.config, 'match');
+      assert.equal(output.controlPlane, 'retrying');
+      assert.match(local.terminal.screen(), /tasks.*approvals.*interrupt/);
+      if (mode === 'autostart') assert.match(local.terminal.screen(), /manual.*npm run autostart -- status/);
       assert.equal(local.events.at(-1), 'unlock');
     }
   }
@@ -646,6 +655,7 @@ test('restart preserves a login service when manual registration cannot be verif
   const local = await restartFixture(t, { mode: 'autostart', manual: null });
   const before = await local.registrationBytes();
   await assert.rejects(local.restart(), { code: 'owner-unknown', message: /manual registration/ });
+  assert.match(local.terminal.screen(), /before stop/);
   assert.deepEqual(local.calls, []);
   assert.deepEqual(await local.registrationBytes(), before);
 });
@@ -683,11 +693,141 @@ test('restart leaves foreground alone and skips stop for an inactive instance', 
   const foreground = await restartFixture(t, { mode: 'foreground' });
   const before = await foreground.registrationBytes();
   await assert.rejects(foreground.restart(), { code: 'instance-busy' });
+  assert.match(foreground.terminal.screen(), /Ctrl\+C.*original terminal/);
   assert.deepEqual(foreground.calls, []);
   assert.deepEqual(await foreground.registrationBytes(), before);
   const stopped = await restartFixture(t, { state: 'stopped', manual: null });
   assert.equal(await stopped.restart(), 0);
   assert.deepEqual(stopped.calls, ['start-manual']);
+  assert.match(stopped.terminal.screen(), /already stopped.*start/i);
+});
+
+function assertLauncherHints(screen, { installed = false, explicit = false, diagnosticsOnly = false } = {}) {
+  const prefix = installed ? 'codex-bridge ' : 'npm run ';
+  const suffix = !explicit ? '' : installed ? ' --config PATH' : ' -- --config PATH';
+  const labels = diagnosticsOnly ? ['Status', 'Logs'] : ['Status', 'Logs', 'Stop', 'Restart'];
+  const lines = screen.split('\n').filter(line => /npm run |codex-bridge /.test(line));
+  assert.deepEqual(lines, labels.map(label => label + '\t' + prefix + label.toLowerCase() + suffix));
+}
+
+test('launcher hints keep the original entry and config argument private even when the editor makes no change', async t => {
+  for (const installed of [false, true]) {
+    for (const name of ['config', 'start']) {
+      const existing = { state: 'active', mode: 'manual', config: 'match', bridge: 'ready', tunnel: 'ready', controlPlane: 'unknown' };
+      const local = await commandFixture(t, { existing });
+      local.context.deployment.installed = installed;
+      const configPath = 'private project.json';
+      const file = path.join(local.cwd, configPath);
+      await writeFile(file, '{}', { mode: 0o600 });
+      local.context.adapter.findEditor = () => 'fixture';
+      local.context.adapter.openEditor = (_, target) => assert.equal(target, file);
+      assert.equal(await local.command(name, { configPath }), 0);
+      const hint = local.terminal.screen();
+      assertLauncherHints(hint, { installed, explicit: true });
+      assert.match(hint, /tasks.*approvals.*interrupt/);
+      assert.doesNotMatch(hint + local.stdout(), /private project|credentials|\.json/);
+      assert.equal(await readFile(file, 'utf8'), '{}');
+      if (name === 'config') {
+        assert.match(hint, /editor.*no automatic restart/i);
+        assert.doesNotMatch(hint, /saved/i);
+        assert.equal(local.stdout(), '');
+        assert.deepEqual(local.events, []);
+      } else {
+        assert.equal(JSON.parse(local.stdout()).runningBuildSha256, null);
+        assert.deepEqual(local.events, ['unlock']);
+      }
+    }
+  }
+});
+
+test('launcher hints on restart failure show only separate status and logs commands', async t => {
+  for (const installed of [false, true]) {
+    for (const explicit of [false, true]) {
+      const local = await restartFixture(t, { manual: null });
+      local.context.deployment.installed = installed;
+      const options = explicit ? { configPath: local.instance.configPath } : {};
+      await assert.rejects(local.command('restart', options), { code: 'owner-unknown' });
+      assert.deepEqual(local.calls, []);
+      assertLauncherHints(local.terminal.screen(), { installed, explicit, diagnosticsOnly: true });
+    }
+  }
+});
+
+test('restart keeps the explicit config for the separate login check and never retries an uncertain stop', async t => {
+  for (const installed of [false, true]) {
+    const local = await restartFixture(t, { mode: 'autostart' });
+    local.context.deployment.installed = installed;
+    assert.equal(await local.command('restart', { configPath: local.instance.configPath }), 0);
+    assert.ok(local.terminal.screen().includes(installed ? 'codex-bridge autostart status --config PATH'
+      : 'npm run autostart -- status --config PATH'));
+    assert.equal(local.terminal.screen().includes(local.instance.configPath), false);
+    const result = JSON.parse(local.stdout());
+    assert.equal(result.mode, 'manual');
+    assert.equal(result.autostart, 'mismatch');
+  }
+  const local = await restartFixture(t);
+  local.context.operations.stopManaged = async () => {
+    local.calls.push('stop');
+    throw new LauncherError('stop-unconfirmed');
+  };
+  await assert.rejects(local.restart(), { code: 'stop-unconfirmed' });
+  assert.deepEqual(local.calls, ['stop']);
+  assert.match(local.terminal.screen(), /Stop outcome unconfirmed/);
+  assert.equal(JSON.parse(local.stdout()).state, 'active');
+});
+
+test('launcher status only shows the verified live build and keeps connection evidence separate', async t => {
+  const runId = '00000000-0000-4000-8000-000000000001';
+  const existing = { state: 'active', mode: 'manual', runId, config: 'mismatch', tunnel: 'ready', controlPlane: 'unknown' };
+  for (const bridge of ['ready', 'unknown']) {
+    const local = await commandFixture(t, { existing });
+    local.context.deployment.build.sha256 = 'b'.repeat(64);
+    Object.assign(existing, { bridge, record: { instanceId: local.instance.instanceId, runId, build: 'a'.repeat(64),
+      snapshotHash: 'c'.repeat(64), owner: 'private' } });
+    await assert.rejects(local.command('start'), { code: 'configuration-changed' });
+    const result = JSON.parse(local.stdout());
+    assert.equal(result.runningBuildSha256, bridge === 'ready' ? 'a'.repeat(64) : null);
+    assert.equal(result.controlPlane, 'unknown');
+    assert.equal(result.config, 'mismatch');
+    assert.doesNotMatch(local.stdout(), /private|bbbbbbbb/);
+    assert.match(local.terminal.screen(), /npm run restart/);
+  }
+});
+
+test('restart reports the observed state after shutdown and rejects stale or unverified starts without retry', async t => {
+  for (const fault of ['failed', 'unknown', 'old', 'build', 'snapshot']) {
+    const local = await restartFixture(t);
+    const ops = local.context.operations;
+    const start = ops.startManaged;
+    const previous = await ops.inspectInstance();
+    ops.startManaged = async (...args) => {
+      const result = await start(...args);
+      if (fault === 'failed' || fault === 'unknown') {
+        ops.inspectInstance = async () => {
+          if (fault === 'unknown') throw new Error('private');
+          return { state: 'failed' };
+        };
+        throw new LauncherError('managed-start-failed');
+      }
+      if (fault === 'old') {
+        result.runId = result.record.runId = previous.runId;
+        result.record.snapshotHash = digest({ ...args[3], runId: previous.runId });
+      }
+      if (fault === 'build') result.record.build = 'a'.repeat(64);
+      if (fault === 'snapshot') result.record.snapshotHash = 'c'.repeat(64);
+      ops.inspectInstance = async () => result;
+      return result;
+    };
+    const failed = ['failed', 'unknown'].includes(fault);
+    await assert.rejects(local.restart(), { code: failed ? 'managed-start-failed' : 'restart-unverified' });
+    assert.deepEqual(local.calls, ['stop', 'start-manual']);
+    const result = JSON.parse(local.stdout());
+    assert.equal(result.state, failed ? fault : 'active');
+    if (fault === 'old') assert.equal(result.runChanged, false);
+    assert.match(local.terminal.screen(), /after stop/);
+    assertLauncherHints(local.terminal.screen(), { diagnosticsOnly: true });
+    assert.doesNotMatch(local.terminal.screen() + local.stdout(), /private|You can close|rolled back/);
+  }
 });
 
 async function waitForPrompt(terminal, prompt) {
@@ -713,7 +853,7 @@ test('normal first start verifies and saves credentials before Windows managed b
   assert.equal(await result, 0);
   assert.deepEqual(local.events, ['background-check', 'first-run', 'saved', 'prepared', 'background-start', 'unlock']);
   assert.match(local.terminal.screen(), /running in the background\. You can close this terminal/);
-  assert.match(local.terminal.screen(), /npm run status \| npm run logs \| npm run stop/);
+  assertLauncherHints(local.terminal.screen());
   assert.equal(JSON.parse(local.stdout()).controlPlane, 'connected');
   assert.doesNotMatch(local.stdout() + local.terminal.screen(), /chatgpt|connector/i);
 });

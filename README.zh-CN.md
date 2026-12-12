@@ -197,7 +197,7 @@ codex-bridge config edit
 - 仅检查代码时用 `read-only`。按原生工作区规则修改时用 `workspace-write`。只有明确需要授予当前用户的文件和网络访问能力时才用 `danger-full-access`。
 - 新会话默认使用 `high` 推理强度。仅在原生 Codex 支持时显式设为 `xhigh`。
 
-编辑或切换正在使用的配置之前，先完成或核对进行中的任务及待处理审批，再按原配置停止旧实例。配置不会热加载，端口变更需重启当前实例，配置路径变更会选择另一个实例。
+编辑器返回后请核对文件。Bridge 无法确认文件已保存，也不会自动重载配置或重启。要应用配置或端口变更，先核对进行中的任务及待处理审批，再重启同一实例。更换配置路径会选择另一实例，切换前请用原配置停止旧实例。
 
 使用独立配置文件时，全程使用同一个 `--config` 路径。相对路径从调用目录解析。先打开并核对所选文件。
 
@@ -226,9 +226,21 @@ codex-bridge configure --config .\bridge-config.json
 
 本机就绪与 OpenAI Tunnel 轮询状态分别显示。若暂时无法连接所需的 OpenAI 服务，请检查网络，并运行 `codex-bridge status` 或 `codex-bridge doctor`。Runtime 会重试临时轮询失败。若 OpenAI 拒绝轮询，请核对 Tunnel 访问权限，再用 `codex-bridge configure` 更换凭据。
 
-用 `codex-bridge status` 检查本机就绪状态，用 `codex-bridge logs` 查看近期启停事件。以同一本机用户身份，使用相同的 `--config` 运行 `codex-bridge stop` 或 `codex-bridge restart`。这两个命令会结束托管的 Bridge、Tunnel 及其子进程，请先完成或核对进行中的任务和审批。
+请沿用原启动入口和本机用户。停止或重启会结束托管的 Bridge、Tunnel 及其子进程，可能中断任务和审批，请先核对。前台会话请在原终端按 Ctrl+C 停止。实例已停止时，重启走普通启动流程。
 
-请从原安装位置或原源码目录重启，沿用同一 Node 可执行文件和数据目录。同一入口允许已保存的源码改动。停止运行中的服务前，`restart` 会核实当前服务归属和手动启动目标。Windows 会核对当前工作进程，登录自启时还会核对计划任务。证据缺失或冲突时会取消重启，保留原服务。停机后的启动复验仍可能失败，请查看 `status` 和 `logs`。
+| 操作 | 全局安装 | 源码目录 |
+| --- | --- | --- |
+| 编辑配置 | `codex-bridge config edit` | `npm run config:edit` |
+| 查询状态 | `codex-bridge status` | `npm run status` |
+| 查看启停事件 | `codex-bridge logs` | `npm run logs` |
+| 重启 | `codex-bridge restart` | `npm run restart` |
+| 停止 | `codex-bridge stop` | `npm run stop` |
+
+指定配置时，全局命令追加 `--config PATH`，npm 脚本追加 `-- --config PATH`。将 PATH 换成同一条路径并加引号。全局入口只运行已安装的包，不会运行仓库中尚未安装的改动。源码重启使用本地文件，包括已保存的未提交改动，不会拉取 `main`。登录自启实例重启后以手动模式运行。用 `codex-bridge autostart status` 或 `npm run autostart -- status` 单独核对自启登记，这两条命令如需指定配置均追加 `--config PATH`。
+
+比较重启前后的 `runId`，重启结果中的 `runChanged` 表示运行标识是否变化。将核实的运行构建摘要 `runningBuildSha256` 与目标构建对照。值为 `null` 表示证据不足。仅凭磁盘版本无法判断运行构建。在 `bridge` 就绪时，用 `config` 核对当前有效配置、构建及原生可执行文件是否与启动快照一致。分别查看本机 `bridge`、`tunnel` 和上游 `controlPlane`。Tunnel 已连接也不能证明宿主可用。
+
+沿用同一 Node 可执行文件和数据目录。停止运行中的服务前，`restart` 会核实当前服务归属和手动启动目标。Windows 会核对当前工作进程，登录自启时还会核对计划任务。预检失败会保留原服务。停止结果不明或停机后启动失败时，请查看 `status` 和 `logs`。先解决问题，确认实例已停止后再启动。不能假定已回滚，也不要重放被中断的任务。
 
 Linux 和 macOS 即使当前是登录自启，也需要能核实手动启动登记。如果此前只登记过登录自启，请先用原启动入口和原配置核对 `status` 和 `autostart status`。仅在已确认归属、处理完待办并允许停机后，才用原入口执行 `stop`，确认已停止后再用 `start` 建立手动启动登记。归属不明时请保留原服务，排查登记问题。
 

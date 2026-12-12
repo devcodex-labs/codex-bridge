@@ -9,7 +9,7 @@ import { installLauncherCodex, linuxCodexVersion, resolveLauncherCodex } from '.
 import { platform } from './platform/index.mjs';
 import { portFree, run } from './platform/common.mjs';
 import { prepareRuntime, runtimeSpec, verifyRuntime } from './runtime.mjs';
-import { readState, stateDirectory } from './state.mjs';
+import { readState, runPattern, stateDirectory } from './state.mjs';
 import { configure, ensureState, inspectInstance, preflightRestart, recentEvents, serviceInput, startManaged, statusReady, stopManaged, supervise } from './supervisor.mjs';
 import { randomUUID } from 'node:crypto';
 import { bridgeVersion } from '../deployment.mjs';
@@ -28,10 +28,19 @@ async function autostartState(instance, deployment, adapter = platform) {
   return 'enabled';
 }
 
-const statusOutput = async (instance, status, deployment, print, adapter) => {
+// A ready Bridge probe ties the listener to this instance, run and startup snapshot.
+function runningBuild(instance, { state, bridge, record, runId }) {
+  return state === 'active' && bridge === 'ready' && record?.instanceId === instance.instanceId &&
+    runPattern.test(runId) && runId === record.runId && /^[a-f0-9]{64}$/.test(record.snapshotHash) &&
+    /^[a-f0-9]{64}$/.test(record.build) ? record.build : null;
+}
+
+const statusOutput = async (instance, status, deployment, print, adapter, previousRunId) => {
   const { intent, record, ...output } = status;
   const autostart = await autostartState(instance, deployment, adapter).catch(() => 'unavailable');
-  print({ instanceId: instance.instanceId, approval: 'unavailable', ...output, autostart });
+  const runningBuildSha256 = runningBuild(instance, status);
+  print({ instanceId: instance.instanceId, approval: 'unavailable', ...output, autostart, runningBuildSha256,
+    ...(previousRunId !== undefined && { runChanged: runningBuildSha256 && runPattern.test(previousRunId) ? status.runId !== previousRunId : null }) });
 };
 
 async function doctor(instance, deployment, print, adapter,
@@ -158,11 +167,11 @@ async function checkStartupCodex(instance, config, { offerInstall, io, adapter }
   }
 }
 
-function showBackground({ stderr }, deployment, configPath) {
-  const command = deployment.installed ? 'codex-bridge ' : 'npm run ';
-  const config = configPath === undefined ? '' : deployment.installed ? ' --config PATH' : ' -- --config PATH';
-  stderr.write('Codex Bridge is running in the background. You can close this terminal.\n' +
-    ['status', 'logs', 'stop'].map(action => command + action + config).join(' | ') + '\n');
+const restartWarning = 'Check active tasks and pending approvals first. Stopping or restarting can interrupt them.\n';
+
+function launcherHint(installed, configPath, action, subcommand) {
+  const args = [subcommand, ...(configPath === undefined ? [] : ['--config', 'PATH'])].filter(Boolean);
+  return [installed ? 'codex-bridge' : 'npm run', action, ...(!installed && args.length ? ['--'] : []), ...args].join(' ');
 }
 
 async function prepareStartup(instance, deployment, restarting, adapter) {
@@ -197,15 +206,31 @@ async function dispatch(command, instance, { deployment, adapter, io, operations
   const { name, action, configPath } = command;
   let { foreground } = command;
   const print = value => io.stdout.write(JSON.stringify(value) + '\n');
-  const showStatus = status => statusOutput(instance, status, deployment, print, adapter);
+  const hint = (action, subcommand) => launcherHint(deployment.installed, configPath, action, subcommand);
+  const diagnostics = (configPath === undefined ? '' : 'Replace PATH with the same configuration path.\n') +
+    'Status\t' + hint('status') + '\nLogs\t' + hint('logs') + '\n';
+  const showCommands = () => io.stderr.write(diagnostics + restartWarning +
+    'Use the original launcher only if you intend to stop or restart the background instance.\n' +
+    'Stop\t' + hint('stop') + '\nRestart\t' + hint('restart') + '\n');
+  const showBackground = () => {
+    io.stderr.write('Codex Bridge is running in the background. You can close this terminal.\n');
+    showCommands();
+  };
+  let previousRunId = name === 'restart' ? null : undefined;
+  let restartPhase = 'checking';
+  const observe = () => operations.inspectInstance(instance, deployment).catch(() => ({
+    state: 'unknown', bridge: 'unknown', tunnel: 'unknown', controlPlane: 'unknown', config: 'unreadable'
+  }));
+  const showStatus = status => statusOutput(instance, status, deployment, print, adapter, previousRunId);
   if (name === 'config') {
     await editConfig(instance, adapter);
+    io.stderr.write('Editor returned. Verify your changes. There is no automatic restart.\n' +
+      'For a foreground instance, use Ctrl+C in the original terminal.\n');
+    showCommands();
     return 0;
   }
   if (name === 'status') {
-    const status = await operations.inspectInstance(instance, deployment).catch(() => ({
-      state: 'unknown', bridge: 'unknown', tunnel: 'unknown', controlPlane: 'unknown', config: 'unreadable'
-    }));
+    const status = await observe();
     await showStatus(status);
     return statusReady(status) ? 0 : 1;
   }
@@ -265,13 +290,26 @@ async function dispatch(command, instance, { deployment, adapter, io, operations
     if (name !== 'configure' && Object.keys(process.env).some(key => /^(?:CONTROL_PLANE_(?:TUNNEL_ID|API_KEY)|CODEX_BRIDGE_TOKEN)$/i.test(key))) {
       io.stderr.write('Ignoring Tunnel and loopback-token overrides. Use configure to supply credentials through the environment.\n');
     }
+    if (name === 'restart') {
+      previousRunId = status.runId ?? status.record?.runId ?? null;
+      if (inactive(status)) {
+        restartPhase = 'inactive';
+        io.stderr.write('Instance already stopped or failed. Using the normal start procedure.\n');
+      }
+    }
+    if (['start', 'restart'].includes(name) && !inactive(status) && status.mode === 'foreground') {
+      io.stderr.write('Use Ctrl+C in the original terminal to stop the foreground instance.\n');
+    }
     if (name === 'start' && !inactive(status)) {
       await showStatus(status);
-      if (!foreground && ['manual', 'autostart'].includes(status.mode) && statusReady(status)) {
-        showBackground(io, deployment, configPath);
-        return 0;
+      if (['manual', 'autostart'].includes(status.mode)) {
+        if (!foreground && statusReady(status)) {
+          showBackground();
+          return 0;
+        }
+        if (status.state === 'active') showCommands();
       }
-      if (['mismatch', 'unreadable'].includes(status.config)) throw new LauncherError('configuration-changed', 'Correct the config and run restart');
+      if (['mismatch', 'unreadable'].includes(status.config)) throw new LauncherError('configuration-changed', 'Check the configuration and launcher');
       return 1;
     }
     if (name === 'restart' && !inactive(status) && !['manual', 'autostart'].includes(status.mode)) {
@@ -304,10 +342,13 @@ async function dispatch(command, instance, { deployment, adapter, io, operations
     await savedToken(instance, adapter);
     const snapshot = await operations.prepareStartup(instance, deployment, name === 'restart' && !inactive(status), adapter);
     if (name === 'restart' && !inactive(status)) {
+      io.stderr.write(restartWarning);
       if (status.record?.port !== snapshot.config.port) await portFree(snapshot.config.port);
       await preflightRestart(instance, deployment, status, adapter);
       if (digest(await operations.startupSnapshot(instance, deployment)) !== digest(snapshot)) throw new LauncherError('configuration-changed');
+      restartPhase = 'stopping';
       await operations.stopManaged(instance);
+      restartPhase = 'stopped';
     }
     if (foreground) {
       io.stderr.write('Starting Codex Bridge in the foreground. ' + foregroundNotice + '\n');
@@ -316,13 +357,25 @@ async function dispatch(command, instance, { deployment, adapter, io, operations
         onReady: state => io.stdout.write('Local Bridge and Tunnel ready. Control plane: ' + state + '. ' + foregroundNotice + '\n')
       });
     }
-    await showStatus(await operations.startManaged(instance, deployment, 'manual', snapshot));
-    showBackground(io, deployment, configPath);
+    const started = await operations.startManaged(instance, deployment, 'manual', snapshot);
+    if (name === 'restart') {
+      const build = runningBuild(instance, started);
+      if (!statusReady(started) || started.mode !== 'manual' || started.runId === previousRunId || !build || build !== snapshot.build ||
+          started.record.snapshotHash !== digest({ ...snapshot, runId: started.runId })) throw new LauncherError('restart-unverified');
+      if (status.mode === 'autostart') {
+        io.stderr.write('Restarted in manual mode. Check login registration separately: ' + hint('autostart', 'status') + '\n');
+      }
+    }
+    await showStatus(started);
+    showBackground();
     return 0;
   } catch (error) {
     if (name === 'restart') {
-      const final = await operations.inspectInstance(instance, deployment).catch(() => ({ state: 'unknown' }));
-      await showStatus(final);
+      await showStatus(await observe());
+      const reason = { checking: 'Restart failed before stop.', stopping: 'Stop outcome unconfirmed.',
+        stopped: 'Restart failed after stop.', inactive: 'Startup failed for an inactive instance.' };
+      io.stderr.write(reason[restartPhase] + '\n' + diagnostics +
+        'Verify the instance and pending work. Resolve the cause before starting a confirmed stopped instance. Do not replay tasks.\n');
     }
     throw error;
   } finally {

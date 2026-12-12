@@ -197,7 +197,7 @@ The editor preserves existing files. If the file is missing, it creates an advan
 - Choose `read-only` for inspection, `workspace-write` for edits under native workspace rules, or `danger-full-access` only when you intend to grant the local user's file and network access.
 - New sessions default to `high` reasoning effort. Set `xhigh` explicitly only where native Codex supports it.
 
-Before editing or switching a running configuration, finish or reconcile active tasks and pending approvals. Stop the old instance using its current configuration. Changes do not hot-reload, and a port change requires a restart of the same instance. A different configuration path selects another instance.
+When the editor returns, verify the file. Bridge cannot confirm a save and does not reload or restart automatically. To apply changes, including a new port, restart the same instance after reconciling active tasks and pending approvals. Changing the configuration path selects a different instance. Before switching, stop the old one with its original configuration.
 
 For a separate config, use the same `--config` path throughout. Relative paths are resolved from the calling directory. Open and review the selected file first.
 
@@ -226,9 +226,21 @@ codex-bridge configure --config .\bridge-config.json
 
 Local readiness and OpenAI Tunnel polling are reported separately. If required OpenAI services are temporarily unreachable, check your network and use `codex-bridge status` or `codex-bridge doctor`. The Runtime retries temporary polling failures. If OpenAI rejects the poll, verify Tunnel access before updating credentials with `codex-bridge configure`.
 
-Use `codex-bridge status` for local readiness and `codex-bridge logs` for recent lifecycle events. Use `codex-bridge stop` or `codex-bridge restart` with the same `--config` as the same local user. Stop and restart end the managed Bridge, Tunnel and their children. Finish or reconcile active tasks and approvals first.
+Use the original launcher and local user. Stop and restart end the managed Bridge, Tunnel and their children and can interrupt tasks and approvals. Reconcile them first. For foreground sessions use Ctrl+C in the original terminal. For an already stopped instance, restart follows normal startup.
 
-Restart from the original installation or source checkout with the same Node executable and data directory. Saved source edits at that entry are allowed. Before stopping a running service, `restart` verifies its ownership and the manual launch target. On Windows it checks the current worker and, for a login start, the scheduled task. Missing or conflicting evidence cancels the restart before stopping. Startup checks can still fail after shutdown, so check `status` and `logs`.
+| Action | Global installation | Source checkout |
+| --- | --- | --- |
+| Edit configuration | `codex-bridge config edit` | `npm run config:edit` |
+| Check status | `codex-bridge status` | `npm run status` |
+| Read lifecycle events | `codex-bridge logs` | `npm run logs` |
+| Restart | `codex-bridge restart` | `npm run restart` |
+| Stop | `codex-bridge stop` | `npm run stop` |
+
+For an explicit configuration, append `--config PATH` to the global command or `-- --config PATH` to the npm script. Replace PATH with the same quoted path. The global launcher runs only the installed package, so repository edits take effect there only after installation. A source restart uses local files, including saved uncommitted edits. It does not pull `main`. Restarting a login service launches in manual mode. Check registration separately with `codex-bridge autostart status` or `npm run autostart -- status`, appending `--config PATH` to either if needed.
+
+Compare `runId` before and after restart. The restart result reports `runChanged`. Check the verified running build `runningBuildSha256` against your intended build. A null value means evidence is unavailable. The on-disk version alone cannot identify a running build. When `bridge` is ready, check `config` for a match with the effective startup snapshot, including build and native executable. Check local `bridge` and `tunnel` separately from `controlPlane`. Even a connected Tunnel does not verify host access.
+
+Keep the same Node executable and data directory. Before stopping a running service, `restart` verifies its ownership and the manual launch target. On Windows it checks the current worker and, for a login start, the scheduled task. A failed preflight leaves the old service alone. If stopping is uncertain or startup fails after shutdown, check `status` and `logs`. Resolve the cause and verify the instance is stopped before starting it again. Never assume rollback or replay interrupted tasks.
 
 Linux and macOS require a verifiable manual registration even for a login start. If only the login service was ever registered, use the original launcher and configuration to check `status` and `autostart status`. Only after confirming ownership, resolving pending work and allowing for downtime, use that launcher to `stop`, confirm the instance has stopped, then `start` to create the manual registration. If ownership is unclear, leave the service running and investigate the registration.
 
