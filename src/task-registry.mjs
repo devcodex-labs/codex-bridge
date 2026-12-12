@@ -18,7 +18,9 @@ const revision = z.number().int().min(1).max(maxRevision);
 const status = z.enum(['active', 'idle', 'blocked', 'completed']);
 const action = z.enum(['lookup', 'bind', 'update', 'archive']);
 const relatedThreadIds = z.array(nativeId).max(8);
+const validRelated = (ids, threadId) => new Set(ids).size === ids.length && !ids.includes(threadId);
 const scope = { ...taskIdentity, cwd };
+export { scope as taskScope };
 const binding = { threadId: nativeId, expectedRevision: revision };
 const schemas = {
   lookup: z.strictObject({ action: z.literal('lookup'), ...taskIdentity, cwd: cwd.optional() }),
@@ -81,7 +83,7 @@ function checkedSnapshot(records, adding) {
   return value;
 }
 
-export function createTaskRegistry({ dataRoot, directory, sanitize, deviceId }) {
+export function bindingStore({ dataRoot, sanitize }) {
   localPath(dataRoot);
   const root = path.join(dataRoot, 'task-registry');
   const file = path.join(root, 'bindings.json');
@@ -91,7 +93,6 @@ export function createTaskRegistry({ dataRoot, directory, sanitize, deviceId }) 
     if (value && typeof value === 'object') return Object.values(value).some(containsSecret);
     return false;
   };
-  const validRelated = (ids, threadId) => new Set(ids).size === ids.length && !ids.includes(threadId);
 
   async function read() {
     const data = await readState(file, { optional: true, limit: bytes });
@@ -110,6 +111,11 @@ export function createTaskRegistry({ dataRoot, directory, sanitize, deviceId }) 
     return records;
   }
 
+  return { root, file, lock, containsSecret, read };
+}
+
+export function createTaskRegistry({ dataRoot, directory, sanitize, deviceId }) {
+  const { root, file, lock, containsSecret, read } = bindingStore({ dataRoot, sanitize });
   async function apply(args, assertAdmission) {
     if (!Object.hasOwn(schemas, args?.action)) throw invalid();
     const parsed = schemas[args.action].safeParse(args);

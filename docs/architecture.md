@@ -148,6 +148,20 @@ For `found`, read `thread/read` and `thread/turns/list` for the stored Thread. I
 
 The Bridge stores up to 1,024 records, including archives, in `task-registry/bindings.json` under its per-user data root. A cross-process lock serializes changes, and an atomic replacement publishes each complete snapshot. On POSIX the directory and file are private. On Windows the registry inherits the user data directory ACL. The file stays outside the checkout and contains explicit identifiers and routing metadata. Keep credentials and other secrets out of registry arguments. There is no reservation across native creation and bind, and the registry does not coordinate independent machines or Windows and WSL data roots.
 
+### Internal task handoffs
+
+The optional internal store uses a separate versioned `task-registry/handoffs.json` under the same private data root. It adds no MCP action, card or native dispatch. Ordinary registry operations never read this file. Reads create no records. Discovery needs the current device, project and canonical authorized directory. An exact read also requires the task key, primary Thread and current binding revision. Archived, foreign and device-less bindings cannot supply a handoff.
+
+Discovery rechecks scope and rereads current bindings and handoffs on each page. It lists up to 16 unfinished matches in ascending task key order. When truncated, pass `nextAfterTaskKey` as the exclusive `afterTaskKey`. Pages share no snapshot. A completed binding can still have an open handoff. Summaries show the key, short goal, status and, for unresolved operations, `needsReconciliation`. In that case even a completed report appears as pending.
+
+Saving rechecks the binding under the registry lock and replaces the handoff snapshot atomically. Use expected handoff revision zero for creation and the last observed revision for replacement. Limits are 1,024 records, 16 KiB per encoded record and 4 MiB for the UTF-8 JSON file including its final newline. These limits are independent of binding capacity. No automatic eviction occurs.
+
+Keep short goals, limits, stopping points, steps, outstanding work, role and evidence references, last operation outcome and optional model preferences or restoration targets. Exclude private source text, logs, code and credentials. Strict fields and sensitive-value checks cannot detect every secret. The host supplies the requirements revision and text digest, candidate revision, commit, tree and separate tracked and untracked change digests. Bridge does not inspect Git. A report and its individual evidence references must match that task and basis. On binding or basis change, save a reset with a null report before reporting fresh evidence. Receipt, input comparison, understanding and acceptance remain distinct host claims. None grants permission.
+
+Keep the same operation reference while its outcome is `pending` or `unknown`. Never revert unknown to pending. A basis change must preserve the unresolved outcome and its original basis digest. A stale read exposes only the revision. With the current binding and expected handoff revision, `resetBinding` carries the stored content forward with the report cleared. Reconcile the original reference in a separate save. These host claims cannot reserve a step, authorize a write or trigger a retry.
+
+Only `notFound` means a valid binding has no record. Reconcile conflicts, blocked scopes and unavailable storage manually. On `full` or `failed`, preserve the prior snapshot and provide a minimal private handoff. On `unknown`, check the exact record before any further action. Never replay an operation from the summary.
+
 ### Choose a model, reasoning effort and mode
 
 The host follows the latest explicit instruction, then the confirmed stage choice. Otherwise keep the existing Thread settings or, for a new Thread, the device defaults in `bridge/status`. With no `defaultModel`, leave model selection to Codex. Only new Threads get the device defaults. Resuming a Thread does not reset it.
