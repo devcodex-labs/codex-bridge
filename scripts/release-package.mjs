@@ -17,6 +17,21 @@ const hex = /^[0-9a-f]{40}$/;
 const stable = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/;
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 const readJson = async file => JSON.parse(await readFile(file, 'utf8'));
+export { repository, registry, packageName, registryPackage };
+
+export function githubRequest(resource, token, request = fetch, redirect = 'error') {
+  const url = new URL(resource, 'https://api.github.com');
+  assert(url.origin === 'https://api.github.com' && !url.username && !url.password && !url.hash,
+    'Unexpected GitHub API destination');
+  assert(typeof token === 'string' && token.trim() && ['error', 'manual'].includes(redirect),
+    'Missing or invalid GitHub request credentials');
+  return request(url.href, {
+    method: 'GET',
+    headers: { authorization: 'Bearer ' + token, accept: 'application/vnd.github+json',
+      'x-github-api-version': '2022-11-28' },
+    redirect, signal: AbortSignal.timeout(20_000)
+  });
+}
 
 function parts(version) {
   const match = typeof version === 'string' && version.match(stable);
@@ -64,17 +79,24 @@ export function checkRegistry(status, packument, version) {
   assert(isNewer(version, packument['dist-tags']?.latest), 'Release must advance the npm latest version');
 }
 
+export async function checkGitHubReleaseGuard(version, token, request = fetch) {
+  parts(version);
+  const resource = '/repos/' + repository;
+  const [release, repoInfo] = await Promise.all([
+    githubRequest(resource + '/releases/tags/v' + version, token, request),
+    githubRequest(resource, token, request)
+  ]);
+  assert(release.status === 404,
+    'GitHub Release already exists or its absence could not be verified (HTTP ' + release.status + ')');
+  assert(repoInfo.ok, 'GitHub repository visibility could not be verified');
+  const repo = await repoInfo.json();
+  assert(repo.full_name === repository && repo.visibility === 'public', 'Expected the canonical public repository');
+}
+
 export async function readReleaseInventory(token, request = fetch) {
-  assert(typeof token === 'string' && token.trim(), 'Missing workflow GitHub credential');
   const api = 'https://api.github.com/repos/' + repository;
-  const options = {
-    method: 'GET',
-    headers: { authorization: 'Bearer ' + token, accept: 'application/vnd.github+json',
-      'x-github-api-version': '2022-11-28' },
-    redirect: 'error'
-  };
   const get = async url => {
-    const response = await request(url, { ...options, signal: AbortSignal.timeout(20_000) });
+    const response = await githubRequest(url, token, request);
     assert.equal(response.status, 200, 'Authenticated GitHub release inventory query failed');
     return response;
   };
@@ -210,18 +232,11 @@ async function guard() {
   assert(hex.test(commit) && hex.test(tagObject) && [commit, tagObject].includes(event.after), 'Remote tag target differs from push event');
   assert.equal(git('rev-parse', 'HEAD'), commit);
   git('merge-base', '--is-ancestor', commit, 'refs/remotes/release/main');
-  const [npm, release, repoInfo] = await Promise.all([
+  const [npm] = await Promise.all([
     fetch(registryPackage, { headers: { accept: 'application/vnd.npm.install-v1+json' }, redirect: 'error', signal: AbortSignal.timeout(20_000) }),
-    fetch('https://api.github.com/repos/' + repository + '/releases/tags/v' + version,
-      { redirect: 'error', signal: AbortSignal.timeout(20_000) }),
-    fetch('https://api.github.com/repos/' + repository,
-      { redirect: 'error', signal: AbortSignal.timeout(20_000) })
+    checkGitHubReleaseGuard(version, env.GH_TOKEN)
   ]);
   checkRegistry(npm.status, npm.ok ? await npm.json() : null, version);
-  assert.equal(release.status, 404, 'GitHub Release already exists or its absence could not be verified');
-  assert(repoInfo.ok, 'GitHub repository visibility could not be verified');
-  const canonicalRepo = await repoInfo.json();
-  assert(canonicalRepo.full_name === repository && canonicalRepo.visibility === 'public', 'Expected the canonical public repository');
   await appendFile(env.GITHUB_OUTPUT, 'version=' + version + '\ncommit=' + commit + '\ntag_object=' + tagObject + '\n');
 }
 

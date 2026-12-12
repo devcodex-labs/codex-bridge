@@ -6,7 +6,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { packageFiles } from '../src/deployment.mjs';
-import { checkInstalledIdentity, checkPackBytes, checkPackFiles, checkRegistry, checkReleaseInventory, inventoryProof, releaseVersion } from '../scripts/release-package.mjs';
+import { checkGitHubReleaseGuard, checkInstalledIdentity, checkPackBytes, checkPackFiles, checkRegistry, checkReleaseInventory, githubRequest, inventoryProof, releaseVersion } from '../scripts/release-package.mjs';
+import { auditArchive, auditRegistry, auditSource, checkFrozenFiles, checkTagRefs } from '../scripts/audit-release.mjs';
 
 const readJson = name => JSON.parse(readFileSync(new URL('../' + name, import.meta.url)));
 const release = '1.0.2';
@@ -131,139 +132,188 @@ test('release workflow is tag-only and grants write privileges in separate jobs'
   for (const job of [npm, releaseJob]) assert.match(job, /sha256sum --check --strict verified\.sha256/);
 });
 
-test('release workflow uses encoded scoped metadata URLs and only the canonical registry tarball', t => {
-  const yaml = workflow();
-  const packageName = yaml.match(/^  BRIDGE_NPM_PACKAGE: '([^']+)'$/m)?.[1];
-  assert.equal(packageName, scopedName);
-  const registry = 'https://registry.npmjs.org';
-  const url = registry + '/@devcodex/codex-bridge/-/codex-bridge-1.0.2.tgz';
-  const snippets = [...yaml.matchAll(/^ {10}(packument=.+|expected_url=.+)$/gm)].map(m => m[1]);
-  assert.equal(snippets.length, 3);
-  for (const snippet of snippets.slice(0, 2)) {
-    const paths = runBash(`set -eu\nregistry=${registry}\n${snippet}\n${snippets[2]}\nprintf '%s\\n' "$packument/$VERSION" "$expected_url"`,
-      { BRIDGE_NPM_PACKAGE: packageName, VERSION: release });
-    assert.ifError(paths.error);
-    assert.equal(paths.status, 0, paths.stderr);
-    assert.deepEqual(paths.stdout.trim().split(/\r?\n/), [registry + '/@devcodex%2fcodex-bridge/1.0.2', url]);
-  }
-  for (const suffix of ['1.0.1', '$VERSION', 'latest']) assert(yaml.includes(`"$packument/${suffix}"`));
-  assert.match(yaml, /release-artifact\/devcodex-codex-bridge-\$\{\{ needs.guard.outputs.version \}\}\.tgz/);
-  assert.match(yaml, /gh release create[\s\S]+--notes-file release-notes\.md "\$tarball"/);
-  const registryCheck = yaml.match(/"\$scratch\/registry\.json" "\$VERSION" "\$integrity" "\$expected_url" <<'NODE'\n([\s\S]+?)^ {10}NODE$/m)?.[1];
-  assert(registryCheck);
-  const dir = mkdtempSync(path.join(tmpdir(), 'bridge-registry-metadata-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const fixture = path.join(dir, 'registry.json');
-  const integrity = 'sha512-fixture';
-  const pkg = { name: packageName, version: release, dist: { tarball: url, integrity } };
-  for (const [entry, status] of [[pkg, 0], [{ ...pkg, name: 'codex-bridge' }, 1], [{ ...pkg, version: '1.0.3' }, 1],
-    [{ ...pkg, dist: { ...pkg.dist, tarball: registry + '/codex-bridge/-/codex-bridge-1.0.2.tgz' } }, 1],
-    [{ ...pkg, dist: { ...pkg.dist, tarball: url.replace('registry.npmjs.org', 'example.invalid') } }, 1],
-    [{ ...pkg, dist: { ...pkg.dist, integrity: 'sha512-other' } }, 1], ['private-output-not-json', 1]]) {
-    writeFileSync(fixture, typeof entry === 'string' ? entry : JSON.stringify(entry));
-    const result = spawnSync(process.execPath, ['--input-type=module', '-', fixture, release, integrity, url], {
-      input: registryCheck, env: { ...process.env, BRIDGE_NPM_PACKAGE: packageName }, encoding: 'utf8', timeout: 10_000
+test('guard authenticates canonical GitHub reads and requires a definite 404', async () => {
+  const api = 'https://api.github.com/repos/' + push.repo;
+  async function guard(status, repository = push.repo) {
+    const seen = [];
+    await checkGitHubReleaseGuard(release, 'fixture-token', async (url, options) => {
+      assert.equal(options.method, 'GET');
+      assert.equal(options.redirect, 'error');
+      assert.equal(options.headers.authorization, 'Bearer fixture-token');
+      seen.push(url);
+      return url === api ? Response.json({ full_name: repository, visibility: 'public' }) : new Response(null, { status });
     });
-    assert.ifError(result.error);
-    assert.equal(result.status, status, result.stderr);
-    assert.doesNotMatch(result.stderr, /private-output-not-json/);
+    assert.deepEqual(seen, [api + '/releases/tags/v' + release, api]);
+  }
+  await guard(404);
+  for (const status of [200, 302, 403, 429, 500]) {
+    await assert.rejects(guard(status), error => error.message.includes('HTTP ' + status) &&
+      !error.message.includes('fixture-token'));
+  }
+  await assert.rejects(guard(404, 'other/repo'), /canonical public repository/);
+  for (const url of ['https://registry.npmjs.org/path', 'http://api.github.com/', 'https://user@api.github.com/']) {
+    assert.throws(() => githubRequest(url, 'fixture-token', () => assert.fail('unexpected request')), /destination/);
   }
 });
 
-test('release registry reads retry bounded transient failures and preserve the frozen tarball gate', t => {
+test('GitHub Release follows npm success without Registry reads and audit has read-only permissions', () => {
   const yaml = workflow();
-  const helper = yaml.match(/^ {10}registry_get\(\) \{[\s\S]+?^ {10}\}$/m)?.[0];
-  const tarballGate = yaml.match(/^ {10}registry_get tarball .+\n[\s\S]+?^ {10}fi$/m)?.[0];
-  assert.ok(helper && tarballGate, 'Production registry retry and tarball verification must be present');
-  const dir = mkdtempSync(path.join(tmpdir(), 'bridge-registry-retry-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const archive = 'frozen bytes';
-  const run = (sequences, { budget = 300, payload = archive, verifyTarball = false } = {}) => {
-    writeFileSync(path.join(dir, 'responses'), sequences.join('\n') + '\n');
-    writeFileSync(path.join(dir, 'payload'), payload);
-    writeFileSync(path.join(dir, 'calls'), '');
-    const result = runBash(`set -euo pipefail
-cd "$FIXTURE"
-scratch=.
-curl() {
-  local status rc output='' count
-  count=$(wc -l < calls)
-  printf '%s\\n' "$*" >> calls
-  read -r status rc <<< "$(sed -n "$((count + 1))p" responses)"
-  while (($#)); do
-    if [[ "$1" == --output ]]; then output=$2; shift; fi
-    shift
-  done
-  [[ -f "$output" && ! -s "$output" ]] || return 99
-  cat payload > "$output"
-  printf '%s' "$status"
-  return "$rc"
-}
-sleep() { SECONDS=$((SECONDS + $1)); }
-registry_deadline=$((SECONDS + ${budget}))
-${helper.replace(/^ {10}/gm, '')}
-size=${archive.length}
-${verifyTarball ? tarballGate.replace(/^ {10}/gm, '') :
-    'registry_get version-metadata "$expected_url" registry.json 1048576 20'}
-printf 'verified\\n'
-`, { FIXTURE: dir, expected_url: 'https://registry.npmjs.org/fixed-package',
-      sha256: createHash('sha256').update(archive).digest('hex'),
-      integrity: 'sha512-' + createHash('sha512').update(archive).digest('base64') });
+  const guard = yaml.slice(yaml.indexOf('\n  guard:\n'), yaml.indexOf('\n  verify:\n'));
+  const releaseJob = yaml.slice(yaml.indexOf('\n  release:\n'));
+  const audit = readFileSync(new URL('../.github/workflows/audit-release.yml', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
+  assert.match(guard, /GH_TOKEN: \$\{\{ github\.token \}\}/);
+  assert.match(releaseJob, /needs: \[guard, build, npm\]/);
+  assert.doesNotMatch(releaseJob, /registry\.npmjs\.org|registry_get|npm publish|if:.*always/);
+  assert.match(releaseJob, /git ls-remote[\s\S]+verify_release[\s\S]+gh release create[\s\S]+verify_release "\$draft" true[\s\S]+gh release edit/);
+  assert.match(releaseJob, /existing draft requires manual reconciliation[\s\S]+verify_release.+false\n.+Existing GitHub Release matches/);
+  assert.match(releaseJob, /\.state == "uploaded" and \.size == \$size and \.digest == \$digest/);
+  assert.match(audit, /workflow_run:\n    workflows: \['Publish stable release'\]\n    types: \[completed\]/);
+  assert.match(audit, /workflow_dispatch:[\s\S]+run_id:/);
+  assert.match(audit, /permissions:\n  actions: read\n  contents: read/);
+  assert.match(audit, /github\.ref == 'refs\/heads\/main'[\s\S]+ref: \$\{\{ github\.workflow_sha \}\}\n          persist-credentials: false/);
+  assert.doesNotMatch(audit, /: write|npm publish|gh release|pull_request_target/);
+  for (const script of yaml.matchAll(/shell: bash\n(?:[^\n]*\n)*?        run: \|\n((?: {10}[^\n]*\n)+)/g)) {
+    const workspace = process.platform === 'win32'
+      ? path.resolve(execFileSync('git', ['--exec-path'], { encoding: 'utf8' }).trim(), '../../../bin/bash.exe')
+      : 'bash';
+    const result = spawnSync(workspace, ['-n'], { input: script[1].replace(/^ {10}/gm, ''), encoding: 'utf8' });
     assert.ifError(result.error);
-    return { ...result, calls: readFileSync(path.join(dir, 'calls'), 'utf8').trim().split(/\r?\n/) };
-  };
-  const success = run(['404 22', '429 22', '503 22', '000 28', '200 0']);
-  assert.equal(success.status, 0, success.stderr);
-  assert.equal(success.calls.length, 5);
-  assert.match(success.stderr, /phase=version-metadata attempt=5\/7 http=200 curl=0 elapsed=\d+s/);
-  for (const call of success.calls) {
-    assert.match(call, /^-q --silent --fail --proto =https --max-redirs 0 /);
-    assert.match(call, /--max-filesize 1048576 .*https:\/\/registry\.npmjs\.org\/fixed-package$/);
-  }
-  const exhausted = run(Array(7).fill('404 22'));
-  assert.equal(exhausted.status, 1, exhausted.stderr);
-  assert.equal(exhausted.calls.length, 7);
-  assert.match(exhausted.stderr, /retry budget exhausted after 7 attempts/);
-  const deadline = run(['404 22', '404 22', '200 0'], { budget: 10 });
-  assert.equal(deadline.status, 1, deadline.stderr);
-  assert.equal(deadline.calls.length, 2);
-  assert.match(deadline.calls[0], /--max-time (?:[6-9]|10) /);
-  assert.match(deadline.calls[1], /--max-time [1-5] /);
-  for (const status of ['401 22', '403 22', '301 0', '505 22', '506 22', '508 22', '510 22', '000 60', '000 1', '200 18', '200 63']) {
-    const refused = run([status, '200 0']);
-    assert.equal(refused.status, 1, status + ': ' + refused.stderr);
-    assert.equal(refused.calls.length, 1, status);
-    assert.doesNotMatch(refused.stderr, /retry budget exhausted/);
-  }
-  for (const [payload, status] of [[archive, 0], ['frozen byte!', 1], ['short', 1]]) {
-    const check = run(['404 22', '200 0', '200 0'], { payload, verifyTarball: true });
-    assert.equal(check.status, status, check.stderr);
-    assert.equal(check.calls.length, 2);
-    assert.match(check.calls[1], /--max-filesize 12 /);
-    if (status) assert.match(check.stderr, /tarball does not match the frozen size or digest/);
+    assert.equal(result.status, 0, result.stderr);
   }
 });
 
-test('latest registry identity failures stop the release check without logging metadata', t => {
+test('audit binds the completed canonical tag run and original artifact to the successful npm attempt', async () => {
+  const tag = 'v' + release;
+  const env = { GITHUB_REPOSITORY: push.repo, GITHUB_REF: 'refs/heads/main', GITHUB_EVENT_NAME: 'workflow_run',
+    RELEASE_RUN_ID: '123', EXPECTED_ATTEMPT: '2', EXPECTED_RELEASE_SHA: push.after };
+  const run = { id: 123, repository: { id: 1, full_name: push.repo }, head_repository: { id: 1 },
+    path: '.github/workflows/publish.yml', event: 'push', status: 'completed', head_branch: tag,
+    head_sha: push.after, run_attempt: 2 };
+  const build = { name: 'build', status: 'completed', conclusion: 'success',
+    started_at: '2026-01-01T00:00:00Z', completed_at: '2026-01-01T00:05:00Z' };
+  const npm = { name: 'npm', status: 'completed', conclusion: 'success' };
+  const artifact = { id: 234, name: 'verified-release', digest: 'sha256:' + 'a'.repeat(64), size_in_bytes: 123,
+    expired: false, created_at: '2026-01-01T00:04:00Z', expires_at: '2099-01-01T00:00:00Z',
+    workflow_run: { id: run.id, repository_id: 1, head_repository_id: 1, head_branch: tag, head_sha: push.after } };
+  const listed = { id: artifact.id, digest: artifact.digest };
+  const replies = {
+    '/actions/runs/123': run,
+    '/actions/runs/123/attempts/2/jobs?per_page=100': { total_count: 0, jobs: [] },
+    '/actions/runs/123/attempts/1/jobs?per_page=100': { total_count: 2, jobs: [build, npm] },
+    '/actions/runs/123/artifacts?name=verified-release&per_page=100': { total_count: 1, artifacts: [listed] },
+    '/actions/artifacts/234': artifact
+  };
+  const check = (overrides = {}, event = env) => auditSource(event, async route => {
+    assert(Object.hasOwn(replies, route), 'Unknown fixture route');
+    return overrides[route] ?? replies[route];
+  });
+  assert.deepEqual(await check(), { runId: '123', runAttempt: 2, publishAttempt: 1, tag, commit: push.after, artifact });
+  await check({}, { ...env, GITHUB_EVENT_NAME: 'workflow_dispatch', EXPECTED_ATTEMPT: undefined });
+  await assert.rejects(check({}, { ...env, RELEASE_RUN_ID: '../other' }), /numeric release run ID/);
+  await assert.rejects(check({}, { ...env, EXPECTED_ATTEMPT: '1' }), /stale/);
+  for (const change of [{ event: 'pull_request' }, { head_branch: 'main' }, { head_repository: { id: 2 } }, { path: 'other.yml' }]) {
+    await assert.rejects(check({ '/actions/runs/123': { ...run, ...change } }), /canonical stable tag/);
+  }
+  await assert.rejects(check({ '/actions/runs/123/attempts/2/jobs?per_page=100':
+    { total_count: 1, jobs: [{ ...npm, conclusion: 'failure' }] } }), /successful npm job/);
+  await assert.rejects(check({ '/actions/runs/123/artifacts?name=verified-release&per_page=100':
+    { total_count: 2, artifacts: [listed, listed] } }), /one original/);
+  for (const change of [{ expired: true }, { digest: 'sha256:' + 'b'.repeat(64) },
+    { created_at: '2026-01-01T00:06:00Z' }, { workflow_run: { ...artifact.workflow_run, head_sha: 'b'.repeat(40) } }]) {
+    await assert.rejects(check({ '/actions/artifacts/234': { ...artifact, ...change } }), /successful publishing attempt/);
+  }
+  const object = 'e'.repeat(40);
+  const refs = object + '\t' + push.ref + '\n' + push.after + '\t' + push.ref + '^{}\n';
+  assert.equal(checkTagRefs(refs, tag, push.after), object);
+  assert.throws(() => checkTagRefs(refs, tag, object), /publication commit/);
+});
+
+test('audit downloads without forwarding credentials and verifies the exact frozen files', async () => {
+  const bytes = Buffer.from('frozen archive');
+  const hash = data => createHash('sha256').update(data).digest('hex');
+  const artifact = { id: 234, size_in_bytes: bytes.length, digest: 'sha256:' + hash(bytes) };
+  const run = (location, returned = bytes) => auditArchive(artifact, 'fixture-token', async (url, options) => {
+    if (url === 'https://api.github.com/repos/' + push.repo + '/actions/artifacts/234/zip') {
+      assert.equal(options.headers.authorization, 'Bearer fixture-token');
+      assert.equal(options.redirect, 'manual');
+      return new Response(null, { status: 302, headers: { location } });
+    }
+    assert.equal(url, location);
+    assert.equal(options.headers, undefined);
+    assert.equal(options.redirect, 'error');
+    return new Response(returned);
+  });
+  const location = 'https://fixtures.blob.core.windows.net/frozen?signature=fixture';
+  assert.deepEqual(await run(location), bytes);
+  await assert.rejects(run('https://example.invalid/frozen'), /storage destination/);
+  await assert.rejects(run(location, Buffer.from('forged archive')), /digest mismatch/);
+
+  const tag = 'v' + release;
+  const tarball = 'devcodex-codex-bridge-' + release + '.tgz';
+  const files = new Map([[tarball, bytes], ['SHA256SUMS', Buffer.from(hash(bytes) + '  ' + tarball + '\n')],
+    ['THIRD-PARTY-LICENSES.md', Buffer.from('licenses')], ['release-notes.md', Buffer.from('notes')]]);
+  const freeze = [...files].map(([name, data]) => hash(data) + '  ' + name).join('\n') + '\n';
+  files.set('verified.sha256', Buffer.from(freeze));
+  assert.deepEqual(checkFrozenFiles(tag, files), { tarballBytes: bytes, freezeDigest: hash(freeze) });
+  files.set('release-notes.md', Buffer.from('changed'));
+  assert.throws(() => checkFrozenFiles(tag, files), /checksum mismatch/);
+});
+
+test('audit retries transient public Registry reads within bounds and refuses unexpected metadata or bytes', async () => {
+  const frozen = Buffer.from('frozen bytes');
+  const root = 'https://registry.npmjs.org/';
+  const metadata = root + '@devcodex%2fcodex-bridge/' + release;
+  const tarball = root + scopedName + '/-/codex-bridge-' + release + '.tgz';
+  const integrity = 'sha512-' + createHash('sha512').update(frozen).digest('base64');
+  const pkg = { name: scopedName, version: release, dist: { tarball, integrity } };
+  const run = (responses, seen = [], waits = []) => auditRegistry(release, frozen, async (url, options) => {
+    assert([metadata, tarball].includes(url));
+    assert.equal(options.redirect, 'manual');
+    assert.equal(options.headers, undefined);
+    seen.push(url);
+    assert(responses.length);
+    const value = responses.shift();
+    return typeof value === 'number' ? new Response(null, { status: value })
+      : Buffer.isBuffer(value) ? new Response(value) : Response.json(value);
+  }, async ms => { waits.push(ms); });
+  const seen = [], waits = [];
+  assert.deepEqual(await run([404, 429, pkg, 503, frozen], seen, waits), {
+    bytes: frozen.length, sha256: createHash('sha256').update(frozen).digest('hex'), integrity
+  });
+  assert.deepEqual(seen, [metadata, metadata, metadata, tarball, tarball]);
+  assert.deepEqual(waits, [2000, 4000, 2000]);
+  await assert.rejects(run([404, 404, 404, 404, 404]), /verification pending/);
+  for (const status of [302, 401, 403, 506]) await assert.rejects(run([status]), /Unexpected npm registry HTTP status/);
+  for (const changed of [{ ...pkg, name: 'private-output-from-npm' },
+    { ...pkg, dist: { ...pkg.dist, tarball: 'https://example.invalid/frozen' } }]) {
+    await assert.rejects(run([changed]), error => /metadata does not match/.test(error.message) &&
+      !error.message.includes('private-output-from-npm'));
+  }
+  await assert.rejects(run([pkg, Buffer.from('forged bytes')]), /Tarball bytes differ/);
+});
+
+test('GitHub latest decision follows stable SemVer and refuses an unrelated latest record', t => {
   const latestCheck = workflow().match(/^ {10}latest=\$\(node [^\n]+ <<'NODE'\n([\s\S]+?)^ {10}NODE$/m)?.[1];
   assert.ok(latestCheck, 'Production latest decision must be present');
-  const dir = mkdtempSync(path.join(tmpdir(), 'bridge-registry-latest-'));
+  const dir = mkdtempSync(path.join(tmpdir(), 'bridge-github-latest-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const current = { id: 1, tag_name: 'v1.0.1', draft: false, prerelease: false };
-  writeFileSync(path.join(dir, 'github-latest.json'), JSON.stringify(current));
-  writeFileSync(path.join(dir, 'github-releases.json'), JSON.stringify([[current]]));
-  for (const [metadata, status] of [[{ name: scopedName, version: release }, 0],
-    [{ name: 'private-output-from-npm', version: release }, 1],
-    [{ name: scopedName, version: { unexpected: 'private-output-from-npm' } }, 1]]) {
-    writeFileSync(path.join(dir, 'npm-latest.json'), JSON.stringify(metadata));
+  const newer = { id: 2, tag_name: 'v1.0.10', draft: false, prerelease: false };
+  for (const [pages, latest, expected] of [
+    [[[current]], current, 'true'],
+    [[[current], [newer]], current, 'false'],
+    [[[current, { ...newer, draft: true }]], current, 'true'],
+    [[[current, { ...newer, prerelease: true }]], current, 'true'],
+    [[[current]], newer, null]
+  ]) {
+    writeFileSync(path.join(dir, 'github-releases.json'), JSON.stringify(pages));
+    writeFileSync(path.join(dir, 'github-latest.json'), JSON.stringify(latest));
     const result = spawnSync(process.execPath, ['--input-type=module', '-', release, dir], {
-      input: latestCheck, env: { ...process.env, BRIDGE_NPM_PACKAGE: scopedName }, encoding: 'utf8', timeout: 10_000
+      input: latestCheck, encoding: 'utf8', timeout: 10_000
     });
     assert.ifError(result.error);
-    assert.equal(result.status, status, result.stderr);
-    if (status === 0) assert.equal(result.stdout.trim(), 'true');
-    else assert.match(result.stderr, /invalid package identity or version/);
-    assert.doesNotMatch(result.stderr, /private-output-from-npm/);
+    assert.equal(result.status, expected === null ? 1 : 0, result.stderr);
+    if (expected !== null) assert.equal(result.stdout.trim(), expected);
   }
 });
 

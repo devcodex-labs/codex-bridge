@@ -217,6 +217,14 @@ For any host-confirmed write, bind the confirmation to the exact operation, targ
 
 CUI01/CUI08 define the host collaboration rules and use existing scoped interfaces. CUI02 consumes progress facts for activity continuity. CUI03 covers the R2 shell and fonts. CUI04 covers native question receipt reconciliation and form affordances. CUI05 covers the fixed release target and confirmation. CUI06 validates real host placement, message delivery, interactions and write counts. See the [support matrix](support-matrix.md).
 
+### Stable package releases
+
+The tag-driven publish workflow checks the tag, version and release inventory, then verifies and freezes the build. After npm accepts that tarball, the GitHub Release uses the same frozen files. The GitHub stable release versions determine whether the new release is marked latest.
+
+The separate **Audit published npm package** workflow checks whether npm serves the expected metadata and exact tarball. Registry visibility can lag. Check the audit result separately, or run the audit with the original publish run ID to check again.
+
+If npm succeeded and only the GitHub Release job failed, verify the original run, tag, frozen artifact and release inventory before rerunning only the `release` job. A completed release with matching notes and assets passes read-only verification. An existing draft or an inventory conflict needs manual reconciliation.
+
 ### Tools and status
 
 | Tool | Use |

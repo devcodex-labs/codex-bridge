@@ -33,6 +33,8 @@ jobs:
           node-version: '24.22.2'
           package-manager-cache: false
       - id: tag
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: node scripts/release-package.mjs guard
 
   verify:
@@ -191,7 +193,7 @@ jobs:
           artifact-ids: ${{ needs.build.outputs.artifact_id }}
           merge-multiple: true
           path: ${{ runner.temp }}/release
-      - name: Verify registry integrity and publish the matching GitHub Release
+      - name: Publish GitHub Release from the frozen build
         shell: bash
         working-directory: ${{ runner.temp }}/release
         env:
@@ -214,81 +216,32 @@ jobs:
           peeled=$(awk -v ref="$ref^{}" '$2 == ref {print $1}' <<<"$refs")
           [[ "$object" == "$TAG_OBJECT" && "${peeled:-$object}" == "$COMMIT" ]]
           tarball="devcodex-codex-bridge-$VERSION.tgz"
-          scratch=$(mktemp -d "${RUNNER_TEMP:?}/registry-download.XXXXXX")
-          trap 'rm -f -- "$scratch/"{registry.json,download.tgz,npm-latest.json,github-releases.json,github-latest.json}; rmdir -- "$scratch"' EXIT
-          registry=https://registry.npmjs.org
-          packument="$registry/${BRIDGE_NPM_PACKAGE/\//%2f}"
-          # npm drops the scope from the tarball name in the registry URL.
-          expected_url="$registry/$BRIDGE_NPM_PACKAGE/-/${BRIDGE_NPM_PACKAGE##*/}-$VERSION.tgz"
-          size=$(stat -c %s -- "$tarball")
-          sha256=$(sha256sum "$tarball" | cut -d ' ' -f1)
-          integrity="sha512-$(openssl dgst -sha512 -binary "$tarball" | openssl base64 -A)"
-          registry_deadline=$((SECONDS + 300))
-          registry_get() {
-            local phase=$1 url=$2 output=$3 max_bytes=$4 max_time=$5
-            local attempt http rc remaining timeout delay=5 started=$SECONDS attempted=0
-            for attempt in 1 2 3 4 5 6 7; do
-              remaining=$((registry_deadline - SECONDS))
-              if ((attempt > 1 && remaining <= 0)); then break; fi
-              # Each stage still gets its original one-shot read if the shared retry window ran out.
-              timeout=$max_time
-              if ((remaining > 0 && remaining < max_time)); then timeout=$remaining; fi
-              : > "$output"
-              rc=0
-              http=$(curl -q --silent --fail --proto '=https' --max-redirs 0 --connect-timeout 5 \
-                --max-time "$timeout" --max-filesize "$max_bytes" --output "$output" --write-out '%{http_code}' "$url") || rc=$?
-              attempted=$attempt
-              [[ "$http" =~ ^[0-9]{3}$ ]] || http=000
-              printf 'npm registry phase=%s attempt=%d/7 http=%s curl=%d elapsed=%ds\n' \
-                "$phase" "$attempt" "$http" "$rc" "$((SECONDS - started))" >&2
-              case "$http:$rc" in
-                200:0) return 0 ;;
-                404:22|429:22|500:22|502:22|503:22|504:22|000:6|000:7|000:28|000:52|000:55|000:56|200:28|200:56) ;;
-                *) return 1 ;;
-              esac
-              if ((attempt == 7 || SECONDS + delay >= registry_deadline)); then break; fi
-              sleep "$delay"
-              delay=$((delay < 80 ? delay * 2 : 120))
+          scratch=$(mktemp -d "${RUNNER_TEMP:?}/release-inventory.XXXXXX")
+          trap 'rm -f -- "$scratch/"{github-releases.json,github-latest.json}; rmdir -- "$scratch"' EXIT
+          verify_release() {
+            local entry=$1 draft=$2 asset size digest
+            jq --exit-status --arg tag "$tag" --argjson draft "$draft" --rawfile body release-notes.md \
+              'def normalized: gsub("\r\n"; "\n") | sub("\n*$"; ""); .tag_name == $tag and .name == ("Codex Bridge " + $tag) and .draft == $draft and .prerelease == false and ((.body | normalized) == ($body | normalized)) and (.assets | length == 3)' <<<"$entry" >/dev/null
+            for asset in "$tarball" SHA256SUMS THIRD-PARTY-LICENSES.md; do
+              size=$(stat -c '%s' -- "$asset")
+              digest=$(sha256sum "$asset" | cut -d ' ' -f1)
+              jq --exit-status --arg name "$asset" --argjson size "$size" --arg digest "sha256:$digest" \
+                'any(.assets[]; .name == $name and .state == "uploaded" and .size == $size and .digest == $digest)' <<<"$entry" >/dev/null
             done
-            printf 'npm registry phase=%s retry budget exhausted after %d attempts (%ds)\n' \
-              "$phase" "$attempted" "$((SECONDS - started))" >&2
-            return 1
           }
-          registry_get version-metadata "$packument/$VERSION" "$scratch/registry.json" 1048576 20
-          node --input-type=module - "$scratch/registry.json" "$VERSION" "$integrity" "$expected_url" <<'NODE'
-          import assert from 'node:assert/strict';
-          import {readFileSync} from 'node:fs';
-          const [file, version, integrity, url] = process.argv.slice(2);
-          let pkg;
-          try { pkg = JSON.parse(readFileSync(file, 'utf8')); }
-          catch { throw new Error('Registry version metadata is not readable JSON'); }
-          assert(pkg.name === process.env.BRIDGE_NPM_PACKAGE && pkg.version === version &&
-            pkg.dist?.integrity === integrity && pkg.dist?.tarball === url, 'Registry metadata does not match the frozen tarball');
-          NODE
-          # Fetch the fixed URL, never a URL taken directly from metadata. Redirects are not followed.
-          registry_get tarball "$expected_url" "$scratch/download.tgz" "$size" 60
-          if [[ "$(stat -c %s -- "$scratch/download.tgz")" != "$size" ||
-            "$(sha256sum "$scratch/download.tgz" | cut -d ' ' -f1)" != "$sha256" ||
-            "sha512-$(openssl dgst -sha512 -binary "$scratch/download.tgz" | openssl base64 -A)" != "$integrity" ]]; then
-            printf '%s\n' 'Registry tarball does not match the frozen size or digest' >&2
-            exit 1
-          fi
-          gh api --paginate --slurp "repos/$repo/releases?per_page=100" |
-            jq --exit-status --arg tag "$tag" 'flatten | all(.tag_name != $tag and .name != $tag and .name != ("Codex Bridge " + $tag))'
-          gh release create "$tag" --repo "$repo" --verify-tag --draft --title "Codex Bridge $tag" \
-            --notes-file release-notes.md "$tarball" SHA256SUMS THIRD-PARTY-LICENSES.md
-          draft=$(gh api --paginate --slurp "repos/$repo/releases?per_page=100" |
-            jq --compact-output --exit-status --arg tag "$tag" 'flatten | map(select(.tag_name == $tag)) | if length == 1 then .[0] else error("Expected one draft") end')
-          jq --exit-status --rawfile body release-notes.md \
-            'def normalized: gsub("\r\n"; "\n") | sub("\n*$"; ""); .draft and (.prerelease | not) and ((.body | normalized) == ($body | normalized)) and (.assets | length == 3)' <<<"$draft"
-          for asset in "$tarball" SHA256SUMS THIRD-PARTY-LICENSES.md; do
-            size=$(stat -c '%s' -- "$asset")
-            digest=$(sha256sum "$asset" | cut -d ' ' -f1)
-            jq --exit-status --arg name "$asset" --argjson size "$size" --arg digest "sha256:$digest" \
-              'any(.assets[]; .name == $name and .state == "uploaded" and .size == $size and (.digest == null or .digest == $digest))' <<<"$draft"
-          done
-          registry_get latest-metadata "$packument/latest" "$scratch/npm-latest.json" 1048576 20
+          matching_releases() {
+            jq --compact-output --exit-status --arg tag "$tag" \
+              'flatten | map(select(.tag_name == $tag or .name == $tag or .name == ("Codex Bridge " + $tag)))'
+          }
           gh api --paginate --slurp "repos/$repo/releases?per_page=100" > "$scratch/github-releases.json"
+          matches=$(matching_releases < "$scratch/github-releases.json")
+          if [[ "$matches" != '[]' ]]; then
+            jq --exit-status 'length == 1 and .[0].draft == false' <<<"$matches" >/dev/null ||
+              { echo "Conflicting release or existing draft requires manual reconciliation"; exit 1; }
+            verify_release "$(jq --compact-output '.[0]' <<<"$matches")" false
+            echo "Existing GitHub Release matches the frozen build."
+            exit 0
+          fi
           gh api "repos/$repo/releases/latest" > "$scratch/github-latest.json"
           latest=$(node --input-type=module - "$VERSION" "$scratch" <<'NODE'
           import assert from 'node:assert/strict';
@@ -311,10 +264,6 @@ jobs:
             const first = value.findIndex((part, i) => part !== target[i]);
             return first >= 0 && value[first] > target[first];
           }
-          const npm = read('npm-latest');
-          assert(npm?.name === process.env.BRIDGE_NPM_PACKAGE && typeof npm.version === 'string',
-            'Registry latest metadata has an invalid package identity or version');
-          parts(npm.version);
           const pages = read('github-releases');
           assert(Array.isArray(pages) && pages.length && pages.every(Array.isArray));
           const all = pages.flat();
@@ -326,7 +275,14 @@ jobs:
           assert(current.draft === false && current.prerelease === false &&
             stable.some(r => r.id === current.id && r.tag_name === current.tag_name));
           const newer = stable.map(r => higher(r.tag_name)).includes(true) || higher(current.tag_name);
-          console.log(npm.version === version && !newer);
+          console.log(!newer);
           NODE
           )
+          gh release create "$tag" --repo "$repo" --verify-tag --draft --title "Codex Bridge $tag" \
+            --notes-file release-notes.md "$tarball" SHA256SUMS THIRD-PARTY-LICENSES.md
+          matches=$(gh api --paginate --slurp "repos/$repo/releases?per_page=100" | matching_releases)
+          draft=$(jq --compact-output --exit-status 'if length == 1 then .[0] else error("Expected one draft") end' <<<"$matches")
+          verify_release "$draft" true
+          [[ "$(git ls-remote --exit-code "https://github.com/$repo.git" "$ref" "$ref^{}")" == "$refs" ]]
           gh release edit "$tag" --repo "$repo" --draft=false "--latest=$latest"
+          echo "GitHub Release published from the frozen build. Check the separate npm package audit for Registry delivery."

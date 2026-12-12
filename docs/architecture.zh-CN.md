@@ -217,6 +217,14 @@ H04 在本次 ChatGPT 宿主回答了原生问题，同一 Turn 正常完成。�
 
 CUI01/CUI08 使用既有作用域接口定义宿主协作。CUI02 负责执行活动连续性。CUI03 负责 R2 外壳及字体。CUI04 负责原生问答回执对账与表单交互。CUI05 负责固定释放目标及确认。CUI06 在真实宿主验证位置、送达、交互和写入次数。 [支持矩阵](support-matrix.zh-CN.md)
 
+### 稳定版包发布
+
+标签触发的发布流程先核对标签、版本和 Release 清单，再验证并冻结构建产物。npm 接受该包后，GitHub Release 使用同一份冻结文件。GitHub 上已有的稳定版版本号决定新 Release 是否标记为 latest。
+
+独立的 **Audit published npm package** 工作流核对 npm 实际提供的元数据和包字节。Registry 可见性可能延迟。请单独查看核验结果，也可以用原发布 run ID 再查一次。
+
+如果 npm 成功且仅 GitHub Release 作业失败，先核对原 run、标签、冻结产物和 Release 清单，再单独重跑 `release` 作业。已发布且说明和资产均匹配的 Release 只需只读核验。已有草稿或清单冲突时，需要人工核对处理。
+
 ### 工具和状态
 
 | 工具 | 用途 |

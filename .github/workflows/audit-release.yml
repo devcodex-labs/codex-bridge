@@ -1,0 +1,38 @@
+name: Audit published npm package
+
+on:
+  workflow_run:
+    workflows: ['Publish stable release']
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Original stable publish workflow run ID
+        required: true
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  audit:
+    if: github.repository == 'devcodex-labs/codex-bridge' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24.22.2'
+          package-manager-cache: false
+      - name: Verify npm delivery against the original frozen build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_RUN_ID: ${{ github.event.workflow_run.id || inputs.run_id }}
+          EXPECTED_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          EXPECTED_RELEASE_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: node scripts/audit-release.mjs
