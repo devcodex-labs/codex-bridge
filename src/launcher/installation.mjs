@@ -16,8 +16,11 @@ const absent = error => { if (error.code === 'ENOENT') return null; throw error;
 const samePath = (left, right) => !path.relative(left, right);
 const prefixError = () => new LauncherError('update-prefix-unverified',
   'Use the canonical npm global Bridge shim for the intended Node installation');
-const sharedPrefix = () => new LauncherError('update-prefix-shared',
-  'Coordinate all affected users, stop their instances and handle login startup before maintaining this npm prefix manually');
+function maintenanceError(code, guidance, installation) {
+  const error = new LauncherError(code, guidance);
+  error.installation = installation;
+  return error;
+}
 const busy = () => new LauncherError('update-installation-busy',
   'Complete pending tasks and approvals, stop all Bridge instances for this installation and temporarily disable their login startup');
 const uncertainRegistration = () => new LauncherError('update-registration-unverified',
@@ -143,10 +146,13 @@ export async function matchInstallation(deployment, invoked, { adapter = platfor
       await lstat(path.join(install.control, 'transaction.json')).catch(absent)) throw recoveryError(install);
   if (!await throughGlobalShim(install, invoked).catch(() => false)) throw prefixError();
   await verifyShims(install);
-  if (!await privatePrefix(install, adapter)) throw sharedPrefix();
+  if (!await privatePrefix(install, adapter)) {
+    throw maintenanceError('update-prefix-shared',
+      'Coordinate all affected users, stop their instances and handle login startup before maintaining this npm prefix manually', install);
+  }
   await Promise.all([...new Set([install.prefix, install.bin, path.dirname(install.packageRoot)])]
     .map(file => canWrite(file, constants.W_OK))).catch(() => {
-    throw new LauncherError('update-permission-denied', 'Use the owning account and a writable npm prefix and bin directory');
+    throw maintenanceError('update-permission-denied', 'Use the owning account and a writable npm prefix and bin directory', install);
   });
   return install;
 }

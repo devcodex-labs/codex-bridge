@@ -16,7 +16,7 @@ import { assertInstallationIdle, installationGate, installationLayout, privatePr
 import { noRegistrationFiles } from '../src/launcher/platform/linux.mjs';
 import { platform } from '../src/launcher/platform/index.mjs';
 import { replaceState, writeExclusive } from '../src/launcher/state.mjs';
-import { compareVersions, downloadPackage, officialVersion, runUpdate, swapPackage, verifyTargetCompatibility } from '../src/launcher/update.mjs';
+import { compareVersions, downloadPackage, manualInstallCommand, officialVersion, runUpdate, swapPackage, verifyTargetCompatibility } from '../src/launcher/update.mjs';
 
 const win = process.platform === 'win32';
 const bytes = Buffer.from('verified fixture');
@@ -90,6 +90,50 @@ test('read-only check, equal version and network failures never stage or write',
     /update-registry-unsupported/);
   await assert.rejects(officialVersion(undefined, { env: { NODE_TLS_REJECT_UNAUTHORIZED: '0' }, request }),
     /update-registry-tls-unverified/);
+});
+
+test('manual maintenance renders fixed argv for POSIX and PowerShell', async t => {
+  const windows = manualInstallCommand({
+    node: "C:\\Program Files\\Node's\\node.exe",
+    entry: "C:\\Program Files\\Node's\\node_modules\\npm\\bin\\npm-cli.js"
+  }, "D:\\A & B's npm", '1.2.0', 'win32');
+  assert.equal(windows,
+    "& 'C:\\Program Files\\Node''s\\node.exe' 'C:\\Program Files\\Node''s\\node_modules\\npm\\bin\\npm-cli.js'" +
+    " 'install' '--global' '--prefix' 'D:\\A & B''s npm' '--ignore-scripts' '--no-audit' '--no-fund'" +
+    " '--registry=https://registry.npmjs.org/' '--@devcodex:registry=https://registry.npmjs.org/' '@devcodex/codex-bridge@1.2.0'");
+  const root = await fixture(t);
+  const script = path.join(root, "npm 'cli $x;.mjs");
+  const prefix = path.join(root, "prefix 'with spaces & $HOME");
+  const tooling = { node: await realpath(process.execPath), entry: script };
+  assert.equal(manualInstallCommand(tooling, 'unverified-prefix', '1.1.0', 'linux'), null);
+  assert.equal(manualInstallCommand(tooling, prefix, '1.1.0; echo BAD', 'linux'), null);
+  if (!win) {
+    // The fixture only prints argv. No npm install command is executed.
+    await writeFile(script, 'console.log(JSON.stringify(process.argv.slice(2)));');
+    const command = manualInstallCommand(tooling, prefix, '1.1.0', 'linux');
+    const result = spawnSync('/bin/sh', ['-c', command], { cwd: root, encoding: 'utf8', env: {} });
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(JSON.parse(result.stdout), ['install', '--global', '--prefix', prefix, '--ignore-scripts', '--no-audit',
+      '--no-fund', '--registry=https://registry.npmjs.org/', '--@devcodex:registry=https://registry.npmjs.org/',
+      '@devcodex/codex-bridge@1.1.0']);
+  }
+});
+
+test('manual maintenance produces no command on same-version, unidentified or unverified targets', async () => {
+  const io = terminal();
+  let written = '';
+  io.stderr.on('data', bytes => { written += bytes; });
+  const shared = async () => {
+    throw Object.assign(new Error('update-prefix-shared'), { code: 'update-prefix-shared', installation: {} });
+  };
+  const request = async url => url.endsWith('.tgz') ? new Response(null, { status: 502 })
+    : Response.json(metadata(url.split('/').at(-1)));
+  await runUpdate({ version: '1.1.2' }, { io, current: '1.1.2', request, locate: shared });
+  await assert.rejects(runUpdate({ version: '1.1.0' }, { io, current: '1.1.2', request, locate: shared,
+    confirm: () => assert.fail('manual advice should not request permission to change files') }), /update-registry-unavailable/);
+  await assert.rejects(runUpdate({ version: '1.2.0' }, { io, current: '1.1.2', request,
+    locate: async () => { throw new Error('update-prefix-unverified'); } }), /update-prefix-unverified/);
+  assert.equal(written, '');
 });
 
 test('registry metadata or archive mismatch is rejected before npm', async () => {

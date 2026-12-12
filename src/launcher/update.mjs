@@ -104,8 +104,9 @@ function isolatedEnvironment(workspace) {
     TEMP: workspace, TMP: workspace, TMPDIR: workspace, LC_ALL: 'C' };
 }
 
-async function npmEntry() {
-  const bin = path.dirname(await realpath(process.execPath));
+export async function verifiedNpm() {
+  const node = await realpath(process.execPath);
+  const bin = path.dirname(node);
   const windows = process.platform === 'win32';
   const root = path.dirname(bin);
   const candidates = windows ? [path.join(bin, 'node_modules', 'npm')]
@@ -120,20 +121,53 @@ async function npmEntry() {
       const metadata = JSON.parse(await readFile(path.join(npmRoot, 'package.json'), 'utf8'));
       if (info.isFile() && info.nlink === 1 && !path.relative(await realpath(entry), entry) &&
           (windows || ([0, process.getuid()].includes(info.uid) && !(info.mode & 0o022))) &&
-          metadata.name === 'npm' && metadata.bin?.npm === 'bin/npm-cli.js') return entry;
+          metadata.name === 'npm' && metadata.bin?.npm === 'bin/npm-cli.js') return { node, entry };
     } catch { /* Try the next supported layout of the same Node installation. */ }
   }
   throw new LauncherError('update-npm-unverified', 'Install npm for the Node executable running this CLI');
 }
 
-export async function installStaged(archive, workspace) {
+export function manualInstallCommand({ node, entry }, prefix, version, os = process.platform) {
+  const windows = os === 'win32';
+  const grammar = windows ? path.win32 : path.posix;
+  if (!stableVersion(version) || [node, entry, prefix].some(file =>
+    typeof file !== 'string' || !grammar.isAbsolute(file) || /[\u0000-\u001f\u007f]/u.test(file) ||
+      (windows && /[\u2018\u2019]/u.test(file)))) return null;
+  const args = [node, entry, 'install', '--global', '--prefix', prefix, '--ignore-scripts', '--no-audit', '--no-fund',
+    '--registry=' + registry + '/', '--@devcodex:registry=' + registry + '/', pkg.name + '@' + version];
+  const quote = text => "'" + text.replaceAll("'", windows ? "''" : "'\"'\"'") + "'";
+  return (windows ? '& ' : '') + args.map(quote).join(' ');
+}
+
+const maintenanceCodes = new Set(['update-prefix-shared', 'update-permission-denied', 'update-autostart-enabled']);
+
+async function showManualInstall(io, install, staged, deployment, tooling, version) {
+  try {
+    await verifyCurrentPackage(install, deployment);
+    await verifyShims(install, staged);
+    const command = manualInstallCommand(tooling, install.prefix, version);
+    if (!command) throw new LauncherError('update-prefix-unverified');
+    const shell = process.platform === 'win32' ? 'PowerShell' : 'POSIX shell';
+    io.stderr.write(
+      'Manual npm maintenance (' + shell + ')\n' +
+      'Coordinate all affected accounts. Finish their tasks and approvals, stop the affected instances normally, ' +
+      'and temporarily disable login startup for this installation if enabled. Keep other updates out of this maintenance window.\n' +
+      command + '\n' +
+      'After the command succeeds, verify the installed version through its normal shim and restore login startup and running instances as intended.\n'
+    );
+  } catch {
+    io.stderr.write('Manual npm command unavailable because the installed package, npm shims or command paths could not be verified.\n');
+  }
+}
+
+export async function installStaged(archive, workspace, tooling) {
   const userConfig = path.join(workspace, 'user.npmrc');
   const globalConfig = path.join(workspace, 'global.npmrc');
   await Promise.all([userConfig, globalConfig].map(file => writeFile(file, '', { flag: 'wx', mode: 0o600 })));
   const install = installationLayout(path.join(workspace, 'prefix'));
-  const npm = await npmEntry();
+  tooling ??= await verifiedNpm();
   try {
-    await run(process.execPath, [npm, 'install', '--global', '--prefix', install.prefix, '--offline', '--ignore-scripts',
+    await run(tooling.node, [tooling.entry, 'install', '--global', '--prefix', install.prefix, '--offline', '--ignore-scripts',
       '--no-audit', '--no-fund', '--no-update-notifier', '--registry', registry, '--cache', path.join(workspace, 'cache'),
       '--userconfig', userConfig, '--globalconfig', globalConfig, archive],
     { cwd: workspace, env: isolatedEnvironment(workspace), timeout: 90000, maxBuffer: 65536, windowsHide: true });
@@ -320,7 +354,12 @@ export async function swapPackage(install, staged, workspace, { current, target,
 
 export async function runUpdate(command, { deployment, invoked, io = process, current = pkg.version, request,
   confirm = confirmDowngrade, locate = matchInstallation, adapter = platform, knownRoots, host } = {}) {
+  let maintenanceError;
   const install = command.check ? null : await locate(deployment, invoked).catch(error => {
+    if (maintenanceCodes.has(error.code) && error.installation) {
+      maintenanceError = error;
+      return error.installation;
+    }
     if (error.recovery) io.stderr.write('Update recovery paths ' + JSON.stringify(error.recovery) + '\n');
     throw error;
   });
@@ -332,18 +371,21 @@ export async function runUpdate(command, { deployment, invoked, io = process, cu
     output({ current, version: release.version, state });
     return 0;
   }
-  if (comparison < 0 && !await confirm(io, current, release.version)) throw new LauncherError('update-cancelled');
+  if (!maintenanceError && comparison < 0 && !await confirm(io, current, release.version)) throw new LauncherError('update-cancelled');
 
   const archive = await downloadPackage(release, { request });
   const temporary = await mkdtemp(path.join(tmpdir(), 'codex-bridge-target-'));
-  let workspace, unlock;
+  let workspace, unlock, staged, tooling;
   let preserve = false;
   try {
     const scratch = await realpath(temporary);
     const file = path.join(scratch, 'release.tgz');
     await writeFile(file, archive, { flag: 'wx', mode: 0o600 });
-    const staged = await installStaged(file, scratch);
-    await probePackage(staged, release.version, scratch, release, host);
+    tooling = await verifiedNpm();
+    const candidate = await installStaged(file, scratch, tooling);
+    await probePackage(candidate, release.version, scratch, release, host);
+    staged = candidate;
+    if (maintenanceError) throw maintenanceError;
 
     unlock = await installationGate(install, adapter);
     await verifyCurrentPackage(install, deployment);
@@ -365,6 +407,9 @@ export async function runUpdate(command, { deployment, invoked, io = process, cu
     output({ previous: current, version: release.version, state: 'updated' });
     return 0;
   } catch (error) {
+    if (staged && maintenanceCodes.has(error.code)) {
+      await showManualInstall(io, install, staged, deployment, tooling, release.version);
+    }
     if (error.recovery) {
       preserve = true;
       io.stderr.write('Update recovery paths ' + JSON.stringify(error.recovery) + '\n');
