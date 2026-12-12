@@ -2,6 +2,31 @@
 
 [English](support-matrix.md) · [中文主页](../README.zh-CN.md) · [架构](architecture.zh-CN.md)
 
+<a name="stable"></a>
+
+## 稳定版 1.1.2
+
+[版本说明](../CHANGELOG.md#112) · [源码候选](#candidate) · [历史证据](#history)
+
+已发布的启动器面向 Windows 和 Ubuntu，支持 `restart`、限定轮次的进度和只读刷新。请分别核对安装版本和运行构建。全新 ChatGPT 连接、Android 刷新、人工审批和 Ubuntu 端到端运行仍待验证。
+
+<a name="candidate"></a>
+
+## v1.2.0 启动器候选
+
+| 构建 | 范围 | 证据 | 验收 |
+| --- | --- | --- | --- |
+| v1.2.0 候选 | macOS Intel 与 Apple Silicon 启动器 | Ubuntu 模拟和上游归档校验 | macOS 原生与宿主验收 UNVERIFIED |
+| v1.2.0 候选 | npm 全局 CLI 更新 | Ubuntu 隔离 fixture 与官方回退包暂存 | Windows 和 macOS 原生更新 UNVERIFIED |
+| 源码候选 | 首次编辑保留只读默认值，重启前核对归属 | 启动器隔离测试 | 需核验目标安装 |
+| 源码候选 | 任务交接、本轮步骤和可选整体进度 | 本机存储、SDK 与卡片模拟测试 | 真实送达、交互顺序与原生步骤事件待验。每个任务只由一个会话推进。 |
+
+版本字段仍为 1.1.2。回归目标包括 Ubuntu、Windows 和两种 macOS 架构。工作流覆盖本身不能证明原生支持。
+
+<a name="history"></a>
+
+## 历史证据
+
 「原生实测」表示实际运行过相应原生配置或 smoke 测试。「仅 CI」表示工作流回归。启动器固定版本、schema 探针和 fixture 的证据范围均小于端到端部署。
 
 **历史 1.1.0 源码候选。** 下表既有验收仅适用于记录中的构建。提交 `108324be7efa1d8dea1f39c2f07bb5422126db74` 的 push CI [48250586418](https://github.com/devcodex-labs/codex-bridge/actions/runs/48250586418) 中，Windows job `148119693622` 为 348 通过、3 失败、13 跳过；Ubuntu job `148119694084` 为 342 通过、4 失败、18 跳过。这次运行早于测试契约修正。1.1.0 安装包、Ubuntu 端到端运行、真实宿主消息回传和原生审批均待验收。Chrome 回环诊断不证明 profile 归属或真实 MCP 操作可用。
@@ -19,8 +44,7 @@
 | Windows 登录网络 | 固定 Runtime 回环与 Windows 隔离检查 | 本机就绪与新鲜控制平面轮询是独立证据。受控传输中断超过 90 秒，恢复连通后同一 Runtime 自行恢复，无需重启 Bridge。本版真实 VPN、受限网络和用户桌面提示体验仍未验收。 |
 | 官方 Tunnel Runtime-only v0.0.21 | 固定 Runtime 与现有私有连接已验证 | 启动器完整性和就绪门禁已实测，本次 ChatGPT 流程使用已有授权连接。全新 Connector 绑定与仅 Tunnel 中断后的待审批续接延期。 |
 | Chat 进度（H03/H03-P） | 固定构建 `cdcbe3919b7c3a6febc7cdeff2776b6d86099339` 已验收 | 真实 ChatGPT 卡片显示完成，多次查询的原生耗时稳定为 `158498 ms`。本次没有覆盖所有自动计时路径或客户端。真实 `update_plan` 事件仍未验证，独立探针在初始化阶段结束，执行了零个 Turn。V4-R03 延期。 |
-| CUI01/CUI08 源码候选 | Windows 定向 fixture、SDK 及 iframe 模拟。真实宿主 UNVERIFIED。 | 覆盖准确 Turn 的活动证据、旧状态快照兼容、晚到终态、待处理请求作用域和只读刷新请求。底部刷新零新增卡片、Turn 和写入是宿主契约，实际送达、工具轨迹和可见顺序由 CUI06 核对。按交接记录，已安装 Windows 1.1.1 的 sourceBase 为 `90fd3c22f42b720da13ba99516b648ca3a983dc2`。候选的位置、复用、消息送达、原生呈现及确认与回执关联仍待逐宿主验证。 |
-| CUI02 进度数据源码候选 | Windows 定向 Bridge/SDK fixture 和 iframe 模拟。真实宿主 UNVERIFIED。 | 覆盖同一 Turn 的原生 item 跨页及空刷新配对、当前与最近观察活动、有界降级、显式空 Plan 和终态证据。该候选的真实宿主及原生 `update_plan` 观测留待 CUI06。 |
+| 卡片交互 | Windows 夹具、SDK 与 iframe 模拟 | 覆盖限定范围刷新、旧状态、迟到终态、待处理请求、跨页与空刷新配对、有界降级及空计划清除。真实位置、复用、消息送达及确认回执需逐宿主核实。 |
 | 托管 Dedicated Chrome 请求恢复 | 继承 main `480ba876e4924fee8e5188d1fbb3ee559b3e9440` | Windows 显式启用的独立 Profile。工具清单、Doctor 和实际请求是独立证据。关窗或重连后重新列出页面，已发送但结果未知的操作先只读核对。编码后单条 stdio 消息上限为 8 MiB。候选真实宿主及部署验收待执行。 |
 | Windows MCP 0.9.0（N04） | 一次原生启动及模型选路实测通过 | 模型选择原生 `App` 的 `launch_executable` 启动合成 WinForms 应用，已验证窗口归属。应用在 8.898 秒自行退出，退出码 0。窗口内操作和通用自动选路延期。 |
 | 原生审批与本机 TTY（H05/H07） | 正向人工批准延期 | 在 `danger-full-access` / `on-request` / `auto_review` 下，无副作用命令退出 0，未生成任何人工审批请求。实际请求及独立本机 TTY 的正向用例合并待验。远程卡内独立批准（R08-B）仍阻塞。 |
@@ -34,10 +58,3 @@
 证据见 [CI 工作流](https://github.com/devcodex-labs/codex-bridge/blob/main/.github/workflows/verify.yml)、[原生 smoke 测试](https://github.com/devcodex-labs/codex-bridge/blob/main/tests/startup.test.mjs)、[历史 Windows 验收](https://github.com/devcodex-labs/codex-bridge/blob/main/docs/evidence/R2-verification.md) 和 [Windows 审批验证](windows-workspace.md#本机验证与真实客户端验收)。
 
 Codex Bridge 可通过 [npm](https://www.npmjs.com/package/@devcodex/codex-bridge) 和 [GitHub Releases](https://github.com/devcodex-labs/codex-bridge/releases) 获取。标为尚未验证的功能仍缺少相应的端到端验证。
-
-## v1.2.0 启动器候选
-
-| 构建 | 范围 | 证据 | 验收 |
-| --- | --- | --- | --- |
-| v1.2.0 候选 | macOS Intel 与 Apple Silicon 启动器 | Ubuntu 模拟和上游归档校验 | macOS 原生与宿主验收 UNVERIFIED |
-| v1.2.0 候选 | npm 全局 CLI 更新 | Ubuntu 隔离 fixture 与官方回退包暂存 | Windows 和 macOS 原生更新 UNVERIFIED |

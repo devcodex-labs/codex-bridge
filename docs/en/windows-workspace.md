@@ -10,7 +10,7 @@ On Windows 11, use PowerShell 7.2+, Node.js 22.13+ with npm, and a signed-in loc
 
 In PowerShell, run `npm install -g @devcodex/codex-bridge` and check `codex-bridge --version`. The examples below use the installed CLI.
 
-For a source checkout, put Git on PATH and run `npm ci` from the repository root. Use `node scripts/cli.mjs` with the same subcommands and options shown below, for example `node scripts/cli.mjs start`.
+From a Git checkout run `npm ci` in the repository root. Use `npm run start` or `npm run start -- --foreground`. For an existing custom file use `npm run status -- --config "./bridge-config.json"`. [Source commands](../../README.md#commands) Keep Git on PATH.
 
 ### First connection
 
@@ -52,7 +52,7 @@ Before rotating credentials, check active tasks and approvals and stop the selec
 
 ### Manage a running instance
 
-In ChatGPT, use the card's top **Refresh Progress** control to read the original Turn in place. When the host supports card messages, the bottom control requests a text report. The host must keep this read-only, with no new card or Turn. Actual message delivery and tool traces remain part of CUI06. Use the original project and task key when following up. [Host routing and progress](../architecture.md#read-only-chat-progress)
+In ChatGPT, use the card's top **Refresh Progress** control to read the original Turn in place. When the host supports card messages, the bottom control requests a text report. The host must keep this read-only, with no new card or Turn. Verify message delivery and tool activity on your host. Use the original project and task key when following up. [Host routing and progress](../architecture.md#read-only-chat-progress)
 
 `codex-bridge start` runs Bridge and Tunnel in the background without a visible console. The command waits for local readiness and exits. You can then close the terminal. For human approvals, keep access to the same interactive Windows desktop. The Windows user session is the local trust boundary. Bridge opens a separate confirmation window when needed. Closing it leaves the services running. Use `codex-bridge start --foreground` for console output and TTY confirmation. Keep that terminal open and press Ctrl+C there to stop.
 
@@ -115,11 +115,11 @@ Dedicated is the default for ordinary browser tasks. Headless is for explicitly 
 
 ## Choose working directories
 
-Without local configuration, Bridge prepares `%LOCALAPPDATA%\CodexBridge\workspace` in `read-only` mode. The local console shows Authorized directories (`read-only`).
+Without a configuration, Bridge prepares `%LOCALAPPDATA%\CodexBridge\workspace` in `read-only` mode. Background operation has no visible Bridge console.
 
 `config.example.json` is an advanced template for `danger-full-access`, automatic review of eligible requests, and model and reasoning preferences for new Threads. Replace `C:/path/to/your/workspace` in `allowedRoots` with an existing absolute working directory before use. Replace `tempArtifactsDir` with an absolute local path or remove the field. Omit `codexExecutable` to let the launcher find it automatically. Copy the edited template to `%LOCALAPPDATA%\CodexBridge\config.json` or select the file explicitly. [Configuration template](../../config.example.json)
 
-Run `codex-bridge config edit` to open `%LOCALAPPDATA%\CodexBridge\config.json` in Notepad. To edit another file, use `codex-bridge config edit --config <path>`. Relative paths are resolved from the caller’s working directory. A missing file starts as `{}`, retaining the read-only workspace and `high` reasoning effort. Existing files open unchanged, including invalid JSON for repair. Use `codex-bridge configure` for Tunnel credentials.
+Run `codex-bridge config edit` to open `%LOCALAPPDATA%\CodexBridge\config.json` in Notepad. To edit another file, use `codex-bridge config edit --config <path>`. Relative paths are resolved from the caller’s working directory. For missing files, 1.1.2 writes the advanced template even before editing. Review permissions before use. The source candidate starts with `{}`, retaining the read-only workspace and `high` reasoning effort. Existing files open unchanged, including invalid JSON for repair. Use `codex-bridge configure` for Tunnel credentials.
 
 To use a personal `config.json` in the current directory, run `codex-bridge start --config .\config.json` and `codex-bridge doctor --config .\config.json`. With the option omitted, both commands look only for `%LOCALAPPDATA%\CodexBridge\config.json`. When that file is absent, the built-in read-only defaults apply. A missing explicit file or an invalid selected file fails. Relative configuration paths use the caller's working directory. Project and artifact paths stay absolute.
 
@@ -192,7 +192,7 @@ One trusted local operator owns the Bridge and shared private connector. Thread 
 
 Native history discovery uses currentAccountOnly plus exact cwd. Unadmitted IDs are checked by ID when supported, otherwise across at most ten pages of 100. Native defaults can omit archived or non-interactive history. `thread/loaded/list` intersects native loaded IDs with Bridge admissions. With an installed schema supporting account/updated.reason=workspaceRoutingReady, Bridge keeps its `epoch` only if internal account/read corroborates the ChatGPT authMode, matching planType and a nonempty userId matching any previously verified identity in the epoch. Token refresh is disabled and verification has a five-second budget. Other or unverifiable account updates invalidate old cursors, cached reads and approvals and let the owned App Server recover into a new epoch. Reconcile dispatched writes locally. Codex owns login, logout and account management.
 
-Scoped public events and history omit approval details, patches, MCP inputs and outputs, and some command metadata. Command output and model text can still appear; secret filtering is best effort. Approval previews are scoped by epoch, Thread, Turn and request handle. Allow requires separate confirmation in the local Bridge console. Supported native Plan questions use the scoped receive and respond tools. Unknown experimental requests follow native fail-closed rules. [Question reply format](../architecture.md#answer-native-plan-questions)
+Scoped public events and history omit approval details, patches, MCP inputs and outputs, and some command metadata. Command output and model text can still appear; secret filtering is best effort. Approval previews are scoped by epoch, Thread, Turn and request handle. Allow requires a separate local confirmation window in managed mode or the original terminal in foreground mode. Supported native Plan questions use the scoped receive and respond tools. Unknown experimental requests follow native fail-closed rules. [Question reply format](../architecture.md#answer-native-plan-questions)
 
 Use the response state. `requestRejected` is a local rejection and `scopeRejected` denotes stale or unauthorized scope. `rpcBusy`, `nativeBusy` and `threadCapacity` denote limits. Verified scope can return category: "`nativeError`" and a safe numeric code. stage: "preflight" denotes a Thread lookup failure before dispatch. Unverified lookups share one response without a code that could disclose existence. An authorized `thread/list` keeps its native code and RPC ID on native failure; a successful empty list remains an empty result. `nativeResponseInvalid` and `bridgeError` denote unverifiable reads and unexpected Bridge exceptions. Poll pending results, reconcile unknown results, and follow the result's recovery hints for truncated reads. An approval marked forwarded was written to Codex; use native events or history to determine the outcome.
 
@@ -275,10 +275,10 @@ The harmless H05 command produced no human approval request. Positive local TTY 
 
 ## Apply and verify
 
-1. Stop the old instance with its current configuration. Use `codex-bridge stop` for managed mode or press Ctrl+C in the original foreground terminal. Save the new configuration and run `codex-bridge start` again.
-2. Verify Authorized directories and its sandbox label in the Bridge terminal.
+1. Reconcile pending tasks and approvals first. Stop the old instance with its current configuration. Use `codex-bridge stop` for managed mode or press Ctrl+C in the original foreground terminal. Save the new configuration and run `codex-bridge start` again.
+2. Check `allowedRoots` or the default workspace, then use `codex-bridge status` and `codex-bridge doctor` with the same configuration to check readiness and sandbox.
 3. From ChatGPT, query `bridge/status` for ready: true and the new epoch. `tempArtifactsDir` shows the configured root or null, and `workspace-write` also reports workspaceWrite.networkAccess.
-4. Run a scoped `thread/list` query with the selected working directory. An empty result.data means no matching visible records.
+4. Run a scoped `thread/list` query with the selected working directory. An empty result.data means no matching visible records. For a read-only test in that directory ask ChatGPT to run `Write-Output 'BRIDGE-HELLO'`. Check the original output and completion of the same Turn.
 
 ```json
 {
@@ -290,7 +290,7 @@ The harmless H05 command produced no human approval request. Positive local TTY 
 
 ## Upgrade and remove
 
-For the 1.1.0 source candidate, see the [upgrade and rollback checklist](../../README.md#110-upgrade-and-rollback) before using the general commands below. Save the existing config for a 1.0.6 rollback and keep the same data directory and Tunnel credentials. Real Windows host acceptance, including card message delivery and native approval, is still pending. [Support matrix](../support-matrix.md)
+See [npm upgrades](../../README.md#npm-upgrade), [candidate update](../../README.md#candidate-update) or the [historical 1.1.0 rollback](../../README.md#110-upgrade-and-rollback). Back up the configuration and keep the same user, data directory and Tunnel credentials. For 1.0.6 restore a compatible configuration without `threadReleaseThreshold`. [Windows host verification limits](../support-matrix.md#stable)
 
 Before changing versions, record the working Bridge and Codex CLI versions. Finish or reconcile pending native operations and run `codex-bridge stop` with the current configuration. For foreground mode, press Ctrl+C in the original terminal. Upgrade with `npm install -g @devcodex/codex-bridge@latest`, then run `codex-bridge start` and `codex-bridge doctor` with the same configuration. Maintainers running from source can return to the recorded checkout and matching CLI. See the [deployment identity guidance](../architecture.md#build-identity-and-upgrades). A new Bridge epoch invalidates old cursors and approvals. Read native history before resuming work or deciding how to handle an unknown write.
 

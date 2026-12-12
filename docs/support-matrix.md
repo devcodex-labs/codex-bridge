@@ -2,6 +2,31 @@
 
 [简体中文](support-matrix.zh-CN.md) · [README](../README.md) · [Architecture](architecture.md)
 
+<a name="stable"></a>
+
+## Stable release 1.1.2
+
+[Release notes](../CHANGELOG.md#112) · [Source candidate](#candidate) · [Historical evidence](#history)
+
+The published launcher targets Windows and Ubuntu. It includes `restart`, scoped progress and read-only refresh. Check the installed version and running build separately. New ChatGPT connections, Android refresh, human approvals and end-to-end Ubuntu operation still need verification.
+
+<a name="candidate"></a>
+
+## v1.2.0 launcher candidate
+
+| Build | Scope | Evidence | Acceptance |
+| --- | --- | --- | --- |
+| v1.2.0 candidate | macOS Intel and Apple Silicon launcher | Ubuntu simulation and upstream artifact verification | Native macOS and host acceptance UNVERIFIED |
+| v1.2.0 candidate | npm global CLI update | Ubuntu fixtures and isolated official rollback-package staging | Windows and macOS native update UNVERIFIED |
+| Source candidate | First edit with read-only defaults and restart ownership checks | Isolated launcher tests | Verify on the target installation |
+| Source candidate | Task handoffs, turn steps and optional overall progress | Local storage, SDK and simulated card tests | Live delivery, interaction order and native step events pending. Only one session advances a task. |
+
+The version field still reads 1.1.2. The four regression targets are Ubuntu, Windows and both macOS architectures. Workflow coverage alone cannot establish native support.
+
+<a name="history"></a>
+
+## Historical evidence
+
 “Native verified” means a measured native configuration or smoke test. “CI only” denotes workflow regression coverage. The startup launcher pin, a schema probe and a fixture each have narrower scope than end-to-end deployment.
 
 **Historical 1.1.0 source candidate.** Earlier acceptance below applies to the recorded builds. The supplied push CI run [48250586418](https://github.com/devcodex-labs/codex-bridge/actions/runs/48250586418) on `108324be7efa1d8dea1f39c2f07bb5422126db74` recorded Windows job `148119693622` at 348 passed, 3 failed, 13 skipped and Ubuntu job `148119694084` at 342 passed, 4 failed, 18 skipped. That run precedes the test-contract fixes. Package installation, Ubuntu end-to-end operation, real-host message delivery and native approval remain pending for 1.1.0. Chrome loopback diagnostics do not establish profile identity or real MCP operation.
@@ -19,8 +44,7 @@
 | Windows sign-in networking | Pinned Runtime loopback and isolated Windows checks | Local readiness and fresh successful control-plane polling are independent. A controlled transport interruption outlasted 90 seconds and the same Runtime recovered after connectivity returned, without restarting Bridge. Live VPN, restricted-network and human notice acceptance for this version remain unverified. |
 | Official Tunnel Runtime-only v0.0.21 | Fixed runtime and existing private connection verified | Launcher integrity and readiness checks were measured, and the tested ChatGPT flow used an existing authorized connection. Fresh Connector binding and pending-approval continuation after a Tunnel-only interruption are deferred. |
 | Chat progress (H03/H03-P) | Accepted on fixed build `cdcbe3919b7c3a6febc7cdeff2776b6d86099339` | The real ChatGPT card showed completion and stable repeated native duration `158498 ms`. This does not establish all automatic timer paths or client variants. Live `update_plan` events remain unverified. The separate probe stopped at initialization with zero Turns. V4-R03 is deferred. |
-| CUI01/CUI08 source candidate | Windows targeted fixtures, SDK and iframe simulation. Real-host UNVERIFIED. | Covers exact-Turn activity evidence, legacy status-only compatibility, late terminal evidence, pending scope and the read-only refresh request. Zero new cards, Turns and writes for the bottom refresh is the host contract. Actual delivery, tool calls and visible order are CUI06 checks. The installed Windows 1.1.1 source base is `90fd3c22f42b720da13ba99516b648ca3a983dc2` per the handoff. Candidate placement, reuse, message delivery, native presentation and confirmation-to-receipt association await per-host verification. |
-| CUI02 progress data source candidate | Windows targeted Bridge/SDK fixtures and iframe simulation. Real-host UNVERIFIED. | Same-Turn native item pairing across pages and empty refreshes, current versus observed activity, bounded degradation, explicit empty Plan and terminal evidence. Real host and native `update_plan` observations for this candidate remain for CUI06. |
+| Card interactions | Windows fixtures, SDK and iframe simulation | Scoped refresh, legacy status, late terminal evidence, pending requests, item pairing across pages and empty reads, bounded fallback and explicit plan clearing. Live placement, reuse, delivery and confirmation receipts require per-host checks. |
 | Managed Dedicated Chrome request recovery | Inherited from main `480ba876e4924fee8e5188d1fbb3ee559b3e9440` | Windows opt-in managed profile. Inventory, Doctor and actual requests are separate evidence. Re-list pages after close/reconnect. Check uncertain sent actions read-only. The encoded stdio message limit is 8 MiB. Candidate host and deployment acceptance are pending. |
 | Windows MCP 0.9.0 (N04) | One native launch and model routing scenario verified | The model selected native `App` with `launch_executable` for a synthetic WinForms app. Window ownership was verified. The app exited on its own in 8.898 seconds with exit 0. In-window operations and general automatic routing are deferred. |
 | Native approval and local TTY (H05/H07) | Positive human approval deferred | A harmless command completed with exit 0 under `danger-full-access` / `on-request` / `auto_review` and generated zero human approval requests. This leaves the positive request and independent local TTY case open together. Remote independent in-card approval (R08-B) remains blocked. |
@@ -34,10 +58,3 @@ The core requires Node.js 22.13.0 or later and a local Codex CLI. Use npm to ins
 Evidence is available in the [workflow](https://github.com/devcodex-labs/codex-bridge/blob/main/.github/workflows/verify.yml), [native smoke tests](https://github.com/devcodex-labs/codex-bridge/blob/main/tests/startup.test.mjs), [historical Windows checks](https://github.com/devcodex-labs/codex-bridge/blob/main/docs/evidence/R2-verification.md) and [Windows approval notes](en/windows-workspace.md#local-validation-and-real-host-acceptance).
 
 Codex Bridge is available from [npm](https://www.npmjs.com/package/@devcodex/codex-bridge) and [GitHub Releases](https://github.com/devcodex-labs/codex-bridge/releases). Features marked unverified have not yet been verified end to end.
-
-## v1.2.0 launcher candidate
-
-| Build | Scope | Evidence | Acceptance |
-| --- | --- | --- | --- |
-| v1.2.0 candidate | macOS Intel and Apple Silicon launcher | Ubuntu simulation and upstream artifact verification | Native macOS and host acceptance UNVERIFIED |
-| v1.2.0 candidate | npm global CLI update | Ubuntu fixtures and isolated official rollback-package staging | Windows and macOS native update UNVERIFIED |

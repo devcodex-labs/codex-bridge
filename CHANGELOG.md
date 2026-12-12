@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- Add read-only defaults for newly created configuration files, restart ownership checks, a macOS launcher candidate and an update command for eligible global npm installations.
+- Preserve task bindings near capacity. Add scoped handoff summaries, conditional saves, turn checklists and optional host-reported overall progress. Keep one writer per task and reconcile unknown outcomes before proceeding.
+- Clarify host review, stage model selection, first connection and release verification. Live host and platform acceptance remains separate.
+
+- 首次创建配置文件时保留只读默认值，重启前核对归属，新增 macOS 候选启动器和适用于合格 npm 全局安装的更新命令。
+- 接近容量上限时保护已有任务绑定。新增限定范围的交接摘要、条件保存、本轮步骤和可选的宿主上报整体进度。每个任务仅由一方写入，结果不明先对账。
+- 补充宿主复审、阶段选模、首次连接与发布核验说明。真实宿主与各平台验收单独进行。
+
 ## 1.1.2
 
 - Scope MCP App progress to the original Connector, admission and Turn. Distinguish current native activity, prior evidence and unknown states. Show only verified native plans and clear prior steps when the native plan is explicitly empty.

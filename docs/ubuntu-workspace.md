@@ -7,20 +7,20 @@
 ## 环境要求
 
 - Node.js 22.13 或以上、npm，以及已登录的 Linux 原生 Codex CLI。可以先安装官方版本，也可在交互终端由 Bridge 安装。
-- 系统提供 `flock` 和 `unzip`。Bridge 校验固定版本的 OpenAI Tunnel Runtime 并安装到本地缓存。
+- 系统提供 `flock`、`unzip` 和 `tar`。Bridge 校验固定版本的 OpenAI Tunnel Runtime 并安装到本地缓存。
 - 后台运行需要 `systemctl --user` 可用，且 `loginctl show-user "$(id -u)" --property=Linger --value` 返回 `yes`。获授权的本机用户或管理员可执行 `loginctl enable-linger`。启用 linger 后，用户管理器可在最后一个 SSH 会话结束后继续运行服务。前台可在没有用户管理器时运行。
 
 在 Ubuntu 或 WSL 中执行 `npm install -g @devcodex/codex-bridge`，再用 `codex-bridge --version` 核对版本。下文使用安装后的 `codex-bridge` 命令。
 
-从源码运行时，在仓库根目录执行 `npm ci`，再用 `node scripts/cli.mjs` 加下文相同的子命令和参数，例如 `node scripts/cli.mjs start`。
+从 Git 仓库根目录先执行 `npm ci`。启动用 `npm run start`，前台用 `npm run start -- --foreground`。已有独立配置时可用 `npm run status -- --config "./bridge-config.json"` 查询。[源码命令](../README.zh-CN.md#commands)
 
-在 Linux x86_64 或 arm64 上，交互执行 `codex-bridge start` 或 `codex-bridge configure` 时，如果缺少原生 Codex，Bridge 会询问是否安装固定版本。输入 `y` 后从 GitHub Releases 下载，校验压缩包和可执行文件，将验证后的文件保存在用户数据目录并显示绝对路径。在 WSL 中，如需登录，请以 WSL 用户身份运行该 Linux 可执行文件并传入 `login`。无人值守命令可使用已有安装或已验证的缓存。也可用 `codexExecutable` 显式指定绝对路径。 [官方 Codex CLI](https://github.com/openai/codex#installing-and-running-codex-cli)
+在 Linux x86_64 或 arm64 上，交互执行 `codex-bridge start` 或 `codex-bridge configure` 时，如果缺少原生 Codex，Bridge 会询问是否安装固定版本。在 `[y/N]` 提示下回车默认不安装，输入 `y` 后从 GitHub Releases 下载，校验压缩包和可执行文件，将验证后的文件保存在用户数据目录并显示绝对路径。在 WSL 中，如需登录，请以 WSL 用户身份运行该 Linux 可执行文件并传入 `login`。无人值守命令可使用已有安装或已验证的缓存。也可用 `codexExecutable` 显式指定绝对路径。 [官方 Codex CLI](https://github.com/openai/codex#installing-and-running-codex-cli)
 
 ## 首次连接
 
 1. 在 [Platform Tunnels](https://platform.openai.com/settings/organization/tunnels) 选择已获 [Secure MCP Tunnels](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels) 授权的组织和项目。创建或选择 Tunnel，复制 `tunnel_...` ID，将 Tunnel 关联到目标 ChatGPT 工作区。建立连接的用户需要目标 Tunnel 的 **Read + Use** 权限。
 2. 在组织的 [API keys](https://platform.openai.com/settings/organization/api-keys) 创建 **Restricted** Runtime Key，只授予 **Tunnels Read + Use**。密钥对应主体也须有目标 Tunnel 的相应权限。使用独立 Tunnel，或确认该 Tunnel 的其他 Runtime 均已停止。同一 Tunnel 的 Runtime 共享轮询队列。
-3. 可选执行 `codex-bridge config edit` 配置授权目录与原生策略。执行 `codex-bridge start`，没有已保存的凭据时会引导配置。也可用 `codex-bridge configure` 为已停止的实例设置或更换凭据。确认使用独立 Tunnel 或同一 Tunnel 的其他 Runtime 均已停止，然后在本机输入 Tunnel ID 和以 `*` 遮罩显示的 Runtime Key。启动器验证轮询、清理临时进程及监听后保存凭据，再继续启动 Bridge。非交互运行 `codex-bridge configure` 时，在本机提供完整的 `CONTROL_PLANE_TUNNEL_ID` 和 `CONTROL_PLANE_API_KEY` 环境变量对，并确保满足后台运行条件。
+3. 首次只读验证可不建配置，已有配置请先核对权限。执行 `codex-bridge start`，没有已保存的凭据时会引导配置。也可用 `codex-bridge configure` 为已停止的实例设置或更换凭据。确认使用独立 Tunnel 或同一 Tunnel 的其他 Runtime 均已停止，在该提示下键入小写 `yes`，然后在本机输入 Tunnel ID 和以 `*` 遮罩显示的 Runtime Key。启动器验证轮询、清理临时进程及监听后保存凭据，再继续启动 Bridge。非交互运行 `codex-bridge configure` 时，在本机提供完整的 `CONTROL_PLANE_TUNNEL_ID` 和 `CONTROL_PLANE_API_KEY` 环境变量对，并确保满足后台运行条件。
 4. 用 `codex-bridge status` 和 `codex-bridge doctor` 检查本机状态。CLI 分别报告 Bridge/native、Tunnel 本机就绪和 OpenAI 轮询。
 
 ### 在 ChatGPT 中连接 Codex Bridge
@@ -37,15 +37,17 @@ Business 由管理员或所有者创建和发布。Enterprise/Edu 的管理员�
 
 [完整连接与排错指南](windows-workspace.md#首次连接) · [OpenAI 自定义 MCP 帮助](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt) · [Secure MCP Tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels)
 
+看到 `ready: true` 后，请 ChatGPT 在允许的工作区仅运行 `printf '%s\n' BRIDGE-HELLO`。核对原命令输出与该轮完成回执。若缺失，先查原任务。
+
 ## 配置与服务命令
 
-在 ChatGPT 中通过卡片顶部 **刷新进度** 原地读取原 Turn。宿主支持卡片消息时，底部按钮请求正文汇报。宿主须只读处理，禁止新增卡片或 Turn。实际送达及工具轨迹由 CUI06 验证。跟进时沿用原项目和任务键。 [宿主路由与进度](architecture.zh-CN.md#chat-只读进度)
+在 ChatGPT 中通过卡片顶部 **刷新进度** 原地读取原 Turn。宿主支持卡片消息时，底部按钮请求正文汇报。宿主须只读处理，禁止新增卡片或 Turn。实际送达及工具轨迹需在所用宿主核实。跟进时沿用原项目和任务键。 [宿主路由与进度](architecture.zh-CN.md#chat-只读进度)
 
-默认配置为 `~/.local/share/CodexBridge/config.json`。文件缺失时使用专用 `workspace/` 和只读策略。`codex-bridge config edit` 支持单个本机 `VISUAL` 或 `EDITOR` 可执行文件，也会查找可用终端编辑器。仅在文件缺失时创建 `{}`，保留上述默认值。若自行使用高级示例，请将 `allowedRoots` 和指定的产物目录改为本机绝对路径，并核对模型与审批设置。Thread 可以使用列表中的根目录，或实际路径位于其中的子目录。`danger-full-access` 授予当前用户的文件及网络访问能力。
+默认配置为 `~/.local/share/CodexBridge/config.json`。文件缺失时使用专用 `workspace/` 和只读策略。`codex-bridge config edit` 支持单个本机 `VISUAL` 或 `EDITOR` 可执行文件，也会查找可用终端编辑器。文件缺失时源码候选创建 `{}`，1.1.2 写入完全访问的高级模板，启动前务必检查。两者均不覆盖已有文件。若自行使用高级示例，请将 `allowedRoots` 和指定的产物目录改为本机绝对路径，并核对模型与审批设置。Thread 可以使用列表中的根目录，或实际路径位于其中的子目录。`danger-full-access` 授予当前用户的文件及网络访问能力。
 
 实例相关命令始终使用同一配置，例如 `codex-bridge status --config ./bridge-config.json`。相对路径从调用目录解析。`codex-bridge status` 对比当前配置和运行快照。核对进行中的任务和审批后，用 `codex-bridge restart` 应用有效的配置变更。用 `codex-bridge stop` 结束所属后台实例，用 `codex-bridge logs` 查看近期生命周期事件。
 
-systemd 用户服务可用且已启用 linger 时，`codex-bridge start` 和 `codex-bridge configure` 使用后台服务，启动成功后可以关闭终端。任一条件不满足时，交互终端会询问是否改用前台，直接按 Enter 默认同意。非交互启动会报告具体缺少的条件。也可用 `codex-bridge start --foreground` 直接选择前台。前台运行时请保持终端打开，在同一终端按 Ctrl+C 停止。前台可请求独立 TTY 确认。后台无本机人工确认通道时，可以拒绝或取消人工审批。Plan 问答仍可进行。
+systemd 用户服务可用且已启用 linger 时，`codex-bridge start` 和 `codex-bridge configure` 使用后台服务，启动成功后可以关闭终端。任一条件不满足时，交互终端会询问是否改用前台 `[Y/n]`，直接按 Enter 默认同意。非交互启动会报告具体缺少的条件。也可用 `codex-bridge start --foreground` 直接选择前台。前台运行时请保持终端打开，在同一终端按 Ctrl+C 停止。前台可请求独立 TTY 确认。后台无本机人工确认通道时，可以拒绝或取消人工审批。Plan 问答仍可进行。
 
 需要出站代理时，在首次启动验证凭据、执行 `codex-bridge configure` 或前台运行所用的终端环境中设置 `HTTPS_PROXY`。后台服务从 systemd 用户管理器的环境读取代理，终端里的 `export` 只对该终端及其子进程有效。Bridge 向 Tunnel Runtime 传递 `HTTP_PROXY`、`HTTPS_PROXY` 和 `NO_PROXY`，每项优先取非空的大写值，再取小写值。Runtime v0.0.21 使用 Go 的 HTTP 传输语义，支持 HTTP、HTTPS 和 SOCKS5 代理 URL。
 
@@ -57,7 +59,7 @@ systemd 用户服务可用且已启用 linger 时，`codex-bridge start` 和 `co
 
 ## 升级与回退
 
-1.1.0 的 Ubuntu 端到端运行仍待验收。安装已核验的包前，请按 [1.1.0 升级与回退清单](../README.zh-CN.md#110-升级与回退) 操作，使用原配置和同一本机用户管理实例。前台模式在原终端按 Ctrl+C 停止。回退至 1.0.6 时恢复备份配置，或移除新增的 `threadReleaseThreshold`。保留数据目录和原 Tunnel 凭据。 [支持矩阵](support-matrix.zh-CN.md)
+请按版本选择 [npm 升级](../README.zh-CN.md#npm-upgrade)、[候选版更新](../README.zh-CN.md#candidate-update)或[历史 1.1.0 回退示例](../README.zh-CN.md#110-升级与回退)。备份配置，沿用原用户、数据目录和 Tunnel 凭据。回退至 1.0.6 时恢复不含 `threadReleaseThreshold` 的兼容配置。前台模式在原终端按 Ctrl+C 停止。[Ubuntu 验收范围](support-matrix.zh-CN.md#stable)
 
 ## 排错
 

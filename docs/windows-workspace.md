@@ -10,7 +10,7 @@ Windows 11 上使用 PowerShell 7.2+、带 npm 的 Node.js 22.13+ 和已登录�
 
 在 PowerShell 中执行 `npm install -g @devcodex/codex-bridge`，再用 `codex-bridge --version` 核对版本。下文使用安装后的 `codex-bridge` 命令。
 
-从源码运行时，将 Git 加入 PATH，在仓库根目录执行 `npm ci`，再用 `node scripts/cli.mjs` 加下文相同的子命令和参数，例如 `node scripts/cli.mjs start`。
+从 Git 仓库根目录先执行 `npm ci`。启动用 `npm run start`，前台用 `npm run start -- --foreground`。已有独立配置时可用 `npm run status -- --config "./bridge-config.json"` 查询。[源码命令](../README.zh-CN.md#commands)确保 PATH 中有 Git。
 
 ### 首次连接
 
@@ -52,7 +52,7 @@ Runtime Key 只在本机 Bridge 的 `start` 或 `configure` 流程中输入。�
 
 ### 管理运行实例
 
-在 ChatGPT 中通过卡片顶部 **刷新进度** 原地读取原 Turn。宿主支持卡片消息时，底部按钮请求正文汇报。宿主须只读处理，禁止新增卡片或 Turn。实际送达及工具轨迹由 CUI06 验证。跟进时沿用原项目和任务键。 [宿主路由与进度](architecture.zh-CN.md#chat-只读进度)
+在 ChatGPT 中通过卡片顶部 **刷新进度** 原地读取原 Turn。宿主支持卡片消息时，底部按钮请求正文汇报。宿主须只读处理，禁止新增卡片或 Turn。实际送达及工具轨迹需在所用宿主核实。跟进时沿用原项目和任务键。 [宿主路由与进度](architecture.zh-CN.md#chat-只读进度)
 
 `codex-bridge start` 在后台启动 Bridge 和 Tunnel，核实本机就绪后退出，此时可关闭终端。Windows 需要人工审批时使用当前用户交互桌面的独立确认窗口。用 `codex-bridge start --foreground` 在当前终端运行并使用 TTY 确认。前台运行请保持终端打开，并在原终端按 Ctrl+C 停止。
 
@@ -121,7 +121,7 @@ codex mcp add --env CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS=1 chrome_headless -- $n
 
 ## 选择工作目录
 
-首次使用 [Windows 安装指南](../README.zh-CN.md#安装)时，可以省略配置文件。Bridge 会创建 `%LOCALAPPDATA%\CodexBridge\workspace` 作为测试目录，并以 `read-only` 启动。Bridge 窗口的 `Authorized directories (read-only)` 一行会显示实际路径。
+首次使用 [Windows 安装指南](../README.zh-CN.md#安装)时，可省略配置文件。Bridge 创建 `%LOCALAPPDATA%\CodexBridge\workspace` 并以 `read-only` 启动。后台运行没有可见的 Bridge 控制台。
 
 使用真实项目时，把 `allowedRoots` 设为 1 到 32 个已存在的绝对目录。`workspace-write` 和 `danger-full-access` 都要求显式列出目录。调用 `thread/start` 或 `thread/list` 时，通过 `params.cwd` 传入要使用的绝对目录。例如只授权 `D:/Worker` 时，`D:/Worker` 和 `D:/Worker/vextjs` 都可以作为工作目录。目录联接和符号链接按实际目标检查，目标必须位于授权根目录内。这份列表只限制会话工作目录的选择。`danger-full-access` 下，Codex 可使用当前 Windows 用户的文件和网络权限，包括访问列表之外的目录。
 
@@ -134,7 +134,7 @@ codex mcp add --env CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS=1 chrome_headless -- $n
 
 `config.example.json` 是高级模板，启用 `danger-full-access`，配置符合条件的请求自动审查，以及新会话的模型和推理等级。使用前，必须把 `allowedRoots` 中的 `C:/path/to/your/workspace` 替换为已存在的绝对工作目录。将 `tempArtifactsDir` 改成本机绝对路径，或删除该字段。省略 `codexExecutable` 时，启动器会自动查找。将填写后的模板复制到 `%LOCALAPPDATA%\CodexBridge\config.json`，或显式选择该文件。
 
-运行 `codex-bridge config edit`，即可用记事本打开 `%LOCALAPPDATA%\CodexBridge\config.json`。用 `codex-bridge config edit --config <path>` 编辑其他文件，相对路径以调用目录解析。文件缺失时创建 `{}`，保留默认只读工作区和 `high` 推理强度。已有文件原样打开，JSON 无效时也可直接修复。用 `codex-bridge configure` 设置 Tunnel 凭据。
+运行 `codex-bridge config edit`，即可用记事本打开 `%LOCALAPPDATA%\CodexBridge\config.json`。用 `codex-bridge config edit --config <path>` 编辑其他文件，相对路径以调用目录解析。文件缺失时，1.1.2 在打开编辑器前写入高级模板，使用前请核对权限。源码候选创建 `{}`，保留默认只读工作区和 `high` 推理强度。已有文件原样打开，JSON 无效时也可直接修复。用 `codex-bridge configure` 设置 Tunnel 凭据。
 
 用 `codex-bridge start --config .\config.json` 和 `codex-bridge doctor --config .\config.json`，显式选用当前目录的个人配置。省略该参数时只查 `%LOCALAPPDATA%\CodexBridge\config.json`，该文件不存在时使用内建只读默认值。显式路径缺失或选中的文件无效时启动失败。相对配置路径以调用目录解析，项目目录和自定义产物路径仍须为绝对路径。
 
@@ -204,7 +204,7 @@ codex mcp add --env CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS=1 chrome_headless -- $n
 
 历史发现按原生 `currentAccountOnly` 和精确 cwd 过滤。尚未接入的 Thread 需要在该原生列表中核验 ID。支持按 ID 查找时只查一次，旧 schema 最多查十页、每页一百，原生默认筛选可能省略已归档或非交互历史。`thread/loaded/list` 只返回原生已加载 ID 和 Bridge 已接入 ID 的交集。安装 schema 明确支持 `account/updated.reason=workspaceRoutingReady` 且内部 account/read 快照核对 ChatGPT authMode、匹配的 planType 和非空 userId 时，Bridge 保留当前 epoch 和已接入会话。同一 epoch 已核验过的 userId 必须继续匹配。核验最多等待五秒，关闭主动刷新 token。其他或无法核验的账户更新使旧游标、缓存读取和审批句柄失效，再由自有 App Server 恢复路径建立新 epoch。账户登录、登出及管理仍由本机 Codex 负责。已派发且结果不明的写入须本机核对，避免重放。
 
-公开事件和原生历史均经过作用域与字段裁剪，省略审批详情、文件补丁、MCP 输入输出和部分命令元数据。命令输出和模型文本仍可能出现，脱敏是尽力处理。预览按 epoch、Thread、Turn 与句柄限定作用域。允许决定需要在本机 Bridge 窗口独立确认。支持的原生 Plan 问答使用限定作用域的接收与回复工具。无法识别的实验请求走原生连接的失败关闭路径。 [问答回包格式](architecture.zh-CN.md#回答原生-plan-问题)
+公开事件和原生历史均经过作用域与字段裁剪，省略审批详情、文件补丁、MCP 输入输出和部分命令元数据。命令输出和模型文本仍可能出现，脱敏是尽力处理。预览按 epoch、Thread、Turn 与句柄限定作用域。允许操作须在本机独立确认，后台用独立弹窗，前台用原终端。支持的原生 Plan 问答使用限定作用域的接收与回复工具。无法识别的实验请求走原生连接的失败关闭路径。 [问答回包格式](architecture.zh-CN.md#回答原生-plan-问题)
 
 调用方以结果的 `state` 为准。`requestRejected` 表示本机拒绝该请求，`scopeRejected` 表示作用域陈旧或不获授权，`rpcBusy`、`nativeBusy`、`threadCapacity` 表示容量限制。通过作用域核验的原生失败会回传 `category: "nativeError"` 和安全数字码。`stage: "preflight"` 表示 Thread 核验失败，请求的操作尚未派发。无法证明作用域的 Thread 使用统一结果，省略可能透露记录是否存在的数字码。已授权 cwd 的 thread/list 在原生失败时保留安全数字码和 RPC ID，成功的空列表则返回空结果。无法核验的读取回执与意外异常分别使用固定诊断 `nativeResponseInvalid` 和 `bridgeError`。pending 可继续查询同一 RPC，unknown 应先核对，截断按响应内的指引继续。审批 forwarded 只说明回包已写入原生连接，任务是否执行以原生事件或历史为准。
 
@@ -295,10 +295,10 @@ H05 无副作用命令未产生人工审批，H07 本机 TTY 正向验收并入 
 
 ## 生效和验证
 
-1. 按原配置停止旧实例。托管模式用 `codex-bridge stop`，前台模式在原终端按 Ctrl+C。保存新配置后重新执行 `codex-bridge start`。
-2. 检查 Bridge 窗口中的 `Authorized directories`，确认目录和括号内显示的沙箱模式。
+1. 先核对在途任务和挂起审批。按原配置停止旧实例。托管模式用 `codex-bridge stop`，前台模式在原终端按 Ctrl+C。保存新配置后重新执行 `codex-bridge start`。
+2. 核对配置中的 `allowedRoots` 或默认工作区，按同一配置用 `codex-bridge status` 和 `codex-bridge doctor` 检查就绪状态与沙箱。
 3. 在 ChatGPT 中用 `codex_query` 调用 `bridge/status`，确认 `ready: true` 和已配置的字段。`tempArtifactsDir` 显示临时产物根目录，省略时为 `null`。`workspace-write` 还会显示 `workspaceWrite.networkAccess`。后续请求使用新的 `epoch`。
-4. 用 `codex_query` 调用 `thread/list`，在 `params.cwd` 中传入该目录，核对返回的历史会话。空的 `result.data` 表示该目录下没有可见的匹配记录。
+4. 用 `codex_query` 调用 `thread/list`，在 `params.cwd` 中传入该目录，核对返回的历史会话。空的 `result.data` 表示该目录下没有可见的匹配记录。请 ChatGPT 在该目录只读运行 `Write-Output 'BRIDGE-HELLO'`，核对原命令输出和同一轮完成回执。
 
 ```json
 {
@@ -310,7 +310,7 @@ H05 无副作用命令未产生人工审批，H07 本机 TTY 正向验收并入 
 
 ## 升级和移除
 
-1.1.0 仍为源码候选。使用下方通用命令前，请先阅读 [1.1.0 升级与回退清单](../README.zh-CN.md#110-升级与回退)。保留原配置备份，以便回退到 1.0.6，继续使用相同数据目录和 Tunnel 凭据。真实 Windows 宿主验收仍待完成，包括卡片消息回传与原生审批。 [支持矩阵](support-matrix.zh-CN.md)
+请按版本选择 [npm 升级](../README.zh-CN.md#npm-upgrade)、[候选版更新](../README.zh-CN.md#candidate-update)或[历史 1.1.0 回退示例](../README.zh-CN.md#110-升级与回退)。备份配置，沿用原用户、数据目录和 Tunnel 凭据。回退至 1.0.6 时恢复不含 `threadReleaseThreshold` 的兼容配置。[Windows 宿主验收范围](support-matrix.zh-CN.md#stable)
 
 更换版本前，记录当前可用的 Bridge 和 Codex CLI 版本，完成或核对待处理的原生操作，按原配置运行 `codex-bridge stop`。前台模式在原终端按 Ctrl+C。执行 `npm install -g @devcodex/codex-bridge@latest` 升级，再使用原配置运行 `codex-bridge start` 和 `codex-bridge doctor`。源码维护者可回到记录的 checkout 和匹配的 CLI。详见[构建身份说明](architecture.zh-CN.md#构建身份和升级)。新的 Bridge epoch 会使旧游标和审批失效。恢复任务或处理结果未知的写入前，先读取原生历史。
 

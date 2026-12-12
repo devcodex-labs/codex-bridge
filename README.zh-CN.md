@@ -4,6 +4,10 @@
 
 Codex Bridge 把 ChatGPT 与本机 Codex 接起来。你可以在同一对话中讨论设计，让 Codex 到仓库里执行，查看实际证据，再决定下一步。目前实际验证的宿主是 ChatGPT。
 
+**先跑一个只读任务。** 在 Windows 或 Ubuntu [安装](#安装)后，按[快速开始](#快速开始)连接并核对输出。需要 Node.js 22.13+、npm、本机 Codex 登录、Tunnel 访问权和 ChatGPT 工作区权限。Windows 还需要 PowerShell 7.2+。
+
+[稳定版 1.1.2](docs/support-matrix.zh-CN.md#stable) 已有重启命令。[源码候选](docs/support-matrix.zh-CN.md#candidate) 仍显示 1.1.2，新增重启预检、全局 CLI 更新、macOS 启动器和可选整体进度。使用候选功能前先核对构建与可用工具。
+
 [安装](#安装) · [首次获取 ID 和密钥](#快速开始) · [协作示例](#示例从设计到审查) · [支持范围](#支持范围与文档) · [npm](https://www.npmjs.com/package/@devcodex/codex-bridge) · [发行版本](https://github.com/devcodex-labs/codex-bridge/releases) · [MIT](LICENSE)
 
 ## 为什么选择 Codex Bridge？
@@ -95,21 +99,21 @@ npm install -g @devcodex/codex-bridge
 codex-bridge --version
 ```
 
-**从源码运行。** 在仓库根目录执行 `npm ci`。使用 `node scripts/cli.mjs` 加上下文相同的子命令和参数，例如 `node scripts/cli.mjs start`。
+**从源码运行。** 在 Git 仓库根目录先执行 `npm ci`。到启动步骤时使用 `npm run start`。其他命令与参数转发见[命令对照表](#commands)。
 
 启动器在缓存缺失时下载并校验固定版本的 OpenAI Tunnel Runtime。Windows 与 Ubuntu 使用同一包和命令。[Ubuntu 指南](docs/ubuntu-workspace.md)说明 systemd 和原生 Codex 前提。
 
 ## 快速开始
 
-以下步骤使用已安装的 `codex-bridge` 命令。
+以下步骤使用已安装的 `codex-bridge` 命令。首次验证先跳过 `config edit`。1.1.2 可能创建完全访问模板。已有配置时先确认只读权限。
 
 1. **确认组织和工作区权限。** 确认哪个 OpenAI Platform 组织拥有或管理 Tunnel，以及将在哪个 ChatGPT 工作区使用它。创建或编辑 Tunnel 需要 **Tunnels Read + Manage**，运行 Runtime 或在 ChatGPT 中选择 Tunnel 需要 **Tunnels Read + Use**。请 Platform 组织所有者或 RBAC 管理员授予对应权限。能否添加和使用私有自定义 MCP 服务器，还取决于账号开放情况、ChatGPT 工作区权限和安全设置。
 2. **获取 Tunnel ID。** 打开 [Platform Tunnels](https://platform.openai.com/settings/organization/tunnels)，创建或复用已获授权的 Tunnel。确认它关联到正确的 Platform 组织和目标 ChatGPT 工作区，然后复制 `tunnel_id`。
 3. **创建受限 Runtime API Key。** 在对应组织的 [API keys](https://platform.openai.com/settings/organization/api-keys) 创建 **Restricted** 密钥，只授予 **Tunnels Read + Use**。密钥对应的主体也必须对目标 Tunnel 有这些权限。不要使用 Admin API Key、**Manage** 或 **All** 权限。这是 Runtime 向 OpenAI 认证的 `CONTROL_PLANE_API_KEY`，与模型调用的 API Key 用途不同。Bridge 自动生成独立的本机 `CODEX_BRIDGE_TOKEN`，并使用 Windows DPAPI 或 Ubuntu 私有文件权限保护已保存的秘密，无需手工创建本机 token。Runtime 密钥只在本机交互提示中输入。不要把两个密钥放入 ChatGPT、插件表单、命令行、截图或日志。
 4. **启动前核对配置。** 若默认 `config.json` 已存在，核对它的沙箱和 `allowedRoots`。Windows 数据目录为 `%LOCALAPPDATA%\CodexBridge`，Ubuntu 为 `~/.local/share/CodexBridge`。默认文件不存在且未传入 `--config` 时，Bridge 使用内建 `read-only` 策略和数据目录下的 `workspace/`。
-5. **在本机启动。** 执行 `codex-bridge start`。没有已保存的凭据时，确认使用独立 Tunnel，或确认同一 Tunnel 的其他 Runtime 均已停止。输入 Tunnel ID 和用 `*` 遮罩显示的 Runtime Key。Bridge 验证 Tunnel、清理临时验证资源，保存凭据后继续启动。`codex-bridge configure` 可显式设置或更换已停止实例的凭据，之后同样会启动。用 `codex-bridge status` 和 `codex-bridge doctor` 检查本机状态。
+5. **在本机启动。** 执行 `codex-bridge start`。没有已保存的凭据时，确认使用独立 Tunnel，或确认同一 Tunnel 的其他 Runtime 均已停止。核实后在该提示下输入小写 `yes`，再输入 Tunnel ID 和用 `*` 遮罩显示的 Runtime Key。Bridge 验证 Tunnel、清理临时验证资源，保存凭据后继续启动。`codex-bridge configure` 可显式设置或更换已停止实例的凭据，之后同样会启动。用 `codex-bridge status` 和 `codex-bridge doctor` 检查本机状态。
 6. **添加并验证私有插件。** 按下文的[在 ChatGPT 中连接 Codex Bridge](#在-chatgpt-中连接-codex-bridge)操作。
-7. **试运行第一个任务。** 从 `allowedRoots` 中选择路径，或使用默认的 `workspace/` 目录。请 ChatGPT 用本机 Codex 在该目录运行 Windows 的 `Write-Output 'BRIDGE-HELLO'` 或 Ubuntu 的 `printf '%s\n' BRIDGE-HELLO`，并报告任务是否完成。
+7. **验证只读任务。** 确认 `bridge/status` 返回 `ready: true` 后，请 ChatGPT 在默认工作区或允许目录中仅运行 Windows 的 `Write-Output 'BRIDGE-HELLO'` 或 Ubuntu 的 `printf '%s\n' BRIDGE-HELLO`。核对原命令输出中的 `BRIDGE-HELLO` 和同一轮的完成回执。缺少任一项，先查原轮次和待处理请求。
 
 ### 在 ChatGPT 中连接 Codex Bridge
 
@@ -145,7 +149,7 @@ Business 由管理员或所有者创建和发布。Enterprise/Edu 的管理员�
 
 默认卡片优先显示待处理请求和警告，再列本轮步骤。**执行方上报** 标明步骤来自执行者自述。没有清单时可查看已观察到的活动。展开 **执行详情与验证证据** 查看命令结果。计数只表示步骤数，验收、提交和发布需另行核实。
 
-对于已保存的任务，可以请宿主核对任务并在开卡时附上[整体进度](docs/architecture.zh-CN.md#整体进度)。默认打开 **当前任务**。有匹配的宿主报告时，切换到 **整体进度** 可查看上报的阶段、待办和各会话的证据类型。切换只改变显示，状态和操作仍对应原轮次。验收需另行核实。
+对于已保存的任务，可以请宿主核对任务并在开卡时附上[整体进度](docs/architecture.zh-CN.md#整体进度)。默认打开 **当前任务**。有匹配的宿主报告时，切换到 **整体进度** 可查看上报的阶段、待办和各会话的证据类型。切换只改变显示，状态和操作仍对应原轮次。验收需另行核实。同一任务只由一个会话推进，其他会话可复核证据。Bridge 不会跨会话自动认领步骤。
 
 顶部 **刷新进度** 和定时器原地读取原 Turn。卡片标记最近一次已核实查询来自初始、自动或手动读取。卡片可见且宿主支持时计划每 60 秒检查。底部 **在对话中汇报** 按钮请求支持卡片文本消息的宿主用用户当前语言在正文或表格简报，区分原生状态和工程验收，并说明相关证据、阻塞和下一步。请求沿用原作用域，授权新增卡片、Turn 和写入均为零。fixture、SDK 和 iframe 模拟覆盖本地路径，真实宿主报告呈现及 Android 自动送达仍待验证。 [支持矩阵](docs/support-matrix.zh-CN.md)
 
@@ -161,7 +165,7 @@ Business 由管理员或所有者创建和发布。Enterprise/Edu 的管理员�
 
 你可以为某个阶段选择目标设备的 Codex 模型和推理强度。例如，“本轮复审若支持就用 `xhigh`，下一次获授权的新轮次恢复原设置。”确认选模不授权实施，也不改变 ChatGPT 或设备配置。[阶段选模与恢复](docs/architecture.zh-CN.md#选择模型推理强度与协作模式)
 
-从审批卡发起确认后，托管模式会在本机 Windows 桌面打开确认窗口。核对操作、键入窗口提示的确认指令，再点击 **Allow**。关闭、取消或超时均不会批准。前台模式继续使用本机控制台。若已配置原生自动审查，符合条件的请求可能由 Codex 自动处理。
+从审批卡发起确认后，托管模式会在本机 Windows 桌面打开确认窗口。核对操作、键入窗口提示的确认指令，再点击 **Allow**。关闭、取消或超时均不会批准。前台模式继续使用本机控制台。若已配置原生自动审查，符合条件的请求可能由 Codex 自动处理。若请求仍挂起，请核对原作用域和本机提示。无法安全确认时拒绝或取消。
 
 ### 接入 Chrome DevTools MCP
 
@@ -188,15 +192,15 @@ Business 由管理员或所有者创建和发布。Enterprise/Edu 的管理员�
 
 ## 配置自己的项目
 
-执行 `codex-bridge config edit`。Windows 使用记事本。Ubuntu 和 macOS 使用 `VISUAL`、`EDITOR` 指定的本机编辑器或可用的终端编辑器。
+**先核对版本。** 已发布的 1.1.2 在所选文件缺失时会先写入高级模板，即使退出编辑器时未保存，文件也已写入。要沿用只读默认值，可不建默认文件，或先新建仅含 `{}` 的文件再编辑。不要覆盖已有配置。
 
-未指定配置时，命令打开当前平台的默认 `config.json`。
+未指定路径时打开平台默认的 `config.json`。Windows 使用记事本，Ubuntu 和 macOS 候选使用 `VISUAL`、`EDITOR` 或可用终端编辑器。
 
 ```powershell
 codex-bridge config edit
 ```
 
-文件缺失时，`config edit` 创建 `{}`，沿用 `read-only`、平台默认工作区和新会话的 `high` 推理强度，不指定模型或审批偏好。即使 JSON 无效，已有文件也原样打开。可选的[高级示例](config.example.json) 启用 `danger-full-access` 和符合条件的请求自动审查，复制前请核对路径、权限和模型。
+源码候选仅在文件缺失时，`config edit` 创建 `{}`，沿用 `read-only`、平台默认工作区和新会话的 `high` 推理强度，不指定模型或审批偏好。即使 JSON 无效，已有文件也原样打开。可选的[高级示例](config.example.json) 启用 `danger-full-access` 和符合条件的请求自动审查，复制前请核对路径、权限和模型。JSON 无效或显式路径缺失时，先修复文件或路径，再按相同配置运行 doctor 检查。
 
 - 如需其他工作区，将 `allowedRoots` 设为已存在的绝对目录。Thread 可以使用列表中的根目录，或实际路径位于其中的子目录。文件和网络权限由原生沙箱决定。
 - 仅检查代码时用 `read-only`。按原生工作区规则修改时用 `workspace-write`。只有明确需要授予当前用户的文件和网络访问能力时才用 `danger-full-access`。
@@ -233,8 +237,14 @@ codex-bridge configure --config .\bridge-config.json
 
 请沿用原启动入口和本机用户。停止或重启会结束托管的 Bridge、Tunnel 及其子进程，可能中断任务和审批，请先核对。前台会话请在原终端按 Ctrl+C 停止。实例已停止时，重启走普通启动流程。
 
+<a name="commands"></a>
+
 | 操作 | 全局安装 | 源码目录 |
 | --- | --- | --- |
+| 启动 | `codex-bridge start` | `npm run start` |
+| 更换凭据并启动 | `codex-bridge configure` | `npm run configure` |
+| 诊断 | `codex-bridge doctor` | `npm run doctor` |
+| 查询自启登记 | `codex-bridge autostart status` | `npm run autostart -- status` |
 | 编辑配置 | `codex-bridge config edit` | `npm run config:edit` |
 | 查询状态 | `codex-bridge status` | `npm run status` |
 | 查看启停事件 | `codex-bridge logs` | `npm run logs` |
@@ -242,6 +252,10 @@ codex-bridge configure --config .\bridge-config.json
 | 停止 | `codex-bridge stop` | `npm run stop` |
 
 指定配置时，全局命令追加 `--config PATH`，npm 脚本追加 `-- --config PATH`。将 PATH 换成同一条路径并加引号。全局入口只运行已安装的包，不会运行仓库中尚未安装的改动。源码重启使用本地文件，包括已保存的未提交改动，不会拉取 `main`。登录自启实例重启后以手动模式运行。用 `codex-bridge autostart status` 或 `npm run autostart -- status` 单独核对自启登记，这两条命令如需指定配置均追加 `--config PATH`。
+
+例如，已有配置可用 `codex-bridge status --config "./bridge-config.json"` 或 `npm run status -- --config "./bridge-config.json"` 查询。查询自启用 `npm run autostart -- status --config "./bridge-config.json"`。
+
+**以下重启检查适用于源码候选。** 1.1.2 用户请在停机前自行核对原入口和登记，无法核实时保留运行实例。
 
 比较重启前后的 `runId`，重启结果中的 `runChanged` 表示运行标识是否变化。将核实的运行构建摘要 `runningBuildSha256` 与目标构建对照。值为 `null` 表示证据不足。仅凭磁盘版本无法判断运行构建。在 `bridge` 就绪时，用 `config` 核对当前有效配置、构建及原生可执行文件是否与启动快照一致。分别查看本机 `bridge`、`tunnel` 和上游 `controlPlane`。Tunnel 已连接也不能证明宿主可用。
 
@@ -253,7 +267,7 @@ Linux 和 macOS 即使当前是登录自启，也需要能核实手动启动登�
 
 可选自启在 Windows 登录时或 Ubuntu 用户管理器启动时触发。用 `codex-bridge autostart status`、`codex-bridge autostart enable` 或 `codex-bridge autostart disable` 管理同一实例。Ubuntu 需要用户管理器和 linger。 [Windows 指南](docs/windows-workspace.md#windows-登录自启) · [Ubuntu 指南](docs/ubuntu-workspace.md)
 
-<a name="110-升级与回退"></a>
+<a name="candidate-update"></a>
 
 ### 候选版 CLI 更新
 
@@ -269,22 +283,30 @@ v1.2.0 候选新增 `codex-bridge update`（快捷别名 `--update`）。`codex-
 
 更新器使用已校验的 npm 官方归档，暂存时禁用生命周期脚本。出现 `update-rolled-back` 表示旧版 CLI 和 shim 已复验。进程中断后保留报告的暂存路径和日志，直到验证恢复。出现 `update-recovery-required` 时保留报告的日志和备份，确认受影响实例全部停止，然后检查 `PREFIX/.codex-bridge-update/transaction.json`。按日志检查现有包或备份是否为原版本。必要时移开不完整的包，将备份恢复到 `packageRoot`。将暂存的 shim 移回日志记录的空缺位置，再通过该 prefix 的 CLI 检查 `--version`。旧包或 shim 无法恢复时，用日志记录的原稳定版本重新安装。
 
+执行前用记录中的安装前缀和版本替换 `YOUR_PREFIX` 和 `PREVIOUS_VERSION`。
+
 ```sh
-npm install --global --prefix YOUR_PREFIX --ignore-scripts --registry https://registry.npmjs.org/ @devcodex/codex-bridge@PREVIOUS_VERSION
+npm install --global --prefix "YOUR_PREFIX" --ignore-scripts --registry https://registry.npmjs.org/ @devcodex/codex-bridge@PREVIOUS_VERSION
 ```
 
 核对 prefix、稳定版和 CLI 后移除升级日志，保留 Bridge 数据目录。
 
+<a name="110-升级与回退"></a>
+
 ### 历史 1.1.0 升级与回退示例
 
-以下保留 1.1.0 的历史操作示例。交接记录中的 Windows 已安装构建为 1.1.1，sourceBase 为 `90fd3c22f42b720da13ba99516b648ca3a983dc2`。本仓库的 CUI01/CUI08 和 CUI02 属于源码候选，有独立的验证证据。CUI02 进度数据已有定向 fixture、SDK 和 iframe 模拟证据，真实宿主验收留待 CUI06。升级前请核对实际安装构建及目标包。 [支持矩阵](docs/support-matrix.zh-CN.md)
+以下示例只适用于标明的版本。其他版本请先看[支持矩阵](docs/support-matrix.zh-CN.md)和[当前升级步骤](#npm-upgrade)。
 
 1. 记录当前可用安装版本、配置路径和设备身份，备份配置。停止前检查共用该 Bridge 的所有 Chat，确认没有在途 RPC 或待审批请求。结果未知的写入先按原生回执或历史核对。已启用自启时先取消登记，再用原有 `--config`（如适用）执行 `codex-bridge stop`；前台模式在原终端按 Ctrl+C。
 2. 安装已经核验的目标版本包。历史 1.1.0 的 npm 命令为 `npm install -g @devcodex/codex-bridge@1.1.0`。继续使用原配置和已保存的 Tunnel 凭据。省略 `threadReleaseThreshold` 时默认在 32 个接入时给出释放建议，Bridge 不会自动修改配置文件。
 3. 按原配置启动，用 `codex-bridge --version` 和 `codex-bridge status` 核对本机。通过 `codex_query` 调用 `bridge/status`，核对 `bridgeVersion`、包构建与清单 `sourceBase` 是否对应目标包、`deviceId` 是否一致、`epoch` 是否为新代次。刷新宿主工具清单，并为新 epoch 重新开卡。
 4. 回退前做同样的核对并停止实例。从可信 registry 或已验证的旧包恢复 1.0.6，例如 `npm install -g @devcodex/codex-bridge@1.0.6`。恢复配置备份；若只新增了 `threadReleaseThreshold`，也可移除该字段，因为 1.0.6 会拒绝未知配置字段。保留 Task Registry、原生 Codex 历史、已保存的 Tunnel 凭据和用户数据。使用兼容配置启动并重复身份检查，继续使用原 Connector 和凭据。
 
-其他搬移、升级或卸载也应先做相同的停止前检查。使用默认配置的 npm 通用升级步骤如下：
+<a name="npm-upgrade"></a>
+
+### 升级或移除已安装的包
+
+记录当前版本，备份配置，核对各对话中的在途操作。以下默认后台实例命令请逐行执行，已启用自启时才关闭自启。停机失败或归属不明时，先查状态和日志，暂停更换或移除安装包。升级失败时核对实际版本，恢复已验证的旧包和兼容配置后再启动。
 
 ```powershell
 codex-bridge autostart disable
@@ -295,7 +317,7 @@ codex-bridge start
 codex-bridge doctor
 ```
 
-使用独立配置文件时，每条 Bridge 命令均附上原有 `--config` 路径。需要自启时，可再次运行 `codex-bridge autostart enable`。从源码版切换到 npm 安装版时，先在原仓库目录用 `node scripts/cli.mjs autostart disable` 和 `node scripts/cli.mjs stop`（使用原配置）取消自启并停止旧实例，再启动安装版。
+启动后核对状态，复查宿主就绪和只读命令输出。使用独立配置文件时，仅实例命令附上原有 `--config` 路径，`--version` 不带路径。需要自启时，可再次运行 `codex-bridge autostart enable`。从源码版切换到 npm 安装版时，先在原仓库目录用 `npm run autostart -- disable` 和 `npm run stop`（使用原配置）取消自启并停止旧实例，再启动安装版。
 
 卸载 npm 安装版：
 
@@ -305,7 +327,7 @@ codex-bridge stop
 npm uninstall -g @devcodex/codex-bridge
 ```
 
-保留 Bridge 数据目录（Windows 为 `%LOCALAPPDATA%\CodexBridge`，Ubuntu 为 `~/.local/share/CodexBridge`），以及要继续使用的独立配置、项目或产物目录。Codex CLI、Codex 历史和私有 Connector 独立管理。详见 [Windows 升级与移除指南](docs/windows-workspace.md#升级和移除)。
+保留 Bridge 数据目录（Windows 为 `%LOCALAPPDATA%\CodexBridge`，Ubuntu 为 `~/.local/share/CodexBridge`），以及要继续使用的独立配置、项目或产物目录。Codex CLI、Codex 历史和私有 Connector 独立管理。详见 [Windows 升级与移除指南](docs/windows-workspace.md#升级和移除)。卸载失败时核对 npm 安装前缀与残留自启登记，保留数据目录。
 
 ## 支持范围与文档
 

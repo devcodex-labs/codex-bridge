@@ -4,6 +4,10 @@
 
 Codex Bridge connects ChatGPT to your local Codex so you can turn a design discussion into repository work, check the evidence, and decide what to do next in the same conversation. ChatGPT is the host verified in practice.
 
+**Start with a read-only task.** [Install](#install) the Windows or Ubuntu package, then [connect and check the output](#quick-start). You need Node.js 22.13+, npm, local Codex login, Tunnel access and ChatGPT workspace permission. Windows also needs PowerShell 7.2+.
+
+[Stable 1.1.2](docs/support-matrix.md#stable) includes restart. The [source candidate](docs/support-matrix.md#candidate) still reports 1.1.2 and adds restart checks, global CLI update, macOS and optional overall progress. Check the build and available tools before using candidate features.
+
 [Install](#install) · [First connection](#quick-start) · [Example](#example-from-design-to-review) · [Support](#support-and-documentation) · [npm](https://www.npmjs.com/package/@devcodex/codex-bridge) · [Releases](https://github.com/devcodex-labs/codex-bridge/releases) · [MIT](LICENSE)
 
 ## Why Codex Bridge?
@@ -95,21 +99,21 @@ npm install -g @devcodex/codex-bridge
 codex-bridge --version
 ```
 
-**Run from a source checkout.** In the repository root, run `npm ci`. Use `node scripts/cli.mjs` followed by the same subcommands and options shown below. For example, run `node scripts/cli.mjs start`.
+**From source.** In the Git checkout, run `npm ci` first. For the start step use `npm run start`. See the [command table](#commands) for alternatives and option forwarding.
 
 The launcher downloads a pinned OpenAI Tunnel Runtime. Windows and Ubuntu use the same commands and package. See the [Ubuntu guide](docs/en/ubuntu-workspace.md) for systemd and native Codex requirements.
 
 ## Quick start
 
-Use the installed `codex-bridge` CLI for the following steps.
+Use the installed `codex-bridge` CLI for the following steps. For the first check, skip `config edit`. In 1.1.2 it can create a full-access template. If a configuration exists, verify read-only access before continuing.
 
 1. **Check organization and workspace access.** Identify the OpenAI Platform organization that owns or manages the Tunnel and the ChatGPT workspace that will use it. Creating or editing the Tunnel requires **Tunnels Read + Manage**. Running the Runtime or selecting the Tunnel in ChatGPT requires **Tunnels Read + Use**. Ask a Platform owner or RBAC administrator for the required grants. The ChatGPT workspace separately controls whether you can add and use private custom MCP servers. Availability depends on the account, permissions and workspace security settings.
 2. **Get the Tunnel ID.** In [Platform Tunnels](https://platform.openai.com/settings/organization/tunnels), create or reuse an authorized Tunnel. Make sure it is associated with the correct Platform organization and target ChatGPT workspace, then copy its `tunnel_id`.
-3. **Create a restricted Runtime API Key.** In that organization's [API keys](https://platform.openai.com/settings/organization/api-keys), create a **Restricted** key with only **Tunnels Read + Use**. The identity behind the key also needs these permissions on the target Tunnel. Do not use an Admin API Key, **Manage** or **All** permissions. This is the Runtime's `CONTROL_PLANE_API_KEY` for authenticating to OpenAI, separate from model API access. Bridge generates a separate local token and protects saved secrets with Windows DPAPI or private Ubuntu files. Enter the Runtime key only at the local interactive prompt. Keep both secrets out of ChatGPT, plugin fields, command lines, screenshots and logs.
+3. **Create a restricted Runtime API Key.** In that organization's [API keys](https://platform.openai.com/settings/organization/api-keys), create a **Restricted** key with only **Tunnels Read + Use**. The identity behind the key also needs these permissions on the target Tunnel. Do not use an Admin API Key, **Manage** or **All** permissions. This is the Runtime's `CONTROL_PLANE_API_KEY` for authenticating to OpenAI, separate from model API access. Bridge generates and manages a separate local `CODEX_BRIDGE_TOKEN` and protects saved secrets with Windows DPAPI or private Ubuntu files. Enter the Runtime key only at the local interactive prompt. Keep both secrets out of ChatGPT, plugin fields, command lines, screenshots and logs.
 4. **Check the configuration before starting.** Review the sandbox and `allowedRoots` in the default `config.json` if it exists. The Bridge data directory is `%LOCALAPPDATA%\CodexBridge` on Windows and `~/.local/share/CodexBridge` on Ubuntu. Without a config file or `--config`, Bridge uses its built-in `read-only` policy and a `workspace/` under that directory.
-5. **Start locally.** Run `codex-bridge start`. If no credentials are saved, confirm that the Tunnel is dedicated or that all its other Runtime processes have stopped. Enter the Tunnel ID and the Runtime Key, which is masked with `*`. Bridge verifies the Tunnel, cleans up validation resources, saves the credentials and continues into startup. `codex-bridge configure` explicitly sets or replaces credentials for a stopped instance and then starts it. Use `codex-bridge status` and `codex-bridge doctor` for local checks.
+5. **Start locally.** Run `codex-bridge start`. If no credentials are saved, confirm that the Tunnel is dedicated or that all its other Runtime processes have stopped. At the confirmation prompt type lowercase `yes`, then enter the Tunnel ID and the Runtime Key, which is masked with `*`. Bridge verifies the Tunnel, cleans up validation resources, saves the credentials and continues into startup. `codex-bridge configure` explicitly sets or replaces credentials for a stopped instance and then starts it. Use `codex-bridge status` and `codex-bridge doctor` for local checks.
 6. **Add and verify the private plugin.** Follow [Connect Codex Bridge to ChatGPT](#connect-codex-bridge-to-chatgpt) below.
-7. **Try your first task.** Pick a path from `allowedRoots` or use the default `workspace/` directory. Ask ChatGPT to use local Codex in that directory, run `Write-Output 'BRIDGE-HELLO'` on Windows or `printf '%s\n' BRIDGE-HELLO` on Ubuntu, and report whether the task completed.
+7. **Verify a read-only task.** Once `bridge/status` returns `ready: true`, ask ChatGPT to run only `Write-Output 'BRIDGE-HELLO'` on Windows or `printf '%s\n' BRIDGE-HELLO` on Ubuntu in the default workspace or an authorized directory. Check the original command output for `BRIDGE-HELLO` and the same Turn for completion. If either is missing, inspect that Turn and pending requests before doing anything else.
 
 ### Connect Codex Bridge to ChatGPT
 
@@ -145,7 +149,7 @@ For multi-step work, include this in the first instruction to Codex: “List thi
 
 The default card puts requests and warnings first, then the steps for one turn. **Executor report** identifies self-reported steps. Without a list, check the observed activity. Expand **Execution details and verification evidence** for command results. Step counts measure steps only. Verify acceptance, commits and releases separately.
 
-For a saved task, ask the host to verify the task and include [overall progress](docs/architecture.md#overall-progress) when opening the card. **Current task** opens first. If a matching host report is available, switch to **Overall progress** to see reported stages, outstanding work and evidence by session. Switching views only changes the display. The status and actions still belong to the original turn. Check acceptance separately.
+For a saved task, ask the host to verify the task and include [overall progress](docs/architecture.md#overall-progress) when opening the card. **Current task** opens first. If a matching host report is available, switch to **Overall progress** to see reported stages, outstanding work and evidence by session. Switching views only changes the display. The status and actions still belong to the original turn. Check acceptance separately. Let only one session advance the task. Other sessions can review evidence. Bridge does not automatically claim steps across sessions.
 
 The top **Refresh Progress** button and timer read the original Turn in place. The card shows whether the last verified check was initial, automatic or manual. When visible and supported by the host, it schedules a check every 60 seconds. The bottom **Report in chat** button asks a host with card text-message support for a concise text or table report in the user's language. The report distinguishes native status from engineering acceptance and covers relevant evidence, blockers and next steps. The request uses the same scope and authorizes zero new cards, Turns or writes. Fixture, SDK and iframe evidence covers the local paths. Live report rendering and Android automatic delivery still need host verification. [Support matrix](docs/support-matrix.md)
 
@@ -161,7 +165,7 @@ Describe the task in natural language. The host proceeds within your existing au
 
 You can choose the target device’s Codex model and reasoning effort for a stage. For example, “Use `xhigh` for this review if supported. Restore the previous settings on the next authorized turn.” Confirming a choice grants no permission to implement and leaves ChatGPT and device configuration unchanged. [Stage choices and recovery](docs/architecture.md#choose-a-model-reasoning-effort-and-mode)
 
-When you request approval from the card, managed mode opens a confirmation window on your local Windows desktop. Review the action, type the displayed challenge and choose **Allow**. Closing the window, cancelling or timing out grants no approval. Foreground mode uses the local console. Codex automatic review may handle eligible requests if configured.
+When you request approval from the card, managed mode opens a confirmation window on your local Windows desktop. Review the action, type the displayed challenge and choose **Allow**. Closing the window, cancelling or timing out grants no approval. Foreground mode uses the local console. Codex automatic review may handle eligible requests if configured. If a request remains pending, check its original scope and local prompt. Decline or cancel if you cannot confirm it safely.
 
 ### Use Chrome DevTools MCP for browser tasks
 
@@ -188,15 +192,15 @@ Install Chrome or Chromium and register Chrome DevTools MCP in the **same machin
 
 ## Configure a project
 
-Run `codex-bridge config edit`. Windows uses Notepad. Ubuntu and macOS use a local editor from `VISUAL` or `EDITOR` or an available terminal editor.
+**Check your version first.** The released 1.1.2 launcher writes the advanced template when the selected file is missing, even if you exit the editor without saving. For read-only defaults, leave the default file absent or create a new file containing only `{}` before editing. Never overwrite an existing configuration.
 
-With no explicit config, the command opens the default `config.json` for your platform.
+Without an explicit path the editor opens the platform default `config.json`. Windows uses Notepad. Ubuntu and the macOS candidate use `VISUAL`, `EDITOR` or an available terminal editor.
 
 ```powershell
 codex-bridge config edit
 ```
 
-For a missing file, `config edit` creates `{}`. This keeps `read-only`, the platform workspace and `high` effort for new Threads. It sets no model or approval preferences. Existing files open unchanged, even with invalid JSON. The optional [advanced example](config.example.json) enables `danger-full-access` and automatic review of eligible requests. Check its paths, permissions and model before copying it.
+In the source candidate, `config edit` creates `{}` only for a missing file. This keeps `read-only`, the platform workspace and `high` effort for new Threads. It sets no model or approval preferences. Existing files open unchanged, even with invalid JSON. The optional [advanced example](config.example.json) enables `danger-full-access` and automatic review of eligible requests. Check its paths, permissions and model before copying it. If JSON is invalid or an explicit path is missing, repair the file or path and run doctor with that selection before starting.
 
 - To choose other workspaces, set `allowedRoots` to existing absolute directories. A Thread can use a listed root or a directory whose resolved path is inside it. The native sandbox sets filesystem and network permissions.
 - Choose `read-only` for inspection, `workspace-write` for edits under native workspace rules, or `danger-full-access` only when you intend to grant the local user's file and network access.
@@ -233,8 +237,14 @@ Local readiness and OpenAI Tunnel polling are reported separately. If required O
 
 Use the original launcher and local user. Stop and restart end the managed Bridge, Tunnel and their children and can interrupt tasks and approvals. Reconcile them first. For foreground sessions use Ctrl+C in the original terminal. For an already stopped instance, restart follows normal startup.
 
+<a name="commands"></a>
+
 | Action | Global installation | Source checkout |
 | --- | --- | --- |
+| Start | `codex-bridge start` | `npm run start` |
+| Replace credentials and start | `codex-bridge configure` | `npm run configure` |
+| Diagnose | `codex-bridge doctor` | `npm run doctor` |
+| Check login startup | `codex-bridge autostart status` | `npm run autostart -- status` |
 | Edit configuration | `codex-bridge config edit` | `npm run config:edit` |
 | Check status | `codex-bridge status` | `npm run status` |
 | Read lifecycle events | `codex-bridge logs` | `npm run logs` |
@@ -242,6 +252,10 @@ Use the original launcher and local user. Stop and restart end the managed Bridg
 | Stop | `codex-bridge stop` | `npm run stop` |
 
 For an explicit configuration, append `--config PATH` to the global command or `-- --config PATH` to the npm script. Replace PATH with the same quoted path. The global launcher runs only the installed package, so repository edits take effect there only after installation. A source restart uses local files, including saved uncommitted edits. It does not pull `main`. Restarting a login service launches in manual mode. Check registration separately with `codex-bridge autostart status` or `npm run autostart -- status`, appending `--config PATH` to either if needed.
+
+For example, check an existing file with `codex-bridge status --config "./bridge-config.json"` or `npm run status -- --config "./bridge-config.json"`. For login settings use `npm run autostart -- status --config "./bridge-config.json"`.
+
+**Restart checks in the source candidate.** On 1.1.2 confirm the original launcher and registration yourself before stopping. If uncertain, leave the instance running.
 
 Compare `runId` before and after restart. The restart result reports `runChanged`. Check the verified running build `runningBuildSha256` against your intended build. A null value means evidence is unavailable. The on-disk version alone cannot identify a running build. When `bridge` is ready, check `config` for a match with the effective startup snapshot, including build and native executable. Check local `bridge` and `tunnel` separately from `controlPlane`. Even a connected Tunnel does not verify host access.
 
@@ -253,7 +267,7 @@ Linux and macOS require a verifiable manual registration even for a login start.
 
 Optional auto-start starts the instance at Windows sign-in or Ubuntu user-manager startup. Run `codex-bridge autostart status`, `codex-bridge autostart enable` or `codex-bridge autostart disable` with the same configuration path. On Ubuntu, verify the user manager and linger first. [Windows guide](docs/en/windows-workspace.md#start-at-windows-sign-in) · [Ubuntu guide](docs/en/ubuntu-workspace.md)
 
-<a name="110-upgrade-and-rollback"></a>
+<a name="candidate-update"></a>
 
 ### Candidate CLI update
 
@@ -269,22 +283,30 @@ When a verified global installation requires manual maintenance, `update` can pr
 
 The updater stages the verified official archive with npm lifecycle scripts disabled. When it reports `update-rolled-back`, it has verified the previous CLI and shims. After an interrupted run, keep any reported staging and journal paths together until recovery is verified. If it reports `update-recovery-required`, keep the reported journal and backup. With all affected instances stopped, inspect `PREFIX/.codex-bridge-update/transaction.json`. Use the journal to check whether the current package or backup contains the previous version. If necessary, move an incomplete package aside and restore the recorded backup to `packageRoot`. Move any saved shims to their recorded locations if those locations are empty, then run the prefix CLI with `--version`. If a verified previous package or its shims cannot be restored, reinstall the recorded stable version using the command below.
 
+Replace `YOUR_PREFIX` and `PREVIOUS_VERSION` with the recorded prefix and version.
+
 ```sh
-npm install --global --prefix YOUR_PREFIX --ignore-scripts --registry https://registry.npmjs.org/ @devcodex/codex-bridge@PREVIOUS_VERSION
+npm install --global --prefix "YOUR_PREFIX" --ignore-scripts --registry https://registry.npmjs.org/ @devcodex/codex-bridge@PREVIOUS_VERSION
 ```
 
 Remove the journal after you verify the correct prefix, stable version and CLI. Keep the Bridge data directory.
 
+<a name="110-upgrade-and-rollback"></a>
+
 ### Historical 1.1.0 upgrade and rollback example
 
-The steps below document the 1.1.0 example. The handoff records Windows 1.1.1 installed from source base `90fd3c22f42b720da13ba99516b648ca3a983dc2`. This repository's CUI01/CUI08 and CUI02 work is a source candidate with separate evidence. The CUI02 progress data has targeted fixture, SDK and iframe simulation evidence. Live-host acceptance remains in CUI06. For an upgrade, identify the actual installed build and verify the intended package. [Support matrix](docs/support-matrix.md)
+Use this example only for the versions shown. For other versions, check the [support matrix](docs/support-matrix.md) and [current upgrade instructions](#npm-upgrade).
 
 1. Record the working installation, config path and device identity, and back up the configuration. Across all Chats sharing that Bridge, confirm that no RPC is in flight or approval is pending. Reconcile unknown writes against native receipts or history before stopping. Disable auto-start if enabled. Stop the instance with `codex-bridge stop` and its original `--config` if applicable, or use Ctrl+C in its original foreground terminal.
 2. Install the verified package for the intended version. The historical npm command for 1.1.0 is `npm install -g @devcodex/codex-bridge@1.1.0`. Keep the existing configuration and saved Tunnel credentials. If `threadReleaseThreshold` is omitted, the release suggestion defaults to 32 and Bridge leaves the config file untouched.
 3. Start with the existing configuration. Check `codex-bridge --version` and `codex-bridge status`. Use `codex_query` with `bridge/status` to verify `bridgeVersion`, the package build and manifest `sourceBase` against the intended artifact, the same `deviceId`, and the new `epoch`. Refresh the host's tool list and reopen cards for the new epoch.
 4. To roll back, repeat the same checks and stop procedure. Reinstall the verified 1.0.6 package, for example with `npm install -g @devcodex/codex-bridge@1.0.6` from the trusted registry. Restore the backed-up configuration or remove `threadReleaseThreshold` if it was added, since 1.0.6 rejects unknown config fields. Preserve the Task Registry, native Codex history, saved Tunnel credentials and user data. Start with the compatible config and repeat the identity checks. Keep the existing Connector and credentials.
 
-For other moves, upgrades or removals, use the same pre-stop checks. This is the generic npm upgrade sequence for the default configuration:
+<a name="npm-upgrade"></a>
+
+### Upgrade or remove the installed package
+
+Record the current version, back up your configuration and reconcile work across chats. For the default background instance, run one line at a time. Disable login startup if enabled. If stopping fails or ownership is uncertain, check status and logs before changing the installation. After an unsuccessful upgrade, verify the installed version and restore the previous verified package and compatible configuration before starting.
 
 ```powershell
 codex-bridge autostart disable
@@ -295,7 +317,7 @@ codex-bridge start
 codex-bridge doctor
 ```
 
-If you use an explicit configuration, append its `--config` path to the Bridge commands. Re-enable auto-start with `codex-bridge autostart enable` if desired. When switching from a source checkout, disable and stop the old instance using `node scripts/cli.mjs autostart disable` and `node scripts/cli.mjs stop` from that checkout, with its original configuration, before starting the installed CLI.
+After starting, check status and repeat the host readiness and read-only output checks. If you use an explicit configuration, append its `--config` path to instance commands only, never to `--version`. Re-enable auto-start with `codex-bridge autostart enable` if desired. When switching from a source checkout, disable and stop the old instance using `npm run autostart -- disable` and `npm run stop` from that checkout, with its original configuration, before starting the installed CLI.
 
 To uninstall an npm installation:
 
@@ -305,7 +327,7 @@ codex-bridge stop
 npm uninstall -g @devcodex/codex-bridge
 ```
 
-Preserve the Bridge data directory (`%LOCALAPPDATA%\CodexBridge` on Windows or `~/.local/share/CodexBridge` on Ubuntu) and any separately selected config, project or artifact directories you want to retain. Codex CLI, Codex history and the private Connector have their own lifecycle. [Windows upgrade and removal guide](docs/en/windows-workspace.md#upgrade-and-remove)
+Preserve the Bridge data directory (`%LOCALAPPDATA%\CodexBridge` on Windows or `~/.local/share/CodexBridge` on Ubuntu) and any separately selected config, project or artifact directories you want to retain. Codex CLI, Codex history and the private Connector have their own lifecycle. [Windows upgrade and removal guide](docs/en/windows-workspace.md#upgrade-and-remove) If removal fails, check the npm prefix and remaining login registrations. Keep the data directory intact.
 
 ## Support and documentation
 
