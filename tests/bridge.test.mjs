@@ -2461,7 +2461,7 @@ test('MCP forwards only the supplied text per Thread and scoped history exposes 
   assert.equal(connection.history.filter(row => row.method === 'turn/start').length, 2);
 });
 
-test('Turn dispatch validates task settings and sends only the normalized Plan override', async t => {
+test('Turn dispatch validates task settings and sends normalized Plan and Default overrides on idle Threads', async t => {
   const fields = new Map(protocolFields);
   fields.set('turn/start', new Set([...fields.get('turn/start'), 'model', 'effort', 'collaborationMode']));
   fields.set('collaborationMode/list', new Set());
@@ -2501,6 +2501,14 @@ test('Turn dispatch validates task settings and sends only the normalized Plan o
     mode: 'plan', settings: { model, reasoning_effort: effort, developer_instructions: null }
   });
   assert.equal(Object.hasOwn(native, 'model') || Object.hasOwn(native, 'effort'), false);
+
+  const next = { ...input, model, effort, collaborationMode: { mode: 'default', settings: {} } };
+  assert.equal((await call('turn/start', next)).state, 'error');
+  assert.equal(connection.history.filter(row => row.method === 'turn/start').length, 2);
+  connection.complete(threadId, plan.result.turn.id);
+  assert.equal((await call('turn/start', next)).state, 'ok');
+  assert.equal(connection.history.at(-1).p.threadId, threadId);
+  assert.deepEqual(connection.history.at(-1).p.collaborationMode, { ...native.collaborationMode, mode: 'default' });
 });
 
 test('bounded history sends stable native defaults and validates pagination fields once', async t => {
@@ -2571,7 +2579,8 @@ test('bounded history retains the input page anchor and stops a limit-one retry 
   t.mock.method(connection, 'request', (method, params, guard) => {
     if (method !== 'thread/items/list') return request(method, params, guard);
     const data = Array.from({ length: params.limit ?? 2 }, (_, index) => ({ turnId: params.cursor === 'wrong-scope' ? 'another-turn' : 't',
-      item: { type: 'agentMessage', id: `i${index}`, text: params.cursor === 'single' ? payload.repeat(2) : payload } }));
+      item: { type: params.cursor === 'original' ? 'plan' : 'agentMessage', id: `i${index}`,
+        text: params.cursor === 'single' ? payload.repeat(2) : payload } }));
     return { promise: Promise.resolve({ result: { data, nextCursor: 'undelivered-next', backwardsCursor: 'undelivered-back' } }) };
   });
   const query = params => bridge.query({ method: 'thread/items/list', expectedEpoch: 'e', params: { threadId, turnId: 't', ...params } });
@@ -2586,6 +2595,8 @@ test('bounded history retains the input page anchor and stops a limit-one retry 
     assert.deepEqual(partial.recovery.params, { threadId, turnId: 't', ...params, limit: 1 });
     const smaller = await query(partial.recovery.params);
     assert.equal(smaller.result.data.length, 1);
+    assert.deepEqual(smaller.result.data[0], { turnId: 't',
+      item: { type: params.cursor ? 'plan' : 'agentMessage', id: 'i0', text: payload } });
     assert.equal(smaller.result.nextCursor, 'undelivered-next');
   }
   const single = await query({ cursor: 'single', limit: 1 });
@@ -2854,6 +2865,11 @@ test('concurrent duplicate submission sends one native Turn and mismatched steer
   assert.equal((await call('turn/steer',{threadId:x,expectedTurnId:r.result.turn.id,input:turnInput})).state,'ok');
   assert.equal((await call('turn/interrupt',{threadId:x,turnId:r.result.turn.id})).state,'ok');
   assert.equal((await call('turn/start',{threadId:x,input:turnInput})).state,'ok');
+  const controls = () => connection.history.filter(row => ['turn/steer', 'turn/interrupt'].includes(row.method)).length;
+  const before = controls();
+  assert.equal((await call('turn/steer', { threadId: x, expectedTurnId: r.result.turn.id, input: turnInput })).state, 'error');
+  assert.equal((await call('turn/interrupt', { threadId: x, turnId: r.result.turn.id })).state, 'error');
+  assert.equal(controls(), before);
 });
 
 test('R20 native account update revokes cached history, cursors and pending approval', async t => {

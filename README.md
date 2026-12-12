@@ -137,6 +137,8 @@ If a conversation can access only one connector, select the intended connector i
 
 ## Use it from ChatGPT
 
+You choose the complexity, workflow, model, order, review rounds, parallel or sequential work and where to stop. For example, “Follow the project checklist. Review this small change twice and stop before editing.” The host follows your instructions even without a workflow tool. Only when a decision remains open should it offer choices in the host UI or text. Choose direct handling, a plan and review, implementation and verification, or a custom process. This choice alone grants no permission to write or commit. A status query starts no work. [Plan and implementation review](docs/architecture.md#plan-and-implementation-review)
+
 Ordinary queries and verified synchronous results use text. For longer work that needs tracking, the host checks the original Turn and pending requests after native acceptance. With supported placement, the host explains the verified state in visible text first and puts only the necessary progress cards at the end. Use the same project and task key when following up. [Progress and task routing](docs/architecture.md#read-only-chat-progress)
 
 For multi-step work, include this in the first instruction to Codex: “List this turn’s steps with `update_plan` at the start. Update them on each transition, change and finish. If unavailable, send a separate [executor report](docs/architecture.md#turn-steps) at each update.” Single steps need no checklist. This works without switching to Plan mode.

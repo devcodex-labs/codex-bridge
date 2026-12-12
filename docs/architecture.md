@@ -175,9 +175,17 @@ Native Codex can use `chrome_dedicated` for ordinary browser work and `chrome_he
 
 ### Collaboration and Goal metadata
 
-The MCP initialization response offers advisory instructions on capability selection and collaboration between the host, Codex and Bridge. For analysis, design, review and acceptance, the host checks authorized requirements, actual source, diffs and test evidence directly when available. Codex can assist with analysis, challenge assumptions, implement changes, run local tests and return original evidence. The host makes its own judgment, reports gaps and selects extra verification according to risk. Simple tasks can run directly. SDK fixtures verify delivery of these instructions. Real host adherence remains unverified.
+The MCP initialization response offers advisory instructions on capability selection and collaboration between the host, Codex and Bridge. For analysis, design, review and acceptance, the host checks authorized requirements, actual source, diffs and test evidence directly when available. Codex can assist with analysis, challenge assumptions, implement changes, run local tests and return original evidence. The host makes its own judgment, reports gaps and selects extra verification according to risk. SDK fixtures verify delivery of these instructions. Real host adherence remains unverified.
 
 When `bridge/status` lists `thread/goal/get`, use `codex_query` with the current epoch and an admitted `threadId` to read native Goal status, budget and usage metadata. Bridge omits objective text. Goal is persistent Thread state with its own lifecycle. Goal mutations and native Review dispatch are unavailable through Bridge. The isolated native POC verified paused Goal metadata and cleanup. Real Goal and Review execution remain pending verification.
+
+#### Plan and implementation review
+
+Check the project checklist first and follow the user's chosen process, even for a small change. Ordinary work can proceed in Default when allowed. For a review-only request, stop after the review.
+
+1. Read the complete proposal from the original Thread and Turn, in a `plan` item's `text` or the full proposal message. Page `thread/items/list` in the same order using `nextCursor`. For a partial read, follow `recovery` at the original page position. Stop if any required text or page remains unavailable. Progress steps, executor reports and native completion cannot establish the proposal.
+2. Independently check requirements, necessity, scope, compatibility, failure recovery and acceptance criteria. Only after the review passes and implementation is authorized, verify the original Thread is idle and explicitly set `collaborationMode.mode` to `"default"` on the next `turn/start` using supported settings.
+3. Inspect the actual candidate diff, test results and fixes. Rerun the original failing cases. Bridge does not expose `review/start`. Describe read-only assistance separately from native Review.
 
 #### Coordinating several Threads on one task
 
@@ -186,6 +194,7 @@ The host follows the user's workflow, complexity, model, order and stopping poin
 1. **Share the requirements.** Send each authorized participant the same complete, versioned text, its role, goal, allowed changes, exclusions, code candidate and a counterexample that would fail acceptance. A Thread cannot assume access to another conversation or private host files. Keep private handoffs outside the repository. Link the task to the requirements revision and a digest of the exact text, the commit and tree, and relevant local changes including untracked files. A registry revision tracks binding updates only. Existing bindings keep one primary Thread. Bridge does not store a shared brief or broadcast changes.
 2. **Verify before parallel work.** Start with a read-only check. Associate each role with the original connector, device, epoch, Thread and Turn. Check native acceptance separately, then compare the actual input in scoped history (`thread/items/list` when available) verbatim with what was intended. If the text is incomplete or redacted, report the gap and pause the affected work. Check understanding against the participant's restatement and counterexample. The host independently assesses the implementation and tests. A matching message alone proves neither understanding nor correctness.
 3. **Keep the candidate current.** Only the authorized writer may edit. Readers return evidence without dispatching work. A read-only instruction provides no sandbox. If requirements, scope or code change, pause affected work, send the revision and recheck input and candidate before continuing. For example, a review of an earlier diff cannot validate a later edit at the same commit. Keep late results as historical evidence and reuse unaffected evidence only after checking its scope. Reconcile unknown writes read-only on the original connection. Never replay them.
+4. **Verify parallel work.** Independent investigations can overlap. Serialize dependent steps and shared writes. Match each role's actual input and original evidence to the same commit and working tree changes. If parallel work is required, verify distinct Threads and overlapping execution times. Report any missing evidence as pending. Never silently switch to sequential work.
 
 ### Answer native Plan questions
 

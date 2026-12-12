@@ -50,15 +50,20 @@ function assertCollaborationGuidance(instructions) {
   // Exercise short previews separately from the full initialization response.
   const short = instructions.slice(0, 256);
   assert.match(short, /host independently analyzes requirements and architecture and judges acceptance\./);
-  assert.match(short, /Codex executes\. Bridge checks scope\. Honor user choices and stops\./);
-  assert.match(short, /Refresh is read-only\. Never replay unknown writes\./);
-  assert.match(short, /For shared work, allow one writer\./);
+  assert.match(short, /Codex executes\. Bridge checks scope\./);
+  assert.match(short, /Refresh is read-only\. Writes need authorization\. Never replay unknown writes\./);
+  assert.match(short, /One writer\./);
   const shared = instructions.slice(0, 384);
-  assert.match(shared, /Send each Thread the same versioned text, its role, scope, candidate, exclusions and acceptance counterexample\./);
+  assert.match(shared, /Users set workflow, order, review count, serial or parallel work and stops\./);
+  assert.match(shared, /Share the same versioned requirements and candidate\./);
   assert.match(shared, /Check actual input, code and diff\./);
   const preview = instructions.slice(0, 512);
+  assert.match(preview, /^[ -~]+$/);
+  assert.match(preview, /Set roles, scope, exclusions and counterexamples\./);
   assert.match(preview, /Readback cannot prove acceptance\./);
-  assert.match(preview, /requirements or code change, pause affected work, reject stale results and recheck\./);
+  assert.match(preview, /On changes, pause, reject stale results and recheck\./);
+  assert.match(instructions, /requirements or code change, pause affected work, reject stale results and recheck\./);
+  assert.match(instructions, /Send each Thread the same versioned text, its role, scope, candidate, exclusions and acceptance counterexample\./);
   assert.match(instructions, /full authorized requirements\. Threads do not automatically share context/);
   assert.match(instructions, /requirements revision and text digest, commit, tree and working changes\. Keep registry revision separate/);
   assert.match(instructions, /Ordinary reads and single steps need no extra tracking/);
@@ -122,6 +127,24 @@ test('official MCP HTTP discovery, auth, four tools and reconnect', async t => {
   assert.equal(b.getInstructions(), advisory);
   const { tools } = await a.listTools();
   assert.deepEqual(tools.map(x => x.name).sort(), ['codex_call', 'codex_query', 'codex_receive', 'codex_respond']);
+  const description = name => tools.find(tool => tool.name === name).description;
+  for (const text of [advisory, description('codex_call')]) {
+    assert.match(text, /user’s workflow, complexity, model, order, review count.*project checklist first.*two reviews for a small edit/);
+    assert.match(text, /material open decision.*direct handling, plan and review, implement and verify, or custom/);
+    assert.match(text, /Selection alone authorizes no writes, including commits\. Ordinary queries start no work/);
+    assert.match(text, /review-only requests, do not implement.*review passed and implementation is authorized.*original Thread is idle.*mode "default"/);
+    assert.match(text, /actual candidate diff, tests, fixes and reruns of original failures.*does not expose review\/start/);
+    assert.match(text, /designated writer.*Serialize dependent steps and shared writes.*actual input and original evidence.*same commit and working tree changes/);
+    assert.match(text, /at least two distinct Threads and evidence of overlapping execution.*missing evidence pending.*Never silently substitute serial work/);
+    assert.match(text, /Respect refusals and cancellations.*timeout.*original scope.*old card cannot control a later Turn/);
+  }
+  for (const text of [advisory, description('codex_query'), description('codex_call')]) {
+    assert.match(text, /full plan\.text or complete proposal message.*thread\/items\/list.*nextCursor.*original position.*Stop on missing/);
+    assert.match(text, /Progress steps and native completion cannot replace.*requirements, necessity, scope, compatibility, failure recovery and acceptance criteria/);
+  }
+  for (const name of ['codex_call', 'codex_receive']) {
+    assert.match(description(name), /interactionForwarded.*original request.*Never dispatch, resume, steer, or repeat a reply/);
+  }
   for (const tool of tools) assert.equal(tool.annotations.readOnlyHint, ['codex_query', 'codex_receive'].includes(tool.name));
   assert.equal(history.length, 0);
   const q = await a.callTool({ name: 'codex_query', arguments: { method: 'bridge/status' } });
@@ -551,12 +574,19 @@ test('progress action intents require text capability, trusted clicks, and fixed
   await host.click('interrupt');
   assert.equal(host.sent.length, 3);
   assert.equal(host.nodes.get('interruptConfirm').hidden, false);
+  await host.click('interruptCancel');
+  await host.click('interruptConfirm');
+  assert.equal(host.sent.length, 3);
+  await host.click('interrupt');
   const interrupt = host.click('interruptConfirm');
   assert.match(host.sent.at(-1).message.params.content[0].text, /"action":"interrupt"/);
   host.expireTimer(25000);
   await interrupt;
   assert.equal(host.sent.length, 4);
   assert.match(host.nodes.get('actionStatus').textContent, /送达状态未知/);
+  await host.click('interrupt');
+  await host.click('interruptConfirm');
+  assert.equal(host.sent.length, 4);
   const refreshing = host.click('refresh');
   const read = host.sent.at(-1).message;
   assert.equal(read.params.arguments.expectedAdmissionGeneration, admissionGeneration);
