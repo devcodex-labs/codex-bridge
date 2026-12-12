@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { execFile } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { access, chmod, link, mkdir, mkdtemp, readFile, realpath, rename, rm, rmdir, stat, symlink, writeFile } from 'node:fs/promises';
@@ -13,6 +14,7 @@ import { createBoundary } from '../src/boundary.mjs';
 import { createSanitizer } from '../src/bridge.mjs';
 import { buildMcp, startMcp } from '../src/mcp.mjs';
 import { createTaskRegistry } from '../src/task-registry.mjs';
+import { platform } from '../src/launcher/platform/index.mjs';
 
 const windows = process.platform === 'win32';
 const exec = promisify(execFile);
@@ -223,6 +225,32 @@ test('unified R-02 SDK accepts only the selected action fields and checks option
 test('two device connectors select a compatible device, ask on ambiguity and keep the original Thread', async t => {
   const first = await fixture(t), second = await fixture(t);
   const task = { projectId: first.key.projectId, taskKey: first.key.taskKey };
+  const traces = new Map();
+  const current = new AsyncLocalStorage();
+  const elapsed = start => Math.round(performance.now() - start);
+  const safeCode = code => ['registryBusy', 'registryUnavailable', 'registryInvalid', 'registryFull',
+    'scopeRejected', 'instance-busy', 'instance-lock-failed', 'unsafe-state-file',
+    'EPERM', 'EACCES', 'EBUSY', 'ENOENT', 'EIO'].includes(code) ? code : 'other';
+  const lock = platform.lock;
+  t.mock.method(platform, 'lock', async (...args) => {
+    const trace = current.getStore();
+    if (!trace) return lock(...args);
+    const start = performance.now();
+    trace.stage = 'lock';
+    let release;
+    try { release = await lock(...args); }
+    catch (error) { trace.lockCode = safeCode(error.code); throw error; }
+    finally { trace.lockMs = elapsed(start); }
+    const acquired = performance.now();
+    trace.stage = 'locked-read';
+    return async () => {
+      const releasing = performance.now();
+      trace.heldMs = elapsed(acquired);
+      try { await release(); }
+      catch (error) { trace.stage = 'release'; trace.lockCode = safeCode(error.code); throw error; }
+      finally { trace.releaseMs = elapsed(releasing); }
+    };
+  });
   async function connector(f, deviceId, epoch) {
     const boundary = await createBoundary({ allowedRoots: [f.cwd], nativeFields: new Map() });
     const sanitize = createSanitizer([f.secret]);
@@ -250,7 +278,17 @@ test('two device connectors select a compatible device, ask on ambiguity and kee
       }
     };
     const token = randomBytes(32).toString('base64url');
-    const server = await startMcp({ bridge, token, port: 0, taskRegistry: registry,
+    const taskRegistry = (args, admit) => {
+      const trace = args.action === 'bind' && traces.get(args.taskKey);
+      if (!trace) return registry(args, admit);
+      trace.stage = 'before-lock';
+      return current.run(trace, () => registry(args, scope => {
+        admit(scope);
+        // The second admission check follows the locked read and precedes save.
+        if (trace.stage === 'locked-read') trace.stage = 'bind-after-read';
+      }));
+    };
+    const server = await startMcp({ bridge, token, port: 0, taskRegistry,
       deviceRouting: { deviceId, directory: boundary.directory, defaultCwd: f.cwd, sanitize } });
     const client = new Client({ name: 'device-routing-fixture', version: '0.0.0' });
     t.after(async () => {
@@ -435,17 +473,48 @@ test('two device connectors select a compatible device, ask on ambiguity and kee
     assert.equal(receipt.epoch, route.epoch);
     assert.equal(receipt.result.thread.cwd, route.cwd);
     const { id: threadId } = receipt.result.thread;
-    const result = await a.tool('codex_task_registry', { ...scope, ...key, action: 'bind', threadId });
+    const trace = { index: i, stage: 'bind-request' };
+    traces.set(key.taskKey, trace);
+    const start = performance.now();
+    let result, confirmed;
+    try {
+      result = await a.tool('codex_task_registry', { ...scope, ...key, action: 'bind', threadId });
+    } catch { trace.code = 'no-receipt'; }
+    trace.bindMs = elapsed(start);
+    if (result?.state === 'bound') trace.stage = 'receipt';
+    trace.code ??= result?.state === 'bound' ? 'bound' : safeCode(result?.error?.code);
+    // Read back even an error receipt. Never replay a failed or uncertain bind.
+    const reading = performance.now();
+    try {
+      confirmed = await a.tool('codex_task_registry', { ...key, action: 'lookup' });
+      trace.readback = confirmed.state === 'found' ? (confirmed.binding?.threadId === threadId ? 'match' : 'mismatch')
+        : confirmed.state === 'notFound' ? 'notFound' : safeCode(confirmed.error?.code);
+    } catch { trace.readback = 'no-receipt'; }
+    trace.readMs = elapsed(reading);
+    t.diagnostic(JSON.stringify(trace));
+    assert.ok(result && confirmed, 'Missing bind or lookup receipt');
     assert.equal(result.state, 'bound');
     assert.equal(result.binding.deviceId, a.deviceId);
-    const confirmed = await a.tool('codex_task_registry', { ...key, action: 'lookup' });
+    assert.equal(result.binding.threadId, threadId);
+    assert.equal(confirmed.state, 'found');
     assert.equal(confirmed.binding.threadId, threadId);
     return threadId;
   }
   const ids = [];
   for (let i = 0; i < 4; i++) ids.push(await dispatch(i));
-  ids.push(...await Promise.all([4, 5, 6, 7].map(dispatch)));
+  const parallel = await Promise.allSettled([4, 5, 6, 7].map(dispatch));
+  for (const result of parallel) {
+    if (result.status === 'rejected') throw result.reason;
+    ids.push(result.value);
+  }
   assert.equal(new Set(ids).size, 8);
+  // Check the final snapshot too: a later writer must not lose an earlier binding.
+  for (const [i, threadId] of ids.entries()) {
+    const confirmed = await a.tool('codex_task_registry', { ...task, taskKey: 'independent-' + i,
+      cwd: first.cwd, action: 'lookup', expectedDeviceId: a.deviceId });
+    assert.equal(confirmed.state, 'found');
+    assert.equal(confirmed.binding.threadId, threadId);
+  }
   assert.equal(a.calls(), 9);
   assert.equal(b.calls(), 0);
 });

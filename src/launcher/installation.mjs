@@ -33,8 +33,8 @@ function recoveryError(install) {
   return error;
 }
 
-export function installationLayout(prefix) {
-  const windows = process.platform === 'win32';
+export function installationLayout(prefix, os = process.platform) {
+  const windows = os === 'win32';
   const modules = windows ? path.join(prefix, 'node_modules') : path.join(prefix, 'lib', 'node_modules');
   const bin = windows ? prefix : path.join(prefix, 'bin');
   const packageRoot = path.join(modules, '@devcodex', 'codex-bridge');
@@ -92,30 +92,68 @@ export async function privatePrefix(install, adapter = platform) {
   return adapter.privatePrefix(locations);
 }
 
-export function shimPaths(install) {
-  const files = process.platform === 'win32' ? ['codex-bridge', 'codex-bridge.cmd', 'codex-bridge.ps1'] : ['codex-bridge'];
+export function shimPaths(install, os = process.platform) {
+  const files = os === 'win32' ? ['codex-bridge', 'codex-bridge.cmd', 'codex-bridge.ps1'] : ['codex-bridge'];
   return files.map(name => path.join(install.bin, name));
 }
 
-async function shimFiles(install) {
-  return Promise.all(shimPaths(install).map(async file => {
+// Recognize npm's Node launchers without evaluating them. Check the directory
+// binding and every invocation, including pipeline and fallback branches.
+const bridgeTarget = 'node_modules/@devcodex/codex-bridge/scripts/cli.mjs';
+function matchesWindowsShim(file, text) {
+  const lines = text.split('\n').map(line => line.trim()).filter(Boolean);
+  const target = '"$basedir/' + bridgeTarget + '"';
+  let expected;
+  if (file.endsWith('.cmd')) {
+    const last = lines.pop()?.match(/^endLocal & goto #_undefined_# 2>NUL \|\| title %COMSPEC% & "%_prog%" +"%(?:dp0%|~dp0)\\([^"]+)" %\*$/);
+    if (last?.[1] !== bridgeTarget.replaceAll('/', '\\')) return false;
+    expected = ['@ECHO off', 'GOTO start', ':find_dp0', 'SET dp0=%~dp0', 'EXIT /b', ':start',
+      'SETLOCAL', 'CALL :find_dp0', 'IF EXIST "%dp0%\\node.exe" (', 'SET "_prog=%dp0%\\node.exe"',
+      ') ELSE (', 'SET "_prog=node"', 'SET PATHEXT=%PATHEXT:;.JS;=;%', ')'];
+  } else if (file.endsWith('.ps1')) {
+    const branch = node => [
+      'if ($MyInvocation.ExpectingInput) {', '$input | & "' + node + '" ' + target + ' $args',
+      '} else {', '& "' + node + '" ' + target + ' $args', '}', '$ret=$LASTEXITCODE'
+    ];
+    expected = ['#!/usr/bin/env pwsh', '$basedir=Split-Path $MyInvocation.MyCommand.Definition -Parent',
+      '$exe=""', 'if ($PSVersionTable.PSVersion -lt "6.0" -or $IsWindows) {', '$exe=".exe"', '}',
+      '$ret=0', 'if (Test-Path "$basedir/node$exe") {', ...branch('$basedir/node$exe'),
+      '} else {', ...branch('node$exe'), '}', 'exit $ret'];
+  } else {
+    expected = ['#!/bin/sh', 'basedir=$(dirname "$(echo "$0" | sed -e \'s,\\\\,/,g\')")',
+      'case `uname` in', '*CYGWIN*|*MINGW*|*MSYS*)', 'if command -v cygpath > /dev/null 2>&1; then',
+      'basedir=`cygpath -w "$basedir"`', 'fi', ';;', 'esac', 'if [ -x "$basedir/node" ]; then',
+      'exec "$basedir/node" ' + target + ' "$@"', 'else', 'exec node ' + target + ' "$@"', 'fi'];
+  }
+  const commands = file.endsWith('.cmd') ? lines : lines.filter(line => !line.startsWith('# '))
+    .map(line => line.replace(/ +(?="\$basedir\/node_modules\/)/, ' '));
+  return commands.length === expected.length && expected.every((line, i) => commands[i] === line);
+}
+
+async function shimFiles(install, os) {
+  if (os === 'win32') {
+    const entry = path.join(install.bin, bridgeTarget);
+    if (!samePath(entry, install.entry) || !samePath(await realpath(entry), entry) ||
+        !(await lstat(entry)).isFile()) throw prefixError();
+  }
+  return Promise.all(shimPaths(install, os).map(async file => {
     const info = await lstat(file);
-    if (process.platform !== 'win32') {
+    if (os !== 'win32') {
       if (!info.isSymbolicLink() || !samePath(await realpath(file), install.entry)) throw prefixError();
       return null;
     }
     if (!info.isFile() || info.nlink !== 1 || info.size < 1 || info.size > 8192 ||
         !samePath(await realpath(file), file)) throw prefixError();
     const text = (await readFile(file, 'utf8')).replaceAll('\r\n', '\n');
-    if (!/node_modules[\\/]@devcodex[\\/]codex-bridge[\\/]scripts[\\/]cli\.mjs/i.test(text)) throw prefixError();
+    if (!matchesWindowsShim(file, text)) throw prefixError();
     return text;
   }));
 }
 
-export async function verifyShims(install, staged) {
-  const actual = await shimFiles(install).catch(() => { throw prefixError(); });
+export async function verifyShims(install, staged, os = process.platform) {
+  const actual = await shimFiles(install, os).catch(() => { throw prefixError(); });
   if (staged) {
-    const expected = await shimFiles(staged);
+    const expected = await shimFiles(staged, os);
     if (JSON.stringify(actual) !== JSON.stringify(expected)) throw prefixError();
   }
   return actual;

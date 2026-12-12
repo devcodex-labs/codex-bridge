@@ -41,14 +41,82 @@ function terminal(tty = false) {
   return { stdin, stdout, stderr };
 }
 
-async function createInstall(prefix, version) {
-  const install = installationLayout(prefix);
+// npm cmd-shim 8 output for the package's Node shebang. Read as data only.
+const windowsShims = {
+  '.cmd': `@ECHO off
+GOTO start
+:find_dp0
+SET dp0=%~dp0
+EXIT /b
+:start
+SETLOCAL
+CALL :find_dp0
+
+IF EXIST "%dp0%\\node.exe" (
+  SET "_prog=%dp0%\\node.exe"
+) ELSE (
+  SET "_prog=node"
+  SET PATHEXT=%PATHEXT:;.JS;=;%
+)
+
+endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\\node_modules\\@devcodex\\codex-bridge\\scripts\\cli.mjs" %*
+`,
+  '.ps1': `#!/usr/bin/env pwsh
+$basedir=Split-Path $MyInvocation.MyCommand.Definition -Parent
+
+$exe=""
+if ($PSVersionTable.PSVersion -lt "6.0" -or $IsWindows) {
+  # Fix case when both the Windows and Linux builds of Node
+  # are installed in the same directory
+  $exe=".exe"
+}
+$ret=0
+if (Test-Path "$basedir/node$exe") {
+  # Support pipeline input
+  if ($MyInvocation.ExpectingInput) {
+    $input | & "$basedir/node$exe"  "$basedir/node_modules/@devcodex/codex-bridge/scripts/cli.mjs" $args
+  } else {
+    & "$basedir/node$exe"  "$basedir/node_modules/@devcodex/codex-bridge/scripts/cli.mjs" $args
+  }
+  $ret=$LASTEXITCODE
+} else {
+  # Support pipeline input
+  if ($MyInvocation.ExpectingInput) {
+    $input | & "node$exe"  "$basedir/node_modules/@devcodex/codex-bridge/scripts/cli.mjs" $args
+  } else {
+    & "node$exe"  "$basedir/node_modules/@devcodex/codex-bridge/scripts/cli.mjs" $args
+  }
+  $ret=$LASTEXITCODE
+}
+exit $ret
+`,
+  '': `#!/bin/sh
+basedir=$(dirname "$(echo "$0" | sed -e 's,\\\\,/,g')")
+
+case \`uname\` in
+    *CYGWIN*|*MINGW*|*MSYS*)
+        if command -v cygpath > /dev/null 2>&1; then
+            basedir=\`cygpath -w "$basedir"\`
+        fi
+    ;;
+esac
+
+if [ -x "$basedir/node" ]; then
+  exec "$basedir/node"  "$basedir/node_modules/@devcodex/codex-bridge/scripts/cli.mjs" "$@"
+else\x20
+  exec node  "$basedir/node_modules/@devcodex/codex-bridge/scripts/cli.mjs" "$@"
+fi
+`
+};
+
+async function createInstall(prefix, version, os = process.platform) {
+  const install = installationLayout(prefix, os);
   await mkdir(path.dirname(install.entry), { recursive: true, mode: 0o700 });
   await mkdir(install.bin, { recursive: true, mode: 0o700 });
   await writeFile(install.entry, version);
-  if (win) {
-    for (const name of ['codex-bridge', 'codex-bridge.cmd', 'codex-bridge.ps1']) {
-      await writeFile(path.join(install.bin, name), 'node_modules/@devcodex/codex-bridge/scripts/cli.mjs');
+  if (os === 'win32') {
+    for (const [suffix, text] of Object.entries(windowsShims)) {
+      await writeFile(path.join(install.bin, 'codex-bridge' + suffix), suffix === '.cmd' ? text.replaceAll('\n', '\r\n') : text);
     }
   } else await symlink(path.relative(install.bin, install.entry), path.join(install.bin, 'codex-bridge'));
   return install;
@@ -190,6 +258,42 @@ test('npm layout verifies this prefix and shim, independent of cwd and other Nod
     assert.equal(await privatePrefix(other), false);
     await chmod(other.packageRoot, 0o700);
   }
+});
+
+test('Windows npm shims must target this scoped package in every branch and match staging', async t => {
+  const root = await fixture(t);
+  const live = await createInstall(path.join(root, 'First Node'), '1.1.2', 'win32');
+  const other = await createInstall(path.join(root, 'Other Node'), '1.1.1', 'win32');
+  const verify = staged => verifyShims(live, staged, 'win32');
+  const target = 'node_modules/@devcodex/codex-bridge/scripts/cli.mjs';
+  await verify(other);
+  for (const [suffix, text] of Object.entries(windowsShims)) {
+    const file = path.join(live.bin, 'codex-bridge' + suffix);
+    const relative = suffix === '.cmd' ? '%dp0%\\' + target.replaceAll('/', '\\') : '$basedir/' + target;
+    assert.ok(text.includes(relative));
+    const redirected = text.replace(suffix === '.cmd' ? 'SET dp0=%~dp0' :
+      suffix === '.ps1' ? '$basedir=Split-Path $MyInvocation.MyCommand.Definition -Parent' : /^basedir=.*$/m, 'basedir=other');
+    for (const invalid of [target, other.entry, redirected, text.replace(relative, other.entry),
+      text.replace('@devcodex', '@another'), text.replace('cli.mjs', 'cli.mjs.old'),
+      text.replace(relative, '../' + target), text.replace(relative, 'C:\\Other Node\\' + target) + '\n# ' + relative]) {
+      await writeFile(file, invalid);
+      await assert.rejects(verify(), { code: 'update-prefix-unverified' });
+    }
+    await writeFile(file, text.replaceAll('\n', '\r\n'));
+    await verify(other);
+    await writeFile(file, text + '\n');
+    await verify();
+    await assert.rejects(verify(other), { code: 'update-prefix-unverified' });
+    await writeFile(file, text);
+  }
+  const cmd = path.join(live.bin, 'codex-bridge.cmd');
+  await writeFile(cmd, windowsShims['.cmd'].replace('  "%dp0%\\node_modules', ' "%~dp0\\node_modules'));
+  await verify();
+  await assert.rejects(verify(other), { code: 'update-prefix-unverified' });
+  await writeFile(cmd, windowsShims['.cmd']);
+  await verify(other);
+  await assert.rejects(verifyShims({ ...live, entry: other.entry }, undefined, 'win32'),
+    { code: 'update-prefix-unverified' });
 });
 
 test('prefix gate excludes concurrent attempts and requires reconciliation of a pending transaction', async t => {
