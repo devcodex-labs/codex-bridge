@@ -6,7 +6,7 @@ Install and sign in to the official Codex CLI on this Mac. Bridge accepts the of
 
 Follow the same [first connection instructions](../../README.md#quick-start) with a dedicated Tunnel. The launcher uses the pinned Tunnel Runtime-only 0.0.21. Bridge stores private state under `~/Library/Application Support/CodexBridge`. With the built-in configuration, start creates and uses `~/workspace`. Use one consistent `--config PATH` for commands targeting an alternate instance.
 
-- `codex-bridge configure` verifies credentials locally and starts the selected instance. `codex-bridge config edit` opens a local terminal editor from `VISUAL`, `EDITOR`, or the available terminal defaults.
+- `codex-bridge configure` verifies credentials locally and starts the selected instance. `codex-bridge config edit` opens a local terminal editor from `VISUAL`, `EDITOR`, or the available terminal defaults. It creates `{}` only if missing. The default `~/Library/Application Support/CodexBridge/config.json` then keeps `~/workspace` and read-only access.
 - `codex-bridge start` registers a temporary job with your user launchd session. It can survive closing the shell. If that domain is unavailable, use `codex-bridge start --foreground` in a local terminal. Press Ctrl+C there to stop it.
 - Use `codex-bridge status`, `logs`, and `doctor` to inspect the selected instance. Check pending tasks and approvals before using `stop` or `restart` for a verified background instance.
 - Login startup is opt-in. `codex-bridge autostart enable` creates a private LaunchAgent for the next graphical login. `autostart status` checks registration and `autostart disable` removes the login registration. Use `stop` to stop a running job separately.

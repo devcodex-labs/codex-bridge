@@ -156,7 +156,9 @@ Describe the task in natural language. The host proceeds within your existing au
 - **Follow up on work:** “Check the progress of the existing task and show its elapsed time. Continue using the same Codex session.” The progress card can refresh while work runs and show the native duration when available.
 - **Plan before editing:** “Use Plan mode to propose a migration. Ask me which compatibility path to keep before proceeding.” If native Codex presents a question, choose or provide your answer in ChatGPT.
 
-You can request a native model and reasoning effort supported by your Codex installation. When you request approval from the card, managed mode opens a confirmation window on your local Windows desktop. Review the action, type the displayed challenge and choose **Allow**. Closing the window, cancelling or timing out grants no approval. Foreground mode uses the local console. Codex automatic review may handle eligible requests if configured.
+You can choose the target device’s Codex model and reasoning effort for a stage. For example, “Use `xhigh` for this review if supported. Restore the previous settings on the next authorized turn.” Confirming a choice grants no permission to implement and leaves ChatGPT and device configuration unchanged. [Stage choices and recovery](docs/architecture.md#choose-a-model-reasoning-effort-and-mode)
+
+When you request approval from the card, managed mode opens a confirmation window on your local Windows desktop. Review the action, type the displayed challenge and choose **Allow**. Closing the window, cancelling or timing out grants no approval. Foreground mode uses the local console. Codex automatic review may handle eligible requests if configured.
 
 ### Use Chrome DevTools MCP for browser tasks
 
@@ -183,7 +185,7 @@ Install Chrome or Chromium and register Chrome DevTools MCP in the **same machin
 
 ## Configure a project
 
-Run `codex-bridge config edit`. Windows uses Notepad. Ubuntu uses a local editor from `VISUAL` or `EDITOR` or an available terminal editor.
+Run `codex-bridge config edit`. Windows uses Notepad. Ubuntu and macOS use a local editor from `VISUAL` or `EDITOR` or an available terminal editor.
 
 With no explicit config, the command opens the default `config.json` for your platform.
 
@@ -191,9 +193,9 @@ With no explicit config, the command opens the default `config.json` for your pl
 codex-bridge config edit
 ```
 
-The editor preserves existing files. If the file is missing, it creates an advanced template with `danger-full-access`, `on-request`, `auto_review`, and `high`. **Review and adjust it before starting.** See [config.example.json](config.example.json) for the advanced template.
+For a missing file, `config edit` creates `{}`. This keeps `read-only`, the platform workspace and `high` effort for new Threads. It sets no model or approval preferences. Existing files open unchanged, even with invalid JSON. The optional [advanced example](config.example.json) enables `danger-full-access` and automatic review of eligible requests. Check its paths, permissions and model before copying it.
 
-- Set `allowedRoots` to existing absolute directories. A Thread can use a listed root or a directory whose resolved path is inside it. The native sandbox sets filesystem and network permissions.
+- To choose other workspaces, set `allowedRoots` to existing absolute directories. A Thread can use a listed root or a directory whose resolved path is inside it. The native sandbox sets filesystem and network permissions.
 - Choose `read-only` for inspection, `workspace-write` for edits under native workspace rules, or `danger-full-access` only when you intend to grant the local user's file and network access.
 - New sessions default to `high` reasoning effort. Set `xhigh` explicitly only where native Codex supports it.
 

@@ -64,6 +64,9 @@ function input(value) {
 
 function selection(value, name, maximum, nullable = true) {
   if (nullable && value === null) return null;
+  if (value === 'hight' && (name === 'effort' || name === 'reasoning_effort')) {
+    fail('Invalid effort "hight". Did you mean "high"? Check model/list for supported efforts');
+  }
   if (/[\s\u0000-\u001f\u007f]/u.test(text(value, maximum))) fail('Invalid ' + name);
   return value;
 }

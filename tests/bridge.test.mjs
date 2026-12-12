@@ -207,7 +207,7 @@ class FixtureConnection extends EventEmitter {
       }
       if (method === 'turn/steer') return { result: { turnId: p.expectedTurnId } };
       if (method === 'turn/interrupt') { this.complete(p.threadId, p.turnId, 'interrupted'); return { result: {} }; }
-      if (method === 'model/list') return { result: { data: [{ apiKey: 'hidden', preview: 'private-test-secret' }] } };
+      if (method === 'model/list') return { result: this.modelPage?.(p) ?? { data: [{ apiKey: 'hidden', preview: 'private-test-secret' }] } };
       if (method === 'collaborationMode/list') return { result: { data: this.collaborationPresets, unexpected: 'private' } };
       throw new Error('Unexpected fixture method');
     });
@@ -2461,6 +2461,29 @@ test('MCP forwards only the supplied text per Thread and scoped history exposes 
   assert.equal(connection.history.filter(row => row.method === 'turn/start').length, 2);
 });
 
+test('model catalog pages stay scoped and Thread reads do not invent model evidence', async t => {
+  const { bridge, connection, a, start } = await fixture(t);
+  const entry = { model: 'other', supportedReasoningEfforts: [{ reasoningEffort: 'future-effort' }] };
+  connection.modelPage = ({ cursor }) => cursor === 'page2' ? { data: [entry], nextCursor: null }
+    : { data: [{ model: 'first', isDefault: true }], nextCursor: 'page2' };
+  const list = (expectedEpoch, cursor) => bridge.query({ method: 'model/list', expectedEpoch, params: cursor ? { cursor } : {} });
+  const first = (await list('e')).result;
+  assert.equal(first.data[0].isDefault, true);
+  assert.equal(first.nextCursor, 'page2');
+  await assert.rejects(list('old', first.nextCursor), /epoch/i);
+  assert.deepEqual((await list('e', first.nextCursor)).result, { data: [entry], nextCursor: null });
+  assert.deepEqual(connection.history.map(row => row.method), ['model/list', 'model/list']);
+
+  const threadId = await start(a);
+  const read = async () => (await bridge.query({ method: 'thread/read', expectedEpoch: 'e', params: { threadId } })).result.thread;
+  assert.equal((await read()).model, undefined);
+  Object.assign(connection.threads.get(threadId), { model: 'observed', reasoningEffort: 'low' });
+  const observed = await read();
+  assert.equal(observed.model, 'observed');
+  assert.equal(observed.reasoningEffort, 'low');
+  assert.equal(connection.history.some(row => row.method === 'turn/start'), false);
+});
+
 test('Turn dispatch validates task settings and sends normalized Plan and Default overrides on idle Threads', async t => {
   const fields = new Map(protocolFields);
   fields.set('turn/start', new Set([...fields.get('turn/start'), 'model', 'effort', 'collaborationMode']));
@@ -2476,6 +2499,13 @@ test('Turn dispatch validates task settings and sends normalized Plan and Defaul
   const threadId = await start(a);
   const input = { threadId, input: turnInput };
   const model = 'catalog-model', effort = 'catalog-effort';
+  for (const invalid of [{ effort: 'hight' },
+    { collaborationMode: { mode: 'plan', settings: { model, reasoning_effort: 'hight' } } }]) {
+    const rejected = await call('turn/start', { ...input, ...invalid });
+    assert.equal(rejected.error.code, 'requestRejected');
+    assert.match(rejected.error.message, /hight.*"high".*model\/list/);
+  }
+  assert.equal(connection.history.some(row => row.method === 'turn/start'), false);
   const ordinary = await call('turn/start', { ...input, model, effort });
   assert.equal(ordinary.state, 'ok');
   assert.deepEqual(connection.history.at(-1).p, requests[0]);
@@ -2490,7 +2520,8 @@ test('Turn dispatch validates task settings and sends normalized Plan and Defaul
   assert.equal(requests.length, 1);
   assert.equal(connection.history.filter(({ method }) => method === 'turn/start').length, 1);
 
-  const plan = await call('turn/start', { ...input, model, effort, collaborationMode: { mode: 'plan', settings: {} } });
+  const review = { model: 'review-model', effort: 'xhigh' };
+  const plan = await call('turn/start', { ...input, ...review, collaborationMode: { mode: 'plan', settings: {} } });
   assert.equal(plan.state, 'ok');
   const native = requests[1];
   assert.deepEqual(connection.history.at(-1).p, native);
@@ -2498,7 +2529,7 @@ test('Turn dispatch validates task settings and sends normalized Plan and Defaul
   assert.deepEqual(native.sandboxPolicy, { type: 'readOnly', networkAccess: false });
   assert.equal(native.approvalPolicy, 'on-request');
   assert.deepEqual(native.collaborationMode, {
-    mode: 'plan', settings: { model, reasoning_effort: effort, developer_instructions: null }
+    mode: 'plan', settings: { model: review.model, reasoning_effort: review.effort, developer_instructions: null }
   });
   assert.equal(Object.hasOwn(native, 'model') || Object.hasOwn(native, 'effort'), false);
 
@@ -2508,7 +2539,10 @@ test('Turn dispatch validates task settings and sends normalized Plan and Defaul
   connection.complete(threadId, plan.result.turn.id);
   assert.equal((await call('turn/start', next)).state, 'ok');
   assert.equal(connection.history.at(-1).p.threadId, threadId);
-  assert.deepEqual(connection.history.at(-1).p.collaborationMode, { ...native.collaborationMode, mode: 'default' });
+  assert.deepEqual(connection.history.at(-1).p.collaborationMode, {
+    mode: 'default', settings: { model, reasoning_effort: effort, developer_instructions: null }
+  });
+  assert.equal(connection.history.filter(row => row.method === 'turn/start').length, 3);
 });
 
 test('bounded history sends stable native defaults and validates pagination fields once', async t => {

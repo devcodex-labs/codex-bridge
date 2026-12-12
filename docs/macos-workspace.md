@@ -6,7 +6,7 @@ v1.2.0 候选面向 Intel 和 Apple Silicon，要求 Node.js 22.13.0 或以上�
 
 按[首次连接说明](../README.zh-CN.md#快速开始)配置独立 Tunnel。启动器使用固定的 Tunnel Runtime-only 0.0.21。Bridge 私有状态保存在 `~/Library/Application Support/CodexBridge`，内建配置启动时创建并使用 `~/workspace`。选择其他实例时，所有命令使用同一个 `--config PATH`。
 
-- `codex-bridge configure` 本地验证凭据并启动实例。`codex-bridge config edit` 按 `VISUAL`、`EDITOR` 和可用的终端编辑器顺序打开配置。
+- `codex-bridge configure` 本地验证凭据并启动实例。`codex-bridge config edit` 按 `VISUAL`、`EDITOR` 和可用的终端编辑器顺序打开配置。 仅在文件缺失时创建 `{}`。默认配置 `~/Library/Application Support/CodexBridge/config.json` 此时仍使用 `~/workspace` 和只读策略。
 - `codex-bridge start` 在当前用户 launchd 域临时注册后台任务，关闭 shell 后仍可运行。用户域不可用时，在本机终端运行 `codex-bridge start --foreground`，在原终端按 Ctrl+C 停止。
 - 用 `codex-bridge status`、`logs`、`doctor` 查看实例。确认待处理任务和审批后，再对已核实的后台实例执行 `stop` 或 `restart`。
 - 默认关闭登录自启。`codex-bridge autostart enable` 为下次图形登录准备私有 LaunchAgent。`autostart status` 查看注册，`autostart disable` 移除登录注册。需要停止已运行任务时另行使用 `stop`。

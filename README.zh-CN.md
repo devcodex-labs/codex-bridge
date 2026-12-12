@@ -156,7 +156,9 @@ Business 由管理员或所有者创建和发布。Enterprise/Edu 的管理员�
 - **跟进已有任务：**「检查现有任务的进展和耗时，继续使用同一个 Codex 会话。」运行中可刷新进度卡；原生耗时可用时会显示。
 - **先规划再修改：**「用 Plan 模式提出迁移方案，继续前问我保留哪种兼容路径。」如果原生 Codex 提问，可在 ChatGPT 中选择或填写答案。
 
-你可以指定本机 Codex 支持的原生模型和推理强度。从审批卡发起确认后，托管模式会在本机 Windows 桌面打开确认窗口。核对操作、键入窗口提示的确认指令，再点击 **Allow**。关闭、取消或超时均不会批准。前台模式继续使用本机控制台。若已配置原生自动审查，符合条件的请求可能由 Codex 自动处理。
+你可以为某个阶段选择目标设备的 Codex 模型和推理强度。例如，“本轮复审若支持就用 `xhigh`，下一次获授权的新轮次恢复原设置。”确认选模不授权实施，也不改变 ChatGPT 或设备配置。[阶段选模与恢复](docs/architecture.zh-CN.md#选择模型推理强度与协作模式)
+
+从审批卡发起确认后，托管模式会在本机 Windows 桌面打开确认窗口。核对操作、键入窗口提示的确认指令，再点击 **Allow**。关闭、取消或超时均不会批准。前台模式继续使用本机控制台。若已配置原生自动审查，符合条件的请求可能由 Codex 自动处理。
 
 ### 接入 Chrome DevTools MCP
 
@@ -183,7 +185,7 @@ Business 由管理员或所有者创建和发布。Enterprise/Edu 的管理员�
 
 ## 配置自己的项目
 
-执行 `codex-bridge config edit`。Windows 使用记事本。Ubuntu 使用 `VISUAL`、`EDITOR` 指定的本机编辑器或可用的终端编辑器。
+执行 `codex-bridge config edit`。Windows 使用记事本。Ubuntu 和 macOS 使用 `VISUAL`、`EDITOR` 指定的本机编辑器或可用的终端编辑器。
 
 未指定配置时，命令打开当前平台的默认 `config.json`。
 
@@ -191,9 +193,9 @@ Business 由管理员或所有者创建和发布。Enterprise/Edu 的管理员�
 codex-bridge config edit
 ```
 
-编辑器会保留已有文件。缺少文件时会创建高级模板，采用 `danger-full-access`、`on-request`、`auto_review` 和 `high`。**启动前请核对并调整。** 高级模板见 [config.example.json](config.example.json)。
+文件缺失时，`config edit` 创建 `{}`，沿用 `read-only`、平台默认工作区和新会话的 `high` 推理强度，不指定模型或审批偏好。即使 JSON 无效，已有文件也原样打开。可选的[高级示例](config.example.json) 启用 `danger-full-access` 和符合条件的请求自动审查，复制前请核对路径、权限和模型。
 
-- 将 `allowedRoots` 设为已存在的绝对目录。Thread 可以使用列表中的根目录，或实际路径位于其中的子目录。文件和网络权限由原生沙箱决定。
+- 如需其他工作区，将 `allowedRoots` 设为已存在的绝对目录。Thread 可以使用列表中的根目录，或实际路径位于其中的子目录。文件和网络权限由原生沙箱决定。
 - 仅检查代码时用 `read-only`。按原生工作区规则修改时用 `workspace-write`。只有明确需要授予当前用户的文件和网络访问能力时才用 `danger-full-access`。
 - 新会话默认使用 `high` 推理强度。仅在原生 Codex 支持时显式设为 `xhigh`。
 

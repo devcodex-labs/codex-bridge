@@ -134,7 +134,7 @@ codex mcp add --env CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS=1 chrome_headless -- $n
 
 `config.example.json` 是高级模板，启用 `danger-full-access`，配置符合条件的请求自动审查，以及新会话的模型和推理等级。使用前，必须把 `allowedRoots` 中的 `C:/path/to/your/workspace` 替换为已存在的绝对工作目录。将 `tempArtifactsDir` 改成本机绝对路径，或删除该字段。省略 `codexExecutable` 时，启动器会自动查找。将填写后的模板复制到 `%LOCALAPPDATA%\CodexBridge\config.json`，或显式选择该文件。
 
-运行 `codex-bridge config edit`，即可用记事本打开 `%LOCALAPPDATA%\CodexBridge\config.json`。用 `codex-bridge config edit --config <path>` 编辑其他文件，相对路径以调用目录解析。选中的文件不存在时，命令会复制安装包中的高级模板，并提示在启动 Bridge 前替换工作目录占位符。已有文件保留原内容，JSON 语法无效时会提示并允许在记事本中修复。记事本编辑仅支持 Windows。Tunnel 凭据通过 `codex-bridge configure`设置。
+运行 `codex-bridge config edit`，即可用记事本打开 `%LOCALAPPDATA%\CodexBridge\config.json`。用 `codex-bridge config edit --config <path>` 编辑其他文件，相对路径以调用目录解析。文件缺失时创建 `{}`，保留默认只读工作区和 `high` 推理强度。已有文件原样打开，JSON 无效时也可直接修复。用 `codex-bridge configure` 设置 Tunnel 凭据。
 
 用 `codex-bridge start --config .\config.json` 和 `codex-bridge doctor --config .\config.json`，显式选用当前目录的个人配置。省略该参数时只查 `%LOCALAPPDATA%\CodexBridge\config.json`，该文件不存在时使用内建只读默认值。显式路径缺失或选中的文件无效时启动失败。相对配置路径以调用目录解析，项目目录和自定义产物路径仍须为绝对路径。
 

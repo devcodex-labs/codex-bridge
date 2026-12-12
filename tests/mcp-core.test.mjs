@@ -137,8 +137,17 @@ test('official MCP HTTP discovery, auth, four tools and reconnect', async t => {
     assert.match(text, /designated writer.*Serialize dependent steps and shared writes.*actual input and original evidence.*same commit and working tree changes/);
     assert.match(text, /at least two distinct Threads and evidence of overlapping execution.*missing evidence pending.*Never silently substitute serial work/);
     assert.match(text, /Respect refusals and cancellations.*timeout.*original scope.*old card cannot control a later Turn/);
+    assert.match(text, /latest explicit instruction.*confirmed stage settings.*existing Thread values.*new Thread device defaults.*unspecified new Thread model to Codex/);
+    assert.match(text, /Never switch by inferred complexity.*unresolved choice.*deep review.*implementation confirmation.*device and catalog defaults.*selection, scope, confirm and cancel/);
+    assert.match(text, /xhigh for deep review or high for implementation only if supported.*model then supported effort.*by text.*Clear incompatible effort/);
+    assert.match(text, /preselection are not confirmation.*Do not prompt again.*next Codex stage.*no implementation permission.*neither ChatGPT nor device configuration/);
+    assert.match(text, /Cancellation, no submission, timeout or expiry means no dispatch.*recheck device, epoch, Thread scope and current catalog pair per Thread.*Pause only affected new dispatches/);
+    assert.match(text, /selection, request, timestamped thread\/read values.*unknown.*actual outcome.*record prior values.*restore explicitly on the next authorized turn\/start unless superseded/);
+    assert.match(text, /Never send an empty Turn.*turn\/steer nor progress reads change settings/);
   }
   for (const text of [advisory, description('codex_query'), description('codex_call')]) {
+    assert.match(text, /target device and current epoch.*defaultModel and defaultReasoningEffort.*every model\/list page using nextCursor as cursor.*native catalog default/);
+    assert.match(text, /supportedReasoningEfforts\[\]\.reasoningEffort without a fixed list.*hight suggest high without autocorrecting/);
     assert.match(text, /full plan\.text or complete proposal message.*thread\/items\/list.*nextCursor.*original position.*Stop on missing/);
     assert.match(text, /Progress steps and native completion cannot replace.*requirements, necessity, scope, compatibility, failure recovery and acceptance criteria/);
   }

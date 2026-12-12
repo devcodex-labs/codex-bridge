@@ -150,9 +150,15 @@ Bridge 在用户数据根目录的 `task-registry/bindings.json` 保存最多 1,
 
 ### 选择模型、推理强度与协作模式
 
-在 ChatGPT Chat 派发任务前，用当前 epoch 查询 `model/list`。按每个模型返回的 `supportedReasoningEfforts` 选择有效组合。`includeHidden` 默认为 `false`，需要分页时使用 `cursor` 与 `limit`。模型可用性以原生 Codex 返回为准。
+宿主优先遵循本次明确指令，其次采用已确认的阶段设置。否则已有 Thread 沿用原值，新建 Thread 使用 `bridge/status` 中的设备默认值。未指定 `defaultModel` 时由原生 Codex 选择。设备默认值仅用于新建 Thread，恢复旧 Thread 不会重置设置。
 
-普通执行可在 `turn/start.params` 中传入 `model` 和 `effort`。省略时继承 Thread 的当前设置。显式设置会用于当前 Turn，并成为同一 Thread 后续 Turn 的默认值。`turn/steer` 不接受这两个覆盖字段。本机的 `defaultModel` 与 `defaultReasoningEffort` 仍用于新建 Thread。
+正式深度复审前或确认实施时，只有选模仍待决策才展示目标设备、设备默认值、原生目录默认值、阶段建议、当前选择、适用范围及**确认**和**取消**。宿主支持时优先使用联动控件，否则先选模型再选支持的档位，也可用等义文字。换模型时清除不兼容的档位。仅在支持时建议深度复审用 `xhigh`、实施用 `high`，不得按推测的难度自动切换。推荐和预选都需确认。已确认且未变化的阶段不重复询问。取消、未提交、超时或过期均不派发。选模不授权实施。
+
+每个 Thread 分别核对，并行时也一样。在目标设备和当前 epoch 下读取 `model/list`，将 `nextCursor` 作为 `cursor` 读完全部页面。`includeHidden` 默认为 `false`。发送前复核作用域与所选模型的 `supportedReasoningEfforts[].reasoningEffort`。证据缺失、过期或不兼容时，只暂停受影响的新派发。Bridge 校验请求字段、原生协议和作用域，拒绝拼写错误 `hight` 并提示核对 `high`。宿主负责核实实时组合，Bridge 不维护固定模型或档位清单。
+
+普通执行在 `turn/start.params` 传入 `model` 和 `effort`，省略则继承 Thread 当前设置。选择仅针对目标设备上 Codex 的下一阶段，不改变 ChatGPT 或设备配置，但覆盖值会在同一 Thread 延续。若只临时覆盖，先核实并记下原值，下一次获授权开启新 Turn 时显式恢复，若有更新指令则优先遵循。不得为恢复设置发送空轮次。`turn/steer` 和进度查询均不改变设置。
+
+分别报告用户选择、实际请求、`thread/read` 读值及读取时间、实际结果。缺失字段标为未知。事后读值不能证明之前某个 Turn 实际使用的模型。宿主控件及确认行为需单独验证。
 
 若 `bridge/status.methods` 包含 `collaborationMode/list`，可用空参数查询 Codex 的 Plan 和 Default 预设。Plan 是协作模式。以原生预设为参考，从 `model/list` 选择模型和该模型支持的推理强度。比如使用当前 epoch、新请求 key 和下列 `params` 派发 `turn/start`，之后通过 `codex_receive` 跟进原生事件与结果。
 

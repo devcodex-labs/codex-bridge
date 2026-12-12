@@ -16,7 +16,7 @@ import { parseCommand } from '../scripts/cli.mjs';
 import { probeChromeAttachment } from '../scripts/chrome-doctor.mjs';
 import { filteredEnvironment } from '../src/app-server.mjs';
 import { runCommand } from '../src/launcher/commands.mjs';
-import { digest, editConfig, LauncherError, loadInstanceConfig, selectInstance, userDataRoot } from '../src/launcher/config.mjs';
+import { defaultWorkspace, digest, editConfig, LauncherError, loadInstanceConfig, selectInstance, userDataRoot } from '../src/launcher/config.mjs';
 import { collectCredentials, commitCredentials, savedCredentials, savedToken } from '../src/launcher/credentials.mjs';
 import { installLauncherCodex, linuxCodexVersion } from '../src/launcher/native.mjs';
 import { platform, platforms } from '../src/launcher/platform/index.mjs';
@@ -89,6 +89,7 @@ test('public command grammar rejects historical, duplicated and incomplete optio
   assert.equal(help.status, 0);
   assert.match(help.stdout, /dedicated Tunnel/);
   assert.match(help.stdout, /config edit/);
+  assert.match(help.stdout, /creates \{\} only for a missing file.*read-only/);
   const version = spawnSync(process.execPath, [bin, '--version'], { encoding: 'utf8', windowsHide: true });
   assert.equal(version.status, 0);
   assert.match(version.stdout, /^\d+\.\d+\.\d+\r?\n$/);
@@ -328,32 +329,64 @@ exit 17
   assert.equal(await readFile(path.join(root, 'runtime.yaml'), 'utf8'), '{}\n');
 });
 
+test('configuration paths preserve the platform data root and workspace', async t => {
+  const home = await fixture(t);
+  const local = path.join(home, 'Local');
+  assert.equal(userDataRoot('win32', home, { LOCALAPPDATA: local }), path.join(local, 'CodexBridge'));
+  assert.equal(userDataRoot('linux', home), path.join(home, '.local', 'share', 'CodexBridge'));
+  assert.equal(userDataRoot('darwin', home), path.join(home, 'Library', 'Application Support', 'CodexBridge'));
+  assert.equal(defaultWorkspace(userDataRoot()), path.join(process.platform === 'darwin' ? homedir() : userDataRoot(), 'workspace'));
+});
+
 test('configuration selection survives default creation, broken JSON and port changes', async t => {
   const root = await fixture(t);
   const data = path.join(root, 'CodexBridge');
   const orig = await selectInstance(undefined, root, data);
-  assert.equal((await loadInstanceConfig(orig)).sandbox, 'read-only');
+  const defaults = await loadInstanceConfig(orig);
+  assert.equal(defaults.sandbox, 'read-only');
+  assert.equal(defaults.defaultReasoningEffort, 'high');
+  for (const key of ['allowedRoots', 'tempArtifactsDir', 'defaultModel', 'approvalPolicy', 'approvalsReviewer']) {
+    assert.equal(defaults[key], undefined);
+  }
   await writeFile(path.join(root, 'config.local.json'), '{"port":7654}');
   assert.equal((await loadInstanceConfig(orig)).port, 8765);
   const editor = { findEditor: () => 'fixture', openEditor: (_, file) => assert.equal(file, orig.configPath) };
   await editConfig(orig, editor);
   const content = await readFile(orig.configPath, 'utf8');
-  assert.equal(JSON.parse(content).sandbox, 'danger-full-access');
+  assert.equal(content, '{}\n');
+  assert.deepEqual(await loadInstanceConfig(orig), defaults);
   await editConfig(orig, editor);
   assert.equal(await readFile(orig.configPath, 'utf8'), content);
   const explicit = await selectInstance(orig.configPath, root, data);
   assert.equal(explicit.instanceId, orig.instanceId);
   const custom = await selectInstance('./custom.json', root, data);
+  const customEditor = { ...editor, openEditor: (_, file) => assert.equal(file, custom.configPath) };
+  await editConfig(custom, customEditor);
+  assert.deepEqual(await loadInstanceConfig(custom), defaults);
   await writeFile(custom.configPath, '{"port":9345}');
   assert.equal((await selectInstance(custom.configPath, root, data)).instanceId, custom.instanceId);
   await writeFile(custom.configPath, '{"port":9123}');
+  await editConfig(custom, customEditor);
   assert.equal((await loadInstanceConfig(custom)).port, 9123);
   await writeFile(custom.configPath, '{');
+  await editConfig(custom, customEditor);
+  assert.equal(await readFile(custom.configPath, 'utf8'), '{');
   await assert.rejects(loadInstanceConfig(custom), /Cannot read/);
   assert.equal((await selectInstance(custom.configPath, root, data)).instanceId, custom.instanceId);
   await link(custom.configPath, path.join(root, 'alias.json'));
   await assert.rejects(selectInstance(custom.configPath, root, data), /one hard link/);
   await assert.rejects(selectInstance('tunnel.local.json', root, data), /Bridge configuration file/);
+});
+
+test('configuration suggests high for hight without rewriting or enumerating efforts', async t => {
+  const root = await fixture(t);
+  const instance = await selectInstance('local.json', root, root);
+  const typo = '{"defaultReasoningEffort":"hight"}';
+  await writeFile(instance.configPath, typo, { mode: 0o600 });
+  await assert.rejects(loadInstanceConfig(instance), /defaultReasoningEffort.*hight.*"high".*model\/list/);
+  assert.equal(await readFile(instance.configPath, 'utf8'), typo);
+  await writeFile(instance.configPath, '{"defaultReasoningEffort":"future-effort"}');
+  assert.equal((await loadInstanceConfig(instance)).defaultReasoningEffort, 'future-effort');
 });
 
 const credentialId = 'tunnel_' + 'a'.repeat(32);

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
-import { access, lstat, mkdir, open, readFile, realpath, stat } from 'node:fs/promises';
+import { access, lstat, mkdir, open, realpath, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { localPath } from '../boundary.mjs';
@@ -10,7 +10,6 @@ import { stateDirectory } from './state.mjs';
 import { resolveLauncherCodex } from './native.mjs';
 
 const windows = process.platform === 'win32';
-const template = new URL('../../config.example.json', import.meta.url);
 const absent = error => {
   if (error.code !== 'ENOENT') throw error;
   return null;
@@ -154,11 +153,6 @@ export async function startupSnapshot(instance, deployment, { prepareWorkspace =
 
 async function editTarget(instance) {
   if (!await checkConfigFile(instance.configPath)) {
-    const config = JSON.parse(await readFile(template, 'utf8'));
-    if (!windows) {
-      config.allowedRoots = [path.join(homedir(), 'workspace')];
-      config.tempArtifactsDir = path.join(instance.dataRoot, 'temp-artifacts');
-    }
     let file;
     try {
       if (instance.isDefault) {
@@ -166,8 +160,8 @@ async function editTarget(instance) {
         else await mkdir(instance.dataRoot, { recursive: true, mode: 0o700 });
       }
       file = await open(instance.configPath, 'wx', 0o600);
-      await file.writeFile(JSON.stringify(config, null, 2) + '\n');
-      process.stderr.write('Created an advanced template. Replace allowedRoots with existing absolute directories. Threads can use a listed root or a directory that resolves inside it. danger-full-access grants the current user’s file and network permissions.\n');
+      await file.writeFile('{}\n');
+      process.stderr.write('Created an empty configuration. Defaults use read-only access and the platform workspace.\n');
     } catch (error) {
       if (error.code !== 'EEXIST') throw error;
     } finally {

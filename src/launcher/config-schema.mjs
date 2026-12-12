@@ -77,6 +77,9 @@ export async function readConfig(file, optional) {
       defaultModel.length > 256 || /[\s\u0000-\u001f\u007f]/u.test(defaultModel))) {
     throw new Error('Invalid local defaultModel; expected a model identifier');
   }
+  if (defaultReasoningEffort === 'hight') {
+    throw new Error('Invalid local defaultReasoningEffort "hight". Did you mean "high"? Check model/list for supported efforts');
+  }
   if (typeof defaultReasoningEffort !== 'string' || !/^[a-z][a-z0-9_-]{0,63}$/.test(defaultReasoningEffort)) {
     throw new Error('Invalid local defaultReasoningEffort; use a reasoning effort advertised by model/list');
   }

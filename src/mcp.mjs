@@ -82,12 +82,20 @@ const parallelWork = 'Independent investigations may overlap. Only the designate
 const workflowGuidance = [workflow, planReview, executionReview, parallelWork,
   'Respect refusals and cancellations. After a timeout, reconcile any possible send in the original scope. An old card cannot control a later Turn.'
 ].join(' ');
+const modelCatalog = 'On the target device and current epoch, read bridge/status defaultModel and defaultReasoningEffort and every model/list page using nextCursor as cursor (includeHidden defaults to false). Distinguish the native catalog default from device settings. Use the selected model’s supportedReasoningEfforts[].reasoningEffort without a fixed list. For hight suggest high without autocorrecting.';
+const modelChoice = 'Use the latest explicit instruction, then confirmed stage settings, then existing Thread values or new Thread device defaults. Only thread/start applies device defaults. thread/resume preserves existing settings. Leave an unspecified new Thread model to Codex. Never switch by inferred complexity. ' +
+  'Only for an unresolved choice before deep review or at implementation confirmation, show device, device and catalog defaults, recommendation, selection, scope, confirm and cancel. Suggest xhigh for deep review or high for implementation only if supported. ' +
+  'Prefer linked host controls or offer model then supported effort, including by text. Clear incompatible effort on model change. Suggestions and preselection are not confirmation. Do not prompt again for a confirmed stage. ' +
+  'Selection covers only the next Codex stage on that device, grants no implementation permission and changes neither ChatGPT nor device configuration. Cancellation, no submission, timeout or expiry means no dispatch.';
+const modelDispatch = 'Before sending, recheck device, epoch, Thread scope and current catalog pair per Thread, including parallel work. Pause only affected new dispatches on stale, unknown or incompatible choices. Do not infer a model from a missing default. ' +
+  'Separate selection, request, timestamped thread/read values (missing means unknown) and actual outcome. Overrides persist in that Thread. For a temporary change, verify and record prior values first and restore explicitly on the next authorized turn/start unless superseded. Never send an empty Turn. Neither turn/steer nor progress reads change settings.';
 const instructions = [
   // Keep the essentials together for hosts that preview only the first 512 characters.
   'The host independently analyzes requirements and architecture and judges acceptance. Codex executes. Bridge checks scope. Refresh is read-only. Writes need authorization. Never replay unknown writes. One writer.',
   'Users set workflow, order, review count, serial or parallel work and stops. Share the same versioned requirements and candidate. Check actual input, code and diff.',
   'Set roles, scope, exclusions and counterexamples. Readback cannot prove acceptance. On changes, pause, reject stale results and recheck.',
   workflowGuidance,
+  modelChoice, modelCatalog, modelDispatch,
   'Question necessity and scope. Review sources and decide from evidence.',
   stepDispatch, stepEvidence,
   'Use authorized requirements, source, diffs and test evidence directly when available. Ask Codex for scoped original evidence when needed. Delegation, summaries, review votes and native completion cannot establish an independent host judgment. State material evidence gaps and choose extra verification according to risk and the evidence needed.',
@@ -107,7 +115,7 @@ const instructions = [
 const tools = [
   ['codex_query', 'query', true,
     'Read native scoped state. First call bridge/status for the current epoch and configured tempArtifactsDir root. ' +
-    'Before choosing task settings, use model/list (includeHidden defaults to false) and check supportedReasoningEfforts for the chosen model. ' +
+    modelCatalog + ' ' +
     'If bridge/status lists collaborationMode/list, query it with empty params for the native Plan and Default presets. ' +
     'If thread/goal/get is listed, read Goal metadata using an admitted threadId and current epoch. ' +
     'thread/read defaults to metadata only and can include the read-only artifactDirectory. ' +
@@ -118,7 +126,7 @@ const tools = [
     'Browser MCP tools run inside native Codex when available. Bridge does not invoke them directly. ' +
     'Use thread/unsubscribe with threadId only when the person explicitly asks to release the idle Thread for all Chats on this Bridge connection. ' +
     'Successful thread/start and thread/resume RPC envelopes can include the read-only artifactDirectory when configured. ' +
-    'Set model and effort on turn/start using model/list. Omit them to inherit the Thread settings. Changes also become defaults for later Turns in the same Thread. turn/steer cannot change them. ' +
+    'Set model and effort on turn/start or omit them to inherit Thread settings. ' + modelChoice + ' ' + modelCatalog + ' ' + modelDispatch + ' ' +
     'Plan is a collaboration mode. If collaborationMode/list is available, set turn/start collaborationMode to {mode: "plan", settings: {model, reasoning_effort}}. ' +
     'Top-level model and effort fill missing settings. Values supplied in both places must match. Explicit mode "default" resets Plan. Codex supplies the built-in developer instructions. ' +
     'Turn input is forwarded as supplied. For tasks that need temporary files, specify the user’s destination or use artifactDirectory in the task itself. Existing write permissions apply. ' +
