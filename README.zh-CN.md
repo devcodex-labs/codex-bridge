@@ -234,7 +234,7 @@ v1.2.0 候选新增 `codex-bridge update`（快捷别名 `--update`）。`codex-
 
 自动更新要求可核实的 npm 全局安装，prefix 由当前账号私有且可写。请先处理待审批和任务，正常停止使用该安装的所有实例，并临时禁用这些实例的登录自启。更新器检查已知实例，遇到活动、并发或归属不明时退出。成功后可按原意恢复自启，准备好再手动启动。共享或归属不明的 prefix 使用与目标 Node 安装对应的 npm，并显式指定 prefix。源码工作区通过 Git 更新。
 
-更新器使用已校验的 npm 官方归档，暂存时禁用生命周期脚本。出现 `update-rolled-back` 表示旧版 CLI 已复验。出现 `update-recovery-required` 时保留报告的日志和备份，确认受影响实例全部停止，然后检查 `PREFIX/.codex-bridge-update/transaction.json`。将不完整的新包移开，把日志中记录的旧包目录恢复到 `packageRoot`，再通过该 prefix 的 CLI 检查 `--version`。旧包备份缺失时，可用日志记录的原稳定版本恢复：
+更新器使用已校验的 npm 官方归档，暂存时禁用生命周期脚本。出现 `update-rolled-back` 表示旧版 CLI 已复验。出现 `update-recovery-required` 时保留报告的日志和备份，确认受影响实例全部停止，然后检查 `PREFIX/.codex-bridge-update/transaction.json`。按日志检查现有包或备份是否为原版本。必要时移开不完整的包，将备份恢复到 `packageRoot`。将暂存的 shim 移回日志记录的空缺位置，再通过该 prefix 的 CLI 检查 `--version`。旧包或 shim 无法恢复时，用日志记录的原稳定版本重新安装。
 
 ```sh
 npm install --global --prefix YOUR_PREFIX --ignore-scripts --registry https://registry.npmjs.org/ @devcodex/codex-bridge@PREVIOUS_VERSION

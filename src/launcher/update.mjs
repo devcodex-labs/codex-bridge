@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { lstat, mkdtemp, readFile, realpath, rename, rm, unlink, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { pathToFileURL } from 'node:url';
@@ -7,7 +7,7 @@ import { isMainThread, parentPort, Worker, workerData } from 'node:worker_thread
 import pkg from '../../package.json' with { type: 'json' };
 import { stableVersion } from '../deployment.mjs';
 import { LauncherError } from './config.mjs';
-import { assertInstallationIdle, installationGate, installationLayout, matchInstallation, privatePrefix,
+import { assertInstallationIdle, installationGate, installationLayout, matchInstallation, privatePrefix, shimPaths,
   verifyCurrentPackage, verifyShims } from './installation.mjs';
 import { run } from './platform/common.mjs';
 import { platform } from './platform/index.mjs';
@@ -182,41 +182,70 @@ async function confirmDowngrade(io, current, target) {
 export async function swapPackage(install, staged, workspace, { current, target, shims, probe = probePackage, move = rename }) {
   const backup = path.join(workspace, 'previous-package');
   const failed = path.join(workspace, 'failed-package');
+  const savedDirectory = path.join(workspace, 'previous-shims');
   const journal = path.join(install.control, 'transaction.json');
+  const shimMoves = shimPaths(install).map(file => ({ file, saved: path.join(savedDirectory, path.basename(file)) }));
+  const hidden = [];
   let interrupted = false;
-  const interrupt = () => { interrupted = true; };
-  const checkSignals = () => { if (interrupted) throw new LauncherError('update-interrupted'); };
-  await writeExclusive(journal, { current, target, packageRoot: install.packageRoot, backup, failed, workspace });
-  process.on('SIGINT', interrupt);
-  process.on('SIGTERM', interrupt);
+  let exposed = false;
   let backedUp = false;
   let placed = false;
-  const verify = async version => {
-    await probe(install, version, workspace);
-    const actual = await verifyShims(install);
-    if (JSON.stringify(actual) !== JSON.stringify(shims)) throw new LauncherError('update-prefix-unverified');
+  const interrupt = () => { interrupted = true; };
+  const checkSignals = () => { if (interrupted) throw new LauncherError('update-interrupted'); };
+  const verify = async () => {
+    if (JSON.stringify(await verifyShims(install)) !== JSON.stringify(shims)) throw new LauncherError('update-prefix-unverified');
   };
+  const restoreShims = async () => {
+    for (const { file, saved } of hidden) {
+      const exists = await lstat(file).then(() => true, error => {
+        if (error.code === 'ENOENT') return false;
+        throw error;
+      });
+      if (exists) throw new LauncherError('update-prefix-unverified');
+      await move(saved, file);
+      exposed = true;
+    }
+  };
+  const recovery = () => {
+    const error = new LauncherError('update-recovery-required', 'Keep the journal and inspect the saved package and shims');
+    error.journal = journal;
+    return error;
+  };
+
+  await mkdir(savedDirectory, { mode: 0o700 });
+  await writeExclusive(journal, { current, target, packageRoot: install.packageRoot, backup, failed, workspace, shims: shimMoves });
+  process.on('SIGINT', interrupt);
+  process.on('SIGTERM', interrupt);
   try {
+    // Older official releases lack the installation gate. Withhold the npm
+    // entry points until the replacement has passed its final executable probe.
+    for (const shim of shimMoves) {
+      await move(shim.file, shim.saved);
+      hidden.push(shim);
+    }
+    checkSignals();
     await move(install.packageRoot, backup);
     backedUp = true;
     checkSignals();
     await move(staged.packageRoot, install.packageRoot);
     placed = true;
-    await verify(target);
+    await probe(install, target, workspace);
     checkSignals();
+    await restoreShims();
+    await verify();
     await unlink(journal);
   } catch {
+    // A verified target may already have started through a restored shim.
+    if (placed && exposed) throw recovery();
     try {
       if (placed) await move(install.packageRoot, failed);
       if (backedUp) await move(backup, install.packageRoot);
-      await verify(current);
+      await probe(install, current, workspace);
+      await restoreShims();
+      await verify();
       await unlink(journal);
-    } catch {
-      const error = new LauncherError('update-recovery-required', 'Keep the transaction journal and restore its previous-package directory');
-      error.journal = journal;
-      throw error;
-    }
-    throw new LauncherError('update-rolled-back', 'The previous CLI was verified and remains installed');
+    } catch { throw recovery(); }
+    throw new LauncherError('update-rolled-back', 'The previous CLI and shims were verified and restored');
   } finally {
     process.off('SIGINT', interrupt);
     process.off('SIGTERM', interrupt);

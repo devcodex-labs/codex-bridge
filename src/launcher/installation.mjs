@@ -73,10 +73,13 @@ export async function privatePrefix(install, adapter = platform) {
   return process.platform === 'win32' ? adapter.privatePrefix(install.prefix, install.packageRoot) : privatePosixPrefix(install);
 }
 
-async function shimFiles(install) {
+export function shimPaths(install) {
   const files = process.platform === 'win32' ? ['codex-bridge', 'codex-bridge.cmd', 'codex-bridge.ps1'] : ['codex-bridge'];
-  return Promise.all(files.map(async name => {
-    const file = path.join(install.bin, name);
+  return files.map(name => path.join(install.bin, name));
+}
+
+async function shimFiles(install) {
+  return Promise.all(shimPaths(install).map(async file => {
     const info = await lstat(file);
     if (process.platform !== 'win32') {
       if (!info.isSymbolicLink() || !samePath(await realpath(file), install.entry)) throw prefixError();

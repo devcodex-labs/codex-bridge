@@ -196,7 +196,7 @@ test('inventory checks alternate data roots, active foreground, autostart and in
 });
 
 test('package swap succeeds or restores old CLI after bad version and file locks', async t => {
-  for (const outcome of ['success', 'bad-version', 'locked', 'restore-locked']) {
+  for (const outcome of ['success', 'bad-version', 'locked', 'restore-locked', 'shim-locked']) {
     const root = await fixture(t);
     const current = '1.1.2', target = '1.2.0';
     const install = await createInstall(path.join(root, 'prefix'), current);
@@ -206,21 +206,25 @@ test('package swap succeeds or restores old CLI after bad version and file locks
     const shims = await verifyShims(install, staged);
     const probe = async (observed, version) => {
       assert.equal(await readFile(observed.entry, 'utf8'), version);
+      if (version === target) await assert.rejects(lstat(path.join(install.bin, 'codex-bridge')), { code: 'ENOENT' });
       if (version === target && ['bad-version', 'restore-locked'].includes(outcome)) throw new Error('wrong version');
     };
     const move = (from, to) => {
       if (outcome === 'locked' && from === install.packageRoot ||
-          outcome === 'restore-locked' && from.endsWith('previous-package')) throw new Error('sharing violation');
+          outcome === 'restore-locked' && from.endsWith('previous-package') ||
+          outcome === 'shim-locked' && from.includes('previous-shims')) throw new Error('sharing violation');
       return rename(from, to);
     };
     const swap = swapPackage(install, staged, workspace, { current, target, shims, probe, move });
     if (outcome === 'success') {
       await swap;
-      await probe(install, target);
-    } else if (outcome === 'restore-locked') {
+      assert.equal(await readFile(install.entry, 'utf8'), target);
+    } else if (outcome === 'restore-locked' || outcome === 'shim-locked') {
       await assert.rejects(swap, /update-recovery-required/);
       const journal = JSON.parse(await readFile(path.join(install.control, 'transaction.json'), 'utf8'));
-      assert.equal(await readFile(path.join(journal.backup, 'scripts', 'cli.mjs'), 'utf8'), current);
+      const previous = outcome === 'restore-locked' ? path.join(journal.backup, 'scripts', 'cli.mjs') : install.entry;
+      assert.equal(await readFile(previous, 'utf8'), current);
+      assert.equal((await lstat(journal.shims[0].saved)).isSymbolicLink(), !win);
       continue;
     } else {
       await assert.rejects(swap, /update-rolled-back/);
