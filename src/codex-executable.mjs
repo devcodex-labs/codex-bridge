@@ -8,6 +8,7 @@ import { filteredEnvironment } from './app-server.mjs';
 
 const windows = process.platform === 'win32';
 const linux = process.platform === 'linux';
+const darwin = process.platform === 'darwin';
 const executableName = windows ? 'codex.exe' : 'codex';
 
 async function isFile(file) {
@@ -15,12 +16,44 @@ async function isFile(file) {
   return info?.isFile() === true;
 }
 
+// Accept a thin 64-bit executable or a verified matching slice of a universal binary.
+export async function isMachExecutable(file, arch) {
+  const cpu = { x64: 0x01000007, arm64: 0x0100000c }[arch];
+  if (!cpu) return false;
+  const handle = await open(file, 'r');
+  try {
+    const { size } = await handle.stat();
+    const header = Buffer.alloc(32);
+    const read = async (offset, length) => (await handle.read(header, 0, length, offset)).bytesRead === length;
+    const thin = () => header.readUInt32LE(0) === 0xfeedfacf &&
+      header.readUInt32LE(4) === cpu && header.readUInt32LE(12) === 2;
+    if (!await read(0, 32)) return false;
+    if (thin()) return true;
+    const magic = header.readUInt32BE(0);
+    const fat64 = magic === 0xcafebabf;
+    if (magic !== 0xcafebabe && !fat64) return false;
+    const count = header.readUInt32BE(4);
+    if (count < 1 || count > 64) return false;
+    const stride = fat64 ? 32 : 20;
+    const tableEnd = 8 + count * stride;
+    for (let index = 0; index < count; index++) {
+      if (!await read(8 + index * stride, stride)) return false;
+      if (header.readUInt32BE(0) !== cpu) continue;
+      const offset = fat64 ? header.readBigUInt64BE(8) : BigInt(header.readUInt32BE(8));
+      const length = fat64 ? header.readBigUInt64BE(16) : BigInt(header.readUInt32BE(12));
+      if (offset < BigInt(tableEnd) || length < 32n || offset + length > BigInt(size)) return false;
+      if (await read(Number(offset), 32) && thin()) return true;
+    }
+    return false;
+  } finally { await handle.close(); }
+}
+
 async function nativeFile(candidate) {
   try {
     const file = await realpath(candidate);
     if (windows && path.extname(file).toLowerCase() !== '.exe') return null;
     const info = await stat(file);
-    if (!info.isFile() || (linux && (info.mode & 0o022))) return null;
+    if (!info.isFile() || ((linux || darwin) && (info.mode & 0o022))) return null;
     await access(file, constants.X_OK);
     if (linux) {
       const handle = await open(file, 'r');
@@ -32,6 +65,7 @@ async function nativeFile(candidate) {
             magic[4] !== 2 || magic[5] !== 1 || magic.readUInt16LE(18) !== machine) return null;
       } finally { await handle.close(); }
     }
+    if (darwin && !await isMachExecutable(file, process.arch)) return null;
     return file;
   } catch {
     return null;
@@ -58,13 +92,15 @@ function isWithin(directory, file) {
   return relative !== '' && relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
 }
 
-async function linuxPackageBinary(root, target) {
+async function posixPackageBinary(root, target) {
   const binary = await nativeFile(path.join(root, 'vendor', target, 'bin', executableName));
   return binary && isWithin(await realpath(root), binary) ? binary : null;
 }
 
-async function linuxNpmBinary(candidate) {
-  const target = { x64: 'x86_64-unknown-linux-musl', arm64: 'aarch64-unknown-linux-musl' }[process.arch];
+async function posixNpmBinary(candidate) {
+  const targets = darwin ? { x64: 'x86_64-apple-darwin', arm64: 'aarch64-apple-darwin' }
+    : { x64: 'x86_64-unknown-linux-musl', arm64: 'aarch64-unknown-linux-musl' };
+  const target = targets[process.arch];
   if (!target) return null;
   const shim = await realpath(candidate).catch(() => null);
   if (!shim || !shim.endsWith('/@openai/codex/bin/codex.js')) return null;
@@ -73,17 +109,17 @@ async function linuxNpmBinary(candidate) {
   const pkg = await metadata(packageRoot);
   if (pkg.name !== '@openai/codex' || !/^(?:\.\/)?bin\/codex\.js$/.test(
     typeof pkg.bin === 'string' ? pkg.bin : pkg.bin?.codex ?? '')) throw new Error('Could not verify the official Codex npm shim');
-  const name = 'codex-linux-' + process.arch;
+  const name = 'codex-' + process.platform + '-' + process.arch;
   const platformRoots = [path.join(packageRoot, 'node_modules', '@openai', name), path.join(path.dirname(packageRoot), name)];
   for (const root of platformRoots) {
     if (!await isFile(path.join(root, 'package.json'))) continue;
     const selected = await metadata(root);
     if (!['@openai/codex', '@openai/' + name].includes(selected.name)) throw new Error('Could not verify the Codex npm platform package');
-    const file = await linuxPackageBinary(root, target);
+    const file = await posixPackageBinary(root, target);
     if (file) return file;
     throw new Error('Could not find the native executable in the Codex npm platform package');
   }
-  const bundled = await linuxPackageBinary(packageRoot, target);
+  const bundled = await posixPackageBinary(packageRoot, target);
   if (bundled) return bundled;
   throw new Error('Could not find the Codex npm platform package for this architecture');
 }
@@ -104,15 +140,15 @@ async function linuxVoltaBinary(candidate, shim) {
   const file = await realpath(selected);
   const tools = path.join(home, 'tools');
   if (!isWithin(tools, file) || path.basename(file) === 'volta-shim') return null;
-  const binary = await nativeFile(file) ?? await linuxNpmBinary(file);
+  const binary = await nativeFile(file) ?? await posixNpmBinary(file);
   return binary && isWithin(tools, binary) ? binary : null;
 }
 
 async function resolveCandidate(candidate) {
   const binary = await nativeFile(candidate);
-  if (linux) {
+  if (linux || darwin) {
     try {
-      const file = !binary ? await linuxNpmBinary(candidate) : path.basename(binary) === 'volta-shim'
+      const file = !binary ? await posixNpmBinary(candidate) : linux && path.basename(binary) === 'volta-shim'
         ? await linuxVoltaBinary(candidate, binary) : binary;
       if (!file) return null;
       await executableVersion(file, { env: filteredEnvironment() });
@@ -145,6 +181,7 @@ export async function resolveCodexExecutable(configured) {
   const entries = (process.env.PATH ?? '').split(path.delimiter)
     .map(entry => entry.replace(/^"(.*)"$/, '$1'))
     .filter(entry => path.isAbsolute(entry));
+  if (darwin) entries.push(process.arch === 'arm64' ? '/opt/homebrew/bin' : '/usr/local/bin');
   for (const directory of new Set(entries)) {
     const native = await resolveCandidate(path.join(directory, executableName));
     if (native) return native;

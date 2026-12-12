@@ -23,9 +23,9 @@ export class LauncherError extends Error {
   }
 }
 
-export function userDataRoot() {
-  const parent = windows ? process.env.LOCALAPPDATA || path.join(homedir(), 'AppData', 'Local')
-    : path.join(homedir(), '.local', 'share');
+export function userDataRoot(platform = process.platform, home = homedir()) {
+  const parent = platform === 'win32' ? process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local')
+    : platform === 'darwin' ? path.join(home, 'Library', 'Application Support') : path.join(home, '.local', 'share');
   return path.join(parent, 'CodexBridge');
 }
 
@@ -127,9 +127,14 @@ export async function resolveAllowedRoots(roots, workspace = null) {
   return canonicalRoots;
 }
 
+export function defaultWorkspace(dataRoot) {
+  return process.platform === 'darwin' && dataRoot === userDataRoot()
+    ? path.join(homedir(), 'workspace') : path.join(dataRoot, 'workspace');
+}
+
 export async function startupSnapshot(instance, deployment, { prepareWorkspace = false } = {}) {
   const config = await loadInstanceConfig(instance);
-  const workspace = path.join(instance.dataRoot, 'workspace');
+  const workspace = defaultWorkspace(instance.dataRoot);
   if (!config.allowedRoots) {
     if (prepareWorkspace) await mkdir(workspace, { mode: 0o700 }).catch(error => {
       if (error.code !== 'EEXIST') throw error;

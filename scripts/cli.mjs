@@ -18,7 +18,8 @@ export const usage = 'Usage:\n' +
   'On Ubuntu, interactive start and configure offer to install the verified Codex CLI if it is missing.\n' +
   'For non-interactive configure, supply both CONTROL_PLANE_TUNNEL_ID and CONTROL_PLANE_API_KEY.\n' +
   'Configure verifies and saves credentials for a stopped instance, then starts it. Stop and restart interrupt tasks.\n' +
-  'Windows background operation uses the current user. Ubuntu background operation requires systemd --user and linger.\n';
+  'Windows background operation uses the current user. Ubuntu background operation requires systemd --user and linger.\n' +
+  'macOS background operation uses the current user launchd session. Use start --foreground if it is unavailable.\n';
 
 export function parseCommand([name = '--help', ...args]) {
   const invalid = () => { throw new Error('invalid-arguments'); };
@@ -68,7 +69,8 @@ async function main() {
   }
   if (command.name === '--help') { process.stdout.write(usage); return 0; }
   if (command.name === '--version') { process.stdout.write(pkg.version + '\n'); return 0; }
-  if (!['win32', 'linux'].includes(process.platform)) throw new Error('platform-unsupported');
+  if (!['win32', 'linux', 'darwin'].includes(process.platform)) throw new Error('platform-unsupported');
+  if (!['x64', 'arm64'].includes(process.arch)) throw new Error('architecture-unsupported');
   if (command.name === 'chrome-dedicated' && process.platform !== 'win32') throw new Error('managed-windows-only');
   const deployment = await requireDeployment();
   if (command.name === 'chrome-dedicated') {

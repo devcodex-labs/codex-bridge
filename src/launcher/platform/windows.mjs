@@ -207,6 +207,8 @@ async function schedule(instance, action, input) {
 
 export const windows = {
   identity, listener, sameProcess, lock, workerIdentity,
+  matchesManaged: (service, owner) => service.pid === owner?.pid,
+  inspectWorkerWithoutDescriptor: true,
   prerequisites: async () => { await pwsh(); },
   async containForeground() {
     const owner = await identity(process.pid);

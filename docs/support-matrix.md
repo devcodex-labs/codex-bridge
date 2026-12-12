@@ -34,3 +34,9 @@ The core requires Node.js 22.13.0 or later and a local Codex CLI. Use npm to ins
 Evidence is available in the [workflow](https://github.com/devcodex-labs/codex-bridge/blob/main/.github/workflows/verify.yml), [native smoke tests](https://github.com/devcodex-labs/codex-bridge/blob/main/tests/startup.test.mjs), [historical Windows checks](https://github.com/devcodex-labs/codex-bridge/blob/main/docs/evidence/R2-verification.md) and [Windows approval notes](en/windows-workspace.md#local-validation-and-real-host-acceptance).
 
 Codex Bridge is available from [npm](https://www.npmjs.com/package/@devcodex/codex-bridge) and [GitHub Releases](https://github.com/devcodex-labs/codex-bridge/releases). Features marked unverified have not yet been verified end to end.
+
+## v1.2.0 launcher candidate
+
+| Build | Scope | Evidence | Acceptance |
+| --- | --- | --- | --- |
+| v1.2.0 candidate | macOS Intel and Apple Silicon launcher | Ubuntu simulation and upstream artifact verification | Native macOS and host acceptance UNVERIFIED |

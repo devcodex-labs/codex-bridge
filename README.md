@@ -1,6 +1,6 @@
 # Codex Bridge
 
-[简体中文](README.zh-CN.md) · [Windows guide](docs/en/windows-workspace.md) · [Ubuntu guide](docs/en/ubuntu-workspace.md) · [Support matrix](docs/support-matrix.md)
+[简体中文](README.zh-CN.md) · [Windows guide](docs/en/windows-workspace.md) · [Ubuntu guide](docs/en/ubuntu-workspace.md) · [Support matrix](docs/support-matrix.md) · [macOS candidate guide](docs/en/macos-workspace.md)
 
 Codex Bridge connects ChatGPT to your local Codex so you can turn a design discussion into repository work, check the evidence, and decide what to do next in the same conversation. ChatGPT is the host verified in practice.
 

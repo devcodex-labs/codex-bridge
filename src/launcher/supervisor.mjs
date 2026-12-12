@@ -106,7 +106,7 @@ export async function inspectInstance(instance, deployment, { checkManaged = tru
   const record = await readLifecycle(instance);
   const intent = await readState(launchFile(instance), { optional: true });
   let services = [];
-  if (checkManaged && (process.platform === 'win32' || ['manual', 'autostart'].includes(record?.mode) || intent ||
+  if (checkManaged && (platform.inspectWorkerWithoutDescriptor || ['manual', 'autostart'].includes(record?.mode) || intent ||
       await readState(path.join(instance.directory, 'service-input.json'), { optional: true }) ||
       await readState(path.join(instance.directory, 'autostart-input.json'), { optional: true }))) {
     services = await platform.inspectManaged(instance, record);
@@ -121,8 +121,8 @@ export async function inspectInstance(instance, deployment, { checkManaged = tru
   const owner = record && await platform.identity(record.owner?.pid);
   const managed = ['manual', 'autostart'].includes(record?.mode);
   if (!record || !platform.sameProcess(owner, record.owner) ||
-      (managed && !liveServices.some(service => service.mode === record.mode && service.pid === owner.pid &&
-      (process.platform === 'win32' || (owner.cgroup && service.cgroup === owner.cgroup))))) {
+      (managed && !liveServices.some(service => service.mode === record.mode &&
+      platform.matchesManaged(service, owner)))) {
     return { ...output, state: 'unknown', record };
   }
   const current = { ...output, state: record.phase, mode: record.mode, runId: record.runId, record,
@@ -185,7 +185,7 @@ async function childProcess(child, parent, done = waitChild(child)) {
   }
   const owner = await platform.identity(child.pid).catch(() => null);
   if (!owner || owner.parent !== parent.pid || owner.user !== parent.user ||
-      (process.platform === 'linux' && owner.cgroup !== parent.cgroup)) {
+      (platform.matchesChild && !platform.matchesChild(owner, parent))) {
     if (!tracked.exited && child.pid) child.kill();
     await waitUntilExit(tracked, 5000);
     throw new LauncherError('owner-unknown');
@@ -345,10 +345,11 @@ export async function supervise(instance, deployment, mode, runId, { releaseComm
     if (!await terminalRecord(await readLifecycle(instance))) throw new LauncherError('instance-busy');
     if (!managed) await platform.containForeground?.();
     ({ run, record } = await newRecord(instance, runId, mode));
-    if (managed && process.platform === 'linux') {
+    if (managed && platform.validateManagedLaunch) {
       const services = await platform.inspectManaged(instance);
-      if (!record.owner.cgroup || !services.some(item => item.mode === mode && item.pid === process.pid &&
-          item.cgroup === record.owner.cgroup)) throw new LauncherError('owner-unknown');
+      if (!services.some(item => item.mode === mode && platform.matchesManaged(item, record.owner))) {
+        throw new LauncherError('owner-unknown');
+      }
     }
     let snapshot;
     if (managed && (mode === 'manual' || process.platform === 'win32')) {
@@ -509,7 +510,7 @@ export async function stopManaged(instance, specific) {
     if (owner) target = { ...wanted, worker: owner };
     else if (specific?.launched && !dispatch) throw new LauncherError('stop-unconfirmed');
   }
-  if (process.platform === 'linux') {
+  if (platform.platformServiceStop) {
     await platform.stopManaged(instance, target ?? { ...wanted, pending: !!intent || !!specific?.launched });
   } else if (target) {
     const until = Date.now() + 28000;
@@ -527,21 +528,21 @@ export async function stopManaged(instance, specific) {
 
 async function managedMain(args) {
   const deployment = await requireDeployment();
-  const linux = process.platform === 'linux';
+  const posixService = platform.validateManagedLaunch;
   const [first, second, third] = args;
-  const autoWindows = !linux && first === '--autostart-windows' && args.length === 2;
-  if (!(linux ? first === '--managed-linux' && args.length === 3 && ['manual', 'autostart'].includes(third)
+  const autoWindows = !posixService && first === '--autostart-windows' && args.length === 2;
+  if (!(posixService ? first === '--managed-' + process.platform && args.length === 3 && ['manual', 'autostart'].includes(third)
     : autoWindows || args.length === 1)) throw new LauncherError('invalid-internal-entry');
-  const file = linux || autoWindows ? second : first;
+  const file = posixService || autoWindows ? second : first;
   const input = await readState(file);
   for (const [key, value] of Object.entries(input.environment ?? {})) {
     if (!explicitEnv.test(key) || typeof value !== 'string') throw new LauncherError('invalid-service-environment');
     process.env[key] = value;
   }
   const instance = await selectInstance(input.configPath);
-  const mode = linux ? third : autoWindows ? 'autostart' : input.mode;
+  const mode = posixService ? third : autoWindows ? 'autostart' : input.mode;
   let runId = input.runId;
-  const expectedFile = linux ? path.join(instance.directory, mode === 'autostart' ? 'autostart-input.json' : 'service-input.json') : autoWindows
+  const expectedFile = posixService ? path.join(instance.directory, mode === 'autostart' ? 'autostart-input.json' : 'service-input.json') : autoWindows
     ? path.join(instance.directory, 'autostart-input.json') : path.join(runDirectory(instance, runId), 'worker.json');
   if (!['manual', 'autostart'].includes(mode) || path.relative(input.entry, supervisorEntry) ||
       path.relative(input.node, await realpath(process.execPath)) || path.relative(expectedFile, file) ||
@@ -551,7 +552,7 @@ async function managedMain(args) {
   }
   let unlock;
   try {
-    if (autoWindows || linux && mode === 'autostart') {
+    if (autoWindows || posixService && mode === 'autostart') {
       unlock = await platform.lock(commandLock(instance));
       if (await platform.inspectAutostart(instance) !== 'enabled') throw new LauncherError('autostart-unverified');
       if (autoWindows) {
@@ -566,7 +567,7 @@ async function managedMain(args) {
       }
       if (await readState(launchFile(instance), { optional: true })) throw new LauncherError('instance-busy');
       runId = randomUUID();
-    } else if (linux) {
+    } else if (posixService) {
       runId = (await readState(launchFile(instance))).runId;
     }
     return await supervise(instance, deployment, mode, runId, { input, releaseCommands: async () => {

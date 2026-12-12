@@ -5,7 +5,7 @@ import { chmod, lstat, open, realpath, rename, unlink } from 'node:fs/promises';
 import { arch as osArch } from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { executableDigest } from '../codex-executable.mjs';
+import { executableDigest, isMachExecutable } from '../codex-executable.mjs';
 import { LauncherError } from './config.mjs';
 import { waitChild } from './platform/common.mjs';
 import { readState, stateDirectory } from './state.mjs';
@@ -15,7 +15,9 @@ const hashes = {
   'win32-x64': ['d991623bd171049e2100b402d72af7ebc8edf558051ae8fc924173373d1611a8', 'db590a52993c830a4c806108c3f25345ea986c6248210b86df640e5081ff6a0b'],
   'win32-arm64': ['8a69df74b05d1ef64815b3ed21bb8d1fa49b10795ae4d32c369621d666ca3158', 'c0a761e328ed9c60ed92688a31013c647af222be1e7fecd700f41cd661c9b8e1'],
   'linux-x64': ['fa53182b766aeaceb652d86aee291c48daf7b90b5d73586dba370f4c1801325e', 'd82fa113e4bc7ab896ff143120b725e588c2f244935e6d315ccea4ee90c03647'],
-  'linux-arm64': ['164b757ee0c0389508e6e17e129b0080f7733d8b3108e0bd1d7fe31e01016f97', 'fec6326e8fe8bead2eba48243340e80a6d610c9305fb08041aadef9a76bca860']
+  'linux-arm64': ['164b757ee0c0389508e6e17e129b0080f7733d8b3108e0bd1d7fe31e01016f97', 'fec6326e8fe8bead2eba48243340e80a6d610c9305fb08041aadef9a76bca860'],
+  'darwin-x64': ['8cf1d3f4abe799fac6132c9b627a2ed5a6b258721b309359748307d57ef41fec', 'c65108fd18245ef5e4976f336c1de018a1e62abc837f8bbf3c30583f31ebaa0d'],
+  'darwin-arm64': ['fb8d555232ed2f935647ecfb0a01fd8207f0f5a980aab44007eb917beb7482ed', '16b48a2283e47246262e053cb55b1927ebc1d0a67e1a6d888c82e993c70c0fd9']
 };
 const maxArchive = 32 * 1024 * 1024;
 const maxExecutable = 64 * 1024 * 1024;
@@ -27,9 +29,9 @@ export function runtimeSpec(root, platform = process.platform, arch = osArch()) 
   const directory = path.join(root, 'runtime', runtimeVersion, pair);
   const windows = platform === 'win32';
   const member = windows ? 'tunnel-client-runtime.exe' : 'tunnel-client-runtime';
-  const asset = 'tunnel-client-runtime-v' + runtimeVersion + '-' + (windows ? 'windows' : 'linux') + '-' +
+  const asset = 'tunnel-client-runtime-v' + runtimeVersion + '-' + (windows ? 'windows' : platform) + '-' +
     (arch === 'x64' ? 'amd64' : arch) + '.zip';
-  return { directory, member, asset, executable: path.join(directory, member), hashes: hashes[pair] };
+  return { directory, member, asset, executable: path.join(directory, member), hashes: hashes[pair], ...(platform === 'darwin' && { machArch: arch }) };
 }
 
 export async function verifyRuntime(spec) {
@@ -40,7 +42,8 @@ export async function verifyRuntime(spec) {
   if (!info) return false;
   if (!info.isFile() || info.nlink !== 1 || (process.platform !== 'win32' &&
       (info.uid !== process.getuid() || (info.mode & 0o777) !== 0o700)) ||
-      await executableDigest(spec.executable).catch(() => null) !== spec.hashes[1]) {
+      await executableDigest(spec.executable).catch(() => null) !== spec.hashes[1] ||
+      (spec.machArch && !await isMachExecutable(spec.executable, spec.machArch).catch(() => false))) {
     throw new LauncherError('runtime-integrity-mismatch');
   }
   return true;

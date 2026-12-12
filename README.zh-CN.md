@@ -1,6 +1,6 @@
 # Codex Bridge
 
-[English](README.md) · [Windows 指南](docs/windows-workspace.md) · [Ubuntu 指南](docs/ubuntu-workspace.md) · [支持矩阵](docs/support-matrix.zh-CN.md)
+[English](README.md) · [Windows 指南](docs/windows-workspace.md) · [Ubuntu 指南](docs/ubuntu-workspace.md) · [支持矩阵](docs/support-matrix.zh-CN.md) · [macOS 候选指南](docs/macos-workspace.md)
 
 Codex Bridge 把 ChatGPT 与本机 Codex 接起来。你可以在同一对话中讨论设计，让 Codex 到仓库里执行，查看实际证据，再决定下一步。目前实际验证的宿主是 ChatGPT。
 

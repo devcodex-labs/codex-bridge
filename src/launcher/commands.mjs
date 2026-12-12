@@ -2,7 +2,7 @@ import path from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { executableVersion, pinNativeExecutable } from '../codex-executable.mjs';
 import { filteredEnvironment } from '../app-server.mjs';
-import { digest, LauncherError, editConfig, loadInstanceConfig, resolveAllowedRoots, selectInstance, startupSnapshot } from './config.mjs';
+import { defaultWorkspace, digest, LauncherError, editConfig, loadInstanceConfig, resolveAllowedRoots, selectInstance, startupSnapshot } from './config.mjs';
 import { savedCredentials, savedToken } from './credentials.mjs';
 import { installLauncherCodex, linuxCodexVersion, resolveLauncherCodex } from './native.mjs';
 import { platform } from './platform/index.mjs';
@@ -49,7 +49,7 @@ async function doctor(instance, deployment, print, adapter,
   await check('configuration', async () => {
     config = await loadInstanceConfig(instance);
     // A fresh default workspace is created by start. Explicit configuration must already resolve.
-    if (config.allowedRoots) await resolveAllowedRoots(config.allowedRoots, path.join(instance.dataRoot, 'workspace'));
+    if (config.allowedRoots) await resolveAllowedRoots(config.allowedRoots, defaultWorkspace(instance.dataRoot));
     return { policy: config.sandbox, port: config.port };
   });
   let executable;
@@ -269,8 +269,8 @@ export async function runCommand(command, { deployment, cwd, dataRoot, adapter =
     }
     if (process.platform !== 'win32' || name !== 'configure') {
       const config = await loadInstanceConfig(instance);
-      if (config.allowedRoots) await resolveAllowedRoots(config.allowedRoots, path.join(instance.dataRoot, 'workspace'));
-      if (process.platform === 'linux') {
+      if (config.allowedRoots) await resolveAllowedRoots(config.allowedRoots, defaultWorkspace(instance.dataRoot));
+      if (process.platform !== 'win32') {
         await operations.checkStartupCodex(instance, config, { offerInstall: name === 'start' || name === 'configure', io, adapter });
       }
     }

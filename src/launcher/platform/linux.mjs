@@ -3,10 +3,12 @@ import { access, lstat, open, readFile, readdir, readlink, realpath, stat } from
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { findOnPath, LauncherError } from '../config.mjs';
+import { LauncherError } from '../config.mjs';
 import { readState, replaceState, stateDirectory, writeExclusive } from '../state.mjs';
 import { extractWith } from '../runtime.mjs';
-import { checkedPid, checkLockFile, sameProcess, run, runEditor } from './common.mjs';
+import { checkedPid, checkLockFile, sameProcess, run } from './common.mjs';
+
+import { findEditor, openEditor, approvalCapability } from './posix.mjs';
 
 async function systemTool(name) {
   const file = '/usr/bin/' + name;
@@ -239,6 +241,9 @@ async function inspectAutostart(instance) {
 
 export const linux = {
   identity, listener, lock, prerequisites, sameProcess, inspectManaged, prepareManaged, stopManaged, inspectAutostart,
+  matchesManaged: (service, owner) => !!owner?.cgroup && service.pid === owner.pid && service.cgroup === owner.cgroup,
+  matchesChild: (owner, parent) => owner.cgroup === parent.cgroup,
+  validateManagedLaunch: true, platformServiceStop: true,
   async startManaged(instance, input) {
     const target = await prepareManaged(instance, 'manual', input);
     await system('systemctl', ['--user', 'start', '--no-block', '--', target.name]);
@@ -253,19 +258,7 @@ export const linux = {
     }
     if (await inspectAutostart(instance) !== (enabled ? 'enabled' : 'disabled')) throw new LauncherError('autostart-unconfirmed');
   },
-  async findEditor() {
-    for (const name of [process.env.VISUAL, process.env.EDITOR, 'nano', 'vim', 'vi'].filter(Boolean)) {
-      const editor = path.isAbsolute(name) ? await realpath(name).catch(() => null)
-        : /^[A-Za-z0-9_.+-]+$/.test(name) ? await findOnPath(name) : null;
-      if (editor && await access(editor, constants.X_OK).then(() => true, () => false) && (await stat(editor)).isFile()) {
-        if (!process.stdin.isTTY || !process.stderr.isTTY) break;
-        return editor;
-      }
-    }
-    throw new LauncherError('editor-unavailable', 'Use a terminal with a local VISUAL or EDITOR executable');
-  },
-  openEditor: (editor, file) => runEditor(editor, [file]),
-  approvalCapability: mode => mode === 'foreground' && !!process.stdin.isTTY && !!process.stderr.isTTY,
+  findEditor, openEditor, approvalCapability,
   extractMember: async (archive, member, destination, limit) =>
     extractWith(await systemTool('unzip'), ['-p', archive, member], destination, limit),
   extractCodex: async (archive, member, destination, limit, signal) =>

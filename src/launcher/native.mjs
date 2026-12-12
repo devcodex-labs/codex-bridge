@@ -53,7 +53,7 @@ export async function resolveLauncherCodex(instance, configured) {
     return spec.executable;
   }
   const guidance = spec ? 'Run start in a terminal to install the Linux Codex CLI, or set codexExecutable' :
-    'Install the native Codex CLI and add it to PATH, or set codexExecutable';
+    'Install the native Codex CLI and add it to PATH, or set codexExecutable. Run codex login if needed';
   throw new LauncherError('native-codex-not-found', guidance);
 }
 
