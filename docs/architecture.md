@@ -249,6 +249,16 @@ The three fixed MCP Apps adopt the R2 typography roles and light/dark palette. T
 
 For follow-up reads, pass the `cursor` and signed `continuation` from the same `codex_progress_card` or `codex_progress_read` response for that Turn. Event cursors from `codex_receive` are rejected. If the pair is unavailable or expired, a fresh read takes only the Turn scope and evaluates the evidence still available. `planPartial: true` marks a partial list even when the plan is current. A partial plan cannot establish a unique stage or the full set of completed or pending steps.
 
+### Overall progress
+
+If a refresh loses both the report and signed continuity, the card hides the old report until it verifies a higher revision. Expiry alone still allows a fresh read to confirm the unchanged report. The optional handoff read can add up to 1.5 seconds of waiting. On timeout the card keeps native progress and ignores the late report.
+
+Only after verifying a saved task, the host may add `task` (for example `{"projectId":"demo","taskKey":"layout","bindingRevision":3}`) to `codex_progress_card` or `codex_progress_read`. Include the original epoch, Thread, Turn, `expectedDeviceId` and `expectedAdmissionGeneration`. Without this explicit association there is no handoff read. Never infer a task from a Thread alone.
+
+Bridge uses the admitted directory and checks the exact current binding and handoff. The Turn must match the binding's `lastTurnId` or an evidence entry for that primary Thread and Turn on the current report basis. This also permits a verified terminal Turn to show its associated report. Keep the same task on refresh, including a fresh read after expiry. The signed checkpoint pins the task and tracks its highest observed revision. Every read rechecks the association. A missing, outdated, unreadable or mismatched report leaves native progress available. If the initial read could not establish the link, continue with the native view.
+
+The card starts on **Current task**. **Overall progress** shows up to 16 reported stages, outstanding work, waits, blocks and unresolved operations. Only marked stages count toward completion. Session numbers distinguish Threads within this report only. Each role and scope lists distinct reported evidence types. These claims establish neither parallel execution nor acceptance. Switching views sends nothing. Manual and supported automatic refresh use the existing read path. All actions, requests and Turn status remain scoped to the original Turn.
+
 ### Turn steps
 
 For multi-step work, the host asks Codex in the initial input to use `update_plan` at the start, on transitions or changes and at the end. These are Turn steps from `turn/plan/updated`, separate from a formal Plan proposal. When the tool is unavailable, ask for a complete standalone commentary message at each update. Send only the lines below, without fences or surrounding prose.

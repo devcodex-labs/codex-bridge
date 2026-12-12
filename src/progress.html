@@ -111,23 +111,23 @@
   .plan-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; justify-content: space-between; }
   #planLabel { font-weight: var(--strong); color: var(--fg); }
   #planProgress { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); }
-  #segments { display: flex; gap: 4px; margin: 6px 0 12px; }
-  #segments span { flex: 1; height: 6px; background: var(--line); border-radius: 6px; }
-  #segments [data-step="inProgress"] { background: var(--blue); }
-  #segments [data-step="completed"] { background: var(--green); }
-  #plan { margin: 0; padding: 0; }
-  #plan li { display: grid; grid-template-columns: 24px minmax(0, 1fr) minmax(0, auto);
+  :is(#segments, #overallSegments) { display: flex; gap: 4px; margin: 6px 0 12px; }
+  :is(#segments, #overallSegments) span { flex: 1; height: 6px; background: var(--line); border-radius: 6px; }
+  :is(#segments, #overallSegments) [data-step="inProgress"] { background: var(--blue); }
+  :is(#segments, #overallSegments) [data-step="completed"] { background: var(--green); }
+  :is(#plan, #overallSteps) { margin: 0; padding: 0; }
+  :is(#plan, #overallSteps) li { display: grid; grid-template-columns: 24px minmax(0, 1fr) minmax(0, auto);
     gap: 9px; align-items: start; padding: 10px 8px; border-radius: 10px; }
-  #plan li + li { margin-top: 2px; }
-  #plan li span:first-child { display: grid; place-items: center; width: 24px; height: 24px;
+  :is(#plan, #overallSteps) li + li { margin-top: 2px; }
+  :is(#plan, #overallSteps) li span:first-child { display: grid; place-items: center; width: 24px; height: 24px;
     color: var(--muted); border: 1px solid currentColor; border-radius: 50%; font-size: var(--meta-size); }
-  #plan li span:last-child { color: var(--muted); font-size: var(--meta-size); line-height: var(--meta-leading);
+  :is(#plan, #overallSteps) li span:last-child { color: var(--muted); font-size: var(--meta-size); line-height: var(--meta-leading);
     padding-top: 3px; text-align: end; max-inline-size: 10ch; }
-  #plan [data-step="completed"] span:first-child { background: var(--green); color: var(--card); }
-  #plan [data-step="completed"] span:last-child { color: var(--green); }
-  #plan [data-step="inProgress"] { background: light-dark(#eaf3ff, #163353); font-weight: var(--strong); }
-  #plan [data-step="inProgress"] span:first-child { background: var(--blue); color: var(--card); }
-  #plan [data-step="inProgress"] span:last-child { color: var(--blue); }
+  :is(#plan, #overallSteps) [data-step="completed"] span:first-child { background: var(--green); color: var(--card); }
+  :is(#plan, #overallSteps) [data-step="completed"] span:last-child { color: var(--green); }
+  :is(#plan, #overallSteps) [data-step="inProgress"] { background: light-dark(#eaf3ff, #163353); font-weight: var(--strong); }
+  :is(#plan, #overallSteps) [data-step="inProgress"] span:first-child { background: var(--blue); color: var(--card); }
+  :is(#plan, #overallSteps) [data-step="inProgress"] span:last-child { color: var(--blue); }
   #details, #noSteps, #acceptance, #advice, #messageRefreshStatus { font-size: var(--section-size); }
   #details, #noSteps, #messageRefreshStatus { color: var(--muted); }
   #details summary { cursor: pointer; padding-block: 12px; min-height: 44px; color: var(--fg); }
@@ -141,7 +141,7 @@
     .card-header, .controls { gap: 4px; }
     #language { width: 68px; }
     #refresh { font-size: var(--section-size); gap: 4px; }
-    #plan li { padding-inline: 5px; gap: 6px; }
+    :is(#plan, #overallSteps) li { padding-inline: 5px; gap: 6px; }
   }
   .components { display: grid; gap: 12px; }
   #stageSection[data-activity="true"] { order: 1; }
@@ -165,6 +165,13 @@
   #actionArea #interrupt, #actionArea #interruptConfirm { border-color: var(--red); color: var(--red); }
   #messageRefreshArea { display: grid; gap: 9px; min-width: 0; margin-top: 9px; }
   #messageRefresh { width: 100%; }
+  #views { display: flex; gap: 4px; margin-bottom: 10px; padding: 3px; border-radius: 12px; background: var(--soft); }
+  #views button { flex: 1; min-width: 0; min-height: 44px; border: 1px solid transparent; border-radius: 9px; background: transparent; }
+  #views [aria-pressed="true"] { background: var(--card); border-color: var(--line); font-weight: var(--strong); }
+  #overall { gap: 8px; }
+  #overall h2 { color: var(--fg); font-weight: var(--strong); }
+  #overallState, #overallSteps [data-step="blocked"] span:last-child { color: var(--amber); }
+  #overallNote, #overallGroups { font-size: var(--section-size); color: var(--muted); }
 </style>
 </head>
 <body>
@@ -201,6 +208,20 @@
   <p id="readAgeWarning" hidden></p>
   <div id="warning" class="notice" role="alert" hidden><ul id="alerts"></ul><p id="noReplay"></p></div>
   <p id="terminalHistory" hidden></p>
+  <div id="views" hidden>
+    <button type="button" id="currentTask" aria-controls="components" aria-pressed="true"></button>
+    <button type="button" id="overallTask" aria-controls="overall" aria-pressed="false"></button>
+  </div>
+  <section id="overall" class="components" aria-labelledby="overallGoal" hidden>
+    <h2 id="overallGoal"></h2>
+    <p id="overallState" role="status"></p>
+    <p id="overallNote"></p>
+    <p id="overallCount" aria-live="polite"></p>
+    <div id="overallSegments" aria-hidden="true"></div>
+    <ol id="overallSteps" aria-labelledby="overallCount"></ol>
+    <ul id="overallTodo"></ul>
+    <ul id="overallGroups"></ul>
+  </section>
   <p id="noSteps" hidden></p>
   <div class="components" id="components">
   <section id="planSection" class="rule" hidden aria-labelledby="planLabel">
@@ -247,6 +268,8 @@
 </main>
 <script type="module">
   const elements = Object.fromEntries(['title', 'status', 'language', 'refresh', 'refreshLabel', 'elapsedLabel', 'elapsed',
+    'views', 'currentTask', 'overallTask', 'overall', 'overallGoal', 'overallState', 'overallNote',
+    'overallCount', 'overallSegments', 'overallSteps', 'overallTodo', 'overallGroups',
     'segments', 'noSteps', 'advice', 'details', 'detailsLabel', 'observed', 'timing', 'updated',
     'pendingLabel', 'pending', 'metrics', 'elapsedRow', 'pendingRow', 'waitHint', 'warning', 'alerts', 'noReplay',
     'lastRead', 'terminalHistory', 'readAgeWarning', 'autoRefresh', 'planSection', 'planLabel', 'plan', 'planCount', 'planProgress', 'components', 'statusRow',
@@ -282,6 +305,16 @@
     planLabel: ['Turn steps', '本轮步骤'], planned: ['Pending', '待开始'],
     noSteps: ['No step list available for this turn.', '本轮暂无可用步骤清单。'],
     reported: ['Executor report', '执行方上报'],
+    currentTask: ['Current task', '当前任务'], overallTask: ['Overall progress', '整体进度'],
+    hostReport: ['Host report', '宿主上报'], reconcile: ['Reconciliation needed', '待对账'],
+    overallNote: ['Reported stages only. Acceptance unverified. Status above and actions below apply to this turn only.',
+      '仅为上报阶段，验收未核实。上方状态和下方操作只针对本轮。'],
+    openReport: ['Open', '待处理'], waitingReport: ['Waiting', '等待中'], blocked: ['Blocked', '阻塞'],
+    currentStage: ['Current', '当前项'], todo: ['To do', '待办'], session: ['Session', '会话'],
+    author: ['Author', '实施'], reviewer: ['Reviewer', '复审'], verifier: ['Verifier', '验证'], host: ['Host', '宿主'],
+    received: ['Receipt', '原生接收'], inputCompared: ['Input comparison', '输入比对'],
+    understandingChecked: ['Understanding check', '理解复核'], verified: ['Verification', '验证记录'],
+    correction: ['Correction', '整改记录'], accepted: ['Acceptance claim', '验收声明'],
     wasActive: ['Previously active', '此前进行'],
     onHold: ['Last active', '上次进行'],
     parallel: ['Steps in progress', '同时进行的步骤'],
@@ -441,6 +474,29 @@
   const actionNodes = Object.fromEntries([...actionNames, 'actionArea', 'actionStatus', 'supplementText']
     .map(key => [key, document.getElementById(key)]));
   let screen = 'connecting', view, issues = [], lastRead, lastReadTick, lastReadSource;
+  let task, latestRevision = 0, withdrawnThrough = 0, overallSelected = false;
+  const validTask = value => record(value) && Object.keys(value).length === 3 &&
+    id(value.projectId) && id(value.taskKey) && number(value.bindingRevision) && value.bindingRevision > 0;
+  function overallReport(data) {
+    const report = data.overall;
+    if (!task || !equalJson(task, data.task) || !record(report) ||
+        !number(report.revision) || report.revision <= withdrawnThrough || report.revision < latestRevision) return;
+    latestRevision = report.revision;
+    const text = s => typeof s === 'string' && s.length <= 180 && /^[\p{L}\p{M}\p{N} .,_()，。、（）-]+$/u.test(s);
+    const list = (items, limit, valid) => Array.isArray(items) && items.length <= limit && items.every(valid);
+    if (text(report.goal) && ['pending', 'waiting', 'blocked', 'completed'].includes(report.status) &&
+        typeof report.needsReconciliation === 'boolean' && (report.waitingFor === undefined || text(report.waitingFor)) &&
+        list(report.todo, 8, text) && list(report.steps, 16, s => text(s?.name) &&
+          ['pending', 'active', 'done', 'blocked'].includes(s.status)) &&
+        list(report.groups, 16, g => text(g?.scope) && number(g.session) && g.session > 0 && g.session <= 16 &&
+          ['author', 'reviewer', 'verifier', 'host'].includes(g.role) && list(g.kinds, 6, k =>
+            ['received', 'inputCompared', 'understandingChecked', 'verified', 'correction', 'accepted'].includes(k)))) return report;
+  }
+  for (const key of ['currentTask', 'overallTask']) elements[key].addEventListener('click', event => {
+    if (!event.isTrusted || elements.views.hidden) return;
+    overallSelected = key === 'overallTask';
+    render();
+  });
   const waitLabels = { userInput: ['waitingForInput', 'inputHint'], approval: ['waitingForApproval', 'approvalHint'],
     form: ['waitingForForm', 'formHint'], url: ['waitingForAuthorization', 'urlHint'] };
 
@@ -449,7 +505,7 @@
     item.textContent = text;
     return item;
   }
-  function stepRow({ step, status }, index, live, waiting) {
+  function stepRow({ step, status }, index, live, waiting, reported = false) {
     const item = document.createElement('li');
     const active = status === 'inProgress';
     const state = active && (!live || waiting) ? 'inactive' : status;
@@ -461,9 +517,46 @@
     name.textContent = step;
     const badge = document.createElement('span');
     badge.textContent = label(state === 'inactive' ? (live && waiting ? 'onHold' : 'wasActive') :
-      status === 'pending' ? 'planned' : status);
+      status === 'pending' ? 'planned' : active && reported ? 'currentStage' : status);
     item.append(marker, name, badge);
     return item;
+  }
+  function renderOverall(report) {
+    const selected = overallSelected && !!report;
+    elements.views.hidden = !report;
+    for (const key of ['currentTask', 'overallTask']) {
+      elements[key].textContent = label(key);
+      elements[key].setAttribute('aria-pressed', String(key === 'overallTask' ? selected : !selected));
+    }
+    elements.components.hidden = selected;
+    elements.overall.hidden = !selected;
+    if (!selected) {
+      for (const key of ['overallGoal', 'overallState', 'overallNote', 'overallCount', 'overallSegments',
+        'overallSteps', 'overallTodo', 'overallGroups']) elements[key].replaceChildren();
+      return;
+    }
+    elements.noSteps.hidden = true;
+    const { status, goal, steps, todo, waitingFor, groups, needsReconciliation } = report;
+    elements.overallGoal.textContent = label('hostReport') + ' · ' + goal;
+    const state = status === 'waiting' ? 'waitingReport' : status === 'pending' ? 'openReport' : status;
+    elements.overallState.textContent = [label(state), waitingFor, needsReconciliation && label('reconcile')].filter(Boolean).join(' · ');
+    elements.overallNote.textContent = label('overallNote');
+    const done = steps.filter(s => s.status === 'done').length;
+    elements.overallCount.textContent = steps.length ? label('planCount') + ' ' + done + ' / ' + steps.length : '';
+    elements.overallSteps.hidden = elements.overallSegments.hidden = elements.overallCount.hidden = !steps.length;
+    const rows = steps.map(s => ({ step: s.name, status: s.status === 'active' ? 'inProgress' :
+      s.status === 'done' ? 'completed' : s.status }));
+    elements.overallSteps.replaceChildren(...rows.map((s, i) => stepRow(s, i, status !== 'completed', false, true)));
+    elements.overallSegments.replaceChildren(...rows.map((s, i) => {
+      const segment = document.createElement('span');
+      segment.setAttribute('data-step', elements.overallSteps.children[i].getAttribute('data-step'));
+      return segment;
+    }));
+    elements.overallTodo.hidden = !todo.length;
+    elements.overallTodo.replaceChildren(...todo.map(s => row(label('todo') + ' · ' + s)));
+    elements.overallGroups.hidden = !groups.length;
+    elements.overallGroups.replaceChildren(...groups.map(g => row([label('session') + ' ' + g.session,
+      label(g.role), g.scope, ...g.kinds.map(label)].join(' · '))));
   }
   const since = tick => Math.max(0, performance.now() - tick);
   const readIsOld = () => !blocked && !closed && view?.status === 'inProgress' &&
@@ -625,6 +718,7 @@
     elements.alerts.replaceChildren(...visibleAlerts.map(k => row(k === 'nativeError' ? taskErrorLabel(view?.nativeErrorDetails) : label(k))));
     elements.alerts.hidden = !visibleAlerts.length;
     elements.noReplay.hidden = !warnReplay;
+    renderOverall(current && !shownOutdated ? view?.overall : undefined);
     scheduleClock();
   }
   function availableActions() {
@@ -765,6 +859,7 @@
   }
 
   function apply(data, readSource) {
+    const continuous = continuation && data.continuation;
     ({ cursor, continuation } = data);
     const facts = Array.isArray(data.notices) ? data.notices.filter(n =>
       caution.has(n) || activityEvidenceWarnings.has(n)) : [];
@@ -820,7 +915,11 @@
       ? details : undefined;
     const verifiedTerminal = confirmed && terminal.has(status) ? status : view?.verifiedTerminal;
     const verifiedDuration = confirmed && terminal.has(status) && number(durationMs) ? durationMs : view?.verifiedDuration;
+    const overall = confirmed ? overallReport(data) : undefined;
+    // A cursor-free read may lose the only Turn evidence without disclosing the clearing revision.
+    if (!continuous && !overall) withdrawnThrough = latestRevision;
     view = { status, observedTerminal, verifiedTerminal, verifiedDuration, plan, reportedSteps, planStale, planPartial, activity, verification,
+      overall,
       unverified: data.state === 'unverified' || provisional, notices: [...notices],
       durationMs, durationSource,
       pendingApprovals: data.pendingApprovals,
@@ -911,6 +1010,7 @@
     return data;
   }
   function readFailure(key) {
+    if (view) view.overall = undefined;
     blocked = ['cursorInvalid', 'stale', 'scopeChanged', 'continuationExpired'].includes(key);
     issues = [Object.hasOwn(strings, key) ? key : 'readFailed'];
   }
@@ -921,6 +1021,7 @@
       if (data.components !== undefined && !validLayout(data.components)) throw new Error('invalidResponse');
       scope = Object.freeze({ ...data.scope });
       if (data.deviceId) binding = Object.freeze({ expectedDeviceId: data.deviceId, expectedAdmissionGeneration: data.admissionGeneration });
+      if (binding && validTask(data.task)) task = Object.freeze({ ...data.task });
       if (data.components !== undefined) layout = Object.freeze([...data.components]);
       // Status and waiting stay ahead of the caller's selected evidence.
       const order = layout.filter(key => !['status', 'waiting', 'updated'].includes(key) &&
@@ -961,7 +1062,7 @@
     render();
     try {
       const read = async () => decodeResult(await ask('tools/call', { name: 'codex_progress_read',
-        arguments: { ...scope, ...binding, ...(continuation && { cursor, continuation }) } }));
+        arguments: { ...scope, ...binding, ...(task && { task }), ...(continuation && { cursor, continuation }) } }));
       let data;
       try { data = await read(); }
       catch (error) {
@@ -969,6 +1070,8 @@
             view?.observedTerminal || view?.notices.includes('conflictingStatus')) throw error;
         cursor = undefined;
         continuation = undefined;
+        if (view) view.overall = undefined;
+        render();
         if (automatic && document.visibilityState === 'hidden') {
           deferred = true;
           return;

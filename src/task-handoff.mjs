@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
-import { bindingStore, deviceIdentifier, taskScope } from './task-registry.mjs';
+import { bindingStore, deviceIdentifier, taskIdentity, taskScope } from './task-registry.mjs';
 import { platform } from './launcher/platform/index.mjs';
 import { readState, replaceState, stateDirectory } from './launcher/state.mjs';
 
@@ -62,6 +62,8 @@ function currentReport(row) {
 }
 const discover = z.strictObject({ ...domain, afterTaskKey: taskScope.taskKey.optional() });
 const read = z.strictObject(exact);
+const progress = fields({ ...exact, turnId: z.uuid() });
+export const progressTask = fields({ ...taskIdentity, bindingRevision: revision });
 const save = z.union([
   z.strictObject({ ...exact, expectedRevision: z.int().nonnegative(), ...content }),
   z.strictObject({ ...exact, expectedRevision: revision, resetBinding: z.literal(true) })
@@ -74,6 +76,26 @@ const sameDomain = (a, b) => a.deviceId === b.deviceId && a.projectId === b.proj
 const sameTask = (a, b) => sameDomain(a, b) && a.taskKey === b.taskKey && a.threadId === b.threadId;
 const blocked = Object.freeze({ state: 'blocked' });
 const unavailable = Object.freeze({ state: 'unavailable' });
+
+// Session numbers are local to one report. Never project identifiers or evidence references.
+function forTurn(row, binding, turnId) {
+  const { hostReport, revision } = row;
+  if (binding.lastTurnId !== turnId && !hostReport?.evidence.some(e =>
+    e.threadId === binding.threadId && e.turnId === turnId)) return { revision, detached: true };
+  if (!hostReport) return { revision };
+  const { status, steps, todo, waitingFor, evidence } = hostReport;
+  const sessions = new Map(), groups = [];
+  for (const { role, scope, threadId, kind } of evidence) {
+    if (!sessions.has(threadId)) sessions.set(threadId, sessions.size + 1);
+    const session = sessions.get(threadId);
+    let group = groups.find(g => g.role === role && g.scope === scope && g.session === session);
+    if (!group) groups.push(group = { role, scope, session, kinds: [] });
+    if (!group.kinds.includes(kind)) group.kinds.push(kind);
+  }
+  const needsReconciliation = unresolved(row.lastOperation);
+  return { revision, goal: row.requirements.goal, status: needsReconciliation && status === 'completed' ? 'pending' : status,
+    steps, todo, ...(waitingFor && { waitingFor }), needsReconciliation, groups };
+}
 
 // Changing a basis requires an explicit reset. An old report cannot be carried
 // forward by refreshing just the storage revision.
@@ -152,9 +174,10 @@ export function createTaskHandoffs({ dataRoot, deviceId, isCurrentDirectory, san
       const index = rows.findIndex(row => key(row) === key(args));
       const old = rows[index];
       if (old && (!sameTask(old, args) || old.bindingRevision > binding.revision)) return blocked;
-      if (schema === read) {
+      if (schema === read || schema === progress) {
         if (!old) return { state: 'notFound' };
         if (old.bindingRevision !== binding.revision) return { state: 'stale', revision: old.revision };
+        if (schema === progress) return { overall: forTurn(old, binding, args.turnId) };
         return { state: 'found', record: old, basis: handoffBasis(old), needsReconciliation: unresolved(old.lastOperation) };
       }
 
@@ -196,5 +219,6 @@ export function createTaskHandoffs({ dataRoot, deviceId, isCurrentDirectory, san
       }
     }
   }
-  return { discover: args => access(discover, args), read: args => access(read, args), save: args => access(save, args) };
+  return { discover: args => access(discover, args), read: args => access(read, args), save: args => access(save, args),
+    progress: async args => (await access(progress, args)).overall };
 }

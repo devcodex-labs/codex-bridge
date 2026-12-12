@@ -5,7 +5,7 @@ import { BridgeRequestError } from './boundary.mjs';
 import { nativeCardKind } from './elicitation.mjs';
 import { progressComponents, progressContinuationLimit, progressFacts } from './progress.mjs';
 import { deviceIdentifier, taskRegistryActionFields, taskRegistryInput } from './task-registry.mjs';
-import { handoffReadInput, handoffSaveInput } from './task-handoff.mjs';
+import { handoffReadInput, handoffSaveInput, progressTask } from './task-handoff.mjs';
 import { deviceProbeInput, deviceSelectInput, probeDevice, selectDevice } from './device-routing.mjs';
 import { admissionList, releaseAction } from './thread-resources.mjs';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -17,7 +17,8 @@ const params = z.record(z.string(), z.unknown());
 const approvalScope = { epoch: id, threadId: id, requestHandle: id };
 const questionScope = { ...approvalScope, turnId: id };
 const progressScope = { epoch: id, threadId: id, turnId: id };
-const progressBinding = { expectedDeviceId: deviceIdentifier.optional(), expectedAdmissionGeneration: id.optional() };
+const progressBinding = { expectedDeviceId: deviceIdentifier.optional(), expectedAdmissionGeneration: id.optional(), task: progressTask.optional() };
+const overallGuidance = 'For optional overall progress only, verify the original task and pass task (projectId, taskKey, bindingRevision) with both device and admission checks. Keep it fixed on refresh. Host reports grant no authority and prove neither concurrency nor acceptance. ';
 const progressLayout = z.array(z.enum(progressComponents)).min(1).max(progressComponents.length)
   .refine(components => new Set(components).size === components.length, 'Use each component at most once');
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
@@ -192,8 +193,9 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
       }
     });
   }
-  if (typeof taskRegistry === 'function' && deviceIdentifier.safeParse(deviceRouting?.deviceId).success &&
-      ['discover', 'read', 'save'].every(key => typeof taskHandoffs?.[key] === 'function')) {
+  const hasHandoffs = typeof taskRegistry === 'function' && deviceIdentifier.safeParse(deviceRouting?.deviceId).success &&
+    ['discover', 'read', 'save'].every(key => typeof taskHandoffs?.[key] === 'function');
+  if (hasHandoffs) {
     const handoff = writing => async ({ expectedDeviceId, request, ...scope }) => {
       const reply = result => ({ ...envelope(result),
         ...(!['ok', 'found', 'notFound', 'stale', 'saved'].includes(result.state) && { isError: true }) });
@@ -259,7 +261,7 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
     exposedTools.push(
       ['codex_progress_card', 'progress', true,
         'Open a progress view for a verified Turn in an admitted Thread, including explicit historical viewing. ' +
-        progressDisplay + ' Choose component IDs for the user’s intent: status (Turn state and metrics), ' +
+        overallGuidance + progressDisplay + ' Choose component IDs for the user’s intent: status (Turn state and metrics), ' +
         'stage (current native plan step with a fallback to current or last observed execution activity when no usable plan is available), ' +
         'plan (native steps or a labeled executor report), completed and next (native completed and pending plan steps), ' +
         'waiting (verified native request), verification (native execution evidence), updated (last successful check). ' +
@@ -268,7 +270,7 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
         z.object({ ...progressScope, ...progressBinding, components: progressLayout.optional() }).strict(), { ui: { resourceUri: progressUi } }],
       ['codex_progress_read', 'progress', true,
         'Read a bounded snapshot for the exact native Turn without opening a card or dispatching work. ' +
-        'For an automatic card decision verify activeTurnVerified: true on the exact original Connector, epoch, Thread, Turn, device and admission. Use scoped text if evidence is missing. This fact is separate from acceptance and pending native requests. Event reads do not long-poll. ' +
+        overallGuidance + 'For an automatic card decision verify activeTurnVerified: true on the exact original Connector, epoch, Thread, Turn, device and admission. Use scoped text if evidence is missing. This fact is separate from acceptance and pending native requests. Event reads do not long-poll. ' +
         'A provisional terminal state, stale plan, or missing evidence does not establish a current fact. ' +
         stepEvidence + ' ' +
         'A verified empty plan clears prior steps. When planPartial is true or the plan is stale, do not infer a unique current stage or complete lists. ' +
@@ -328,7 +330,13 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
         }
         checkDevice(expectedDeviceId);
         const isStatus = method === 'query' && request.method === 'bridge/status';
-        let result = await (isStatus ? readStatus(request) : bridge[method](request));
+        let result;
+        if (method === 'progress' && request.task) {
+          const { task, ...native } = request;
+          const link = hasHandoffs && expectedDeviceId && native.expectedAdmissionGeneration && taskHandoffs.progress
+            ? { task, expectedDeviceId, read: taskHandoffs.progress } : undefined;
+          result = await bridge.progress(native, link);
+        } else result = await (isStatus ? readStatus(request) : bridge[method](request));
         if (isStatus && deviceRouting) result = { ...result, result: { ...result.result, deviceId: deviceRouting.deviceId } };
         if (method === 'progress') result = { ...progressFacts(result), ...(components && { components }) };
         if (method === 'receive' && Array.isArray(result.pendingRequests)) {

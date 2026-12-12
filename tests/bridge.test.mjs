@@ -2,7 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { ChildProcess, execFile } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { createTaskRegistry } from '../src/task-registry.mjs';
+import { createTaskHandoffs, handoffBasis } from '../src/task-handoff.mjs';
 import { localConfirmation, productionBrowserApproval } from '../src/index.mjs';
 import { access, mkdtemp, mkdir, readFile, realpath, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -174,7 +176,7 @@ class FixtureConnection extends EventEmitter {
     this.history.push({ method, p });
     const promise = Promise.resolve().then(() => {
       if (method === 'thread/start' || method === 'thread/resume') {
-        const id = p.threadId ?? 'thread-' + ++this.next;
+        const id = p.threadId ?? this.makeId?.() ?? 'thread-' + ++this.next;
         const thread = { id, cwd: p.cwd, ephemeral: false, status: { type: 'idle' } };
         const model = p.model ?? this.threads.get(id)?.model ?? 'native-default';
         const reasoningEffort = this.effortOverride ?? p.config?.model_reasoning_effort ?? 'low';
@@ -199,7 +201,7 @@ class FixtureConnection extends EventEmitter {
       if (method === 'thread/list') return { result: { data: [...this.threads.values()].filter(x => x.cwd === p.cwd && !x.otherAccount && (!p.includedThreadIds || p.includedThreadIds.includes(x.id))), nextCursor: null } };
       if (method === 'thread/loaded/list') return { result: { data: [...this.threads.keys()], nextCursor: null } };
       if (method === 'turn/start') {
-        const thread = this.threads.get(p.threadId), turn = { id: 'turn-' + ++this.next, status: 'inProgress' };
+        const thread = this.threads.get(p.threadId), turn = { id: this.makeId?.() ?? 'turn-' + ++this.next, status: 'inProgress' };
         thread.status = { type: 'active' }; this.emit('notification', { method: 'turn/started', params: { threadId: thread.id, turn } });
         if (this.finishEarly) this.complete(thread.id, turn.id, 'failed');
         if (this.malformedTurn) return { result: {} };
@@ -1338,9 +1340,9 @@ test('progress requires the exact verified Turn and projects native events witho
   assert.deepEqual(connection.sent, []);
 });
 
-async function progressSdk(t, bridge, approvalHtml) {
+async function progressSdk(t, bridge, approvalHtml, registry, handoffs) {
   const deviceRouting = bridge.deviceId && { deviceId: bridge.deviceId };
-  const server = buildMcp(bridge, undefined, approvalHtml, '<title>Progress fixture</title>', undefined, deviceRouting);
+  const server = buildMcp(bridge, undefined, approvalHtml, '<title>Progress fixture</title>', registry, deviceRouting, undefined, handoffs);
   const client = new Client({ name: 'progress-review', version: '1.0.0' });
   const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
   await server.connect(serverSide);
@@ -5688,4 +5690,165 @@ test('permission request without a native turnId binds only to observed owned Tu
   assert.ok(p); await assert.rejects(bridge.respond({epoch:'e',threadId:x,requestHandle:p.requestHandle,result:{permissions:{network:{enabled:true}}}}));
   assert.equal((await bridge.respond({epoch:'e',threadId:x,requestHandle:p.requestHandle,result:{permissions:{}}})).state,'forwarded');
   connection.complete(x,turn);
+});
+
+test('overall progress pins one explicit task to the admission, Turn and signed position', async t => {
+  const deviceId = 'a'.repeat(64);
+  const { bridge, connection, call, start, a, b } = await fixture(t, { deviceId });
+  connection.makeId = randomUUID;
+  const threadId = await start(a);
+  const { card: { scope } } = await call('turn/start', { threadId, input: turnInput });
+  const { turnId } = scope;
+  const dataRoot = await mkdtemp(join(b, 'state-'));
+  const options = { dataRoot, deviceId, sanitize: bridge.sanitize, ...bridge.boundary };
+  const registry = createTaskRegistry(options), handoffs = createTaskHandoffs(options);
+  const read = t.mock.method(handoffs, 'progress');
+  const sdk = await progressSdk(t, bridge, undefined, registry, handoffs);
+  const projectId = 'fixture', task = { projectId, taskKey: 'first', bindingRevision: 1 };
+  const second = { ...task, taskKey: 'second' };
+  const base = { deviceId, threadId, cwd: a, expectedRevision: 0,
+    candidate: { revision: 1, commit: 'b'.repeat(40), tree: 'c'.repeat(40), diffDigest: 'd'.repeat(64), untrackedDigest: 'e'.repeat(64) },
+    requirements: { revision: 1, goal: 'Layout', digest: '1'.repeat(64), limits: 'Private limits', stop: 'Private stop' } };
+  const operation = { referenceDigest: '2'.repeat(64), outcome: 'unknown' };
+  const peer = randomUUID();
+  async function create(key, cwd, lastTurnId, reportedTurn) {
+    const identity = { projectId, taskKey: key.taskKey, threadId, cwd };
+    await registry({ action: 'bind', ...identity, expectedEpoch: randomUUID(), lastTurnId }, () => {});
+    const data = { ...base, ...key, cwd, lastOperation: operation };
+    const basis = handoffBasis(data);
+    const proof = { basis, role: 'reviewer', scope: 'Layout', threadId, turnId: reportedTurn,
+      kind: 'received', referenceDigest: '3'.repeat(64) };
+    data.hostReport = { basis, status: 'completed', steps: [{ name: key.taskKey, status: 'done' }], todo: ['Check'],
+      evidence: [proof, { ...proof, threadId: peer }, { ...proof, threadId: peer, kind: 'accepted' }, proof] };
+    assert.equal((await handoffs.save(data)).state, 'saved');
+    return data;
+  }
+  const first = await create(task, a, turnId, randomUUID());
+  const evidenceOnly = await create(second, a, undefined, turnId);
+  const wrong = { ...task, taskKey: 'other' }, elsewhere = { ...task, taskKey: 'elsewhere' };
+  await create(wrong, a, randomUUID(), randomUUID());
+  await create(elsewhere, b, turnId, turnId);
+  const get = async args => (await sdk.read(args)).structuredContent;
+  const legacy = await get(scope);
+  const linked = { ...scope, task };
+  for (const args of [scope, { ...linked, expectedAdmissionGeneration: undefined }, { ...linked, ...progressPosition(legacy) }]) {
+    assert.equal((await get(args)).overall, undefined);
+  }
+  assert.equal(read.mock.callCount(), 0);
+  const absent = await progressSdk(t, bridge);
+  assert.equal((await absent.open(linked)).structuredContent.status, 'inProgress');
+  const open = (await sdk.open(linked)).structuredContent;
+  assert.deepEqual(open.task, task);
+  assert.equal(open.overall.status, 'pending');
+  assert.equal(open.overall.needsReconciliation, true);
+  assert.deepEqual(open.overall.groups, [
+    { role: 'reviewer', scope: 'Layout', session: 1, kinds: ['received'] },
+    { role: 'reviewer', scope: 'Layout', session: 2, kinds: ['received', 'accepted'] }
+  ]);
+  for (const key of [peer, a, first.hostReport.basis, operation.referenceDigest, 'Private limits', 'Private stop']) {
+    assert.ok(!JSON.stringify(open).includes(key));
+  }
+  const follow = { ...linked, ...progressPosition(open) };
+  const swapped = await get({ ...follow, task: second });
+  assert.equal(swapped.overall, undefined);
+  assert.equal(swapped.status, 'inProgress');
+  assert.equal((await get({ ...scope, task: second, ...progressPosition(swapped) })).overall, undefined);
+  const otherCard = await get({ ...scope, task: second });
+  assert.equal(otherCard.overall.steps[0].name, 'second');
+  for (const other of [wrong, elsewhere, { ...task, bindingRevision: 2 }, { ...task, projectId: 'other' }]) {
+    assert.equal((await get({ ...scope, task: other })).overall, undefined);
+  }
+  assert.equal((await get(follow)).overall.revision, 1);
+  const file = join(dataRoot, 'task-registry', 'handoffs.json');
+  const original = await readFile(file);
+  await handoffs.save({ ...evidenceOnly, expectedRevision: 1, hostReport: null });
+  const fresh = await get({ ...scope, task: second });
+  assert.equal(fresh.status, 'inProgress');
+  assert.equal(fresh.overall, undefined);
+  assert.equal(fresh.task, undefined);
+  const withdrawn = await get({ ...scope, task: second, ...progressPosition(otherCard) });
+  assert.equal(withdrawn.overall?.goal, undefined);
+  await writeFile(file, original);
+  assert.equal((await get({ ...scope, task: second, ...progressPosition(withdrawn) })).overall?.goal, undefined);
+  await handoffs.save({ ...first, expectedRevision: 1, hostReport: null });
+  const cleared = await get(follow);
+  assert.deepEqual(cleared.overall, { revision: 2 });
+  await writeFile(file, original);
+  assert.equal((await get({ ...linked, ...progressPosition(cleared) })).overall, undefined);
+  connection.complete(threadId, turnId);
+  connection.threads.get(threadId).turns = [{ id: turnId, status: 'completed', items: [] }];
+  const end = await get(follow);
+  assert.equal(end.status, 'completed');
+  assert.equal(end.overall.goal, 'Layout');
+  const newer = await call('turn/start', { threadId, input: turnInput });
+  assert.equal((await get({ ...newer.card.scope, task })).overall, undefined);
+  assert.equal((await get({ ...newer.card.scope, task, ...progressPosition(end) })).state, 'error');
+  const update = { threadId, taskKey: task.taskKey, projectId, cwd: a, expectedRevision: 1 };
+  await registry({ ...update, action: 'update', status: 'active' });
+  assert.equal((await get(follow)).overall, undefined);
+  assert.equal((await get({ ...scope, task: { ...task, bindingRevision: 2 } })).overall, undefined);
+  await registry({ ...update, action: 'archive', expectedRevision: 2 });
+  assert.equal((await get({ ...scope, task: { ...task, bindingRevision: 3 } })).overall, undefined);
+  await writeFile(file, '{');
+  const broken = await get({ ...scope, task: second });
+  assert.equal(broken.overall, undefined);
+  assert.equal(broken.status, 'completed');
+  assert.deepEqual(connection.history.filter(h => h.method.endsWith('/start')).map(h => h.method),
+    ['thread/start', 'turn/start', 'turn/start']);
+});
+
+test('overall progress discards a delayed projection if the admission changes during the read', async t => {
+  const deviceId = 'a'.repeat(64);
+  const { bridge, connection, start, call, a } = await fixture(t, { nativeProtocol: releaseProtocol(), deviceId });
+  const threadId = await start(a);
+  const { card: { scope } } = await call('turn/start', { threadId, input: turnInput });
+  connection.complete(threadId, scope.turnId);
+  connection.threads.get(threadId).turns = [{ id: scope.turnId, status: 'completed', items: [] }];
+  const entered = Promise.withResolvers(), answer = Promise.withResolvers();
+  const sdk = await progressSdk(t, bridge, undefined, () => {}, {
+    read() {}, save() {}, discover() {}, progress() { entered.resolve(); return answer.promise; }
+  });
+  const task = { projectId: 'fixture', taskKey: 'first', bindingRevision: 1 };
+  const reading = sdk.open({ ...scope, task });
+  await entered.promise;
+  assert.equal((await call(unsubscribeMethod, { threadId })).state, 'ok');
+  assert.equal((await call('thread/resume', { threadId })).state, 'ok');
+  answer.resolve({ revision: 1, goal: 'Old report' });
+  const reply = await reading;
+  assert.equal(reply.isError, true);
+  assert.equal(reply.structuredContent.error.code, 'scopeRejected');
+  assert.ok(!JSON.stringify(reply).includes('Old report'));
+});
+
+test('overall progress times out independently and a late result cannot change native progress or the next report', async t => {
+  const deviceId = 'a'.repeat(64);
+  const { bridge, connection, start, call, a } = await fixture(t, { deviceId });
+  const threadId = await start(a);
+  const { card: { scope } } = await call('turn/start', { threadId, input: turnInput });
+  const linked = { ...scope, task: { projectId: 'fixture', taskKey: 'one', bindingRevision: 1 } };
+  const delayed = Promise.withResolvers();
+  const progress = t.mock.fn(() => ({ revision: 2, goal: 'New' }));
+  progress.mock.mockImplementationOnce(() => delayed.promise);
+  const sdk = await progressSdk(t, bridge, undefined, () => {}, { read() {}, save() {}, discover() {}, progress });
+  const before = connection.history.length;
+  const begin = performance.now();
+  const timed = (await sdk.open(linked)).structuredContent;
+  const elapsed = Math.round(performance.now() - begin);
+  t.diagnostic('Optional handoff timed out after ' + elapsed + ' ms. Native status ' + timed.status);
+  assert.ok(elapsed >= 1450);
+  assert.equal(timed.status, 'inProgress');
+  assert.equal(timed.activeTurnVerified, true);
+  assert.equal(timed.overall, undefined);
+  assert.ok(timed.continuation);
+  const next = (await sdk.read({ ...linked, ...progressPosition(timed) })).structuredContent;
+  assert.equal(next.overall.goal, 'New');
+  delayed.resolve({ revision: 99, goal: 'Late' });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(timed.overall, undefined);
+  assert.equal(next.overall.goal, 'New');
+  const again = (await sdk.read({ ...linked, ...progressPosition(next) })).structuredContent;
+  assert.equal(again.overall.revision, 2);
+  assert.equal(again.status, 'inProgress');
+  assert.equal(progress.mock.callCount(), 3);
+  assert.ok(connection.history.slice(before).every(h => ['thread/turns/list', 'thread/items/list'].includes(h.method)));
 });

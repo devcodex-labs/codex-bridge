@@ -50,7 +50,7 @@ function applySteps(view, snapshot) {
 export function progressFacts(view) {
   const facts = {};
   for (const key of ['state', 'scope', 'status', 'pendingApprovals', 'waiting', 'plan', 'reportedSteps',
-    'deviceId', 'admissionGeneration', 'activeTurnVerified',
+    'deviceId', 'admissionGeneration', 'activeTurnVerified', 'task', 'overall',
     'planStale', 'planPartial', 'activity', 'verification', 'cursor', 'continuation', 'nativeError', 'nativeErrorDetails', 'terminalUnconfirmed']) {
     if (own(view, key)) facts[key] = view[key];
   }
@@ -441,6 +441,8 @@ export async function readProgress(scope, cursor, reads, resume) {
     const result = await historyResult(scope, history, notices, resume?.method === items ? resume : undefined);
     view.result ??= result;
   }
+  if (verified && reads.readOverall && !notices.has('conflictingStatus') &&
+      (terminal.has(view.status) || reads.active())) await reads.readOverall();
   // Admission can be isolated while awaiting history after the last event page.
   if (reads.isolated?.()) notices.add('threadFault');
   const threadFault = notices.has('threadFault');

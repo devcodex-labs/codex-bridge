@@ -3171,3 +3171,161 @@ test('actual Ajv compiles generated-style schemas and checks native request and 
   assert.equal(schema.supportsApprovalsReviewer('turn/start', 'auto_review'), false);
   assert.equal(schema.supportsApprovalsReviewer('thread/read', 'auto_review'), false);
 });
+
+test('overall progress keeps reported stages separate from native waiting, actions and acceptance', async t => {
+  const task = { projectId: 'demo', taskKey: 'layout', bindingRevision: 7 };
+  const overall = { revision: 2, goal: '检查布局', status: 'blocked', waitingFor: '复核', needsReconciliation: true,
+    steps: [{ name: '读取', status: 'done' }, { name: '检查'.repeat(90), status: 'active' },
+      { name: 'Review', status: 'active' }, { name: '核对', status: 'blocked' }, { name: '验证', status: 'pending' }],
+    todo: ['核对结果'], groups: [1, 2].map(session => ({ session, role: 'reviewer', scope: 'Layout', kinds: ['received', 'accepted'] })) };
+  const data = { deviceId: 'a'.repeat(64), admissionGeneration: 'first', task, overall, plan: progressIntentPlan,
+    waiting: 'approval', components: ['status', 'waiting', 'plan'] };
+  const host = await openProgress(t, undefined, progressResult(data), { message: { text: {} } });
+  const n = id => host.nodes.get(id);
+  assert.equal(n('overall').hidden, true);
+  assert.equal(n('views').hidden, false);
+  assert.equal(n('plan').children.length, 3);
+  await host.click('overallTask');
+  assert.equal(host.sent.length, 2);
+  assert.equal(n('components').hidden, true);
+  assert.equal(n('waitHint').hidden, false);
+  assert.equal(n('handlePending').hidden, false);
+  assert.equal(n('overallTask').getAttribute('aria-pressed'), 'true');
+  assert.match(n('overallGoal').textContent, /宿主上报.*检查布局/);
+  assert.match(n('overallNote').textContent, /验收未核实/);
+  assert.match(n('overallState').textContent, /阻塞.*复核.*待对账/);
+  assert.equal(n('overallCount').textContent, '已完成 1 / 5');
+  assert.equal(n('overallSteps').children[1].children[1].textContent.length, 180);
+  assert.equal(n('overallSteps').children[1].children[2].textContent, '当前项');
+  assert.deepEqual(n('overallSegments').children.map(s => s.getAttribute('data-step')),
+    ['completed', 'inProgress', 'inProgress', 'blocked', 'pending']);
+  assert.match(n('overallGroups').textContent, /会话 1.*复审.*验收声明.*会话 2/);
+  assert.match(n('overallTodo').textContent, /核对结果/);
+  host.selectLanguage('en');
+  assert.match(n('overallGoal').textContent, /Host report/);
+  await host.click('currentTask');
+  assert.equal(n('components').hidden, false);
+  assert.equal(n('plan').children.length, 3);
+  await host.click('overallTask');
+  const send = host.click('handlePending');
+  const { id, params } = host.sent.at(-1).message;
+  assert.deepEqual(JSON.parse(params.content[0].text.split('\n').at(-1)), { action: 'handlePending',
+    scope: { ...progressScope, expectedDeviceId: data.deviceId, expectedAdmissionGeneration: 'first' } });
+  host.receive({ id, result: {} });
+  await send;
+  const done = host.click('refresh');
+  host.receive({ id: host.sent.at(-1).message.id, result: progressResult({ deviceId: data.deviceId,
+    admissionGeneration: data.admissionGeneration, task, status: 'completed', pendingApprovals: 0,
+    plan: [], overall: { ...overall, revision: 3, status: 'waiting' } }) });
+  await done;
+  assert.equal(n('overall').hidden, false);
+  assert.match(n('overallState').textContent, /Waiting/);
+  assert.equal(n('status').textContent, 'Completed');
+  assert.equal(n('acceptance').hidden, false);
+  assert.equal(n('nextStep').hidden, true);
+  assert.equal(n('interrupt').hidden, true);
+});
+
+test('overall progress freezes the task through signed and expired reads and clears stale projections', async t => {
+  const task = { projectId: 'demo', taskKey: 'one', bindingRevision: 1 };
+  const overall = { revision: 2, goal: 'First', status: 'pending', needsReconciliation: false,
+    steps: [{ name: 'Check', status: 'active' }], groups: [], todo: [] };
+  const data = { deviceId: 'a'.repeat(64), admissionGeneration: 'first', task, overall, reportedSteps: progressIntentPlan };
+  const host = await openProgress(t, undefined, progressResult(data));
+  const n = id => host.nodes.get(id);
+  const latest = () => host.sent.at(-1).message;
+  const refresh = async patch => {
+    const done = host.click('refresh');
+    assert.deepEqual({ ...latest().params.arguments.task }, task);
+    host.receive({ id: latest().id, result: progressResult(JSON.parse(JSON.stringify({ ...data, ...patch }))) });
+    await done;
+  };
+  n('details').open = true;
+  await host.click('overallTask');
+  host.advanceTime(60000);
+  host.expireTimer(60000);
+  const first = latest();
+  assert.equal(first.params.arguments.continuation, fixtureContinuation);
+  assert.deepEqual({ ...first.params.arguments.task }, task);
+  host.receive({ id: first.id, result: { isError: true, ...progressText({ state: 'error',
+    error: { code: 'scopeRejected', message: 'Progress continuation expired' } }) } });
+  await uiTick();
+  assert.equal(n('overallGoal').textContent, '');
+  const retry = latest();
+  assert.notEqual(retry.id, first.id);
+  assert.equal(retry.params.arguments.continuation, undefined);
+  assert.deepEqual({ ...retry.params.arguments.task }, task);
+  host.receive({ id: retry.id, result: progressResult({ ...data, overall: { ...overall, revision: 3, goal: 'New' } }) });
+  await uiTick();
+  host.receive({ id: first.id, result: progressResult(data) });
+  assert.match(n('overallGoal').textContent, /New/);
+  assert.equal(n('details').open, true);
+  for (const patch of [{ overall }, { task: { ...task, taskKey: 'two' }, overall: { ...overall, revision: 4 } },
+    { overall: { revision: 5 } }, { overall: { ...overall, revision: 4 } }, { overall: undefined }]) {
+    await refresh(patch);
+    assert.equal(n('status').textContent, '执行中');
+    assert.equal(n('views').hidden, true);
+    assert.equal(n('overallGoal').textContent, '');
+    assert.equal(n('overallSteps').children.length, 0);
+    assert.equal(n('components').hidden, false);
+    assert.match(n('planLabel').textContent, /执行方上报/);
+  }
+  await refresh({ overall: { ...overall, revision: 6, steps: [] } });
+  assert.equal(n('overall').hidden, false);
+  assert.equal(n('overallCount').hidden, true);
+  await refresh({ admissionGeneration: 'second' });
+  assert.equal(n('overall').hidden, true);
+  assert.equal(n('refresh').disabled, true);
+  assert.ok(host.sent.filter(r => r.message.method === 'tools/call').every(r => r.message.params.name === 'codex_progress_read'));
+  assert.equal(host.sent.filter(r => r.message.method === 'ui/message').length, 0);
+});
+
+test('overall progress fences a lost association across cursor-free reads but accepts a verified unchanged retry', async t => {
+  for (const mode of ['expired', 'absent', 'dropped']) await t.test(mode, async t => {
+    const task = { projectId: 'demo', taskKey: 'one', bindingRevision: 1 };
+    const native = { deviceId: 'a'.repeat(64), admissionGeneration: 'first', plan: progressIntentPlan };
+    const report = revision => ({ task, overall: { revision, goal: 'Layout ' + revision, status: 'pending',
+      needsReconciliation: false, steps: [], groups: [], todo: [] } });
+    const result = (fields, signed = true) => {
+      const data = progressResult({ ...native, ...fields });
+      if (!signed) {
+        delete data.structuredContent.cursor;
+        delete data.structuredContent.continuation;
+      }
+      return data;
+    };
+    const host = await openProgress(t, undefined, result(report(5), mode !== 'absent'), { message: { text: {} } });
+    const n = id => host.nodes.get(id);
+    await host.click('overallTask');
+    const refresh = async (fields, expire = false, signed = true) => {
+      const done = host.click('refresh');
+      let request = host.sent.at(-1).message;
+      if (expire) {
+        assert.ok(request.params.arguments.continuation);
+        host.receive({ id: request.id, result: { isError: true, ...progressText({ state: 'error',
+          error: { code: 'scopeRejected', message: 'Progress continuation expired' } }) } });
+        await uiTick();
+        request = host.sent.at(-1).message;
+      }
+      assert.deepEqual({ ...request.params.arguments.task }, task);
+      if (!fields.task || expire) assert.equal(request.params.arguments.continuation, undefined);
+      host.receive({ id: request.id, result: result(fields, signed) });
+      await done;
+      assert.equal(n('status').textContent, '执行中');
+      assert.equal(n('supplement').disabled, false);
+    };
+    await refresh(report(5), mode === 'expired', mode === 'expired');
+    assert.match(n('overallGoal').textContent, /Layout 5/);
+    // The missing association discloses no revision, even if the store advanced to 6.
+    await refresh({}, mode === 'expired', mode !== 'absent');
+    assert.equal(n('views').hidden, true);
+    assert.equal(n('components').hidden, false);
+    await refresh(report(5));
+    assert.equal(n('overallGoal').textContent, '');
+    await refresh(report(7));
+    assert.match(n('overallGoal').textContent, /Layout 7/);
+    await refresh(report(7));
+    assert.match(n('overallGoal').textContent, /Layout 7/);
+    assert.ok(host.sent.slice(2).every(r => r.message.params.name === 'codex_progress_read'));
+  });
+});

@@ -1150,7 +1150,7 @@ export class Bridge {
       !admission.releasing && !admission.releaseUnknown && !admission.uncertain &&
       admission.active === turnId && admission.verifiedTurn === turnId;
   }
-  async progress(args) {
+  async progress(args, link) {
     fields(args, ['epoch', 'threadId', 'turnId', 'cursor', 'continuation', 'expectedAdmissionGeneration']);
     const scope = { epoch: identifier(args.epoch), threadId: identifier(args.threadId), turnId: identifier(args.turnId) };
     const { epoch, threadId, turnId } = scope;
@@ -1170,6 +1170,33 @@ export class Bridge {
     const admissionScope = { ...scope, admissionGeneration: admission.generation, ...(this.deviceId && { deviceId: this.deviceId }) };
     const resume = args.continuation === undefined ? undefined : this.#progressContinuations.open(args.continuation, admissionScope, args.cursor);
     if (args.continuation !== undefined && typeof resume?.eventCursor !== 'string') throw scopeError('Invalid progress continuation');
+    // A native checkpoint cannot acquire or switch tasks. Keep the original
+    // tag on a mismatch so the native view can still advance independently.
+    const task = link?.expectedDeviceId === this.deviceId && this.deviceId &&
+      args.expectedAdmissionGeneration === admission.generation ? link.task : undefined;
+    const tag = task && this.#progressContinuations.itemKey(admissionScope,
+      ['task', task.projectId, task.taskKey, task.bindingRevision]);
+    const taskTag = resume ? resume.taskTag : tag;
+    let revision = resume?.handoffRevision ?? 0, overall;
+    const eligible = () => !admission.isolation && !admission.uncertain && this.boundary.isCurrentDirectory(admission.cwd);
+    const readOverall = tag && tag === taskTag ? async () => {
+      let timer;
+      try {
+        if (!eligible()) return;
+        const summary = await Promise.race([
+          link.read({ ...task, deviceId: this.deviceId, cwd: admission.cwd, threadId, turnId }),
+          new Promise(resolve => { timer = setTimeout(resolve, 1500); })
+        ]);
+        // Clearing a report can also remove the only Turn evidence. Advance
+        // the revision floor only for a previously linked checkpoint.
+        if (summary && (!summary.detached || revision > 0) && summary.revision >= revision && eligible()) {
+          revision = summary.revision;
+          overall = summary.detached ? { revision } : summary;
+        }
+      } catch { /* Optional storage failure leaves native progress intact. */ }
+      finally { clearTimeout(timer); }
+      checkBinding();
+    } : undefined;
     const progress = { admission, turnId, fromReceipt: resume?.rpcId };
     let eventTail;
     const { lastObservedActivity, ...view } = await readProgress(scope, args.cursor, {
@@ -1189,7 +1216,9 @@ export class Bridge {
       },
       isolated: () => { checkBinding(); return !!admission.isolation; },
       retainedSteps: () => admission.steps?.turnId === turnId ? admission.steps : undefined,
-      seal: (cursor, history) => this.#progressContinuations.seal(admissionScope, cursor, history),
+      readOverall,
+      seal: (cursor, history) => this.#progressContinuations.seal(admissionScope, cursor,
+        taskTag ? { ...history, taskTag, handoffRevision: revision } : history),
       itemKey: id => this.#progressContinuations.itemKey(admissionScope, id),
       supports: (method, field) => this.boundary.methods.includes(method) &&
         (field === undefined || this.protocol.fields.get(method)?.has(field)),
@@ -1222,6 +1251,8 @@ export class Bridge {
     const activeTurnVerified = stillActive && !view.terminalUnconfirmed && !view.nativeError &&
       this.deviceId && args.expectedAdmissionGeneration === admission.generation;
     return { ...view, ...(this.deviceId && { deviceId: this.deviceId, admissionGeneration: admission.generation }),
+      ...(overall && view.state === 'ready' && !view.terminalUnconfirmed && view.status !== 'unknown' &&
+        !view.notices.includes('conflictingStatus') && !admission.isolation && { task, overall }),
       ...(activeTurnVerified && { activeTurnVerified: true }) };
   }
   async #checkApprovalScope({ epoch, threadId, requestHandle }) {
