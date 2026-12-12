@@ -13,28 +13,42 @@ const revision = z.int().positive();
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const gitId = z.string().regex(/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/);
 const label = z.string().min(1).max(180).regex(/^[\p{L}\p{M}\p{N} .,_()，。、（）-]+$/u).refine(s => s.trim() === s);
-const model = z.strictObject({
+// The SDK formats validation errors before the tool callback. Do not echo unknown keys.
+const fields = shape => z.strictObject(shape, { error: 'Invalid handoff fields' });
+const model = fields({
   model: z.string().min(1).max(256).regex(/^[\p{L}\p{N}._/-]+$/u),
   effort: z.string().max(64).regex(/^[a-z][a-z0-9_-]*$/)
 });
 const domain = { deviceId: deviceIdentifier, projectId: taskScope.projectId, cwd: taskScope.cwd };
-const exact = { ...domain, taskKey: taskScope.taskKey, threadId: z.uuid(), bindingRevision: revision };
-const evidence = z.strictObject({
+const bindingFields = { taskKey: taskScope.taskKey, threadId: z.uuid(), bindingRevision: revision };
+const exact = { ...domain, ...bindingFields };
+const evidence = fields({
   basis: digest, role: z.enum(['author', 'reviewer', 'verifier', 'host']), scope: label,
   threadId: z.uuid(), turnId: z.uuid(), referenceDigest: digest,
   kind: z.enum(['received', 'inputCompared', 'understandingChecked', 'verified', 'correction', 'accepted'])
 });
 const content = {
-  requirements: z.strictObject({ revision, digest, goal: label, limits: label, stop: label }),
-  candidate: z.strictObject({ revision, commit: gitId, tree: gitId, diffDigest: digest, untrackedDigest: digest }),
+  requirements: fields({ revision, digest, goal: label, limits: label, stop: label }),
+  candidate: fields({ revision, commit: gitId, tree: gitId, diffDigest: digest, untrackedDigest: digest }),
   preference: model.optional(), restore: model.optional(),
-  lastOperation: z.strictObject({ referenceDigest: digest, outcome: z.enum(['pending', 'ok', 'failed', 'unknown']) }).optional(),
-  hostReport: z.strictObject({
+  lastOperation: fields({ referenceDigest: digest, outcome: z.enum(['pending', 'ok', 'failed', 'unknown']) }).optional(),
+  hostReport: fields({
     basis: digest, status: z.enum(['pending', 'waiting', 'blocked', 'completed']), waitingFor: label.optional(),
-    steps: z.array(z.strictObject({ name: label, status: z.enum(['pending', 'active', 'done', 'blocked']) })).max(16),
+    steps: z.array(fields({ name: label, status: z.enum(['pending', 'active', 'done', 'blocked']) })).max(16),
     todo: z.array(label).max(8), evidence: z.array(evidence).max(16)
   }).nullable()
 };
+const toolScope = { expectedDeviceId: deviceIdentifier, projectId: domain.projectId, cwd: domain.cwd };
+export const handoffReadInput = fields({
+  ...toolScope, request: z.union([
+    fields({ action: z.literal('discover'), afterTaskKey: taskScope.taskKey.optional() }),
+    fields({ action: z.literal('read'), ...bindingFields })
+  ])
+});
+export const handoffSaveInput = fields({
+  ...toolScope, ...bindingFields, expectedRevision: z.int().nonnegative(),
+  request: z.union([fields(content), fields({ resetBinding: z.literal(true) })])
+});
 // Bind declarations to the original task and candidate, even when two tasks
 // share a Thread and revision numbers. This is not proof of the reported work.
 export function handoffBasis({ deviceId, projectId, cwd, taskKey, threadId, bindingRevision, requirements: r, candidate: c }) {
@@ -141,7 +155,7 @@ export function createTaskHandoffs({ dataRoot, deviceId, isCurrentDirectory, san
       if (schema === read) {
         if (!old) return { state: 'notFound' };
         if (old.bindingRevision !== binding.revision) return { state: 'stale', revision: old.revision };
-        return { state: 'found', record: old, needsReconciliation: unresolved(old.lastOperation) };
+        return { state: 'found', record: old, basis: handoffBasis(old), needsReconciliation: unresolved(old.lastOperation) };
       }
 
       // A stale read hides the operation reference. Carry it under the same
@@ -173,7 +187,7 @@ export function createTaskHandoffs({ dataRoot, deviceId, isCurrentDirectory, san
         // snapshot establishes failure. Never repeat the write here.
         return { state: isDeepStrictEqual(await load(), rows) ? 'failed' : 'unknown' };
       }
-      return { state: 'saved', revision: next.revision };
+      return { state: 'saved', revision: next.revision, basis: handoffBasis(next), needsReconciliation: unresolved(next.lastOperation) };
     } catch {
       return publishing ? { state: 'unknown' } : unavailable;
     } finally {

@@ -167,11 +167,11 @@ async function main() {
   if (approvalShell && (process.platform !== 'win32' || !path.isAbsolute(approvalShell) ||
       path.basename(approvalShell).toLowerCase() !== 'pwsh.exe')) throw new Error('Invalid local Windows approval helper.');
   if (approvalShell && !approvalHelper) throw new Error('Could not verify the local Windows approval helper at startup.');
-  const [appServer, boundaryModule, bridgeModule, native, mcp, schema, controllerModule, registryModule] =
+  const [appServer, boundaryModule, bridgeModule, native, mcp, schema, controllerModule, registryModule, handoffModule] =
     await Promise.all([
       import('./app-server.mjs'), import('./boundary.mjs'), import('./bridge.mjs'),
       import('./codex-executable.mjs'), import('./mcp.mjs'), import('./protocol.mjs'), import('./native-controller.mjs'),
-      import('./task-registry.mjs')
+      import('./task-registry.mjs'), import('./task-handoff.mjs')
     ]).catch(error => {
       if (installed && ['ERR_MODULE_NOT_FOUND', 'MODULE_NOT_FOUND'].includes(error.code)) {
         throw new Error('Could not load installed Bridge dependencies. Reinstall the approved package with npm.');
@@ -272,6 +272,7 @@ async function main() {
     }
     http = await startMcp({ capture: () => controller.capture(), token, port: config.port,
       approvalHtml, progressHtml, admissionsHtml, taskRegistry: createTaskRegistry({ dataRoot: root, directory: boundary.directory, sanitize, deviceId }),
+      taskHandoffs: deviceId && handoffModule.createTaskHandoffs({ dataRoot: root, isCurrentDirectory: boundary.isCurrentDirectory, sanitize, deviceId }),
       deviceRouting: deviceId && { deviceId, directory: boundary.directory, defaultCwd: boundary.roots[0], sanitize } });
     if (shutdown) { http.close(); http.closeAllConnections(); await shutdown; return; }
     http.on('error', () => {

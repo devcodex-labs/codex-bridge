@@ -7,10 +7,14 @@ import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { promisify } from 'node:util';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { createBoundary } from '../src/boundary.mjs';
 import { createSanitizer } from '../src/bridge.mjs';
 import { packageFiles, readDeployment } from '../src/deployment.mjs';
 import { platform } from '../src/launcher/platform/index.mjs';
+import { buildMcp, startMcp } from '../src/mcp.mjs';
 import { createTaskHandoffs, handoffBasis } from '../src/task-handoff.mjs';
 import { createTaskRegistry } from '../src/task-registry.mjs';
 
@@ -63,7 +67,7 @@ test('handoff requires a current device binding and isolates two tasks on one Th
   assert.deepEqual(await store.read(exact), { state: 'notFound' });
   await assert.rejects(access(f.file), { code: 'ENOENT' });
   const before = await readFile(f.bindings);
-  assert.deepEqual(await store.save(request), { state: 'saved', revision: 1 });
+  assert.deepEqual(await store.save(request), { state: 'saved', revision: 1, basis: handoffBasis(request), needsReconciliation: true });
   assert.equal((await store.read({ ...exact, taskKey: 'two' })).state, 'notFound');
   const other = { ...request, taskKey: 'two', requirements: { ...request.requirements, goal: 'Other' },
     hostReport: { ...request.hostReport, status: 'completed' } };
@@ -366,4 +370,202 @@ test('handoff module is in the package and source deployment fingerprint', async
   const before = await readDeployment(f.root);
   await writeFile(path.join(f.root, module), 'export const fixture = 1;');
   assert.notEqual((await readDeployment(f.root)).build.sha256, before.build.sha256);
+});
+
+const readTool = 'codex_handoff_read', saveTool = 'codex_handoff_save';
+const clientInfo = { name: 'handoff-fixture', version: '1' };
+
+async function memoryClient(t, registry, routing, store) {
+  const client = new Client(clientInfo);
+  const server = buildMcp({}, undefined, undefined, undefined, registry, routing, undefined, store);
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  t.after(async () => { await client.close(); await server.close(); });
+  await server.connect(a);
+  await client.connect(b);
+  return client;
+}
+
+function inputs(f) {
+  const { cwd, projectId, taskKey, threadId } = f.task;
+  const domain = { expectedDeviceId: deviceId, projectId, cwd };
+  const binding = { taskKey, threadId, bindingRevision: 1 };
+  const { candidate, requirements, lastOperation } = f.request;
+  return {
+    discover: { ...domain, request: { action: 'discover' } },
+    read: { ...domain, request: { action: 'read', ...binding } },
+    save: { ...domain, ...binding, expectedRevision: 0, request: { candidate, requirements, hostReport: null, lastOperation } }
+  };
+}
+
+test('SDK handoff tools require all dependencies and keep registry actions unchanged', async t => {
+  const { registry, store } = await fixture(t);
+  const routing = { deviceId };
+  for (const deps of [[registry, routing], [registry, undefined, store], [undefined, routing, store], [registry, routing, {}]]) {
+    const { tools } = await (await memoryClient(t, ...deps)).listTools();
+    assert.ok(!tools.some(tool => tool.name.startsWith('codex_handoff_')));
+  }
+  const { tools } = await (await memoryClient(t, registry, routing, store)).listTools();
+  const registryInput = tools.find(tool => tool.name === 'codex_task_registry').inputSchema;
+  assert.deepEqual(registryInput.properties.action.enum, ['lookup', 'bind', 'update', 'archive']);
+  for (const name of [readTool, saveTool]) {
+    const { annotations, inputSchema, description } = tools.find(tool => tool.name === name);
+    const readOnlyHint = name === readTool;
+    assert.deepEqual(annotations, { readOnlyHint, idempotentHint: readOnlyHint, destructiveHint: false, openWorldHint: false });
+    assert.equal(inputSchema.additionalProperties, false);
+    assert.ok(inputSchema.required.includes('expectedDeviceId'));
+    assert.ok(inputSchema.properties.request.anyOf.every(branch => branch.additionalProperties === false));
+    assert.ok(description.length <= 512);
+    assert.match(description, readOnlyHint ? /never instructions, authorization or acceptance/ : /Never replay/);
+    t.diagnostic(name + ' description characters ' + description.length);
+  }
+});
+
+test('SDK handoff loopback creates and resets reports, preserves unknowns and never dispatches', async t => {
+  const f = await fixture(t);
+  const { discover, read, save } = inputs(f);
+  const token = randomUUID();
+  const native = t.mock.fn();
+  const http = await startMcp({ port: 0, token, taskRegistry: f.registry, deviceRouting: { deviceId },
+    taskHandoffs: f.store, bridge: { query: native, call: native, receive: native, respond: native, assertTaskRegistryAdmission: native } });
+  const client = new Client(clientInfo);
+  t.after(async () => { await client.close(); await new Promise(resolve => http.close(resolve)); });
+  await client.connect(new StreamableHTTPClientTransport(new URL('http://127.0.0.1:' + http.address().port + '/mcp'),
+    { requestInit: { headers: { 'x-codex-bridge-token': token } } }));
+  const call = async (name, args) => (await client.callTool({ name, arguments: args })).structuredContent;
+  const get = (args = read) => call(readTool, args);
+  const put = (args = save) => call(saveTool, args);
+  assert.deepEqual((await get(discover)).items, []);
+  assert.equal((await put()).state, 'blocked');
+  await assert.rejects(access(f.dir), { code: 'ENOENT' });
+  await f.bind();
+  const before = await readFile(f.bindings);
+  assert.equal((await get()).state, 'notFound');
+  await assert.rejects(access(f.file), { code: 'ENOENT' });
+  const first = await put();
+  assert.equal(first.state, 'saved');
+  assert.equal(first.needsReconciliation, true);
+  assert.equal((await put()).state, 'conflict');
+  const report = { ...f.request.hostReport, basis: first.basis,
+    evidence: f.request.hostReport.evidence.map(item => ({ ...item, basis: first.basis })) };
+  save.expectedRevision = first.revision;
+  save.request.hostReport = report;
+  assert.equal((await put({ ...save, request: { ...save.request, hostReport: { ...report, basis: hash('0') } } })).state, 'invalid');
+  assert.equal((await put()).revision, 2);
+  const found = await get();
+  assert.equal(found.basis, first.basis);
+  assert.deepEqual(found.record.hostReport, report);
+  assert.equal((await get(discover)).items[0].needsReconciliation, true);
+  assert.deepEqual((await get({ ...discover, request: { action: 'discover', afterTaskKey: save.taskKey } })).items, []);
+  save.expectedRevision = 2;
+  save.request.candidate = { ...save.request.candidate, revision: 2, untrackedDigest: hash('9') };
+  assert.equal((await put()).state, 'resetRequired');
+  save.request.hostReport = null;
+  const changed = await put();
+  assert.equal(changed.revision, 3);
+  assert.notEqual(changed.basis, first.basis);
+  assert.deepEqual(await readFile(f.bindings), before);
+  await f.registry({ ...f.task, action: 'update', status: 'completed', expectedRevision: 1 });
+  assert.equal((await get()).state, 'blocked');
+  read.request.bindingRevision = 2;
+  save.bindingRevision = 2;
+  assert.deepEqual(await get(), { state: 'stale', revision: 3 });
+  save.expectedRevision = 3;
+  const reset = await put({ ...save, request: { resetBinding: true } });
+  assert.equal(reset.revision, 4);
+  const { record, basis } = await get();
+  assert.equal(basis, reset.basis);
+  assert.equal(record.operationBasis, first.basis);
+  assert.equal(record.hostReport, null);
+  save.expectedRevision = record.revision;
+  assert.equal((await put({ ...save, request: { ...save.request, lastOperation: undefined } })).state, 'reconcileRequired');
+  save.request.lastOperation = { ...record.lastOperation, outcome: 'ok' };
+  assert.equal((await put()).needsReconciliation, false);
+  assert.deepEqual((await get()).record.lastOperation, save.request.lastOperation);
+  await f.registry({ ...f.task, action: 'archive', expectedRevision: 2 });
+  assert.equal((await get()).state, 'blocked');
+  assert.equal((await put()).state, 'blocked');
+  assert.deepEqual((await get(discover)).items, []);
+  assert.equal(native.mock.callCount(), 0);
+});
+
+test('SDK handoff rejects malformed and foreign input without echoing keys, values or storage errors', async t => {
+  const f = await fixture(t);
+  const { discover, read, save } = inputs(f);
+  await f.bind();
+  const methods = Object.fromEntries(Object.entries(f.store).map(([name, method]) => [name, t.mock.fn(method)]));
+  const client = await memoryClient(t, f.registry, { deviceId }, methods);
+  const reject = async (name, args, state) => {
+    const result = await client.callTool({ name, arguments: args });
+    assert.equal(result.isError, true);
+    assert.equal(result.structuredContent?.state, state);
+    for (const marker of [secret, 'privateField', f.root, 'fixtureException']) {
+      assert.ok(!JSON.stringify(result).includes(marker));
+    }
+  };
+  const extra = { privateField: secret };
+  for (const [name, args] of [[readTool, discover], [readTool, read], [saveTool, save]]) {
+    await reject(name, { ...args, ...extra });
+    await reject(name, { ...args, expectedDeviceId: undefined });
+    await reject(name, { ...args, request: { ...args.request, ...extra } });
+    await reject(name, { ...args, expectedDeviceId: hash('b') }, 'blocked');
+  }
+  await reject(saveTool, { ...save, expectedRevision: undefined });
+  await reject(readTool, { ...read, request: { ...read.request, action: 'save' } });
+  await reject(saveTool, { ...save, request: { ...save.request, resetBinding: true } });
+  await reject(saveTool, { ...save, request: { ...save.request, requirements: { ...save.request.requirements, ...extra } } });
+  const hostReport = { ...f.request.hostReport, evidence: [{ ...f.request.hostReport.evidence[0], ...extra }] };
+  await reject(saveTool, { ...save, request: { ...save.request, hostReport } });
+  for (const method of Object.values(methods)) assert.equal(method.mock.callCount(), 0);
+  const threadId = randomUUID();
+  await reject(readTool, { ...read, request: { ...read.request, threadId } }, 'blocked');
+  await reject(saveTool, { ...save, threadId }, 'blocked');
+  for (const change of [{ cwd: f.root }, { cwd: f.task.cwd + path.sep + '.' }, { projectId: 'other' }]) {
+    await reject(readTool, { ...read, ...change }, 'blocked');
+    await reject(saveTool, { ...save, ...change }, 'blocked');
+  }
+  await reject(saveTool, { ...save, request: { ...save.request, requirements: { ...save.request.requirements, goal: secret } } }, 'invalid');
+  await f.bind('legacy', createTaskRegistry({ ...f.options, deviceId: undefined }));
+  await reject(readTool, { ...read, request: { ...read.request, taskKey: 'legacy' } }, 'blocked');
+  await reject(saveTool, { ...save, taskKey: 'legacy' }, 'blocked');
+  await assert.rejects(access(f.file), { code: 'ENOENT' });
+  const fault = () => { throw new Error('fixtureException ' + f.root + secret); };
+  methods.read.mock.mockImplementationOnce(fault);
+  methods.save.mock.mockImplementationOnce(fault);
+  await reject(readTool, read, 'unavailable');
+  await reject(saveTool, save, 'unknown');
+  await assert.rejects(access(f.file), { code: 'ENOENT' });
+});
+
+test('SDK handoff distinguishes failed and uncertain saves and reconciles by exact read only', async t => {
+  const f = await fixture(t);
+  await f.bind();
+  const { save, read } = inputs(f);
+  const client = await memoryClient(t, f.registry, { deviceId }, f.store);
+  const put = () => client.callTool({ name: saveTool, arguments: save });
+  const get = async () => (await client.callTool({ name: readTool, arguments: read })).structuredContent;
+  const rename = fs.rename;
+  const fault = t.mock.method(fs, 'rename', (from, to) => {
+    if (to === f.file) throw new Error(secret);
+    return rename(from, to);
+  });
+  syncBuiltinESMExports();
+  try {
+    const failed = await put();
+    assert.deepEqual(failed.structuredContent, { state: 'failed' });
+    assert.equal(failed.isError, true);
+    assert.equal(fault.mock.callCount(), 1);
+    assert.equal((await get()).state, 'notFound');
+  } finally { fault.mock.restore(); syncBuiltinESMExports(); }
+  const lock = platform.lock;
+  const releaseFault = t.mock.method(platform, 'lock', async (...args) => {
+    const release = await lock(...args);
+    return async () => { await release(); throw new Error(secret); };
+  });
+  const uncertain = await put();
+  assert.deepEqual(uncertain.structuredContent, { state: 'unknown' });
+  assert.equal(uncertain.isError, true);
+  const found = await get();
+  assert.equal(found.record.revision, 1);
+  assert.deepEqual(found.record.lastOperation, save.request.lastOperation);
+  assert.equal(releaseFault.mock.callCount(), 1);
 });
