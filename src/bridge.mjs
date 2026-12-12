@@ -173,6 +173,7 @@ export class Bridge {
   #earlyTurns = new Set();
   #scoped = new Map();
   #progressContinuations = progressContinuations();
+  #nativeBeforeReport = new WeakMap();
   #releaseEnabled;
   #releasedThreads;
   #threadResources;
@@ -388,7 +389,13 @@ export class Bridge {
     // One bounded projection per admission. Never retain raw commentary or bypass event truncation.
     const snapshot = stepSnapshot(message);
     const prior = t.steps?.turnId === p.turnId ? t.steps.snapshot : undefined;
-    if (!snapshot || (snapshot.reportedSteps && (prior?.plan || prior?.planTruncated))) return;
+    if (!snapshot) return;
+    if (snapshot.reportedSteps && (prior?.plan || prior?.planTruncated)) {
+      // The window can outlive this Turn's snapshot. Keep only provenance, off the public event.
+      this.#nativeBeforeReport.set(message, { sequence: t.steps.sequence, truncated: !!prior.planTruncated,
+        cleared: prior.plan?.length === 0 && !prior.planPartial });
+      return;
+    }
     const sequence = this.events.lastSequence(id);
     if (Buffer.byteLength(JSON.stringify({ sequence, message })) <= receiveBytes - 64) {
       t.steps = { turnId: p.turnId, sequence, snapshot };
@@ -1219,6 +1226,7 @@ export class Bridge {
       },
       isolated: () => { checkBinding(); return !!admission.isolation; },
       retainedSteps: () => admission.steps?.turnId === turnId ? admission.steps : undefined,
+      nativeBeforeReport: message => this.#nativeBeforeReport.get(message),
       readOverall,
       seal: (cursor, history) => this.#progressContinuations.seal(admissionScope, cursor,
         taskTag ? { ...history, taskTag, handoffRevision: revision } : history),

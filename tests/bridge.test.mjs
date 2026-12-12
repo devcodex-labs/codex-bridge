@@ -1726,9 +1726,9 @@ async function stepFeed(t) {
     report(name) { emit('item/completed', { item: { type: 'agentMessage', id: 'note', phase: 'commentary',
       text: 'CB_STEPS_V1\n[>] ' + name } }); },
     first: async () => (await open(scope)).structuredContent,
-    async next(prior) {
+    async next(prior, target = scope) {
       assert.ok(prior.cursor && prior.continuation);
-      return (await read({ ...scope, ...progressPosition(prior) })).structuredContent;
+      return (await read({ ...target, ...progressPosition(prior) })).structuredContent;
     },
     async successor() { connection.complete(threadId, scope.turnId); Object.assign(scope, await begin()); }
   };
@@ -1791,6 +1791,55 @@ for (const mode of ['first', 'prior report', 'paged', 'evicted']) test('progress
   assert.equal(fresh.planTruncated, undefined);
   assert.equal(fresh.reportedSteps, undefined);
 });
+
+for (const mode of ['truncated', 'earlier report', 'empty', 'clear earlier plan', 'complete', 'lost replacement', 'no native']) {
+  test('progress SDK preserves report eligibility after eviction and a successor: ' + mode, async t => {
+    const feed = await stepFeed(t);
+    if (mode === 'earlier report') feed.report('Earlier');
+    const earlierPlan = mode === 'clear earlier plan' || mode === 'lost replacement';
+    if (earlierPlan) feed.plan('Earlier');
+    const before = await feed.first();
+    assert.deepEqual(before.plan?.map(s => s.step), earlierPlan ? ['Earlier'] : undefined);
+    assert.equal(before.planTruncated, undefined);
+    assert.equal(before.reportedSteps?.[0].step, mode === 'earlier report' ? 'Earlier' : undefined);
+    const cleared = mode === 'empty' || mode === 'clear earlier plan';
+    const truncated = mode === 'truncated' || mode === 'earlier report';
+    if (truncated) feed.plan('oversized'.repeat(4000));
+    else if (cleared) feed.plan('');
+    else if (mode !== 'no native') feed.plan('Native');
+    feed.fill(300);
+    feed.report('Fallback');
+    await feed.successor();
+    feed.report('Successor');
+
+    const next = prior => feed.next(prior, before.scope);
+    let page = await next(before);
+    assert.ok(page.notices.includes('gap') && page.notices.includes('eventMore'));
+    for (let i = 0; i < 6 && page.notices.includes('eventMore'); i++) page = await next(page);
+    assert.ok(!page.notices.includes('eventMore'));
+    const idle = await next(page);
+    for (const result of [page, idle]) {
+      assert.deepEqual(result.scope, before.scope);
+      assert.equal(result.status, 'completed');
+      assert.doesNotMatch(JSON.stringify(result), /oversized|Successor/);
+      if (mode === 'no native') assert.equal(result.reportedSteps[0].step, 'Fallback');
+      else {
+        assert.equal(result.reportedSteps, undefined);
+        assert.deepEqual(result.plan, cleared ? [] : before.plan);
+        if (mode === 'lost replacement') assert.equal(result.stepSequence, before.stepSequence);
+        assert.equal(result.planTruncated, truncated ? true : undefined);
+        assert.equal(result.planStale, true);
+      }
+    }
+    const current = await feed.first();
+    assert.equal(current.scope.threadId, before.scope.threadId);
+    assert.notEqual(current.scope.turnId, before.scope.turnId);
+    let tail = current;
+    for (let i = 0; i < 6 && tail.notices.includes('eventMore'); i++) tail = await feed.next(tail);
+    assert.equal(tail.reportedSteps[0].step, 'Successor');
+    assert.equal(tail.planStale, undefined);
+  });
+}
 
 test('progress SDK truncated native plan stays local to its Turn and unrelated truncation permits reports', async t => {
   const feed = await stepFeed(t);

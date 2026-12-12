@@ -211,12 +211,25 @@ function sealCheckpoint(reads, scope, checkpoint) {
   return continuation ? { cursor, continuation } : undefined;
 }
 
-function eventEvidence(page, scope, view, notices, activity, itemKey) {
+function eventEvidence(page, scope, view, notices, activity, { itemKey, nativeBeforeReport }) {
   let verified = false;
   const windowGap = (page.windowGap ?? page.gap) === true;
   // Only an actual complete update after the loss can clear uncertainty for the next read.
   let planUncertain = windowGap ? true : undefined;
-  function readSteps(entry) {
+  function readSteps(entry, prior) {
+    if (prior) {
+      // A report rejected on arrival cannot become eligible after eviction and a later Turn.
+      if (prior.sequence <= (view.stepSequence ?? -1)) return;
+      if (prior.cleared) applySteps(view, { plan: [], planPartial: false }, prior.sequence);
+      else if (prior.truncated) applySteps(view, { planTruncated: true }, prior.sequence);
+      else if (!view.plan && !view.planTruncated) {
+        // An evicted replacement cannot lend its sequence to an older native list.
+        delete view.reportedSteps;
+        view.stepSequence = prior.sequence;
+      }
+      planUncertain = true;
+      return;
+    }
     const snapshot = stepSnapshot(entry.message);
     if (!snapshot) return;
     applySteps(view, snapshot, entry.sequence);
@@ -272,7 +285,8 @@ function eventEvidence(page, scope, view, notices, activity, itemKey) {
         ...(itemStatuses.has(params.item.status) && { status: params.item.status }) };
       observeActivity(activity, itemKey, params.item.id, event, entry.sequence);
       if (method === 'item/completed') {
-        if (!view.plan && !view.planTruncated) readSteps(entry);
+        const prior = nativeBeforeReport?.(entry.message);
+        if (prior || (!view.plan && !view.planTruncated)) readSteps(entry, prior);
         view.result = finalMessage(params.item) ?? view.result;
         if (params.item.type === 'commandExecution' && ['completed', 'failed'].includes(params.item.status) &&
             Number.isSafeInteger(params.item.exitCode)) {
@@ -399,7 +413,7 @@ export async function readProgress(scope, cursor, reads, resume) {
       const retained = reads.retainedSteps?.();
       if (retained && retained.sequence < page.window?.first) applySteps(view, retained.snapshot, retained.sequence);
     }
-    const evidence = eventEvidence(page, scope, view, notices, activity, reads.itemKey);
+    const evidence = eventEvidence(page, scope, view, notices, activity, reads);
     planUncertain = evidence.planUncertain ?? planUncertain;
     historyGap ||= evidence.windowTerminalGap;
     verified ||= evidence.verified;
@@ -488,6 +502,7 @@ export async function readProgress(scope, cursor, reads, resume) {
     if (notices.has('conflictingDuration')) checkpoint.durationConflict = true;
     if (view.plan) Object.assign(checkpoint, { plan: view.plan, planPartial: view.planPartial, planUncertain });
     else if (view.reportedSteps) Object.assign(checkpoint, { reportedSteps: view.reportedSteps, planUncertain });
+    else if (planUncertain && time(view.stepSequence)) checkpoint.planUncertain = true;
     if (view.planTruncated) checkpoint.planTruncated = true;
     if (time(view.stepSequence)) checkpoint.stepSequence = view.stepSequence;
     if (provisional || conflict) Object.assign(checkpoint, { provisional, conflict, terminalGap, ...(historyGap && { historyGap }) });
