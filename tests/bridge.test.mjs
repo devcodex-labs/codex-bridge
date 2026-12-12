@@ -597,16 +597,21 @@ test('progress generation rejects an old card even on a cursor-free read after r
   const accepted = await call('turn/start', { threadId, input: turnInput });
   const { expectedDeviceId, expectedAdmissionGeneration, ...scope } = accepted.card.scope;
   assert.equal(expectedDeviceId, deviceId);
+  connection.emit('notification', { method: 'item/completed', params: { threadId, turnId: scope.turnId,
+    item: { id: 'report', type: 'agentMessage', phase: 'commentary', text: 'CB_STEPS_V1\n[x] Original' } } });
   connection.complete(threadId, scope.turnId);
   connection.threads.get(threadId).turns = [{ id: scope.turnId, status: 'completed', items: [] }];
   const old = await bridge.progress({ ...scope, expectedAdmissionGeneration });
+  assert.deepEqual(old.reportedSteps, [{ step: 'Original', status: 'completed' }]);
   assert.equal(old.admissionGeneration, expectedAdmissionGeneration);
   assert.equal(old.deviceId, deviceId);
   assert.equal((await call(unsubscribeMethod, { threadId })).state, 'ok');
   assert.equal((await call('thread/resume', { threadId })).state, 'ok');
   await assert.rejects(bridge.progress({ ...scope, expectedAdmissionGeneration }), /admission changed/);
   await assert.rejects(bridge.progress({ ...scope, ...progressPosition(old) }), { code: 'scopeRejected' });
-  assert.notEqual((await bridge.progress(scope)).admissionGeneration, old.admissionGeneration);
+  const reopened = await bridge.progress(scope);
+  assert.notEqual(reopened.admissionGeneration, old.admissionGeneration);
+  assert.equal(reopened.reportedSteps, undefined);
 });
 
 test('fixed release preview skips new activity, keeps denials, and stops after a disconnected item', async t => {
@@ -1650,6 +1655,179 @@ test('CUI02 progress rechecks current activity when completion follows the last 
   assert.equal(completed.activity.state, 'observed');
   assert.equal(connection.history.filter(entry => entry.method === 'turn/start').length, 1);
   assert.deepEqual(connection.sent, []);
+});
+
+test('progress SDK carries only whole sanitized executor snapshots until any native plan', async t => {
+  const nativeProtocol = { ...protocol, events: [...protocol.events, 'turn/plan/updated'],
+    notification: m => protocol.notification(m) || m === 'turn/plan/updated' };
+  const { bridge, connection, a, start, call } = await fixture(t, { nativeProtocol });
+  const threadId = await start(a);
+  const { card: { scope } } = await call('turn/start', { threadId, input: turnInput });
+  const { open, read } = await progressSdk(t, bridge);
+  const baseline = connection.history.length;
+  const send = (item, method = 'item/completed', turnId = scope.turnId) =>
+    connection.emit('notification', { method, params: { threadId, turnId, item } });
+  const report = text => ({ type: 'agentMessage', phase: 'commentary', id: 'note', text });
+  const text = 'CB_STEPS_V1\n[x] 核对范围\n[>] Run tests\n[ ] Review';
+  const item = report(text);
+  send(item, 'item/started');
+  send(item, 'item/completed', 'other');
+  send({ ...item, phase: 'final_answer' });
+  send({ type: 'userMessage', content: [{ type: 'text', text }] });
+  send({ type: 'commandExecution', aggregatedOutput: text, status: 'completed' });
+  send(report('CB_STEPS_V1\n[>] private-test-secret'));
+  send(item);
+  const page = await bridge.receive({ epoch: scope.epoch, threadId, waitMs: 0, detail: 'key' });
+  assert.deepEqual(page.messages.at(-1).message.params.item, item);
+  assert.equal(page.messages.at(-2).message.params.item.text, 'CB_STEPS_V1\n[>] [REDACTED]');
+  const first = (await open(scope)).structuredContent;
+  assert.equal(first.plan, undefined);
+  assert.deepEqual(first.reportedSteps, [{ step: '核对范围', status: 'completed' },
+    { step: 'Run tests', status: 'inProgress' }, { step: 'Review', status: 'pending' }]);
+  const next = async prior => (await read({ ...scope, ...progressPosition(prior) })).structuredContent;
+  const same = await next(first);
+  assert.deepEqual(same.reportedSteps, first.reportedSteps);
+  assert.equal((await read({ ...scope, turnId: 'successor', ...progressPosition(first) })).isError, true);
+  send(report('CB_STEPS_V1\n[>] private-test-secret'));
+  const filtered = await next(same);
+  assert.deepEqual(filtered.reportedSteps, first.reportedSteps);
+  assert.doesNotMatch(JSON.stringify(filtered), /private-test-secret|REDACTED/);
+  send(report('CB_STEPS_V1\n[x] Run tests'));
+  let prior = await next(filtered);
+  assert.deepEqual(prior.reportedSteps, [{ step: 'Run tests', status: 'completed' }]);
+  assert.equal(prior.status, 'inProgress');
+  for (const plan of [Array(9).fill({ step: 'Native', status: 'pending' }), []]) {
+    connection.emit('notification', { method: 'turn/plan/updated', params: { threadId, turnId: scope.turnId, plan } });
+    send(item);
+    prior = await next(prior);
+    assert.deepEqual(prior.plan, plan.slice(0, 8));
+    assert.equal(prior.reportedSteps, undefined);
+    send(item);
+    prior = await next(prior);
+    assert.equal(prior.reportedSteps, undefined);
+  }
+  assert.equal(connection.history.length, baseline);
+});
+
+test('progress SDK keeps the read report until the page with its replacement', async t => {
+  const { bridge, connection, a, start, call } = await fixture(t);
+  const threadId = await start(a);
+  const { card: { scope } } = await call('turn/start', { threadId, input: turnInput });
+  const { open, read } = await progressSdk(t, bridge);
+  const report = name => connection.emit('notification', { method: 'item/completed', params: { ...scope,
+    item: { id: name, type: 'agentMessage', phase: 'commentary', text: 'CB_STEPS_V1\n[>] ' + name } } });
+  const next = async prior => (await read({ ...scope, ...progressPosition(prior) })).structuredContent;
+  report('A');
+  const first = (await open(scope)).structuredContent;
+  assert.equal(first.reportedSteps[0].step, 'A');
+  for (let i = 0; i < 48; i++) connection.emit('notification', { method: 'turn/diff/updated', params: scope });
+  report('B');
+  const before = await next(first);
+  assert.deepEqual(before.notices, ['eventMore']);
+  assert.equal(before.planStale, true);
+  assert.equal(before.reportedSteps[0].step, 'A');
+  const after = await next(before);
+  assert.equal(after.reportedSteps[0].step, 'B');
+  assert.equal(after.planStale, undefined);
+  assert.deepEqual((await next(after)).reportedSteps, after.reportedSteps);
+});
+
+test('progress SDK recovers complete steps read after a window gap only on a clean follow-up', async t => {
+  const events = [...protocol.events, 'item/agentMessage/delta', 'turn/plan/updated'];
+  const { bridge, connection, a, start, call } = await fixture(t, {
+    nativeProtocol: { ...protocol, events, notification: m => events.includes(m) }
+  });
+  const threadId = await start(a);
+  const { card: { scope } } = await call('turn/start', { threadId, input: turnInput });
+  const { open, read } = await progressSdk(t, bridge);
+  const next = async prior => (await read({ ...scope, ...progressPosition(prior) })).structuredContent;
+  const emit = (method, params) => connection.emit('notification', { method, params: { ...scope, ...params } });
+  const plan = [{ step: 'Review', status: 'inProgress' }];
+  for (const kind of ['reportedSteps', 'plan', 'truncated', 'laterGap']) {
+    for (let i = 0; i < 300; i++) emit('item/agentMessage/delta', { delta: 'filler', itemId: 'note' });
+    if (kind === 'reportedSteps') emit('item/completed', { item: {
+      type: 'agentMessage', id: 'note', phase: 'commentary', text: 'CB_STEPS_V1\n[>] Review' } });
+    else emit('turn/plan/updated', { plan });
+    if (kind === 'truncated') emit('item/completed', { item: {
+      type: 'agentMessage', id: 'long', phase: 'commentary', text: 'x'.repeat(26000) } });
+    if (kind === 'laterGap') bridge.events.append({ method: 'bridge/eventGap', params: scope }, { gap: true });
+    const first = (await open(scope)).structuredContent;
+    assert.ok(first.notices.includes('gap'));
+    assert.equal(first.notices.includes('eventTruncated'), kind === 'truncated');
+    assert.equal(first.planStale, true);
+    const field = kind === 'reportedSteps' ? kind : 'plan';
+    assert.deepEqual(first[field], plan);
+    const clean = await next(first);
+    assert.deepEqual(clean.notices, []);
+    assert.deepEqual(clean[field], plan);
+    assert.equal(clean.planStale, kind === 'truncated' || kind === 'laterGap' ? true : undefined, kind);
+  }
+});
+
+test('progress SDK retains only scoped step history after bursts roll past open and refresh', async t => {
+  const nativeProtocol = { ...protocol, events: [...protocol.events, 'turn/plan/updated'],
+    notification: m => protocol.notification(m) || m === 'turn/plan/updated' };
+  const { bridge, connection, a, start, call } = await fixture(t, { nativeProtocol });
+  const threadId = await start(a);
+  const begin = async () => (await call('turn/start', { threadId, input: turnInput })).card.scope;
+  const scope = await begin();
+  const { open, read } = await progressSdk(t, bridge);
+  const emit = (method, params) => connection.emit('notification', { method, params: { ...scope, ...params } });
+  const report = name => emit('item/completed', { item: { type: 'agentMessage', id: name, phase: 'commentary',
+    text: 'CB_STEPS_V1\n[>] ' + name } });
+  const roll = () => {
+    for (let i = 0; i < 300; i++) emit('turn/diff/updated', { diff: 'fixture' });
+  };
+  const next = async prior => (await read({ ...scope, ...progressPosition(prior) })).structuredContent;
+  const drain = async prior => {
+    for (let i = 0; i < 6 && prior.notices.includes('eventMore'); i++) prior = await next(prior);
+    assert.ok(!prior.notices.includes('eventMore'));
+    assert.equal(prior.planStale, true);
+    return prior;
+  };
+  report('First');
+  roll();
+  const first = (await open(scope)).structuredContent;
+  assert.ok(first.notices.includes('gap'));
+  assert.equal(first.planStale, true);
+  assert.equal(first.reportedSteps[0].step, 'First');
+  report('Second');
+  roll();
+  const second = await next(first);
+  assert.equal(second.reportedSteps[0].step, 'Second');
+  assert.equal(second.planStale, true);
+  const drained = await drain(second);
+  const idle = await next(drained);
+  assert.deepEqual(idle.reportedSteps, second.reportedSteps);
+  assert.equal(idle.planStale, true);
+  report('Fresh');
+  const fresh = await next(idle);
+  assert.equal(fresh.reportedSteps[0].step, 'Fresh');
+  assert.equal(fresh.planStale, undefined);
+  const plan = [{ step: 'Native', status: 'inProgress' }];
+  emit('turn/plan/updated', { plan });
+  report('Ignored');
+  roll();
+  const native = await next(fresh);
+  assert.deepEqual(native.plan, plan);
+  assert.equal(native.planStale, true);
+  assert.equal(native.reportedSteps, undefined);
+  emit('turn/plan/updated', { plan: [] });
+  report('Ignored');
+  roll();
+  const empty = await next(native);
+  assert.deepEqual(empty.plan, []);
+  assert.equal(empty.reportedSteps, undefined);
+  const tail = await drain(empty);
+  emit('turn/plan/updated', { plan });
+  assert.equal((await next(tail)).planStale, undefined);
+  connection.complete(threadId, scope.turnId);
+  const successor = await begin();
+  roll();
+  const other = (await open(successor)).structuredContent;
+  assert.equal(other.plan, undefined);
+  assert.equal(other.reportedSteps, undefined);
+  assert.equal((await read({ ...successor, ...progressPosition(native) })).isError, true);
 });
 
 test('CUI02 progress preserves an explicit empty Plan through missing updates and refreshes', async t => {

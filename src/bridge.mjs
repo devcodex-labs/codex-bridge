@@ -8,7 +8,7 @@ import { nativeCardKind, validApprovalContent } from './elicitation.mjs';
 import { userInputRequest } from './user-input.mjs';
 import { NativeCapacityError, NativeWriteSkipped } from './app-server.mjs';
 import { nativeErrorDetails, nativeFault } from './diagnostics.mjs';
-import { progressContinuations, readProgress } from './progress.mjs';
+import { progressContinuations, readProgress, stepSnapshot } from './progress.mjs';
 import { goalNotifications } from './protocol.mjs';
 import { admissionList, matchesAdmission, releaseAction, resourceInput, ThreadResources } from './thread-resources.mjs';
 
@@ -23,6 +23,7 @@ const earlyTurnSlots = 32;
 const earlyTurnBytes = 64 * 1024;
 // Reserve a separate sub-budget for early payloads and their bounded gap indexes.
 const earlyCacheBudget = 3 * 1024 * 1024;
+const receiveBytes = 24 * 1024;
 const releaseStatuses = new Set(['notLoaded', 'notSubscribed', 'unsubscribed']);
 const notificationTurnId = ({ method, params }) =>
   method === 'turn/started' || method === 'turn/completed' ? params?.turn?.id : params?.turnId;
@@ -381,7 +382,16 @@ export class Bridge {
           closed: m.method === 'item/completed' || p.item.status !== 'inProgress' });
       }
     }
-    this.events.append(this.sanitize(publicNotification(m)));
+    const message = this.sanitize(publicNotification(m));
+    if (!this.events.append(message) || !t || t.uncertain || !p.turnId || t.active !== p.turnId ||
+        message.params.threadId !== id || message.params.turnId !== p.turnId) return;
+    // One bounded projection per admission. Never retain raw commentary or bypass event truncation.
+    const snapshot = stepSnapshot(message);
+    if (!snapshot || (snapshot.reportedSteps && t.steps?.turnId === p.turnId && t.steps.snapshot.plan)) return;
+    const sequence = this.events.lastSequence(id);
+    if (Buffer.byteLength(JSON.stringify({ sequence, message })) <= receiveBytes - 64) {
+      t.steps = { turnId: p.turnId, sequence, snapshot };
+    }
   }
   #retireAccountScope() {
     if (this.#accountScopeChanged) return;
@@ -1125,7 +1135,7 @@ export class Bridge {
     }
     this.#check(args.epoch); const t = this.#threads.get(identifier(args.threadId));
     if (!t || await this.boundary.directory(t.cwd) !== t.cwd || this.#threads.get(args.threadId) !== t) throw scopeError('Thread not admitted');
-    const r = await this.events.receive({ ...args, maxBytes: 24 * 1024, ...(this.pending.list(args.threadId).length ? { waitMs: 0 } : {}) });
+    const r = await this.events.receive({ ...args, maxBytes: receiveBytes, ...(this.pending.list(args.threadId).length ? { waitMs: 0 } : {}) });
     if (this.#accountRouting) await this.verifyAccountRouting();
     this.#check(args.epoch);
     const cwd = await this.boundary.directory(t.cwd);
@@ -1178,6 +1188,7 @@ export class Bridge {
         return this.ledger.receiveProgress({ epoch, ...history }, progress);
       },
       isolated: () => { checkBinding(); return !!admission.isolation; },
+      retainedSteps: () => admission.steps?.turnId === turnId ? admission.steps : undefined,
       seal: (cursor, history) => this.#progressContinuations.seal(admissionScope, cursor, history),
       itemKey: id => this.#progressContinuations.itemKey(admissionScope, id),
       supports: (method, field) => this.boundary.methods.includes(method) &&
@@ -1193,7 +1204,7 @@ export class Bridge {
       const unread = latestTail > eventTail;
       if (unread && !view.notices.includes('eventMore')) view.notices.push('eventMore');
       if (unread) {
-        if (view.plan) view.planStale = true;
+        if (view.plan || view.reportedSteps) view.planStale = true;
         if (view.verification) view.verification.prior = true;
       }
       if (!stillActive || eventTail === undefined || latestTail !== eventTail) {

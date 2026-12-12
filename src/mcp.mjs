@@ -68,12 +68,16 @@ const progressActions = 'When an existing card or user asks for a refresh, read 
 
 const writeConfirmation = 'Before the first write, associate the user’s authorization with the exact action, target, scope and existing requestKey or operation receipt. For repeated delivery or click, retain the original confirmation and requestKey or operation receipt and reconcile read-only. For an expired receipt or unknown outcome, check the original receipt and scoped history read-only before proceeding. Never allocate a fresh key or replay the same intent. ' +
   'When the host cannot reliably maintain that association, record the limitation and use the existing explicit authorization and read-only reconciliation flow. Recheck live scope, binding and target after a decision. If a material change invalidates the authorization, stop and resolve the change with the user. A host click or acknowledgement alone does not establish native acceptance, completion or local confirmation.';
+const stepDispatch = 'For multi-step work, tell Codex in the initial turn/start input to use native update_plan at the start, on changes and at the end. No Plan mode or extra tracking is required for single steps. ' +
+  'If update_plan is unavailable, ask Codex for a separate commentary message at each update: CB_STEPS_V1 alone on line one, then the entire list, one line per step prefixed with [x] done, [>] active or [ ] pending (marker, one space, safe name only). Use 1–8 short names of up to 180 characters each, plain letters, numbers and spaces, no secrets or fences.';
+const stepEvidence = 'Use the default layout for Turn steps. Label reportedSteps as an executor report for display only, never a native plan, action, authorization, outcome or acceptance. Any native plan including empty, stale or partial takes precedence. Never invent steps or infer totals or a current step from incomplete evidence.';
 const instructions = [
   // Keep the essentials together for hosts that preview only the first 512 characters.
   'The host independently analyzes requirements and architecture and judges acceptance. Codex executes. Bridge checks scope. Honor user choices and stops. Refresh is read-only. Never replay unknown writes.',
   'For shared work, allow one writer. Send each Thread the same versioned text, its role, scope, candidate, exclusions and acceptance counterexample. Check actual input, code and diff.',
   'Readback cannot prove acceptance. If requirements or code change, pause affected work, reject stale results and recheck.',
   'Follow the user’s workflow, complexity, model, order and stopping points. Question necessity and scope. Review sources and decide from evidence.',
+  stepDispatch, stepEvidence,
   'Use authorized requirements, source, diffs and test evidence directly when available. Ask Codex for scoped original evidence when needed. Delegation, summaries, review votes and native completion cannot establish an independent host judgment. State material evidence gaps and choose extra verification according to risk and the evidence needed.',
   'Codex performs native local execution, tests and verification, and can assist analysis, challenge assumptions and implement changes. Bridge discovers capabilities and relays scoped native facts and interactions.',
   'For shared tasks, supply the full authorized requirements. Threads do not automatically share context. Link the task to the requirements revision and text digest, commit, tree and working changes. Keep registry revision separate. Link each role to its original Thread and Turn.',
@@ -201,15 +205,16 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
         'Open a progress view for a verified Turn in an admitted Thread, including explicit historical viewing. ' +
         progressDisplay + ' Choose component IDs for the user’s intent: status (Turn state and metrics), ' +
         'stage (current native plan step with a fallback to current or last observed execution activity when no usable plan is available), ' +
-        'plan (native plan), completed and next (completed and pending plan steps), ' +
+        'plan (native steps or a labeled executor report), completed and next (native completed and pending plan steps), ' +
         'waiting (verified native request), verification (native execution evidence), updated (last successful check). ' +
         'Status and verified waiting stay first, and warnings stay above actions. Optional evidence keeps its requested order. ' +
-        'Omit components for the default layout. Refresh an existing card with codex_progress_read. The bottom message refresh is read-only text; it never calls this tool.',
+        stepEvidence + ' Refresh an existing card with codex_progress_read. The bottom message refresh is read-only text; it never calls this tool.',
         z.object({ ...progressScope, ...progressBinding, components: progressLayout.optional() }).strict(), { ui: { resourceUri: progressUi } }],
       ['codex_progress_read', 'progress', true,
         'Read a bounded snapshot for the exact native Turn without opening a card or dispatching work. ' +
         'For an automatic card decision verify activeTurnVerified: true on the exact original Connector, epoch, Thread, Turn, device and admission. Use scoped text if evidence is missing. This fact is separate from acceptance and pending native requests. Event reads do not long-poll. ' +
         'A provisional terminal state, stale plan, or missing evidence does not establish a current fact. ' +
+        stepEvidence + ' ' +
         'A verified empty plan clears prior steps. When planPartial is true or the plan is stale, do not infer a unique current stage or complete lists. ' +
         'Activity describes one scoped native item observation. Only activity.state current establishes an active item at read time. State observed is historical evidence. ' +
         'A native command exit code describes execution only, without test counts or acceptance. Use text when cards are unsupported. ' +
@@ -252,8 +257,8 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
   }
   for (const [name, method, readOnlyHint, description, inputSchema, meta] of exposedTools) {
     const guidance = method === 'call'
-      ? [...(deviceRouting ? [deviceGuidance] : []), ...(taskRegistry ? [taskRouting] : []), writeConfirmation,
-        turnDisplay, nativePending, ...(progressHtml ? [progressDisplay] : [])] : [];
+      ? [stepDispatch, ...(deviceRouting ? [deviceGuidance] : []), ...(taskRegistry ? [taskRouting] : []), writeConfirmation,
+        turnDisplay, nativePending, ...(progressHtml ? [progressDisplay, stepEvidence] : [])] : [];
     mcp.registerTool(name, { description: [...guidance, description].join(' '),
       inputSchema, ...(meta && { _meta: meta }),
       annotations: { readOnlyHint, destructiveHint: !readOnlyHint, idempotentHint: readOnlyHint, openWorldHint: !readOnlyHint } }, async args => {

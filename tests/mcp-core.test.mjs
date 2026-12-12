@@ -247,8 +247,15 @@ test('MCP progress resource opens and refreshes only through read-only tools', a
   const resource = await client.readResource({ uri: card._meta.ui.resourceUri });
   assert.equal(resource.contents[0].mimeType, 'text/html;profile=mcp-app');
   assert.equal(resource.contents[0].text, progressHtml);
-  assert.match(resource.contents[0].text, /<button id="refresh"[^>]*type="button"[^>]*aria-label="Refresh this card"[^>]*>[\s\S]*?<span id="refreshLabel" hidden>Refresh this card<\/span>/);
+  assert.match(resource.contents[0].text, /<button id="refresh"[^>]*type="button"[^>]*aria-label="Refresh Progress"[^>]*>[\s\S]*?<span id="refreshLabel">Refresh Progress<\/span>/);
   const call = tools.find(tool => tool.name === 'codex_call');
+  for (const guidance of [client.getInstructions(), call.description]) {
+    assert.match(guidance, /initial turn\/start input.*update_plan at the start, on changes and at the end/);
+    assert.match(guidance, /separate commentary message.*CB_STEPS_V1.*\[x\].*\[>\].*\[ \]/);
+  }
+  for (const guidance of [client.getInstructions(), call.description, card.description, refresh.description]) {
+    assert.match(guidance, /reportedSteps as an executor report for display only.*empty, stale or partial takes precedence/);
+  }
   const receive = tools.find(tool => tool.name === 'codex_receive');
   for (const guidance of [client.getInstructions(), call.description, receive.description]) {
     assert.match(guidance, /Only an ok turn\/start receipt with a verified Turn ID tied to the original Connector, epoch and Thread/);
@@ -300,7 +307,7 @@ test('MCP progress resource opens and refreshes only through read-only tools', a
   assert.deepEqual(textOnly.structuredContent, baseline);
   assert.equal(JSON.parse(textOnly.content[0].text).status, 'inProgress');
   const host = await openProgress(t, undefined, { content: textOnly.content });
-  assert.equal(host.nodes.get('refreshLabel').textContent, '刷新卡片（原地读取）');
+  assert.equal(host.nodes.get('refreshLabel').textContent, '刷新进度');
   assert.equal(host.nodes.get('refresh').disabled, false);
   const reading = host.click('refresh');
   const message = host.sent.at(-1).message;
@@ -587,9 +594,9 @@ test('bottom progress refresh sends one scoped read-only request while top and t
   const host = await openProgress(t, undefined, facts, { message: { text: {} } });
   const messages = () => host.sent.slice(2).map(entry => entry.message);
   const binding = { ...progressScope, expectedDeviceId: deviceId, expectedAdmissionGeneration: admissionGeneration };
-  assert.equal(host.nodes.get('messageRefreshLabel').textContent, '刷新进度');
+  assert.equal(host.nodes.get('messageRefreshLabel').textContent, '在对话中汇报');
   host.selectLanguage('en');
-  assert.equal(host.nodes.get('messageRefreshLabel').textContent, 'Refresh Progress');
+  assert.equal(host.nodes.get('messageRefreshLabel').textContent, 'Report in chat');
   assert.match(host.nodes.get('lastRead').textContent, /Initial read$/);
   const manual = host.click('refresh');
   await host.click('messageRefresh');
@@ -984,6 +991,155 @@ test('CUI03 all three views apply trusted typography patches without RPCs or los
     assert.equal(root.attributes.get('data-theme'), 'dark');
     assert.equal(host.styleProperties.get('--font-sans'), 'Arial, sans-serif');
   }
+});
+
+test('progress reports reject mixed, clipped and non-commentary content as a whole', async () => {
+  const header = 'CB_STEPS_V1\n';
+  const text = header + '[>] Review';
+  const item = { type: 'agentMessage', phase: 'commentary', text };
+  const project = async ({ method = 'item/completed', change, scope, truncated = false }) => {
+    const message = { method, params: { ...progressScope, ...scope, item: { ...item, ...change } } };
+    return progressFacts(await readProgress(progressScope, undefined, {
+      active: () => true, pending: () => [], supports: () => false,
+      receive: () => ({ messages: [{ sequence: 1, message, truncated }] })
+    }));
+  };
+  for (const invalid of [
+    { method: 'item/started' }, { method: 'item/agentMessage/delta' }, { truncated: true }, { change: { truncated: true } },
+    { change: { type: 'userMessage' } }, { change: { type: 'commandExecution' } }, { change: { phase: 'final_answer' } },
+    { scope: { threadId: 'other' } }, { scope: { turnId: 'other' } },
+    ...['Review', 'Note\n' + text, '~~~\n' + text + '\n~~~', text + '\nDone', text + '\n', text + '\n[?] Missing',
+      header, header + '[x]  Extra', text + '\r', text + '\u202e', text + '\t', text + '\0', text + '<img>',
+      text + '\n[ ] [REDACTED]', header + '[ ] ' + 'a'.repeat(181), text + '\n[ ] Next'.repeat(8)]
+      .map(text => ({ change: { text } }))
+  ]) assert.equal((await project(invalid)).reportedSteps, undefined);
+  const max = await project({ change: { text: header + Array(8).fill('[x] ' + '证'.repeat(180)).join('\n') } });
+  assert.equal(max.reportedSteps.length, 8);
+  assert.equal(max.status, 'inProgress');
+  assert.equal(max.plan, undefined);
+  assert.equal(max.verification, undefined);
+});
+
+test('progress steps follow signed snapshots through idle ticks, parallel work, gaps and replacement', async t => {
+  const codec = progressContinuations();
+  let sequence = 0;
+  const snapshot = async (args, plan, gap = false) => {
+    const { cursor, continuation } = args ?? {};
+    const messages = plan ? [{ sequence: ++sequence, message: { method: 'turn/plan/updated',
+      params: { ...progressScope, plan } } }] : [];
+    return { structuredContent: progressFacts(await readProgress(progressScope, cursor, {
+      active: () => true, pending: () => [], supports: () => false,
+      receive: () => ({ messages, gap, nextCursor: 'position-' + sequence }),
+      seal: (key, history) => codec.seal(progressScope, key, history)
+    }, continuation && codec.open(continuation, progressScope, cursor))) };
+  };
+  const host = await openProgress(t, undefined, await snapshot(undefined, progressIntentPlan));
+  const n = id => host.nodes.get(id);
+  const tick = async (plan, gap) => {
+    host.advanceTime(60000);
+    host.expireTimer(60000);
+    const { id, params } = host.sent.at(-1).message;
+    assert.equal(params.name, 'codex_progress_read');
+    assert.ok(params.arguments.continuation);
+    host.receive({ id, result: await snapshot(params.arguments, plan, gap) });
+    await uiTick();
+  };
+  assert.equal(n('planCount').textContent, '已完成 1 / 3');
+  assert.equal(n('plan').children[0].children[0].textContent, '✓');
+  assert.equal(n('plan').children[1].children[0].textContent, '2');
+  assert.match(host.html, /<details id="details" hidden>\s*<summary id="detailsLabel">/);
+  assert.equal(n('details').hidden, false);
+  assert.ok(n('details').children.includes(n('verificationSection')));
+  assert.ok(host.html.indexOf('id="warning"') < host.html.indexOf('id="planSection"'));
+  n('details').open = true;
+  await tick();
+  await tick();
+  assert.equal(n('planCount').textContent, '已完成 1 / 3');
+  assert.equal(n('stage').textContent, progressIntentPlan[1].step);
+  const parallel = [...progressIntentPlan, { step: '核对样本', status: 'inProgress' }];
+  await tick(parallel);
+  assert.deepEqual(n('segments').children.map(el => el.getAttribute('data-step')),
+    ['completed', 'inProgress', 'pending', 'inProgress']);
+  assert.equal(n('plan').children.filter(el => el.getAttribute('data-step') === 'inProgress').length, 2);
+  assert.match(n('stage').textContent, /2/);
+  await tick(undefined, true);
+  await tick();
+  assert.equal(n('planCount').hidden, true);
+  assert.equal(n('stageSection').hidden, true);
+  assert.equal(n('segments').children.length, 0);
+  await tick(parallel.map((step, i) => i === 1 ? { ...step, status: 'completed' } : step));
+  assert.equal(n('planCount').textContent, '已完成 2 / 4');
+  assert.equal(n('stage').textContent, '核对样本');
+  await tick([]);
+  assert.equal(n('plan').children.length, 0);
+  assert.equal(n('noSteps').hidden, false);
+  assert.equal(n('details').open, true);
+  assert.equal(host.sent.filter(({ message }) => message.method === 'ui/message').length, 0);
+});
+
+test('progress steps label executor evidence without granting actions or replacing native history', async t => {
+  const binding = { deviceId: 'a'.repeat(64), admissionGeneration: 'one' };
+  const report = { ...binding, reportedSteps: progressIntentPlan };
+  const host = await openProgress(t, undefined, progressResult(report), { message: { text: {} } });
+  const n = id => host.nodes.get(id);
+  const refresh = async facts => {
+    const done = host.click('refresh');
+    host.receive({ id: host.sent.at(-1).message.id, result: progressResult({ ...report, ...facts }) });
+    await done;
+  };
+  assert.match(n('planLabel').textContent, /执行方上报/);
+  assert.match(n('stageLabel').textContent, /执行方上报/);
+  const originalTime = successfulTime(host);
+  const failed = host.click('refresh');
+  host.receive({ id: host.sent.at(-1).message.id, result: { isError: true,
+    structuredContent: { state: 'error', error: { message: 'Native connection not ready' } } } });
+  await failed;
+  assert.equal(successfulTime(host), originalTime);
+  assert.match(n('planLabel').textContent, /执行方上报.*可能已过时/);
+  assert.match(n('alerts').textContent, /原生连接不可用/);
+  assert.equal(n('planCount').hidden, true);
+  assert.equal(n('stageSection').hidden, true);
+  await refresh({ notices: ['gap'], planStale: true });
+  assert.equal(n('plan').children.length, 3);
+  assert.equal(n('planCount').hidden, true);
+  assert.doesNotMatch(n('plan').textContent, /执行中/);
+  await refresh({ waiting: 'userInput' });
+  assert.equal(n('planCount').hidden, false);
+  assert.equal(n('waitHint').hidden, false);
+  assert.equal(n('supplement').hidden, true);
+  assert.equal(n('interrupt').hidden, true);
+  await refresh({ status: 'completed', verification: { exitCode: 0 } });
+  assert.equal(n('nextStep').hidden, true);
+  assert.equal(n('acceptance').hidden, false);
+  assert.equal(n('viewResult').hidden, false);
+  assert.doesNotMatch(n('plan').textContent, /执行中/);
+  host.selectLanguage('en');
+  assert.match(n('planLabel').textContent, /Executor report/);
+  await refresh({ status: 'completed', plan: [] });
+  await refresh({ status: 'completed' });
+  assert.equal(n('plan').children.length, 0);
+  await refresh({ scope: { ...progressScope, turnId: 'successor' } });
+  assert.equal(n('refresh').disabled, true);
+  assert.equal(n('actionArea').hidden, true);
+  assert.equal(n('planSection').hidden, true);
+  assert.equal(n('messageRefresh').disabled, true);
+});
+
+test('progress custom stage labels waiting steps as history even with parallel work', async t => {
+  const plan = [...progressIntentPlan, { step: 'Review', status: 'inProgress' }];
+  const host = await openProgress(t, undefined, progressResult({ components: ['stage', 'plan'], plan, waiting: 'approval' }));
+  const n = id => host.nodes.get(id);
+  assert.equal(n('waitHint').hidden, false);
+  assert.equal(n('stageLabel').textContent, '上次进行');
+  assert.doesNotMatch(n('stage').textContent + n('plan').textContent, /同时进行|执行中/);
+  host.selectLanguage('en');
+  assert.equal(n('stageLabel').textContent, 'Last active');
+  assert.doesNotMatch(n('stage').textContent, /in progress/i);
+  const done = host.click('refresh');
+  host.receive({ id: host.sent.at(-1).message.id, result: progressResult({ plan, pendingApprovals: 0 }) });
+  await done;
+  assert.equal(n('stageLabel').textContent, 'Current stage');
+  assert.match(n('stage').textContent, /Steps in progress · 2/);
 });
 
 test('V4 progress lays out the same native facts for progress, waiting, evidence and a custom order', async t => {
@@ -2151,8 +2307,10 @@ test('H03-P retains native plan steps after any terminal outcome and only counts
     const nodes = host.nodes;
     assert.equal(nodes.get('planSection').hidden, false);
     assert.equal(nodes.get('plan').children.length, 3);
-    assert.match(nodes.get('plan').children[1].textContent, /执行中/);
-    assert.match(nodes.get('plan').children[2].textContent, /待处理/);
+    assert.match(nodes.get('plan').children[1].textContent, /此前进行/);
+    assert.doesNotMatch(nodes.get('plan').textContent, /执行中/);
+    assert.match(nodes.get('plan').children[2].textContent, /待开始/);
+    if (status === 'failed' || status === 'interrupted') assert.equal(nodes.get('advice').hidden, false);
     assert.equal(nodes.get('stageSection').hidden, true);
     assert.equal(nodes.get('completedSection').hidden, true);
     assert.equal(nodes.get('nextSection').hidden, true);
@@ -2747,8 +2905,8 @@ test('progress keeps an old plan marked stale after a gap until a new verified p
   await refresh({});
   assert.match(host.nodes.get('planLabel').textContent, /可能已过时/);
   await refresh({ plan: [{ step: 'Replacement', status: 'completed' }] });
-  assert.equal(host.nodes.get('planLabel').textContent, '当前计划');
-  assert.match(host.nodes.get('plan').textContent, /Replacement · 已完成/);
+  assert.equal(host.nodes.get('planLabel').textContent, '本轮步骤');
+  assert.match(host.nodes.get('plan').textContent, /Replacement已完成/);
   host.hide();
   assert.equal(host.timerCount(60000), 0);
 });

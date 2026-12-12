@@ -17,10 +17,39 @@ export const progressComponents = Object.freeze([
   'status', 'stage', 'plan', 'completed', 'next', 'waiting', 'verification', 'updated'
 ]);
 
+// Project only complete, already sanitized events. Reports are display data, never native plans.
+export function stepSnapshot({ method, params }) {
+  if (method === 'turn/plan/updated' && Array.isArray(params.plan)) {
+    const steps = params.plan.slice(0, 8).filter(step => typeof step?.step === 'string' && planStatuses.has(step.status));
+    return { plan: steps.map(step => ({ step: clip(step.step, 180), status: step.status })),
+      planPartial: steps.length !== params.plan.length || steps.some(step => step.step.length > 180) };
+  }
+  const item = params.item;
+  if (method !== 'item/completed' || item?.type !== 'agentMessage' || item.phase !== 'commentary' ||
+      item.truncated || params.truncated || typeof item.text !== 'string' || item.text.length > 1500 ||
+      !item.text.startsWith('CB_STEPS_V1\n')) return;
+  const lines = item.text.split('\n').slice(1);
+  if (lines.length > 8) return;
+  const reportedSteps = [];
+  for (const line of lines) {
+    const match = /^\[([x> ])\] ([\p{L}\p{N}][\p{L}\p{N} ._(),，。、“”（）-]*)$/u.exec(line);
+    if (!match || match[2].length > 180 || match[2].endsWith(' ')) return;
+    reportedSteps.push({ step: match[2], status: match[1] === 'x' ? 'completed' : match[1] === '>' ? 'inProgress' : 'pending' });
+  }
+  return { reportedSteps };
+}
+
+function applySteps(view, snapshot) {
+  if (snapshot?.plan) {
+    delete view.reportedSteps;
+    Object.assign(view, snapshot);
+  } else if (!view.plan && snapshot?.reportedSteps) view.reportedSteps = snapshot.reportedSteps;
+}
+
 // Keep internal history and diagnostics out of the model-facing progress payload.
 export function progressFacts(view) {
   const facts = {};
-  for (const key of ['state', 'scope', 'status', 'pendingApprovals', 'waiting', 'plan',
+  for (const key of ['state', 'scope', 'status', 'pendingApprovals', 'waiting', 'plan', 'reportedSteps',
     'deviceId', 'admissionGeneration', 'activeTurnVerified',
     'planStale', 'planPartial', 'activity', 'verification', 'cursor', 'continuation', 'nativeError', 'nativeErrorDetails', 'terminalUnconfirmed']) {
     if (own(view, key)) facts[key] = view[key];
@@ -43,7 +72,7 @@ export function progressFacts(view) {
     if (time(age)) facts.elapsedMsAtRead = age;
   }
   if (facts.status === 'unknown' || facts.state !== 'ready' || facts.notices?.includes('threadFault')) {
-    if (facts.plan) facts.planStale = true;
+    if (facts.plan || facts.reportedSteps) facts.planStale = true;
     if (facts.verification) facts.verification = { ...facts.verification, prior: true };
   }
   return facts;
@@ -176,6 +205,15 @@ function sealCheckpoint(reads, scope, checkpoint) {
 function eventEvidence(page, scope, view, notices, activity, itemKey) {
   let verified = false;
   const windowGap = (page.windowGap ?? page.gap) === true;
+  // Only an actual complete update after the loss can clear uncertainty for the next read.
+  let planUncertain = windowGap ? true : undefined;
+  function readSteps(entry) {
+    const snapshot = stepSnapshot(entry.message);
+    if (!snapshot) return;
+    applySteps(view, snapshot);
+    const afterGap = page.windowGap === true && time(page.window?.first) && entry.sequence >= page.window.first;
+    if (!snapshot.planPartial && (!windowGap || afterGap)) planUncertain = false;
+  }
   const windowTerminalGap = terminal.has(view.status) && page.windowGap === true;
   let terminalGap = terminal.has(view.status) && windowGap && !windowTerminalGap;
   if (windowGap) {
@@ -188,6 +226,7 @@ function eventEvidence(page, scope, view, notices, activity, itemKey) {
       if (params?.turnId === undefined || params.turnId === scope.turnId) {
         notices.add('gap');
         notices.add('eventTruncated');
+        planUncertain = true;
         loseActivityContinuity(activity);
         terminalGap ||= terminal.has(view.status);
       }
@@ -197,6 +236,7 @@ function eventEvidence(page, scope, view, notices, activity, itemKey) {
     if (method === 'bridge/eventGap' || method === 'bridge/threadUncertain') {
       if (params.turnId === undefined || params.turnId === scope.turnId) {
         notices.add('gap');
+        planUncertain = true;
         loseActivityContinuity(activity);
         terminalGap ||= terminal.has(view.status);
       }
@@ -212,15 +252,14 @@ function eventEvidence(page, scope, view, notices, activity, itemKey) {
       else if (params.turn.status === 'inProgress') observeStart(view, params.turn.startedAt);
       event = { kind: method === 'turn/started' ? 'turnStarted' : 'turnCompleted' };
     } else if (method === 'turn/plan/updated' && Array.isArray(params.plan)) {
-      const steps = params.plan.slice(0, 8).filter(step => typeof step?.step === 'string' && planStatuses.has(step.status));
-      view.plan = steps.map(step => ({ step: clip(step.step, 180), status: step.status }));
-      view.planPartial = steps.length !== params.plan.length || steps.some(step => step.step.length > 180);
+      readSteps(entry);
       event = { kind: 'planUpdated' };
     } else if ((method === 'item/started' || method === 'item/completed') && itemKinds.has(params.item?.type)) {
       event = { kind: params.item.type, phase: method === 'item/started' ? 'started' : 'finished',
         ...(itemStatuses.has(params.item.status) && { status: params.item.status }) };
       observeActivity(activity, itemKey, params.item.id, event, entry.sequence);
       if (method === 'item/completed') {
+        if (!view.plan) readSteps(entry);
         view.result = finalMessage(params.item) ?? view.result;
         if (params.item.type === 'commandExecution' && ['completed', 'failed'].includes(params.item.status) &&
             Number.isSafeInteger(params.item.exitCode)) {
@@ -240,7 +279,7 @@ function eventEvidence(page, scope, view, notices, activity, itemKey) {
     }
   }
   view.events = view.events.slice(-8);
-  return { verified, terminalGap, windowTerminalGap };
+  return { verified, terminalGap, windowTerminalGap, planUncertain };
 }
 
 function historyPage(receipt, notices) {
@@ -330,16 +369,23 @@ export async function readProgress(scope, cursor, reads, resume) {
   if (resume?.plan) {
     view.plan = resume.plan;
     view.planPartial = resume.planPartial === true;
-  }
+  } else if (resume?.reportedSteps) view.reportedSteps = resume.reportedSteps;
   let verified = !!resume?.terminal || resume?.conflict === true;
   let terminalGap = resume?.terminalGap === true;
   let historyGap = resume?.historyGap === true;
+  let planUncertain = resume?.planUncertain === true;
   const cursors = new Set([eventCursor]);
   let checkedLateCompletion = false;
   // A gap is lost or truncated evidence. hasMore is a bounded unread suffix.
   for (let count = 0; ; count++) {
     if (page.threadFault) notices.add('threadFault');
+    // Restore evicted steps only as history. Never advance the event cursor or verify a Turn from them.
+    if (page.windowGap) {
+      const retained = reads.retainedSteps?.();
+      if (retained && retained.sequence < page.window?.first) applySteps(view, retained.snapshot);
+    }
     const evidence = eventEvidence(page, scope, view, notices, activity, reads.itemKey);
+    planUncertain = evidence.planUncertain ?? planUncertain;
     historyGap ||= evidence.windowTerminalGap;
     verified ||= evidence.verified;
     terminalGap ||= evidence.terminalGap;
@@ -358,8 +404,7 @@ export async function readProgress(scope, cursor, reads, resume) {
   }
   if (page.hasMore) notices.add('eventMore');
   const lostEvents = notices.has('eventTruncated') || notices.has('gap');
-  const planUncertain = lostEvents || (view.plan === resume?.plan && resume?.planUncertain === true);
-  if (page.hasMore || planUncertain) {
+  if (page.hasMore || lostEvents || planUncertain) {
     view.planStale = true;
     if (view.verification) view.verification.prior = true;
   }
@@ -425,10 +470,15 @@ export async function readProgress(scope, cursor, reads, resume) {
     else if (view.nativeError === true && !view.nativeErrorDetails) checkpoint.nativeError = true;
     if (notices.has('conflictingDuration')) checkpoint.durationConflict = true;
     if (view.plan) Object.assign(checkpoint, { plan: view.plan, planPartial: view.planPartial, planUncertain });
+    else if (view.reportedSteps) Object.assign(checkpoint, { reportedSteps: view.reportedSteps, planUncertain });
     if (provisional || conflict) Object.assign(checkpoint, { provisional, conflict, terminalGap, ...(historyGap && { historyGap }) });
     if (activity) checkpoint.activity = { open: [...activity.open], last: activity.last, incomplete: activity.incomplete };
     // Keep the existing terminal, history and plan checkpoint if the optional activity facts do not fit.
     let position = sealCheckpoint(reads, scope, checkpoint);
+    if (!position && checkpoint.reportedSteps) {
+      delete checkpoint.reportedSteps;
+      position = sealCheckpoint(reads, scope, checkpoint);
+    }
     if (!position && activity) {
       delete checkpoint.activity;
       position = sealCheckpoint(reads, scope, checkpoint);
@@ -439,6 +489,11 @@ export async function readProgress(scope, cursor, reads, resume) {
       delete view.cursor;
       notices.add('historyUnavailable');
     }
+  }
+  // Preview missing history without advancing the checkpoint or replacing a continuous paged list.
+  if (page.hasMore && !view.plan && !view.reportedSteps) {
+    const retained = reads.retainedSteps?.();
+    if (retained && retained.sequence <= page.window?.last) applySteps(view, retained.snapshot);
   }
   // Keep terminal evidence in the checkpoint without reporting isolated success.
   if (threadFault && (view.status === 'completed' || view.status === 'inProgress')) view.status = 'unknown';

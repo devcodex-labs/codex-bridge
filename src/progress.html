@@ -75,7 +75,7 @@
     padding: 0 8px; background: var(--soft); border: 1px solid var(--line); border-radius: 8px;
     color: var(--fg); cursor: pointer; }
   .refresh .icon { flex: none; }
-  #refresh { width: 44px; padding: 0; border: 0; background: transparent; }
+  #refresh { min-width: 0; flex: 0 1 auto; }
   #refresh:enabled:hover { background: var(--hover); }
   .refresh:enabled:hover, #language:hover { background-color: var(--hover); }
   button:disabled { opacity: .55; cursor: default; }
@@ -103,14 +103,49 @@
   #waitHint, #noReplay, #readAgeWarning { font-size: var(--section-size); line-height: var(--section-leading); }
   #lastRead, #terminalHistory, #autoRefresh, #messageRefreshStatus, #planCount {
     color: var(--muted); font-size: var(--meta-size); line-height: var(--meta-leading); }
-  #statusRow, #waitHint, #lastRead, #terminalHistory { margin-bottom: 12px; }
-  #waitHint { color: var(--muted); }
+  #statusRow, #terminalHistory { margin-bottom: 12px; }
   #readAgeWarning { padding: 5px 8px; border-radius: 6px; background: var(--warn-bg); }
-  #planProgress { width: 100%; height: 5px; accent-color: var(--green); }
-  #plan { margin: 6px 0 0; padding-inline-start: 20px; }
-  #plan li + li { margin-top: 3px; }
+  .status { font-size: var(--body-size); font-weight: var(--strong); }
+  #warning, #readAgeWarning, #waitHint, #advice { margin: 0 0 12px; }
+  #waitHint, #advice { color: var(--amber); }
+  .plan-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; justify-content: space-between; }
+  #planLabel { font-weight: var(--strong); color: var(--fg); }
+  #planProgress { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); }
+  #segments { display: flex; gap: 4px; margin: 6px 0 12px; }
+  #segments span { flex: 1; height: 6px; background: var(--line); border-radius: 6px; }
+  #segments [data-step="inProgress"] { background: var(--blue); }
+  #segments [data-step="completed"] { background: var(--green); }
+  #plan { margin: 0; padding: 0; }
+  #plan li { display: grid; grid-template-columns: 24px minmax(0, 1fr) minmax(0, auto);
+    gap: 9px; align-items: start; padding: 10px 8px; border-radius: 10px; }
+  #plan li + li { margin-top: 2px; }
+  #plan li span:first-child { display: grid; place-items: center; width: 24px; height: 24px;
+    color: var(--muted); border: 1px solid currentColor; border-radius: 50%; font-size: var(--meta-size); }
+  #plan li span:last-child { color: var(--muted); font-size: var(--meta-size); line-height: var(--meta-leading);
+    padding-top: 3px; text-align: end; max-inline-size: 10ch; }
+  #plan [data-step="completed"] span:first-child { background: var(--green); color: var(--card); }
+  #plan [data-step="completed"] span:last-child { color: var(--green); }
+  #plan [data-step="inProgress"] { background: light-dark(#eaf3ff, #163353); font-weight: var(--strong); }
+  #plan [data-step="inProgress"] span:first-child { background: var(--blue); color: var(--card); }
+  #plan [data-step="inProgress"] span:last-child { color: var(--blue); }
+  #details, #noSteps, #acceptance, #advice, #messageRefreshStatus { font-size: var(--section-size); }
+  #details, #noSteps, #messageRefreshStatus { color: var(--muted); }
+  #details summary { cursor: pointer; padding-block: 12px; min-height: 44px; color: var(--fg); }
+  #details h2 { font: inherit; margin: 8px 0 0; }
+  #acceptance, #noSteps, #timing #elapsedRow { margin: 10px 0 0; }
+  #lastRead { margin-bottom: 10px; font-variant-numeric: tabular-nums; }
+  #updated #lastRead { margin: 6px 0 0; }
+  #actionStatus, #acceptance { color: var(--amber); }
+  @media (max-width: 420px) {
+    .tile { display: none; }
+    .card-header, .controls { gap: 4px; }
+    #language { width: 68px; }
+    #refresh { font-size: var(--section-size); gap: 4px; }
+    #plan li { padding-inline: 5px; gap: 6px; }
+  }
   .components { display: grid; gap: 12px; }
-  main > .rule, #readAgeWarning, #autoRefresh { margin-top: 14px; }
+  #stageSection[data-activity="true"] { order: 1; }
+  main > .rule, #autoRefresh { margin-top: 8px; }
   main > .rule { padding-top: 14px; border-top: 1px solid var(--line); }
   .components, .components > * { min-width: 0; max-width: 100%; }
   .components h2 { margin: 0 0 4px; color: var(--muted); font-size: var(--section-size);
@@ -146,10 +181,10 @@
     <div class="controls">
       <select id="language" aria-label="Language">
         <option value="zh-CN" lang="zh-CN">简中</option>
-        <option value="en" lang="en">English</option>
+        <option value="en" lang="en">EN</option>
       </select>
-      <button id="refresh" class="refresh" type="button" aria-label="Refresh this card" disabled>
-        <svg class="icon" aria-hidden="true"><use href="#icon-refresh"></use></svg><span id="refreshLabel" hidden>Refresh this card</span>
+      <button id="refresh" class="refresh" type="button" aria-label="Refresh Progress" disabled>
+        <svg class="icon" aria-hidden="true"><use href="#icon-refresh"></use></svg><span id="refreshLabel">Refresh Progress</span>
       </button>
     </div>
   </header>
@@ -162,22 +197,31 @@
   </div>
   <p id="waitHint" hidden></p>
   <p id="lastRead" hidden></p>
+  <p id="advice" hidden></p>
+  <p id="readAgeWarning" hidden></p>
+  <div id="warning" class="notice" role="alert" hidden><ul id="alerts"></ul><p id="noReplay"></p></div>
   <p id="terminalHistory" hidden></p>
+  <p id="noSteps" hidden></p>
   <div class="components" id="components">
   <section id="planSection" class="rule" hidden aria-labelledby="planLabel">
-    <h2 id="planLabel">Current plan</h2>
-    <p id="planCount" hidden></p>
+    <div class="plan-head"><h2 id="planLabel">Turn steps</h2><p id="planCount" aria-live="polite" hidden></p></div>
     <progress id="planProgress" aria-labelledby="planCount" hidden></progress>
+    <div id="segments" aria-hidden="true" hidden></div>
     <ol id="plan"></ol>
   </section>
   <section id="stageSection" hidden><h2 id="stageLabel"></h2><p id="stage"></p></section>
   <section id="completedSection" hidden><h2 id="completedLabel"></h2><ul id="completedSteps"></ul></section>
   <section id="nextSection" hidden><h2 id="nextLabel"></h2><ul id="nextSteps"></ul></section>
-  <section id="verificationSection" hidden><h2 id="verificationLabel"></h2><p id="verification"></p><p id="acceptance"></p></section>
+  <section id="verificationSection" hidden><h2 id="verificationLabel"></h2><p id="verification"></p></section>
   </div>
-  <p id="readAgeWarning" hidden></p>
+  <p id="acceptance" hidden></p>
+  <dl class="metrics" id="timing"></dl>
+  <div id="updated"></div>
   <p id="autoRefresh" hidden></p>
-  <div id="warning" class="notice" hidden><ul id="alerts"></ul><p id="noReplay"></p></div>
+  <details id="details" hidden>
+    <summary id="detailsLabel"></summary>
+    <p id="observed" hidden></p>
+  </details>
   <section id="actionArea" class="rule" hidden>
     <p id="actionStatus" role="status"></p>
     <textarea id="supplementText" maxlength="2000" rows="3" hidden></textarea>
@@ -196,13 +240,14 @@
   </section>
   <section id="messageRefreshArea" hidden>
     <button id="messageRefresh" class="refresh" type="button" aria-describedby="messageRefreshStatus" disabled>
-      <svg class="icon" aria-hidden="true"><use href="#icon-refresh"></use></svg><span id="messageRefreshLabel">Refresh Progress</span>
+      <span id="messageRefreshLabel">Report in chat</span>
     </button>
     <p id="messageRefreshStatus" role="status"></p>
   </section>
 </main>
 <script type="module">
   const elements = Object.fromEntries(['title', 'status', 'language', 'refresh', 'refreshLabel', 'elapsedLabel', 'elapsed',
+    'segments', 'noSteps', 'advice', 'details', 'detailsLabel', 'observed', 'timing', 'updated',
     'pendingLabel', 'pending', 'metrics', 'elapsedRow', 'pendingRow', 'waitHint', 'warning', 'alerts', 'noReplay',
     'lastRead', 'terminalHistory', 'readAgeWarning', 'autoRefresh', 'planSection', 'planLabel', 'plan', 'planCount', 'planProgress', 'components', 'statusRow',
     'stageSection', 'stageLabel', 'stage', 'completedSection', 'completedLabel', 'completedSteps',
@@ -211,9 +256,9 @@
     .map(id => [id, document.getElementById(id)]));
   const strings = {
     title: ['Task progress', '任务进度'],
-    language: ['Language', '语言'], refresh: ['Refresh Progress', '刷新进度'],
-    refreshCard: ['Refresh this card', '刷新卡片（原地读取）'],
-    messageRefreshHint: ['Ask the host for a new read-only progress report in the conversation.', '请宿主在对话中提供一份新的只读进度汇报。'],
+    language: ['Language', '语言'], refresh: ['Report in chat', '在对话中汇报'],
+    refreshCard: ['Refresh Progress', '刷新进度'],
+    messageRefreshHint: ['Read-only report. No new work.', '仅请求只读汇报，不派发任务。'],
     messageRefreshAccepted: ['The host received the request. Check the conversation for the progress report.', '宿主已收到请求。请在对话中查看进度汇报。'],
     messageRefreshUnsupported: ['This host does not support text messages from cards.', '当前宿主不支持卡片发送文本消息。'],
     messageRefreshUnbound: ['This card has no verified device and admission binding.', '此卡片缺少已核实的设备和接入代次绑定。'],
@@ -234,7 +279,15 @@
     formHint: ['Review the native request for the available actions.', '请在原生交互中核对可用操作。'],
     urlHint: ['Complete authorization in the trusted page.', '请在可信授权页面完成授权。'],
     refreshFailed: ['Refresh failed', '刷新失败'], expired: ['Card expired', '卡片已失效'],
-    planLabel: ['Current plan', '当前计划'], planned: ['Pending', '待处理'],
+    planLabel: ['Turn steps', '本轮步骤'], planned: ['Pending', '待开始'],
+    noSteps: ['No step list available for this turn.', '本轮暂无可用步骤清单。'],
+    reported: ['Executor report', '执行方上报'],
+    wasActive: ['Previously active', '此前进行'],
+    onHold: ['Last active', '上次进行'],
+    parallel: ['Steps in progress', '同时进行的步骤'],
+    detailsLabel: ['Execution details and verification evidence', '执行详情与验证证据'],
+    failureHint: ['Inspect the failure before deciding how to proceed.', '请先核对失败原因，再决定如何处理。'],
+    interruptHint: ['Review any changes. Continuing requires authorization.', '请核对已产生的改动，续接需要授权。'],
     stageLabel: ['Current stage', '当前阶段'], completedLabel: ['Completed plan steps', '已完成计划项'],
     stageUnavailable: ['Waiting for verified stage information.', '等待可核实的阶段信息。'],
     stageAwaitingActivity: ['Task accepted. Waiting for a verified execution activity this card can show.',
@@ -246,13 +299,13 @@
     activityFinished: ['Last observed end', '最近观察到的结束'],
     nextLabel: ['Pending plan steps', '待处理计划项'], planOutdated: ['May be outdated', '可能已过时'],
     planPartial: ['Partial list', '部分列表'],
-    planCount: ['Plan steps completed', '计划步骤已完成'],
+    planCount: ['Completed', '已完成'],
     verificationLabel: ['Verification evidence', '验证证据'],
     exitCode: ['Observed command exit code', '观察到的命令退出码'],
     priorExitCode: ['Earlier observed command exit code', '此前观察到的命令退出码'],
     noVerification: ['No verified execution evidence available.', '暂无可核实的执行证据。'],
-    acceptance: ['Task acceptance is unconfirmed. Check test results and final evidence in the conversation.',
-      '任务验收尚未确认。请在会话中核对测试结果和最终证据。'],
+    acceptance: ['Task acceptance is unconfirmed. Verify results, commits and releases separately.',
+      '任务验收尚未确认。请核对测试结果和最终证据，另行核实提交与发布。'],
     lastRead: ['Last successful check', '最近成功查询'],
     noSuccessfulRead: ['No verified check yet.', '尚无已核实的查询结果。'],
     initialRead: ['Initial read', '初始读取'], automaticRead: ['Automatic read', '自动读取'], manualRead: ['Manual read', '手动读取'],
@@ -261,7 +314,7 @@
     autoRefresh: ['Scheduled to check every 60 seconds while visible if the host supports it.',
       '卡片可见且宿主支持时，计划每 60 秒检查一次。'],
     autoRefreshPaused: ['Automatic checks are paused while the card is hidden.', '卡片隐藏时暂停自动检查。'],
-    priorPlan: ['Last verified plan', '上次核实的计划'],
+    priorPlan: ['Turn step history', '本轮步骤历史'],
     inputHint: ['Return to this conversation to answer the native question.', '请回到当前会话回答原生问题。'],
     approvalHint: ['Return to this conversation to review the pending request.', '请回到当前会话核对待审批请求。'],
     noReplay: ['Status could not be confirmed. Do not dispatch the task again. Refresh and try again.', '状态无法确认，请勿重复派发；刷新后再试。'],
@@ -344,7 +397,7 @@
     mcpToolCall: ['MCP tool call', 'MCP 工具调用'],
     dynamicToolCall: ['Dynamic tool call', '动态工具调用']
   };
-  const defaultLayout = ['status', 'stage', 'waiting', 'updated', 'plan', 'verification'];
+  const defaultLayout = ['status', 'waiting', 'stage', 'plan', 'updated', 'verification'];
   let layout = defaultLayout;
   const validLayout = value => Array.isArray(value) && value.length > 0 && value.length <= Object.keys(componentNodes).length &&
     new Set(value).size === value.length && value.every(key => typeof key === 'string' && Object.hasOwn(componentNodes, key));
@@ -394,6 +447,22 @@
   function row(text) {
     const item = document.createElement('li');
     item.textContent = text;
+    return item;
+  }
+  function stepRow({ step, status }, index, live, waiting) {
+    const item = document.createElement('li');
+    const active = status === 'inProgress';
+    const state = active && (!live || waiting) ? 'inactive' : status;
+    item.setAttribute('data-step', state);
+    const marker = document.createElement('span');
+    marker.setAttribute('aria-hidden', 'true');
+    marker.textContent = status === 'completed' ? '✓' : String(index + 1);
+    const name = document.createElement('span');
+    name.textContent = step;
+    const badge = document.createElement('span');
+    badge.textContent = label(state === 'inactive' ? (live && waiting ? 'onHold' : 'wasActive') :
+      status === 'pending' ? 'planned' : status);
+    item.append(marker, name, badge);
     return item;
   }
   const since = tick => Math.max(0, performance.now() - tick);
@@ -451,7 +520,7 @@
     const activeView = view?.status === 'inProgress' && !view.unverified && !view.nativeError &&
       !view.notices.some(n => caution.has(n));
     const wait = activeView ? waitLabels[view.waiting] : undefined;
-    const display = closed ? 'closed' : busy ? 'refreshing' : blocked ? 'expired'
+    const display = closed ? 'closed' : blocked ? 'expired' : busy && !wait ? 'refreshing'
       : view && issues.length ? 'refreshFailed' : view?.unverified ? 'unknown' : wait?.[0] ?? view?.status ?? screen;
     elements.status.textContent = label(display);
     elements.status.setAttribute('data-tone', tones[display] ?? '');
@@ -460,8 +529,11 @@
     const evidenceText = evidenceWarnings.map(label).join(' ');
     elements.waitHint.hidden = !wait || display !== wait[0];
     if (!elements.waitHint.hidden) elements.waitHint.textContent = label(wait[1]) + (evidenceText ? ' ' + evidenceText : '');
+    elements.advice.hidden = !['interrupted', 'failed'].includes(display);
+    elements.advice.textContent = elements.advice.hidden ? '' : label(display === 'failed' ? 'failureHint' : 'interruptHint');
     elements.refresh.disabled = !scope || blocked || busy || closed;
     elements.metrics.hidden = !view || blocked || closed || (view.unverified || issues.length > 0) && !view.verifiedTerminal;
+    elements.timing.hidden = layout !== defaultLayout || elements.metrics.hidden;
     if (view) {
       elements.pending.textContent = number(view.pendingApprovals) ? String(view.pendingApprovals) : label('notAvailable');
       elements.pendingRow.hidden = !activeView || !number(view.pendingApprovals) || view.pendingApprovals === 0;
@@ -473,17 +545,26 @@
     elements.autoRefresh.textContent = label(document.visibilityState === 'hidden' ? 'autoRefreshPaused' : 'autoRefresh');
     const current = !blocked && !closed && !view?.unverified && !issues.length && view?.status !== 'unknown';
     const stalePlan = !current || view?.planStale || shownOutdated || view?.notices.includes('threadFault');
-    const plan = !blocked && !closed ? view?.plan : undefined;
+    const plan = !blocked && !closed ? view?.plan ?? view?.reportedSteps : undefined;
+    const source = view?.reportedSteps ? ' · ' + label('reported') : '';
     const partial = view?.planPartial ? ' · ' + label('planPartial') : '';
     elements.planLabel.textContent = label(stalePlan || terminal.has(view?.status) ? 'priorPlan' : 'planLabel') +
-      (stalePlan ? ' · ' + label('planOutdated') : '') + partial;
+      source + (stalePlan ? ' · ' + label('planOutdated') : '') + partial;
+    elements.noSteps.hidden = !view || !current || !layout.includes('plan') || !!plan?.length || !!view?.planPartial;
+    elements.noSteps.textContent = label('noSteps');
     elements.planSection.hidden = !layout.includes('plan') || !plan || (!plan.length && !view.planPartial);
     const shownPlan = elements.planSection.hidden ? [] : plan;
     const showCount = shownPlan.length > 0 && !stalePlan && !view.planPartial;
-    elements.planCount.hidden = elements.planProgress.hidden = !showCount;
+    const live = activeView && !stalePlan && !view.planPartial;
+    elements.planCount.hidden = elements.planProgress.hidden = elements.segments.hidden = !showCount;
+    elements.segments.replaceChildren(...(showCount ? shownPlan.map(({ status }) => {
+      const segment = document.createElement('span');
+      segment.setAttribute('data-step', status === 'inProgress' && (!live || wait) ? 'inactive' : status);
+      return segment;
+    }) : []));
     if (showCount) {
       const done = shownPlan.filter(step => step.status === 'completed').length;
-      elements.planCount.textContent = label('planCount') + ' · ' + done + ' / ' + shownPlan.length;
+      elements.planCount.textContent = label('planCount') + ' ' + done + ' / ' + shownPlan.length;
       elements.planProgress.max = shownPlan.length;
       elements.planProgress.value = done;
     } else {
@@ -491,40 +572,49 @@
       elements.planProgress.removeAttribute('value');
       elements.planProgress.removeAttribute('max');
     }
-    elements.plan.replaceChildren(...shownPlan.map(({ step, status }) =>
-      row(step + ' · ' + label(status === 'pending' ? 'planned' : status))));
+    elements.plan.replaceChildren(...shownPlan.map((step, i) => stepRow(step, i, live, wait)));
     const activeSteps = plan?.filter(step => step.status === 'inProgress');
-    const hasStage = !stalePlan && !view?.planPartial && activeSteps?.length === 1;
+    const hasStage = live && activeSteps?.length > 0 && (!wait || layout !== defaultLayout) &&
+      (!view.reportedSteps || layout.includes('plan'));
     const activity = !blocked && !closed ? view?.activity : undefined;
     const waitingForStage = activeView && !plan?.length;
-    elements.stageSection.hidden = !layout.includes('stage') || view?.status !== 'inProgress' ||
+    elements.stageSection.hidden = !current || !layout.includes('stage') || view?.status !== 'inProgress' ||
       (!hasStage && !activity && !waitingForStage);
-    elements.stageLabel.textContent = label(!hasStage && activity ? 'activityLabel' : 'stageLabel');
+    elements.stageSection.setAttribute('data-activity', String(!hasStage && layout === defaultLayout));
+    elements.stageLabel.textContent = hasStage ? label(wait ? 'onHold' : 'stageLabel') + source : label(activity ? 'activityLabel' : 'stageLabel');
     let stageText = label(evidenceWarnings.length ? 'stageIncomplete' :
       activity === null && current && activeView && !shownOutdated && !view.waiting ? 'stageAwaitingActivity' : 'stageUnavailable');
-    if (hasStage) stageText = activeSteps[0].step;
-    else if (activity) {
+    let activityText = '';
+    if (activity) {
       const activityCurrent = activity.state === 'current' && current && activeView && !shownOutdated && !view.waiting &&
         !view.notices.some(n => activityEvidenceWarnings.has(n));
       const key = activityCurrent ? 'activityCurrent' : activity.phase === 'started' ? 'activityStarted' : 'activityFinished';
-      stageText = label(key) + ' · ' + activityKinds[activity.kind][language === 'zh-CN' ? 1 : 0];
+      activityText = label(key) + ' · ' + activityKinds[activity.kind][language === 'zh-CN' ? 1 : 0];
+      stageText = activityText;
     }
+    if (hasStage) stageText = wait || activeSteps.length === 1 ? activeSteps.map(item => item.step).join(' · ')
+      : label('parallel') + ' · ' + activeSteps.length;
     elements.stage.textContent = elements.stageSection.hidden ? '' : stageText;
     for (const [key, status] of [['completed', 'completed'], ['next', 'pending']]) {
-      const steps = plan?.filter(step => step.status === status) ?? [];
+      const steps = plan && !view.reportedSteps ? plan.filter(step => step.status === status) : [];
       elements[key + 'Section'].hidden = !layout.includes(key) || shownPlan.length > 0 || !steps.length ||
         (key === 'next' && terminal.has(view?.status));
       elements[key + 'Label'].textContent = label(key + 'Label') +
         (stalePlan || terminal.has(view?.status) ? ' · ' + label('planOutdated') : '') + partial;
       elements[key + 'Steps'].replaceChildren(...(elements[key + 'Section'].hidden ? [] : steps.map(({ step }) => row(step))));
     }
-    const proof = view?.verification;
+    const proof = !blocked && !closed ? view?.verification : undefined;
+    elements.details.hidden = layout !== defaultLayout || !view || blocked || closed;
+    elements.detailsLabel.textContent = label('detailsLabel');
+    const detailActivity = elements.stageSection.hidden || hasStage ? activityText : '';
+    elements.observed.hidden = !detailActivity && (!!proof || terminal.has(view?.status));
+    elements.observed.textContent = detailActivity || label('noVerification');
     elements.verificationSection.hidden = !layout.includes('verification') || blocked || closed ||
       (layout === defaultLayout && !proof && !terminal.has(view?.status));
     elements.verificationLabel.textContent = label('verificationLabel');
     elements.verification.textContent = proof ? label(!current || proof.prior ? 'priorExitCode' : 'exitCode') + ' ' + proof.exitCode
       : label('noVerification');
-    elements.acceptance.hidden = !proof && !terminal.has(view?.status);
+    elements.acceptance.hidden = blocked || closed || (!proof && !terminal.has(view?.status));
     elements.acceptance.textContent = label('acceptance');
     const alerts = [...new Set([...issues, ...(view?.notices ?? []).filter(n => caution.has(n)), ...(view?.nativeError ? ['nativeError'] : [])])];
     const warnReplay = display === 'unknown' || alerts.some(k => !['nativeError', 'historyPending', 'conflictingDuration'].includes(k));
@@ -695,6 +785,11 @@
       (priorTerminal && !terminal.has(data.status)) ? 'unknown' : data.status;
     const plan = Array.isArray(data.plan) ? data.plan.slice(0, 8).filter(item => typeof item?.step === 'string' &&
       ['pending', 'inProgress', 'completed'].includes(item.status)).map(item => ({ step: item.step.slice(0, 180), status: item.status })) : view?.plan;
+    const validReport = Array.isArray(data.reportedSteps) && data.reportedSteps.length > 0 && data.reportedSteps.length <= 8 &&
+      data.reportedSteps.every(item => typeof item?.step === 'string' && item.step.length <= 180 &&
+        /^[\p{L}\p{N}][\p{L}\p{N} ._(),，。、“”（）-]*$/u.test(item.step) && !item.step.endsWith(' ') &&
+        ['pending', 'inProgress', 'completed'].includes(item.status));
+    const reportedSteps = plan === undefined ? (validReport ? data.reportedSteps : view?.reportedSteps) : undefined;
     const confirmed = data.state === 'ready' && data.status === status && status !== 'unknown' && !notices.has('threadFault');
     const succeeded = confirmed && status === 'completed';
     if (succeeded) notices.delete('nativeError');
@@ -704,7 +799,7 @@
       lastReadSource = readSource;
     }
     const planStale = data.planStale === true || (data.plan === undefined && !!view?.plan) ||
-      data.notices?.includes?.('eventTruncated') || (data.plan === undefined && data.notices?.includes?.('gap'));
+      (!!reportedSteps && !validReport) || facts.some(n => activityEvidenceWarnings.has(n));
     const planPartial = Array.isArray(data.plan) ? data.planPartial === true || plan.length !== data.plan.length ||
       data.plan.some(item => typeof item?.step === 'string' && item.step.length > 180) : view?.planPartial;
     const verification = Number.isSafeInteger(data.verification?.exitCode)
@@ -725,7 +820,7 @@
       ? details : undefined;
     const verifiedTerminal = confirmed && terminal.has(status) ? status : view?.verifiedTerminal;
     const verifiedDuration = confirmed && terminal.has(status) && number(durationMs) ? durationMs : view?.verifiedDuration;
-    view = { status, observedTerminal, verifiedTerminal, verifiedDuration, plan, planStale, planPartial, activity, verification,
+    view = { status, observedTerminal, verifiedTerminal, verifiedDuration, plan, reportedSteps, planStale, planPartial, activity, verification,
       unverified: data.state === 'unverified' || provisional, notices: [...notices],
       durationMs, durationSource,
       pendingApprovals: data.pendingApprovals,
@@ -828,8 +923,14 @@
       if (data.deviceId) binding = Object.freeze({ expectedDeviceId: data.deviceId, expectedAdmissionGeneration: data.admissionGeneration });
       if (data.components !== undefined) layout = Object.freeze([...data.components]);
       // Status and waiting stay ahead of the caller's selected evidence.
-      const order = layout.filter(key => !['status', 'waiting', 'updated'].includes(key));
+      const order = layout.filter(key => !['status', 'waiting', 'updated'].includes(key) &&
+        (layout !== defaultLayout || key !== 'verification'));
       elements.components.replaceChildren(...order.map(key => componentNodes[key]));
+      if (layout === defaultLayout) {
+        elements.details.append(elements.verificationSection);
+        elements.timing.append(elements.elapsedRow);
+        elements.updated.append(elements.lastRead);
+      }
       blocked = false;
       apply(data, 'initialRead');
       nextRefresh = Date.now() + refreshInterval;
