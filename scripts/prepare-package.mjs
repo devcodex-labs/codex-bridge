@@ -3,10 +3,11 @@ import { copyFile, mkdir, readFile, realpath, writeFile } from 'node:fs/promises
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import pkg from '../package.json' with { type: 'json' };
-import { createPackageManifest, packageFiles, packageManifestName } from '../src/deployment.mjs';
+import { checkLauncherDeclaration, createPackageManifest, packageFiles, packageManifestName } from '../src/deployment.mjs';
 
 const source = await realpath(fileURLToPath(new URL('..', import.meta.url)));
 if (process.argv.length !== 3) throw new Error('Usage: node scripts/prepare-package.mjs <new staging directory>');
+checkLauncherDeclaration(pkg);
 const requested = path.resolve(process.argv[2]);
 const target = path.join(await realpath(path.dirname(requested)), path.basename(requested));
 const relative = path.relative(source, target);

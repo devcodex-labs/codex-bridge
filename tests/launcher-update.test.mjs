@@ -448,7 +448,7 @@ test('Linux ties real missing-bus diagnostics to each isolated socket path', {
     assert.equal(accepted, 0, 'the configured query must not contact the alternate fixture');
   } finally { await new Promise(resolve => server.close(resolve)); }
 
-  for (const value of ['autolaunch:', 'tcp:host=127.0.0.1', 'unix:abstract=x', 'unix:path=' + missing + '\n']) {
+  for (const value of ['', 'autolaunch:', 'tcp:host=127.0.0.1', 'unix:abstract=x', 'unix:path=' + missing + '\n']) {
     assert.equal(await noRegistrationFiles(instance, { env: { DBUS_SESSION_BUS_ADDRESS: value },
       home: root, systemHome: root, userRuntime: fallback, missingBusPath: missing }), false);
   }

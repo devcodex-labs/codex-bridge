@@ -10,6 +10,22 @@ import pkg from '../package.json' with { type: 'json' };
 export const bridgeVersion = pkg.version;
 export const stableVersion = value => typeof value === 'string' && value.length <= 90 &&
   /^(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){2}$/u.test(value) && value.trim() === value;
+export const launcherPlatforms = Object.freeze(['win32', 'linux', 'darwin']);
+export const launcherArchitectures = Object.freeze(['x64', 'arm64']);
+const launcherNodeMinimum = '22.13.0';
+
+export function checkLauncherDeclaration(manifest) {
+  for (const [field, expected] of [['os', launcherPlatforms], ['cpu', launcherArchitectures]]) {
+    const declared = manifest[field];
+    if (!Array.isArray(declared) || declared.length !== expected.length || !expected.every(value => declared.includes(value))) {
+      throw new Error('Launcher package ' + field + ' must declare ' + expected.join(', '));
+    }
+  }
+  if (manifest.engines?.node !== '>=' + launcherNodeMinimum) {
+    throw new Error('Launcher package engines.node must be >=' + launcherNodeMinimum);
+  }
+}
+
 const root = fileURLToPath(new URL('..', import.meta.url));
 const approvalHelperFile = 'scripts/local-approval.ps1';
 const files = [

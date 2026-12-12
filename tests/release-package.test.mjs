@@ -5,8 +5,10 @@ import assert from 'node:assert/strict';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { packageFiles } from '../src/deployment.mjs';
-import { checkGitHubReleaseGuard, checkInstalledIdentity, checkPackBytes, checkPackFiles, checkRegistry, checkReleaseInventory, githubRequest, inventoryProof, releaseVersion } from '../scripts/release-package.mjs';
+import { launcherArchitectures, launcherPlatforms, packageFiles } from '../src/deployment.mjs';
+import { checkGitHubReleaseGuard, checkPackage, checkInstalledIdentity, checkPackBytes, checkPackFiles, checkRegistry, checkReleaseInventory, githubRequest, inventoryProof, releaseVersion } from '../scripts/release-package.mjs';
+import { platforms } from '../src/launcher/platform/index.mjs';
+import { runtimeSpec } from '../src/launcher/runtime.mjs';
 import { auditArchive, auditRegistry, auditSource, checkFrozenFiles, checkTagRefs } from '../scripts/audit-release.mjs';
 
 const readJson = name => JSON.parse(readFileSync(new URL('../' + name, import.meta.url)));
@@ -40,6 +42,25 @@ test('public stable release gate binds a new canonical tag to package and both l
   assert.throws(() => releaseVersion(push, { ...pkg, version: '1.0.3' }, lock));
   assert.throws(() => releaseVersion(push, pkg, { ...lock, version: '1.0.3' }));
   assert.throws(() => releaseVersion(push, pkg, { ...lock, packages: { '': { ...lock.packages[''], version: '1.0.3' } } }));
+});
+
+test('release launcher metadata must match actual adapters, runtime targets and supported Node syntax', () => {
+  assert.deepEqual(Object.keys(platforms).sort(), [...launcherPlatforms].sort());
+  for (const os of launcherPlatforms) {
+    for (const arch of launcherArchitectures) assert.ok(runtimeSpec('.', os, arch).asset);
+  }
+  assert.doesNotThrow(() => checkPackage(pkg, lock, release));
+  for (const [field, invalid] of [
+    ['os', undefined], ['os', ['linux', 'darwin']], ['os', ['win32', 'linux', 'freebsd']],
+    ['cpu', undefined], ['cpu', ['x64', 'ia32']], ['cpu', ['arm64', 'arm64']],
+    ['engines', undefined], ['engines', { node: '>=22.12.0' }], ['engines', { node: '>=24.0.0' }],
+    ['engines', { node: '>=22.13.0 <25.0.0' }]
+  ]) {
+    const badManifest = { ...pkg, [field]: invalid };
+    const matchingLock = structuredClone(lock);
+    if (field === 'engines') matchingLock.packages[''].engines = invalid;
+    assert.throws(() => checkPackage(badManifest, matchingLock, release), new RegExp('Launcher package ' + field), field);
+  }
 });
 
 test('registry gate distinguishes bootstrap, existing version, HTTP errors and a backward latest tag', () => {

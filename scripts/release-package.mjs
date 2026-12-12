@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { appendFile, mkdir, readFile, readdir, realpath, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { packageFiles } from '../src/deployment.mjs';
+import { checkLauncherDeclaration, packageFiles } from '../src/deployment.mjs';
 
 const repository = 'devcodex-labs/codex-bridge';
 const origin = 'https://github.com/' + repository;
@@ -62,6 +62,7 @@ export function checkPackage(pkg, lock, version) {
     pkg.license === 'MIT' && pkg.repository?.url === 'git+' + origin + '.git' &&
     pkg.publishConfig?.access === 'public' && pkg.publishConfig?.registry === registry + '/',
   'Unexpected package publication metadata');
+  checkLauncherDeclaration(pkg);
   const root = lock.packages?.[''];
   assert(lock.name === pkg.name && lock.version === version && lock.lockfileVersion === 3 &&
     root?.name === pkg.name && root.version === version, 'Package and lock versions or names do not match');

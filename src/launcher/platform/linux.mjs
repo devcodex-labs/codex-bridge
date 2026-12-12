@@ -140,13 +140,13 @@ const localPath = file => typeof file === 'string' && path.isAbsolute(file) &&
   path.normalize(file) === file && !/[\u0000-\u001f\u007f]/u.test(file);
 
 function queryBusPath(env) {
-  if (env.DBUS_SESSION_BUS_ADDRESS) {
+  if (env.DBUS_SESSION_BUS_ADDRESS !== undefined) {
     // Only a single, literal unix:path address is evidence of a local file.
     const address = env.DBUS_SESSION_BUS_ADDRESS;
     const match = /^unix:path=(\/[A-Za-z0-9_./-]+)$/.exec(address);
     return match?.[0] === address && localPath(match[1]) && !match[1].endsWith('/') ? match[1] : null;
   }
-  if (env.XDG_RUNTIME_DIR) return localPath(env.XDG_RUNTIME_DIR) ? path.join(env.XDG_RUNTIME_DIR, 'bus') : null;
+  if (env.XDG_RUNTIME_DIR !== undefined) return localPath(env.XDG_RUNTIME_DIR) ? path.join(env.XDG_RUNTIME_DIR, 'bus') : null;
 }
 
 const pathInfo = file => lstat(file).catch(error => {

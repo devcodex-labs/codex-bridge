@@ -3,7 +3,7 @@ import { realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import pkg from '../package.json' with { type: 'json' };
-import { requireDeployment, stableVersion } from '../src/deployment.mjs';
+import { launcherArchitectures, launcherPlatforms, requireDeployment, stableVersion } from '../src/deployment.mjs';
 
 export const usage = 'Usage:\n' +
   '  codex-bridge --help\n' +
@@ -80,8 +80,8 @@ async function main() {
   }
   if (command.name === '--help') { process.stdout.write(usage); return 0; }
   if (command.name === '--version') { process.stdout.write(pkg.version + '\n'); return 0; }
-  if (!pkg.os.includes(process.platform)) throw new Error('platform-unsupported');
-  if (!pkg.cpu.includes(process.arch)) throw new Error('architecture-unsupported');
+  if (!launcherPlatforms.includes(process.platform)) throw new Error('platform-unsupported');
+  if (!launcherArchitectures.includes(process.arch)) throw new Error('architecture-unsupported');
   if (command.name === 'chrome-dedicated' && process.platform !== 'win32') throw new Error('managed-windows-only');
   if (command.name === 'update') {
     const { runUpdate } = await import('../src/launcher/update.mjs');
