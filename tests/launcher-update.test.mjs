@@ -1,16 +1,19 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmod, lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises';
+import fs, { chmod, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import test from 'node:test';
 import { parseCommand } from '../scripts/cli.mjs';
 import { digest } from '../src/launcher/config.mjs';
 import { assertInstallationIdle, installationGate, installationLayout, privatePrefix,
-  readInstallation, verifyShims } from '../src/launcher/installation.mjs';
+  matchInstallation, readInstallation, throughGlobalShim, verifyShims } from '../src/launcher/installation.mjs';
+import { noRegistrationFiles } from '../src/launcher/platform/linux.mjs';
 import { platform } from '../src/launcher/platform/index.mjs';
-import { writeExclusive } from '../src/launcher/state.mjs';
-import { compareVersions, downloadPackage, officialVersion, runUpdate, swapPackage } from '../src/launcher/update.mjs';
+import { replaceState, writeExclusive } from '../src/launcher/state.mjs';
+import { compareVersions, downloadPackage, officialVersion, runUpdate, swapPackage, verifyTargetCompatibility } from '../src/launcher/update.mjs';
 
 const win = process.platform === 'win32';
 const bytes = Buffer.from('verified fixture');
@@ -185,9 +188,9 @@ test('inventory checks alternate data roots, active foreground, autostart and in
   await assert.rejects(inspect(), /update-installation-busy/);
   await unlink(launch);
   registered = 'enabled';
-  await assert.rejects(inspect(), /update-installation-busy/);
+  await assert.rejects(inspect(), /update-registration-unverified/);
   registered = 'unknown';
-  await assert.rejects(inspect(), /update-installation-busy/);
+  await assert.rejects(inspect(), /update-registration-unverified/);
   registered = 'disabled';
   service = true;
   await assert.rejects(inspect(), /update-installation-busy/);
@@ -232,5 +235,284 @@ test('package swap succeeds or restores old CLI after bad version and file locks
     }
     await assert.rejects(lstat(path.join(install.control, 'transaction.json')), { code: 'ENOENT' });
     await verifyShims(install);
+  }
+});
+
+const legacy110 = { version: '1.1.0',
+  integrity: 'sha512-CkXxlO+jUEPjPmdeRbHn+d6Inkga0tD4kt4QCYZcXcjCcV6TW28Wcu7toqEr2KgKMFpD74UVhnsU58GdIpwOrg==' };
+const host = (platform, arch = 'x64', node = '24.24.0') => ({ platform, arch, versions: { node } });
+
+test('a valid legacy version is not proof of Darwin support and its archive must match', () => {
+  const legacy = { engines: { node: '>=22.13.0' } };
+  for (const platform of ['linux', 'win32']) {
+    for (const arch of ['x64', 'arm64']) verifyTargetCompatibility(legacy, legacy110, host(platform, arch));
+  }
+  for (const arch of ['x64', 'arm64']) {
+    assert.throws(() => verifyTargetCompatibility(legacy, legacy110, host('darwin', arch)), /target-incompatible/);
+  }
+  assert.throws(() => verifyTargetCompatibility(legacy, { ...legacy110, integrity }, host('linux')), /compatibility-unverified/);
+  const early = { version: '1.0.2',
+    integrity: 'sha512-EK3so5CQd1Bc7g5T7KIv8v20UDO29/+7uCCiZJkCE8RIAHOt32ajsXSK5llRHiqUhmi7NIBvhuUJc5I2iFWhMQ==' };
+  verifyTargetCompatibility(legacy, early, host('win32', 'arm64'));
+  assert.throws(() => verifyTargetCompatibility(legacy, early, host('linux')), /target-incompatible/);
+});
+
+test('forward targets must explicitly support the OS, architecture and Node engine', () => {
+  const release = { version: '1.2.0', integrity };
+  const contract = { os: ['linux', 'darwin', 'win32'], cpu: ['x64', 'arm64'], engines: { node: '>=22.13.0' } };
+  verifyTargetCompatibility(contract, release, host('darwin', 'arm64', '22.13.0'));
+  for (const runtime of [host('freebsd'), host('linux', 'ia32'), host('linux', 'x64', '22.12.0')]) {
+    assert.throws(() => verifyTargetCompatibility(contract, release, runtime), /target-incompatible/);
+  }
+  for (const invalid of [{}, { ...contract, cpu: undefined }, { ...contract, os: ['!darwin'] },
+    { ...contract, engines: {} }, { ...contract, engines: { node: '>=22.13.0 <25' } }]) {
+    assert.throws(() => verifyTargetCompatibility(invalid, release, host('darwin')), /compatibility-unverified/);
+  }
+});
+
+test('POSIX npm global eligibility accepts an alias through its own shim and checks write access', { skip: win }, async t => {
+  const root = await fixture(t);
+  const selected = await createInstall(path.join(root, 'prefix with spaces'), '1.1.2');
+  await chmod(selected.prefix, 0o755);
+  await chmod(selected.bin, 0o755);
+  const alias = path.join(root, 'local-codex-bridge');
+  await symlink(path.join(selected.bin, 'codex-bridge'), alias);
+  const direct = path.join(root, 'direct-link');
+  await symlink(selected.entry, direct);
+  assert.equal(await throughGlobalShim(selected, alias), true);
+  assert.equal(await throughGlobalShim(selected, direct), false);
+  assert.deepEqual(await matchInstallation({ installed: true }, alias, { packageRoot: selected.packageRoot }), selected);
+  await assert.rejects(matchInstallation({ installed: true }, direct, { packageRoot: selected.packageRoot }), /prefix-unverified/);
+  const npx = path.join(root, '_npx', 'cache', 'node_modules', '@devcodex', 'codex-bridge');
+  assert.equal(await readInstallation(npx), null);
+  const redirect = path.join(root, 'redirect');
+  await symlink(selected.prefix, redirect);
+  await assert.rejects(readInstallation(installationLayout(redirect).packageRoot), /prefix-unverified/);
+  const checked = [];
+  await assert.rejects(matchInstallation({ installed: true }, alias, { packageRoot: selected.packageRoot,
+    canWrite: async file => {
+      checked.push(file);
+      if (file === selected.bin) throw Object.assign(new Error(), { code: 'EACCES' });
+    } }), /update-permission-denied/);
+  assert(checked.includes(selected.prefix));
+  assert(checked.includes(selected.bin));
+  assert(checked.includes(path.dirname(selected.packageRoot)));
+});
+
+async function updateInventory(t) {
+  const root = await fixture(t);
+  const install = await createInstall(path.join(root, 'prefix'), '1.1.2');
+  const dataRoot = path.join(root, 'data');
+  const instanceId = 'c'.repeat(64);
+  const directory = path.join(dataRoot, 'instances', instanceId);
+  await mkdir(directory, { recursive: true, mode: 0o700 });
+  await mkdir(install.control, { mode: 0o700 });
+  const instance = { dataRoot, instanceId, directory };
+  const record = { instanceId, mode: 'foreground', phase: 'stopped',
+    runId: 'a'.repeat(8) + '-aaaa-aaaa-aaaa-' + 'a'.repeat(12),
+    owner: { pid: 123, birth: '1', user: 'fixture', image: 'node' } };
+  return { root, install, instance, record };
+}
+
+test('Linux headless inventory permits unregistered empty and stopped foreground instances', {
+  skip: process.platform !== 'linux'
+}, async t => {
+  const { root, install, instance, record } = await updateInventory(t);
+  const home = path.join(root, 'home');
+  const xdg = path.join(root, 'xdg');
+  const runtime = path.join(root, 'runtime');
+  let nativeReads = 0, busMissing = false;
+  const adapter = { identity: async () => null,
+    noRegistrationFiles: (target, options) => noRegistrationFiles(target, {
+      env: { XDG_CONFIG_HOME: xdg, XDG_RUNTIME_DIR: runtime }, home, systemHome: home,
+      userRuntime: path.join(root, 'user-runtime'), ...options
+    }),
+    inspectAutostart: async () => {
+      nativeReads++;
+      throw Object.assign(new Error(), { code: 'service-manager-unavailable', busMissing });
+    } };
+  const inspect = () => assertInstallationIdle(install, adapter, [instance.dataRoot]);
+  await inspect();
+  const runs = path.join(instance.directory, 'runs', record.runId);
+  await mkdir(runs, { recursive: true, mode: 0o700 });
+  await writeExclusive(path.join(instance.directory, 'lifecycle.json'), record);
+  await inspect();
+  assert.equal(nativeReads, 0);
+  const custom = path.join(xdg, 'systemd', 'user');
+  await mkdir(custom, { recursive: true, mode: 0o700 });
+  const unit = path.join(custom, 'codex-bridge-' + instance.instanceId + '-login.service');
+  await writeFile(unit, 'unattributed service');
+  await assert.rejects(inspect(), /update-registration-unverified/);
+  await unlink(unit);
+  const descriptor = path.join(instance.directory, 'service-input.json');
+  await writeExclusive(descriptor, { unexpected: true });
+  await assert.rejects(inspect(), /update-registration-unverified/);
+  await unlink(descriptor);
+  await writeExclusive(path.join(runs, 'worker.json'), { unexpected: true });
+  await assert.rejects(inspect(), /update-registration-unverified/);
+  await unlink(path.join(runs, 'worker.json'));
+  await mkdir(runtime, { mode: 0o700 });
+  await writeFile(path.join(runtime, 'bus'), 'ambiguous manager endpoint');
+  await assert.rejects(inspect(), /update-registration-unverified/);
+  assert.equal(nativeReads, 3);
+  busMissing = true;
+  await inspect();
+  assert.equal(nativeReads, 4);
+});
+
+test('only an idle, native-verified login registration in another prefix is excluded', async t => {
+  const { root, install, instance } = await updateInventory(t);
+  const other = await createInstall(path.join(root, 'other prefix'), '1.1.2');
+  const node = await realpath(process.execPath);
+  const entry = path.join(other.packageRoot, 'src', 'launcher', 'supervisor.mjs');
+  const code = 'export const fixture = true;';
+  await mkdir(path.dirname(entry), { recursive: true, mode: 0o700 });
+  await writeFile(entry, code);
+  await writeFile(path.join(other.packageRoot, 'package.json'), JSON.stringify({
+    name: pkg, version: '1.1.2', bin: { 'codex-bridge': 'scripts/cli.mjs' } }));
+  await writeFile(path.join(other.packageRoot, 'package-integrity.json'), JSON.stringify({
+    name: pkg, version: '1.1.2', format: 1,
+    files: { 'src/launcher/supervisor.mjs': createHash('sha256').update(code).digest('hex') }
+  }));
+  const descriptor = path.join(instance.directory, 'autostart-input.json');
+  const definition = { entry, node, configPath: path.join(root, 'instance.json'), build: 'b'.repeat(64),
+    instanceId: instance.instanceId, root: instance.dataRoot };
+  await writeExclusive(descriptor, definition);
+  let registration = 'enabled', idle = true;
+  const adapter = { identity: async () => null, inspectAutostart: async () => registration,
+    inspectManaged: async () => [{ idle }] };
+  const inspect = () => assertInstallationIdle(install, adapter, [instance.dataRoot]);
+  await inspect();
+  idle = false;
+  await assert.rejects(inspect(), /update-installation-busy/);
+  idle = true;
+  registration = 'mismatch';
+  await assert.rejects(inspect(), /update-registration-unverified/);
+  registration = 'enabled';
+  await replaceState(descriptor, { ...definition, entry: path.join(install.packageRoot, 'src', 'launcher', 'supervisor.mjs') });
+  await assert.rejects(inspect(), /update-autostart-enabled/);
+  await replaceState(descriptor, { ...definition, entry: path.join(root, 'unknown', 'supervisor.mjs') });
+  await assert.rejects(inspect(), /update-registration-unverified/);
+  assert.equal(JSON.parse(await readFile(descriptor, 'utf8')).entry, path.join(root, 'unknown', 'supervisor.mjs'));
+});
+
+async function transactionFixture(t) {
+  const root = await fixture(t);
+  const current = '1.1.2', target = '1.2.0';
+  const install = await createInstall(path.join(root, 'live'), current);
+  await (await installationGate(install))();
+  const workspace = path.join(install.control, 'stage-fixture');
+  const staged = await createInstall(path.join(workspace, 'prefix'), target);
+  const shims = await verifyShims(install, staged);
+  const userFile = path.join(root, 'user-data.json');
+  await writeFile(userFile, '{"unchanged":true}');
+  const journal = path.join(install.control, 'transaction.json');
+  const probe = async (observed, version) => assert.equal(await readFile(observed.entry, 'utf8'), version);
+  return { install, staged, workspace, journal, userFile, options: { current, target, shims, probe } };
+}
+
+async function checkRecovered(f) {
+  await f.options.probe(f.install, f.options.current);
+  await verifyShims(f.install);
+  await assert.rejects(lstat(f.journal), { code: 'ENOENT' });
+  assert.equal(await readFile(f.userFile, 'utf8'), '{"unchanged":true}');
+  await (await installationGate(f.install))();
+}
+
+test('journal create, write, file sync and post-publish sync errors leave a reusable old installation', async t => {
+  for (const phase of ['create', 'write', 'sync', ...(win ? [] : ['directory-sync'])]) {
+    const f = await transactionFixture(t);
+    const unlock = await installationGate(f.install);
+    const open = fs.open;
+    let injected = false;
+    const failure = () => {
+      injected = true;
+      throw Object.assign(new Error('synthetic journal ' + phase + ' error'), { code: 'EIO' });
+    };
+    fs.open = async (file, ...args) => {
+      const temporary = typeof file === 'string' && path.dirname(file) === f.install.control && path.basename(file).startsWith('.new-');
+      if (temporary && phase === 'create') failure();
+      const handle = await open(file, ...args);
+      if (temporary && phase === 'write') {
+        const write = handle.writeFile.bind(handle);
+        handle.writeFile = async () => { await write('{'); failure(); };
+      }
+      if ((temporary && phase === 'sync') || (file === f.install.control && phase === 'directory-sync')) {
+        handle.sync = async () => failure();
+      }
+      return handle;
+    };
+    syncBuiltinESMExports();
+    try {
+      await assert.rejects(swapPackage(f.install, f.staged, f.workspace, f.options), /update-rolled-back/);
+      assert.equal(injected, true);
+    } finally {
+      fs.open = open;
+      syncBuiltinESMExports();
+      await unlock();
+    }
+    await checkRecovered(f);
+    assert(!(await readdir(f.install.control)).some(name => name.startsWith('.new-')));
+  }
+});
+
+test('rename errors are reconciled by file identity before any recovery action', async t => {
+  for (const phase of ['first-before', 'first-after', 'package-after', 'target-after', 'exposure-after']) {
+    const f = await transactionFixture(t);
+    const unlock = await installationGate(f.install);
+    const move = async (from, to) => {
+      const hidingShim = to.includes('previous-shims');
+      const restoringShim = from.includes('previous-shims');
+      const failure = ['first-before', 'first-after'].includes(phase) && hidingShim ||
+        phase === 'package-after' && from === f.install.packageRoot ||
+        phase === 'target-after' && from === f.staged.packageRoot || phase === 'exposure-after' && restoringShim;
+      if (failure && phase === 'first-before') throw new Error('synthetic pre-rename fault');
+      await rename(from, to);
+      if (failure) throw new Error('synthetic post-rename fault');
+    };
+    try {
+      await assert.rejects(swapPackage(f.install, f.staged, f.workspace, { ...f.options, move }),
+        phase === 'exposure-after' ? { code: 'update-recovery-required', recovery: { journal: f.journal, workspace: f.workspace } }
+          : { code: 'update-rolled-back' });
+    } finally { await unlock(); }
+    if (phase !== 'exposure-after') await checkRecovered(f);
+    else {
+      const journal = JSON.parse(await readFile(f.journal, 'utf8'));
+      assert.equal(await readFile(path.join(journal.backup, 'scripts', 'cli.mjs'), 'utf8'), f.options.current);
+      assert.equal(await readFile(f.install.entry, 'utf8'), f.options.target);
+      assert.equal(await readFile(f.userFile, 'utf8'), '{"unchanged":true}');
+      await assert.rejects(installationGate(f.install), /update-recovery-required/);
+    }
+  }
+});
+
+test('an interrupted updater leaves a real journal and blocks the next process at the gate', async t => {
+  for (const phase of ['journal', 'first-rename']) {
+    const f = await transactionFixture(t);
+    const update = new URL('../src/launcher/update.mjs', import.meta.url).href;
+    const state = new URL('../src/launcher/state.mjs', import.meta.url).href;
+    const use = new URL('../src/launcher/installation.mjs', import.meta.url).href;
+    const script = `
+      import { rename } from 'node:fs/promises';
+      import { swapPackage } from ${JSON.stringify(update)};
+      import { replaceState } from ${JSON.stringify(state)};
+      import { installationGate } from ${JSON.stringify(use)};
+      const { install, staged, workspace, phase, options } = JSON.parse(process.argv[1]);
+      await installationGate(install);
+      await swapPackage(install, staged, workspace, { ...options,
+        async saveJournal(file, receipt) { await replaceState(file, receipt); if (phase === 'journal') process.exit(73); },
+        async move(from, to) { await rename(from, to); process.exit(73); }
+      });
+    `;
+    const child = spawnSync(process.execPath, ['--input-type=module', '-e', script, JSON.stringify({
+      install: f.install, staged: f.staged, workspace: f.workspace, options: f.options, phase
+    })], { cwd: f.workspace, timeout: 30000, encoding: 'utf8', windowsHide: true });
+    assert.equal(child.status, 73, child.stderr);
+    assert.equal(JSON.parse(await readFile(f.journal, 'utf8')).workspace, f.workspace);
+    assert.equal(await readFile(f.install.entry, 'utf8'), f.options.current);
+    assert.equal(await readFile(f.userFile, 'utf8'), '{"unchanged":true}');
+    if (phase === 'journal') await verifyShims(f.install);
+    else await assert.rejects(verifyShims(f.install), /update-prefix-unverified/);
+    await assert.rejects(installationGate(f.install), /update-recovery-required/);
   }
 });

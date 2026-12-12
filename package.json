@@ -16,6 +16,8 @@
     "registry": "https://registry.npmjs.org/"
   },
   "type": "module",
+  "os": ["win32", "linux", "darwin"],
+  "cpu": ["x64", "arm64"],
   "engines": {
     "node": ">=22.13.0"
   },

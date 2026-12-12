@@ -1,25 +1,34 @@
 import { constants } from 'node:fs';
-import { access, lstat, readFile, readdir, realpath, unlink } from 'node:fs/promises';
-import { randomUUID } from 'node:crypto';
+import { access, lstat, readFile, readdir, readlink, realpath, unlink } from 'node:fs/promises';
+import { createHash, randomUUID } from 'node:crypto';
 import { userInfo } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { readDeployment } from '../deployment.mjs';
+import { packageManifestName, readDeployment } from '../deployment.mjs';
 import { digest, LauncherError, userDataRoot } from './config.mjs';
 import { checkedPid, run, sameProcess } from './platform/common.mjs';
 import { platform } from './platform/index.mjs';
-import { instancePattern, readLifecycle, readState, stateDirectory, writeExclusive } from './state.mjs';
+import { instancePattern, readLifecycle, readState, runPattern, stateDirectory, writeExclusive } from './state.mjs';
 
 const directory = path.resolve(fileURLToPath(new URL('../..', import.meta.url)));
 const cliPath = path.join('scripts', 'cli.mjs');
 const absent = error => { if (error.code === 'ENOENT') return null; throw error; };
 const samePath = (left, right) => !path.relative(left, right);
 const prefixError = () => new LauncherError('update-prefix-unverified',
-  'Use npm install --global --prefix YOUR_PREFIX @devcodex/codex-bridge for the intended Node installation');
+  'Use the canonical npm global Bridge shim for the intended Node installation');
+const sharedPrefix = () => new LauncherError('update-prefix-shared',
+  'Coordinate all affected users, stop their instances and handle login startup before maintaining this npm prefix manually');
 const busy = () => new LauncherError('update-installation-busy',
   'Complete pending tasks and approvals, stop all Bridge instances for this installation and temporarily disable their login startup');
-const recoveryError = () => new LauncherError('update-recovery-required',
-  'Inspect the transaction journal in the verified npm prefix before starting or updating Bridge');
+const uncertainRegistration = () => new LauncherError('update-registration-unverified',
+  'Verify the user service manager and Bridge registrations, then stop this installation before updating');
+
+function recoveryError(install) {
+  const error = new LauncherError('update-recovery-required',
+    'Inspect the transaction journal in the verified npm prefix before starting or updating Bridge');
+  error.recovery = { journal: path.join(install.control, 'transaction.json') };
+  return error;
+}
 
 export function installationLayout(prefix) {
   const windows = process.platform === 'win32';
@@ -66,11 +75,18 @@ async function privatePosixPrefix(install) {
     directory = parent;
   }
   const prefix = await lstat(install.prefix);
-  return privateAncestor && prefix.uid === uid;
+  const bin = await lstat(install.bin);
+  return privateAncestor && prefix.uid === uid && bin.isDirectory() &&
+    [0, uid].includes(bin.uid) && !(bin.mode & 0o022);
 }
 
 export async function privatePrefix(install, adapter = platform) {
-  return process.platform === 'win32' ? adapter.privatePrefix(install.prefix, install.packageRoot) : privatePosixPrefix(install);
+  if (process.platform !== 'win32') return privatePosixPrefix(install);
+  const scope = path.dirname(install.packageRoot);
+  const locations = [install.prefix, path.dirname(scope), scope, install.packageRoot, path.dirname(install.entry),
+    install.entry, ...shimPaths(install)];
+  if (await lstat(install.control).catch(absent)) locations.push(install.control);
+  return adapter.privatePrefix(locations);
 }
 
 export function shimPaths(install) {
@@ -102,18 +118,35 @@ export async function verifyShims(install, staged) {
   return actual;
 }
 
-export async function matchInstallation(deployment, invoked) {
+export async function throughGlobalShim(install, invoked) {
+  if (!invoked || !samePath(await realpath(invoked), install.entry)) return false;
+  // Windows npm cmd/PowerShell shims pass the resolved JS entry to Node.
+  if (process.platform === 'win32') return true;
+  let entry = path.resolve(invoked);
+  const [shim] = shimPaths(install);
+  for (let hop = 0; hop < 16; hop++) {
+    const name = path.basename(entry);
+    entry = path.join(await realpath(path.dirname(entry)), name);
+    if (samePath(entry, shim)) return true;
+    if (!(await lstat(entry)).isSymbolicLink()) return false;
+    entry = path.resolve(path.dirname(entry), await readlink(entry));
+  }
+  return false;
+}
+
+export async function matchInstallation(deployment, invoked, { adapter = platform, packageRoot, canWrite = access } = {}) {
   if (!deployment.installed) throw new LauncherError('update-not-global',
     'Use the official npm global package for self updates, or update the source checkout with Git');
-  const install = await readInstallation().catch(() => null);
-  if (!install || !invoked || !samePath(await realpath(invoked), install.entry) || !await privatePrefix(install)) {
-    throw prefixError();
-  }
-  await verifyShims(install);
+  const install = await readInstallation(packageRoot).catch(() => null);
+  if (!install) throw prefixError();
   if (await stateDirectory(install.control, install.control) &&
-      await readState(path.join(install.control, 'transaction.json'), { optional: true })) throw recoveryError();
-  await access(path.dirname(install.packageRoot), constants.W_OK).catch(() => {
-    throw new LauncherError('update-permission-denied', 'Use the owning account and a writable private npm prefix');
+      await lstat(path.join(install.control, 'transaction.json')).catch(absent)) throw recoveryError(install);
+  if (!await throughGlobalShim(install, invoked).catch(() => false)) throw prefixError();
+  await verifyShims(install);
+  if (!await privatePrefix(install, adapter)) throw sharedPrefix();
+  await Promise.all([...new Set([install.prefix, install.bin, path.dirname(install.packageRoot)])]
+    .map(file => canWrite(file, constants.W_OK))).catch(() => {
+    throw new LauncherError('update-permission-denied', 'Use the owning account and a writable npm prefix and bin directory');
   });
   return install;
 }
@@ -125,7 +158,7 @@ export async function installationGate(install, adapter = platform) {
     throw error;
   });
   try {
-    if (await readState(path.join(install.control, 'transaction.json'), { optional: true })) throw recoveryError();
+    if (await lstat(path.join(install.control, 'transaction.json')).catch(absent)) throw recoveryError(install);
     return unlock;
   } catch (error) {
     await unlock();
@@ -165,6 +198,90 @@ export async function beginInstallationUse(deployment, dataRoot, adapter = platf
   } finally { await unlock(); }
 }
 
+const descriptorNames = ['service-input.json', 'autostart-input.json'];
+const supervisor = path.join('src', 'launcher', 'supervisor.mjs');
+const inside = (parent, file) => {
+  const relative = path.relative(parent, file);
+  return relative === '' || (relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative));
+};
+
+async function otherInstallation(install, descriptor) {
+  const entry = descriptor?.entry;
+  const node = descriptor?.node;
+  if (typeof entry !== 'string' || !path.isAbsolute(entry) || typeof node !== 'string' || !path.isAbsolute(node) ||
+      inside(install.packageRoot, entry) || inside(install.packageRoot, node)) return false;
+  try {
+    const root = path.dirname(path.dirname(path.dirname(entry)));
+    const other = await readInstallation(root);
+    if (!other || inside(install.packageRoot, other.packageRoot) || inside(other.packageRoot, install.packageRoot) ||
+        !samePath(path.join(root, supervisor), entry) || !samePath(entry, await realpath(entry)) ||
+        !samePath(node, await realpath(node))) return false;
+    const files = [entry, node, path.join(root, packageManifestName), path.join(root, 'package.json')];
+    const details = await Promise.all(files.map(file => lstat(file)));
+    if (details.some(info => !info.isFile()) || details[0].nlink !== 1) return false;
+    const [code, manifest, metadata] = await Promise.all([readFile(entry), readFile(files[2], 'utf8').then(JSON.parse),
+      readFile(files[3], 'utf8').then(JSON.parse)]);
+    if (metadata.name !== '@devcodex/codex-bridge' || metadata.bin?.['codex-bridge'] !== 'scripts/cli.mjs' ||
+        manifest.format !== 1 || manifest.name !== metadata.name || manifest.version !== metadata.version ||
+        manifest.files?.['src/launcher/supervisor.mjs'] !== createHash('sha256').update(code).digest('hex')) return false;
+    await verifyShims(other);
+    return true;
+  } catch { return false; }
+}
+
+async function noManagedHistory(instance, record) {
+  if (record && (!['foreground', 'configure'].includes(record.mode) || !['stopped', 'failed'].includes(record.phase))) {
+    return false;
+  }
+  const history = path.join(instance.directory, 'runs');
+  if (!await stateDirectory(history, instance.dataRoot)) return true;
+  for (const name of await readdir(history)) {
+    const run = path.join(history, name);
+    if (!runPattern.test(name) || !await stateDirectory(run, instance.dataRoot)) return false;
+    for (const file of ['worker.json', 'planned.json', 'dispatch.json', 'consumed.json']) {
+      if (await lstat(path.join(run, file)).catch(absent)) return false;
+    }
+  }
+  return true;
+}
+
+async function checkRegistrations(install, instance, record, adapter) {
+  try {
+    const files = descriptorNames.map(name => path.join(instance.directory, name));
+    const [manual, login] = await Promise.all(files.map(file => readState(file, { optional: true })));
+    for (const input of [manual, login]) {
+      if (input && (input.root !== instance.dataRoot || input.instanceId !== instance.instanceId ||
+          typeof input.entry !== 'string' || !path.isAbsolute(input.entry) ||
+          typeof input.node !== 'string' || !path.isAbsolute(input.node) ||
+          typeof input.configPath !== 'string' || !path.isAbsolute(input.configPath) ||
+          typeof input.build !== 'string' || !/^[0-9a-f]{64}$/.test(input.build))) throw uncertainRegistration();
+    }
+    const withoutHistory = !manual && !login && adapter.noRegistrationFiles && await noManagedHistory(instance, record);
+    if (withoutHistory && await adapter.noRegistrationFiles(instance)) return;
+
+    const registration = await adapter.inspectAutostart(instance).catch(async error => {
+      if (withoutHistory && error.busMissing && await adapter.noRegistrationFiles(instance, { busMissing: true })) return null;
+      throw error;
+    });
+    if (registration === null) return;
+    if (!['enabled', 'disabled'].includes(registration)) throw uncertainRegistration();
+    const services = await adapter.inspectManaged(instance, record);
+    if (services.some(job => !job.idle)) throw busy();
+    if (registration === 'enabled') {
+      const latest = await readState(files[1], { optional: true });
+      if (!login || JSON.stringify(login) !== JSON.stringify(latest)) throw uncertainRegistration();
+      if (inside(install.packageRoot, login.entry)) {
+        throw new LauncherError('update-autostart-enabled',
+          'Temporarily disable login startup for this stopped installation, update, then enable it again if desired');
+      }
+      if (!await otherInstallation(install, login)) throw uncertainRegistration();
+    }
+  } catch (error) {
+    if (['update-installation-busy', 'update-autostart-enabled', 'update-registration-unverified'].includes(error.code)) throw error;
+    throw uncertainRegistration();
+  }
+}
+
 export async function assertInstallationIdle(install, adapter = platform,
   knownRoots = [userDataRoot(), userDataRoot(process.platform, userInfo().homedir, {})]) {
   const roots = new Set(knownRoots);
@@ -192,11 +309,11 @@ export async function assertInstallationIdle(install, adapter = platform,
       const instance = { dataRoot, directory, instanceId };
       if (await readState(path.join(directory, 'launch.json'), { optional: true })) throw busy();
       const record = await readLifecycle(instance);
+      if (record && !record.owner) throw busy();
       for (const owner of record ? [record.owner, record.worker, record.bridge, record.tunnel] : []) {
         if (owner && (!checkedPid(owner.pid) || await adapter.identity(owner.pid))) throw busy();
       }
-      const registration = await adapter.inspectAutostart(instance);
-      if (registration !== 'disabled' || (await adapter.inspectManaged(instance, record)).some(job => !job.idle)) throw busy();
+      await checkRegistrations(install, instance, record, adapter);
     }
   }
 }

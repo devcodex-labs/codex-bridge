@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
-import { lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, unlink, writeFile } from 'node:fs/promises';
+import { cp, lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, unlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { pathToFileURL } from 'node:url';
@@ -11,7 +12,7 @@ import { assertInstallationIdle, installationGate, installationLayout, matchInst
   verifyCurrentPackage, verifyShims } from './installation.mjs';
 import { run } from './platform/common.mjs';
 import { platform } from './platform/index.mjs';
-import { writeExclusive } from './state.mjs';
+import { readState, replaceState } from './state.mjs';
 
 const registry = 'https://registry.npmjs.org';
 const metadataUrl = registry + '/@devcodex%2fcodex-bridge/';
@@ -136,29 +137,70 @@ export async function installStaged(archive, workspace) {
       '--no-audit', '--no-fund', '--no-update-notifier', '--registry', registry, '--cache', path.join(workspace, 'cache'),
       '--userconfig', userConfig, '--globalconfig', globalConfig, archive],
     { cwd: workspace, env: isolatedEnvironment(workspace), timeout: 90000, maxBuffer: 65536, windowsHide: true });
-  } catch {
+  } catch (error) {
+    if (/\bEBAD(?:PLATFORM|ENGINE)\b/.test(error.stderr ?? '')) {
+      throw new LauncherError('update-target-incompatible', 'Choose a release that supports this OS, architecture and Node.js version');
+    }
     throw new LauncherError('update-stage-failed', 'npm could not stage the verified release in isolation');
   }
   return install;
 }
 
+// These SHA-512 values identify audited official archives from before npm
+// platform declarations. 1.0.1 and 1.0.2 have Windows-only launchers.
+const legacyReleases = new Map([
+  ['1.0.1', '7tz9vZjynET+qW/DDldP3kGMwSyaghGCi5JmdwoqVE/OscUrF7lvFXTZVx5QbA0Ba8L7jZOa1ZRNftkvmtbgxw=='],
+  ['1.0.2', 'EK3so5CQd1Bc7g5T7KIv8v20UDO29/+7uCCiZJkCE8RIAHOt32ajsXSK5llRHiqUhmi7NIBvhuUJc5I2iFWhMQ=='],
+  ['1.0.3', 'ww9JCGUkCaTt8AD9XKJGs/nTcDOMLuUauadUle+hgaOsUPCa/9P+H6amBtNiGYlCF/WQ5JdCFlnH7mcthnghkQ=='],
+  ['1.0.4', 'MdfQDdHBzT69ME92d97Yr9dkq+fINAyY74O4hfCczGviDEYdHE5EG1fcMUKAlRV7/bCvb2Gp8obnoyyNCNFB4A=='],
+  ['1.0.5', 'Dv21/BWUoUxAUIdX23X/6DApAzPra2Uu1AXJXyCUecY3AmsIG8J/7zLmhtNgK9qkmrBZxBGYR07WD4I4EDYFIA=='],
+  ['1.0.6', 'ga4lpLEDW70Y4u0gxalS+ThoP1PXespbaOvZXmjvbaK/DwJ1RIYGkEhKfB5Nss4nBuzonLtAc5P9IEjKKG18Iw=='],
+  ['1.1.0', 'CkXxlO+jUEPjPmdeRbHn+d6Inkga0tD4kt4QCYZcXcjCcV6TW28Wcu7toqEr2KgKMFpD74UVhnsU58GdIpwOrg=='],
+  ['1.1.1', '0ebXsRQYlxmIQEszZYrrsZgOPomEZiODR0oLzWELeCENQFzrUgIXKnJDFwBdX12drQ1rHqbQuvygkzoohfywdg=='],
+  ['1.1.2', 'ihayPmEGDaYiRgVYBsRdsCsv6c3IKNnvSpaN2bQksrwvja4GH9p9BkkuVJqVlJ/9ZljbT7XJUlFvNrHFv1D5zw==']
+]);
+
+export function verifyTargetCompatibility(manifest, release, host = process) {
+  const unknown = () => new LauncherError('update-compatibility-unverified',
+    'The official archive does not declare a verifiable launcher platform and Node.js contract');
+  let { os, cpu } = manifest;
+  if (os === undefined && cpu === undefined) {
+    const digest = legacyReleases.get(release.version);
+    if (!digest || release.integrity !== 'sha512-' + digest) throw unknown();
+    os = ['1.0.1', '1.0.2'].includes(release.version) ? ['win32'] : ['win32', 'linux'];
+    cpu = ['x64', 'arm64'];
+  }
+  const validList = items => Array.isArray(items) && items.length > 0 &&
+    new Set(items).size === items.length && items.every(value => typeof value === 'string' && /^[a-z0-9]+$/.test(value));
+  const engine = manifest.engines?.node;
+  const minimum = typeof engine === 'string' && engine.startsWith('>=') ? engine.slice(2) : undefined;
+  const node = host.versions.node;
+  if (!validList(os) || !validList(cpu) || !stableVersion(minimum) || !stableVersion(node)) throw unknown();
+  if (!os.includes(host.platform) || !cpu.includes(host.arch) || compareVersions(node, minimum) < 0) {
+    throw new LauncherError('update-target-incompatible', 'Choose a release that supports this OS, architecture and Node.js version');
+  }
+}
+
 const deploymentProbe = `
-const verified = await (await import(process.argv[1])).requireDeployment();
-if (!verified.installed || verified.build.state !== 'package-match') process.exit(1);
+const { readDeployment } = await import(process.argv[1]);
+const verified = await readDeployment(undefined, { installed: true });
+if (verified.build.state !== 'package-match') process.exit(1);
 `;
 
-export async function probePackage(install, version, workspace) {
+export async function probePackage(install, version, workspace, release, host) {
   try {
     const manifest = JSON.parse(await readFile(path.join(install.packageRoot, 'package.json'), 'utf8'));
     if (manifest.name !== pkg.name || manifest.version !== version || manifest.bin?.['codex-bridge'] !== 'scripts/cli.mjs' ||
         path.relative(install.entry, await realpath(install.entry))) throw new Error();
+    if (release) verifyTargetCompatibility(manifest, release, host);
     const options = { cwd: workspace, env: isolatedEnvironment(workspace),
       timeout: 15000, maxBuffer: 65536, windowsHide: true };
     await run(process.execPath, ['--input-type=module', '-e', deploymentProbe,
       pathToFileURL(path.join(install.packageRoot, 'src', 'deployment.mjs')).href], options);
     const { stdout, stderr } = await run(process.execPath, [install.entry, '--version'], options);
     if (stdout.trim() !== version || stderr.trim()) throw new Error();
-  } catch {
+  } catch (error) {
+    if (error instanceof LauncherError) throw error;
     throw new LauncherError('update-package-unverified', 'The staged or installed package failed its integrity or CLI version check');
   }
 }
@@ -179,71 +221,95 @@ async function confirmDowngrade(io, current, target) {
   } finally { prompt.close(); }
 }
 
-export async function swapPackage(install, staged, workspace, { current, target, shims, probe = probePackage, move = rename }) {
+async function fileIdentity(file) {
+  const info = await lstat(file, { bigint: true }).catch(error => {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  });
+  if (!info) return null;
+  if (!info.ino) throw new LauncherError('owner-unknown');
+  return info.dev + '/' + info.ino;
+}
+
+export async function swapPackage(install, staged, workspace, { current, target, shims, probe = probePackage,
+  move = rename, saveJournal = replaceState }) {
   const backup = path.join(workspace, 'previous-package');
   const failed = path.join(workspace, 'failed-package');
   const savedDirectory = path.join(workspace, 'previous-shims');
   const journal = path.join(install.control, 'transaction.json');
   const shimMoves = shimPaths(install).map(file => ({ file, saved: path.join(savedDirectory, path.basename(file)) }));
-  const hidden = [];
+  const receipt = { current, target, packageRoot: install.packageRoot, backup, failed, workspace, shims: shimMoves };
+  const oldId = await fileIdentity(install.packageRoot);
+  const newId = await fileIdentity(staged.packageRoot);
+  const shimIds = await Promise.all(shimMoves.map(({ file }) => fileIdentity(file)));
+  if (!oldId || !newId || oldId === newId || shimIds.some(id => !id)) throw new LauncherError('owner-unknown');
+  if (await fileIdentity(journal)) throw new LauncherError('update-recovery-required', 'Inspect the existing transaction journal');
+
   let interrupted = false;
-  let exposed = false;
-  let backedUp = false;
-  let placed = false;
+  let moving = false;
   const interrupt = () => { interrupted = true; };
   const checkSignals = () => { if (interrupted) throw new LauncherError('update-interrupted'); };
   const verify = async () => {
     if (JSON.stringify(await verifyShims(install)) !== JSON.stringify(shims)) throw new LauncherError('update-prefix-unverified');
   };
-  const restoreShims = async () => {
-    for (const { file, saved } of hidden) {
-      const exists = await lstat(file).then(() => true, error => {
-        if (error.code === 'ENOENT') return false;
-        throw error;
-      });
-      if (exists) throw new LauncherError('update-prefix-unverified');
-      await move(saved, file);
-      exposed = true;
-    }
+  const moveKnown = async (from, to, expected) => {
+    if (await fileIdentity(from) !== expected || await fileIdentity(to)) throw new LauncherError('owner-unknown');
+    await move(from, to);
+    if (await fileIdentity(from) || await fileIdentity(to) !== expected) throw new LauncherError('owner-unknown');
   };
   const recovery = () => {
     const error = new LauncherError('update-recovery-required', 'Keep the journal and inspect the saved package and shims');
-    error.journal = journal;
+    error.recovery = { journal, workspace };
     return error;
   };
 
-  await mkdir(savedDirectory, { mode: 0o700 });
-  await writeExclusive(journal, { current, target, packageRoot: install.packageRoot, backup, failed, workspace, shims: shimMoves });
   process.on('SIGINT', interrupt);
   process.on('SIGTERM', interrupt);
   try {
-    // Older official releases lack the installation gate. Withhold the npm
-    // entry points until the replacement has passed its final executable probe.
-    for (const shim of shimMoves) {
-      await move(shim.file, shim.saved);
-      hidden.push(shim);
-    }
+    await mkdir(savedDirectory, { mode: 0o700 });
+    // A failed create/write/sync can leave a temporary file or a fully
+    // published receipt. Do not start moving files until publication returns.
+    await saveJournal(journal, receipt);
     checkSignals();
-    await move(install.packageRoot, backup);
-    backedUp = true;
+    moving = true;
+    for (const [index, { file, saved }] of shimMoves.entries()) await moveKnown(file, saved, shimIds[index]);
     checkSignals();
-    await move(staged.packageRoot, install.packageRoot);
-    placed = true;
+    await moveKnown(install.packageRoot, backup, oldId);
+    checkSignals();
+    await moveKnown(staged.packageRoot, install.packageRoot, newId);
     await probe(install, target, workspace);
     checkSignals();
-    await restoreShims();
+    for (const [index, { file, saved }] of shimMoves.entries()) await moveKnown(saved, file, shimIds[index]);
     await verify();
     await unlink(journal);
   } catch {
-    // A verified target may already have started through a restored shim.
-    if (placed && exposed) throw recovery();
     try {
-      if (placed) await move(install.packageRoot, failed);
-      if (backedUp) await move(backup, install.packageRoot);
+      const observed = await readState(journal, { optional: true });
+      if ((observed && JSON.stringify(observed) !== JSON.stringify(receipt)) || (!observed && moving)) throw recovery();
+      const live = await fileIdentity(install.packageRoot);
+      const old = await fileIdentity(backup);
+      const stagedId = await fileIdentity(staged.packageRoot);
+      const shimAtEntry = [];
+      for (const [index, { file, saved }] of shimMoves.entries()) {
+        const actual = await fileIdentity(file);
+        const prior = await fileIdentity(saved);
+        if (!((actual === shimIds[index] && !prior) || (!actual && prior === shimIds[index]))) throw recovery();
+        shimAtEntry.push(!!actual);
+      }
+      // A verified target may already be running through a restored shim.
+      if (live === newId && shimAtEntry.some(Boolean)) throw recovery();
+      if (live === oldId && !old && stagedId === newId) {
+        // Journal creation or a shim move failed before package replacement.
+      } else if (old === oldId && ((live === newId && !stagedId) || (!live && stagedId === newId))) {
+        if (live) await moveKnown(install.packageRoot, failed, newId);
+        await moveKnown(backup, install.packageRoot, oldId);
+      } else throw recovery();
       await probe(install, current, workspace);
-      await restoreShims();
+      for (const [index, { file, saved }] of shimMoves.entries()) {
+        if (!shimAtEntry[index]) await moveKnown(saved, file, shimIds[index]);
+      }
       await verify();
-      await unlink(journal);
+      if (observed) await unlink(journal);
     } catch { throw recovery(); }
     throw new LauncherError('update-rolled-back', 'The previous CLI and shims were verified and restored');
   } finally {
@@ -253,8 +319,11 @@ export async function swapPackage(install, staged, workspace, { current, target,
 }
 
 export async function runUpdate(command, { deployment, invoked, io = process, current = pkg.version, request,
-  confirm = confirmDowngrade, locate = matchInstallation, adapter = platform, knownRoots } = {}) {
-  const install = command.check ? null : await locate(deployment, invoked);
+  confirm = confirmDowngrade, locate = matchInstallation, adapter = platform, knownRoots, host } = {}) {
+  const install = command.check ? null : await locate(deployment, invoked).catch(error => {
+    if (error.recovery) io.stderr.write('Update recovery paths ' + JSON.stringify(error.recovery) + '\n');
+    throw error;
+  });
   const release = await officialVersion(command.version, { request });
   const comparison = compareVersions(release.version, current);
   const output = value => io.stdout.write(JSON.stringify(value) + '\n');
@@ -266,33 +335,43 @@ export async function runUpdate(command, { deployment, invoked, io = process, cu
   if (comparison < 0 && !await confirm(io, current, release.version)) throw new LauncherError('update-cancelled');
 
   const archive = await downloadPackage(release, { request });
-  const unlock = await installationGate(install, adapter);
-  let workspace;
+  const temporary = await mkdtemp(path.join(tmpdir(), 'codex-bridge-target-'));
+  let workspace, unlock;
   let preserve = false;
   try {
+    const scratch = await realpath(temporary);
+    const file = path.join(scratch, 'release.tgz');
+    await writeFile(file, archive, { flag: 'wx', mode: 0o600 });
+    const staged = await installStaged(file, scratch);
+    await probePackage(staged, release.version, scratch, release, host);
+
+    unlock = await installationGate(install, adapter);
     await verifyCurrentPackage(install, deployment);
     await assertInstallationIdle(install, adapter, knownRoots);
     workspace = await mkdtemp(path.join(install.control, 'stage-'));
-    const file = path.join(workspace, 'release.tgz');
-    await writeFile(file, archive, { flag: 'wx', mode: 0o600 });
-    const staged = await installStaged(file, workspace);
-    await probePackage(staged, release.version, workspace);
+    const replacement = installationLayout(path.join(workspace, 'prefix'));
+    await cp(staged.prefix, replacement.prefix, { recursive: true, force: false, errorOnExist: true, verbatimSymlinks: true });
+    await probePackage(replacement, release.version, workspace, release, host);
     await probePackage(install, current, workspace);
-    const shims = await verifyShims(install, staged);
+    const shims = await verifyShims(install, replacement);
     if (!await privatePrefix(install, adapter)) throw new LauncherError('update-prefix-unverified');
     await assertInstallationIdle(install, adapter, knownRoots);
-    await swapPackage(install, staged, workspace, { current, target: release.version, shims });
+    await swapPackage(install, replacement, workspace, { current, target: release.version, shims });
     output({ previous: current, version: release.version, state: 'updated' });
     return 0;
   } catch (error) {
-    if (error.journal) {
+    if (error.recovery) {
       preserve = true;
-      io.stderr.write('Recovery journal ' + JSON.stringify(error.journal) + '\n');
+      io.stderr.write('Update recovery paths ' + JSON.stringify(error.recovery) + '\n');
     }
     throw error;
   } finally {
-    try { if (workspace && !preserve) await rm(workspace, { recursive: true, force: true }).catch(() => {}); }
-    finally { await unlock(); }
+    try {
+      if (workspace && !preserve) await rm(workspace, { recursive: true, force: true }).catch(() => {});
+    } finally {
+      try { await unlock?.(); }
+      finally { await rm(temporary, { recursive: true, force: true }).catch(() => {}); }
+    }
   }
 }
 

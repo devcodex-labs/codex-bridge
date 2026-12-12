@@ -1,6 +1,6 @@
 import { constants } from 'node:fs';
 import { access, lstat, open, readFile, readdir, readlink, realpath, stat } from 'node:fs/promises';
-import { homedir } from 'node:os';
+import { homedir, userInfo } from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { LauncherError } from '../config.mjs';
@@ -116,11 +116,14 @@ function quoteUnit(value) {
   return '"' + value.replace(/[\\"]/g, '\\$&').replaceAll('%', '%%').replaceAll('$', '$$') + '"';
 }
 
+const unitName = (instance, mode) =>
+  'codex-bridge-' + instance.instanceId + (mode === 'autostart' ? '-login' : '') + '.service';
+
 function unit(instance, mode, input) {
   const configHome = input?.environment?.XDG_CONFIG_HOME ?? process.env.XDG_CONFIG_HOME;
   if (configHome && !path.isAbsolute(configHome)) throw new LauncherError('configuration-invalid');
   const directory = path.join(configHome || path.join(homedir(), '.config'), 'systemd', 'user');
-  const name = 'codex-bridge-' + instance.instanceId + (mode === 'autostart' ? '-login' : '') + '.service';
+  const name = unitName(instance, mode);
   const file = path.join(directory, name);
   const descriptor = path.join(instance.directory, mode === 'autostart' ? 'autostart-input.json' : 'service-input.json');
   const lines = input && ['[Unit]', 'Description=Codex Bridge managed instance ' + instance.instanceId,
@@ -133,13 +136,52 @@ function unit(instance, mode, input) {
   return { directory, name, file, descriptor, contents: lines && lines.join('\n') + '\n' };
 }
 
+// Bridge creates its persistent units in XDG_CONFIG_HOME and always writes
+// their descriptor first. Check the exact labels in the standard user search
+// paths as well, so on-disk overrides or leftover links keep the gate closed.
+export async function noRegistrationFiles(instance, { env = process.env, home = homedir(), systemHome = userInfo().homedir,
+  userRuntime = '/run/user/' + process.getuid(), busMissing = false } = {}) {
+  if (env.SYSTEMD_UNIT_PATH || env.DBUS_SESSION_BUS_ADDRESS) return false;
+  const configs = [path.join(home, '.config'), path.join(systemHome, '.config'), env.XDG_CONFIG_HOME,
+    ...(env.XDG_CONFIG_DIRS || '/etc/xdg').split(':')];
+  const data = [path.join(home, '.local', 'share'), path.join(systemHome, '.local', 'share'), env.XDG_DATA_HOME,
+    ...(env.XDG_DATA_DIRS || '/usr/local/share:/usr/share').split(':')];
+  const runtime = [env.XDG_RUNTIME_DIR, userRuntime].filter(Boolean);
+  const exists = file => lstat(file).then(() => true, error => {
+    if (error.code === 'ENOENT') return false;
+    throw error;
+  });
+  if (runtime.some(dir => !path.isAbsolute(dir)) ||
+      (!busMissing && (await Promise.all(runtime.map(dir => exists(path.join(dir, 'bus'))))).some(Boolean))) return false;
+  const directories = new Set([...configs.filter(Boolean).map(dir => path.join(dir, 'systemd', 'user')),
+    ...data.filter(Boolean).map(dir => path.join(dir, 'systemd', 'user')),
+    ...configs.slice(0, 3).filter(Boolean).map(dir => path.join(dir, 'systemd', 'user.control')),
+    ...runtime.flatMap(dir => ['user', 'user.control', 'transient', 'generator.early', 'generator', 'generator.late']
+      .map(kind => path.join(dir, 'systemd', kind))),
+    '/etc/systemd/user', '/run/systemd/user', '/usr/local/lib/systemd/user', '/usr/lib/systemd/user']);
+  if ([...configs, ...data, env.XDG_RUNTIME_DIR].filter(Boolean).some(dir => !path.isAbsolute(dir))) return false;
+  for (const directory of directories) {
+    for (const mode of ['manual', 'autostart']) {
+      const name = unitName(instance, mode);
+      for (const file of [name, name + '.d', 'default.target.wants/' + name, 'default.target.requires/' + name]) {
+        if (await exists(path.join(directory, file))) return false;
+      }
+    }
+  }
+  return true;
+}
+
 async function unitState(name) {
   const properties = ['LoadState', 'FragmentPath', 'DropInPaths', 'MainPID', 'ControlGroup', 'ActiveState',
     'Job', 'UnitFileState', 'NeedDaemonReload', 'ExecStart'];
   const { stdout } = await system('systemctl', ['--user', 'show', '--property=' + properties.join(','), '--', name])
     .catch(error => {
       if (error.code === 1 && /^LoadState=not-found$/m.test(error.stdout ?? '')) return { stdout: error.stdout };
-      throw new LauncherError('service-manager-unavailable');
+      const unavailable = new LauncherError('service-manager-unavailable');
+      unavailable.busMissing = error.code === 1 &&
+        /^Failed to connect to (?:user scope )?bus(?: via local transport)?: (?:No such file or directory|No medium found|Connection refused)\s*$/m
+          .test(error.stderr ?? '');
+      throw unavailable;
     });
   const result = Object.fromEntries(stdout.trimEnd().split('\n').map(line => {
     const equals = line.indexOf('=');
@@ -240,7 +282,7 @@ async function inspectAutostart(instance) {
 }
 
 export const linux = {
-  identity, listener, lock, prerequisites, sameProcess, inspectManaged, prepareManaged, stopManaged, inspectAutostart,
+  identity, listener, lock, prerequisites, sameProcess, inspectManaged, prepareManaged, stopManaged, inspectAutostart, noRegistrationFiles,
   matchesManaged: (service, owner) => !!owner?.cgroup && service.pid === owner.pid && service.cgroup === owner.cgroup,
   matchesChild: (owner, parent) => owner.cgroup === parent.cgroup,
   validateManagedLaunch: true, platformServiceStop: true,

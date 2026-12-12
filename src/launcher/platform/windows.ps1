@@ -176,7 +176,7 @@ try {
             $current = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
             $trusted = @($current, 'S-1-5-18', 'S-1-5-32-544')
             $private = $true
-            foreach ($location in @($data.prefix, $data.packageRoot)) {
+            foreach ($location in $data.locations) {
                 $acl = Get-Acl -LiteralPath $location
                 $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
                 if ($owner -notin $trusted) { $private = $false; break }

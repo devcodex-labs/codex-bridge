@@ -232,9 +232,13 @@ codex-bridge configure --config .\bridge-config.json
 
 v1.2.0 候选新增 `codex-bridge update`（快捷别名 `--update`）。`codex-bridge update --check` 只读查询 npm 官方 latest。`codex-bridge update --version 1.1.0` 选择精确稳定版。回退需在本机终端确认。交互启动时可能提示有新版本。
 
-自动更新要求可核实的 npm 全局安装，prefix 由当前账号私有且可写。请先处理待审批和任务，正常停止使用该安装的所有实例，并临时禁用这些实例的登录自启。更新器检查已知实例，遇到活动、并发或归属不明时退出。成功后可按原意恢复自启，准备好再手动启动。共享或归属不明的 prefix 使用与目标 Node 安装对应的 npm，并显式指定 prefix。源码工作区通过 Git 更新。
+自动更新会在修改安装前验证目标发行包对当前操作系统、架构和 Node.js 的支持。已核验的历史包只能用于其启动器支持的平台。例如官方 1.1.0 不能作为 macOS 的回退目标。
 
-更新器使用已校验的 npm 官方归档，暂存时禁用生命周期脚本。出现 `update-rolled-back` 表示旧版 CLI 已复验。出现 `update-recovery-required` 时保留报告的日志和备份，确认受影响实例全部停止，然后检查 `PREFIX/.codex-bridge-update/transaction.json`。按日志检查现有包或备份是否为原版本。必要时移开不完整的包，将备份恢复到 `packageRoot`。将暂存的 shim 移回日志记录的空缺位置，再通过该 prefix 的 CLI 检查 `--version`。旧包或 shim 无法恢复时，用日志记录的原稳定版本重新安装。
+通过私有、可写 prefix 中已核实的全局 npm shim 更新。先处理待审批和任务，正常停止受影响实例，并临时禁用该安装的登录自启。已核实属于其他 npm 安装且空闲的登录注册可以继续启用。目标安装的登录注册绑定旧构建，更新后可按原意重新启用。Linux 仅前台运行的实例如能核实进程已退出、从未有托管注册，可在没有用户服务管理器时更新。
+
+共享或归属不明的 prefix 需要先核对影响账号，处理任务和审批，正常停止共用该安装的实例并处理自启。随后使用目标 Node 安装对应的 npm，显式指定已经核实的 prefix 和已发布版本。源码工作区通过 Git 更新。
+
+更新器使用已校验的 npm 官方归档，暂存时禁用生命周期脚本。出现 `update-rolled-back` 表示旧版 CLI 和 shim 已复验。进程中断后保留报告的暂存路径和日志，直到验证恢复。出现 `update-recovery-required` 时保留报告的日志和备份，确认受影响实例全部停止，然后检查 `PREFIX/.codex-bridge-update/transaction.json`。按日志检查现有包或备份是否为原版本。必要时移开不完整的包，将备份恢复到 `packageRoot`。将暂存的 shim 移回日志记录的空缺位置，再通过该 prefix 的 CLI 检查 `--version`。旧包或 shim 无法恢复时，用日志记录的原稳定版本重新安装。
 
 ```sh
 npm install --global --prefix YOUR_PREFIX --ignore-scripts --registry https://registry.npmjs.org/ @devcodex/codex-bridge@PREVIOUS_VERSION
