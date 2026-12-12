@@ -116,6 +116,8 @@ test('Darwin simulated launchctl separates manual registration, login intent and
   malformed = false;
   await adapter.stopManaged(instance, { mode: 'manual', owner: verified });
   assert.equal(await adapter.identity(1234), null);
+  await assert.rejects(adapter.startManaged(instance, { ...input, entry: input.entry + '.other' }), /owner-unknown/);
+  assert.equal(service, null);
   startFailure = true;
   await assert.rejects(adapter.startManaged(instance, input), /bootstrap failed/);
   assert.equal((await adapter.inspectManaged(instance))[0].loaded, false);

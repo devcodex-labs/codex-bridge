@@ -19,11 +19,11 @@ import { runCommand } from '../src/launcher/commands.mjs';
 import { editConfig, LauncherError, loadInstanceConfig, selectInstance, userDataRoot } from '../src/launcher/config.mjs';
 import { collectCredentials, commitCredentials, savedCredentials, savedToken } from '../src/launcher/credentials.mjs';
 import { installLauncherCodex, linuxCodexVersion } from '../src/launcher/native.mjs';
-import { platform } from '../src/launcher/platform/index.mjs';
+import { platform, platforms } from '../src/launcher/platform/index.mjs';
 import { parseListenerDiagnostics } from '../src/launcher/platform/windows.mjs';
 import { downloadReleaseAsset, launchRuntime, loopback, nativeProxySettings, pollState, runtimeEnvironment, runtimeSpec } from '../src/launcher/runtime.mjs';
-import { stateDirectory } from '../src/launcher/state.mjs';
-import { configure, ensureState, inspectInstance } from '../src/launcher/supervisor.mjs';
+import { readState, runDirectory, stateDirectory, writeExclusive } from '../src/launcher/state.mjs';
+import { configure, ensureState, inspectInstance, serviceInput } from '../src/launcher/supervisor.mjs';
 import { validationEndpoint } from '../src/launcher/validation.mjs';
 
 const bin = fileURLToPath(new URL('../scripts/cli.mjs', import.meta.url));
@@ -555,10 +555,140 @@ async function commandFixture(t, { tty = true, backgroundIssue, existing, withCr
     await commitCredentials(instance, adapter, { id: credentialId, key: randomBytes(12).toString('hex') }, null);
   }
   const context = { deployment: { installed: false, build: { state: 'clean' } }, cwd, dataRoot, adapter, io, operations };
-  return { cwd, dataRoot, terminal, events, stdout: () => standardOutput,
+  return { cwd, dataRoot, terminal, events, instance, context, stdout: () => standardOutput,
     credentialBytes: () => readFile(path.join(instance.directory, 'tunnel.local.json')),
     command: (name = 'start', options = {}) => runCommand({ name, ...options }, context) };
 }
+
+async function restartFixture(t, { mode = 'manual', state = 'active', os = 'linux', manual = {}, login = {},
+  worker = {}, enabled = true, registration = true, user = 501 } = {}) {
+  const runId = '00000000-0000-4000-8000-000000000001';
+  const status = { state, mode, runId, config: 'mismatch' };
+  const local = await commandFixture(t, { existing: status, withCredentials: true });
+  const { instance, context: { adapter, operations, deployment } } = local;
+  deployment.build = { state: 'dirty', sha256: 'b'.repeat(64) };
+  const input = { ...await serviceInput(instance, deployment), build: 'a'.repeat(64), environment: {} };
+  const owner = { pid: process.pid + 1, image: input.node, user: 501, birth: '1', cgroup: '/fixture' };
+  status.record = { instanceId: instance.instanceId, mode, phase: state, runId, owner, node: input.node, port: 8765 };
+  const run = runDirectory(instance, runId);
+  await stateDirectory(run, instance.dataRoot, true);
+  const files = { manual: path.join(instance.directory, 'service-input.json'),
+    autostart: path.join(instance.directory, 'autostart-input.json'), worker: path.join(run, 'worker.json') };
+  if (os === 'win32') {
+    status.record.worker = { pid: owner.pid + 1, user: owner.user };
+    if (worker) await writeExclusive(files.worker, { ...input, mode, runId, ...worker });
+  } else if (manual) await writeExclusive(files.manual, { ...input, ...manual });
+  if (mode === 'autostart' && login) await writeExclusive(files.autostart, { ...input, ...login });
+  await writeExclusive(path.join(instance.directory, 'lifecycle.json'), status.record);
+  const { validateManagedLaunch, inspectWorkerWithoutDescriptor, matchesManaged, sameProcess, sameUnitPath } = platforms[os];
+  Object.assign(adapter, {
+    validateManagedLaunch, inspectWorkerWithoutDescriptor, matchesManaged, sameProcess, sameUnitPath,
+    identity: async pid => pid === owner.pid ? owner : { ...owner, pid, user },
+    inspectAutostart: async () => mode === 'autostart' && enabled ? 'enabled' : 'disabled',
+    async inspectManaged() {
+      if (os === 'win32') return [{ mode, pid: owner.pid, worker: status.record.worker, idle: false }];
+      return Promise.all(['manual', 'autostart'].map(async kind => ({
+        mode: kind, pid: kind === mode ? owner.pid : 0, idle: kind !== mode, cgroup: owner.cgroup,
+        saved: registration && !!(kind === 'manual' ? manual : mode === 'autostart' && login),
+        input: await readState(files[kind], { optional: true })
+      })));
+    }
+  });
+  const calls = [];
+  const snapshot = { config: { port: status.record.port } };
+  operations.prepareStartup = operations.startupSnapshot = async () => snapshot;
+  operations.stopManaged = async () => { calls.push('stop'); };
+  operations.startManaged = async (target, build, next) => {
+    assert.equal(target.instanceId, instance.instanceId);
+    calls.push('start-' + next);
+    return { state: 'active', mode: next };
+  };
+  const registrationBytes = () => Promise.all(Object.values(files).map(file =>
+    readState(file, { optional: true, json: false })));
+  return { ...local, calls, registrationBytes, restart: () => local.command('restart') };
+}
+
+test('restart rejects unverified running and target registrations before stop without changing files', async t => {
+  for (const options of [
+    { manual: { entry: '/other/supervisor.mjs' } }, { manual: { node: '/other/node' } },
+    { manual: { root: '/other' } }, { manual: { instanceId: 'other' } }, { manual: { configPath: '/other.json' } },
+    { manual: null }, { registration: false }, { user: 502 },
+    { mode: 'autostart', login: { entry: '/other/supervisor.mjs' } },
+    { mode: 'autostart', manual: { entry: '/other/supervisor.mjs' } },
+    { mode: 'autostart', login: null }, { mode: 'autostart', enabled: false },
+    { os: 'darwin', mode: 'autostart', manual: { configPath: '/other.json' } },
+    { os: 'win32', worker: null }, { os: 'win32', worker: { entry: '/other/supervisor.mjs' } },
+    { os: 'win32', mode: 'autostart', login: { entry: '/other/supervisor.mjs' } },
+    { os: 'win32', mode: 'autostart', enabled: false },
+    { manual: { environment: { XDG_CONFIG_HOME: path.resolve('other-config') } } }
+  ]) {
+    const local = await restartFixture(t, options);
+    const before = await local.registrationBytes();
+    await assert.rejects(local.restart(), { code: 'owner-unknown' }, JSON.stringify(options));
+    assert.deepEqual(local.calls, []);
+    assert.deepEqual(await local.registrationBytes(), before);
+    assert.equal(local.events.at(-1), 'unlock');
+  }
+});
+
+test('restart accepts an edited build at the same entry and targets manual after a login start', async t => {
+  for (const os of ['linux', 'darwin', 'win32']) {
+    for (const mode of ['manual', 'autostart']) {
+      const local = await restartFixture(t, { os, mode });
+      assert.equal(await local.restart(), 0);
+      assert.deepEqual(local.calls, ['stop', 'start-manual']);
+      assert.equal(local.events.at(-1), 'unlock');
+    }
+  }
+});
+
+test('restart preserves a login service when manual registration cannot be verified', async t => {
+  const local = await restartFixture(t, { mode: 'autostart', manual: null });
+  const before = await local.registrationBytes();
+  await assert.rejects(local.restart(), { code: 'owner-unknown', message: /manual registration/ });
+  assert.deepEqual(local.calls, []);
+  assert.deepEqual(await local.registrationBytes(), before);
+});
+
+test('restart refuses ambiguous live services or a pending manager job', async t => {
+  for (const [mode, conflict] of [['autostart', { idle: false }], ['manual', { pending: true }]]) {
+    const local = await restartFixture(t);
+    const { adapter } = local.context;
+    const services = await adapter.inspectManaged();
+    Object.assign(services.find(service => service.mode === mode), conflict);
+    adapter.inspectManaged = async () => services;
+    const before = await local.registrationBytes();
+    await assert.rejects(local.restart(), { code: 'owner-unknown' });
+    assert.deepEqual(local.calls, []);
+    assert.deepEqual(await local.registrationBytes(), before);
+  }
+});
+
+test('restart rechecks configuration immediately after inspecting managed services', async t => {
+  const local = await restartFixture(t);
+  const { adapter, operations } = local.context;
+  const inspect = adapter.inspectManaged;
+  const before = await local.registrationBytes();
+  adapter.inspectManaged = async (...args) => {
+    const services = await inspect(...args);
+    operations.startupSnapshot = async () => ({ config: { port: 8766 } });
+    return services;
+  };
+  await assert.rejects(local.restart(), { code: 'configuration-changed' });
+  assert.deepEqual(local.calls, []);
+  assert.deepEqual(await local.registrationBytes(), before);
+});
+
+test('restart leaves foreground alone and skips stop for an inactive instance', async t => {
+  const foreground = await restartFixture(t, { mode: 'foreground' });
+  const before = await foreground.registrationBytes();
+  await assert.rejects(foreground.restart(), { code: 'instance-busy' });
+  assert.deepEqual(foreground.calls, []);
+  assert.deepEqual(await foreground.registrationBytes(), before);
+  const stopped = await restartFixture(t, { state: 'stopped', manual: null });
+  assert.equal(await stopped.restart(), 0);
+  assert.deepEqual(stopped.calls, ['start-manual']);
+});
 
 async function waitForPrompt(terminal, prompt) {
   for (let ticks = 0; ticks < 250; ticks++) {

@@ -262,17 +262,20 @@ async function serviceInput(instance, mode) {
 
 async function inspectManaged(instance) {
   return Promise.all(['manual', 'autostart'].map(async mode => {
-    const target = await ownedUnit(instance, mode, await serviceInput(instance, mode));
+    const input = await serviceInput(instance, mode);
+    const target = await ownedUnit(instance, mode, input);
     const { state } = target;
-    return { mode, idle: idle(state), pending: pending(state), pid: Number(state.MainPID), cgroup: state.ControlGroup };
+    return { mode, input, saved: target.exists, idle: idle(state), pending: pending(state), pid: Number(state.MainPID), cgroup: state.ControlGroup };
   }));
 }
+
+const sameUnitPath = (instance, mode, prior, input) => unit(instance, mode, prior).file === unit(instance, mode, input).file;
 
 async function prepareManaged(instance, mode, input) {
   await prerequisites();
   const prior = await serviceInput(instance, mode);
   if (prior && (prior.node !== input.node || prior.entry !== input.entry || prior.instanceId !== input.instanceId ||
-    prior.configPath !== input.configPath || unit(instance, mode, prior).file !== unit(instance, mode, input).file)) {
+    prior.configPath !== input.configPath || !sameUnitPath(instance, mode, prior, input))) {
     throw new LauncherError('owner-unknown', 'Verify the existing service registration');
   }
   await ownedUnit(instance, mode, prior);
@@ -320,6 +323,7 @@ async function inspectAutostart(instance, { forUpdate = false } = {}) {
 }
 
 export const linux = {
+  sameUnitPath,
   identity, listener, lock, prerequisites, sameProcess, inspectManaged, prepareManaged, stopManaged, inspectAutostart, noRegistrationFiles,
   matchesManaged: (service, owner) => !!owner?.cgroup && service.pid === owner.pid && service.cgroup === owner.cgroup,
   matchesChild: (owner, parent) => owner.cgroup === parent.cgroup,

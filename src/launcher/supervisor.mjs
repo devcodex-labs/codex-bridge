@@ -447,6 +447,48 @@ export async function supervise(instance, deployment, mode, runId, { releaseComm
   return signals.signal === 'SIGTERM' && !managed ? 143 : 0;
 }
 
+// Called under commands.lock. Do not install or refresh a registration to prove ownership.
+export async function preflightRestart(instance, deployment, status, adapter) {
+  const unknown = () => new LauncherError('owner-unknown',
+    'Restart cancelled before stopping. Verify the original launcher, Node, configuration and service registration');
+  const record = await readLifecycle(instance);
+  if (record?.phase !== 'active' || record.mode !== status.mode || record.runId !== status.runId ||
+      !adapter.sameProcess(record.owner, status.record?.owner) ||
+      await readState(launchFile(instance), { optional: true })) throw unknown();
+  const run = runDirectory(instance, record.runId);
+  if (!await stateDirectory(run, instance.dataRoot)) throw unknown();
+  const input = await serviceInput(instance, deployment);
+  const owner = await adapter.identity(record.owner.pid);
+  const caller = await adapter.identity(process.pid);
+  if (!adapter.sameProcess(owner, record.owner) || caller?.user == null || caller.user !== owner.user ||
+      caller.image !== input.node || owner.image !== input.node || record.node !== input.node) throw unknown();
+
+  const services = await adapter.inspectManaged(instance, record);
+  const live = services.filter(service => !service.idle);
+  if (live.length !== 1 || live[0].mode !== record.mode || live[0].pending ||
+      !adapter.matchesManaged(live[0], owner)) throw unknown();
+  // The next launch may use an edited source build at the same entry.
+  const matches = prior => prior && ['instanceId', 'root', 'configPath', 'node', 'entry'].every(key => prior[key] === input[key]);
+  if (adapter.validateManagedLaunch) {
+    // POSIX restarts always target manual, even when the current service started at login.
+    const verified = service => service?.saved && matches(service.input) &&
+      (!adapter.sameUnitPath || adapter.sameUnitPath(instance, service.mode, service.input, input));
+    if (!verified(live[0])) throw unknown();
+    if (record.mode === 'autostart' && !verified(services.find(service => service.mode === 'manual'))) {
+      throw new LauncherError('owner-unknown',
+        'Restart cancelled before stopping the login service. Check the manual registration with the original launcher');
+    }
+  } else if (adapter.inspectWorkerWithoutDescriptor) {
+    // Windows launches a fresh per-run worker for manual starts.
+    const worker = await readState(path.join(run, 'worker.json'), { optional: true });
+    if (!matches(worker) || worker.mode !== record.mode || worker.runId !== record.runId ||
+        live[0].worker?.user !== owner.user) throw unknown();
+    if (record.mode === 'autostart' &&
+        !matches(await readState(path.join(instance.directory, 'autostart-input.json'), { optional: true }))) throw unknown();
+  } else throw unknown();
+  if (record.mode === 'autostart' && await adapter.inspectAutostart(instance) !== 'enabled') throw unknown();
+}
+
 export async function startManaged(instance, deployment, mode = 'manual', planned) {
   const runId = randomUUID();
   const run = runDirectory(instance, runId);

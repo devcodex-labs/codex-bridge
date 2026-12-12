@@ -10,7 +10,7 @@ import { platform } from './platform/index.mjs';
 import { portFree, run } from './platform/common.mjs';
 import { prepareRuntime, runtimeSpec, verifyRuntime } from './runtime.mjs';
 import { readState, stateDirectory } from './state.mjs';
-import { configure, ensureState, inspectInstance, recentEvents, serviceInput, startManaged, statusReady, stopManaged, supervise } from './supervisor.mjs';
+import { configure, ensureState, inspectInstance, preflightRestart, recentEvents, serviceInput, startManaged, statusReady, stopManaged, supervise } from './supervisor.mjs';
 import { randomUUID } from 'node:crypto';
 import { bridgeVersion } from '../deployment.mjs';
 
@@ -181,7 +181,7 @@ async function prepareStartup(instance, deployment, restarting, adapter) {
   return snapshot;
 }
 
-const launcher = { checkStartupCodex, configure, inspectInstance, prepareStartup, startManaged, supervise };
+const launcher = { checkStartupCodex, configure, inspectInstance, prepareStartup, startupSnapshot, startManaged, stopManaged, supervise };
 
 export async function runCommand(command, { deployment, cwd, dataRoot, adapter = platform, io = process, operations = launcher }) {
   const instance = await selectInstance(command.configPath, cwd, dataRoot);
@@ -305,8 +305,9 @@ async function dispatch(command, instance, { deployment, adapter, io, operations
     const snapshot = await operations.prepareStartup(instance, deployment, name === 'restart' && !inactive(status), adapter);
     if (name === 'restart' && !inactive(status)) {
       if (status.record?.port !== snapshot.config.port) await portFree(snapshot.config.port);
-      if (digest(await startupSnapshot(instance, deployment)) !== digest(snapshot)) throw new LauncherError('configuration-changed');
-      await stopManaged(instance);
+      await preflightRestart(instance, deployment, status, adapter);
+      if (digest(await operations.startupSnapshot(instance, deployment)) !== digest(snapshot)) throw new LauncherError('configuration-changed');
+      await operations.stopManaged(instance);
     }
     if (foreground) {
       io.stderr.write('Starting Codex Bridge in the foreground. ' + foregroundNotice + '\n');
