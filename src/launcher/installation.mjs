@@ -256,11 +256,13 @@ async function checkRegistrations(install, instance, record, adapter) {
     const withoutHistory = !manual && !login && adapter.noRegistrationFiles && await noManagedHistory(instance, record);
     if (withoutHistory && await adapter.noRegistrationFiles(instance)) return;
 
-    const registration = await adapter.inspectAutostart(instance).catch(async error => {
-      if (withoutHistory && error.busMissing && await adapter.noRegistrationFiles(instance, { busMissing: true })) return null;
+    let registration;
+    try { registration = await adapter.inspectAutostart(instance); }
+    catch (error) {
+      if (withoutHistory && error.code === 'service-manager-unavailable' && error.busMissing &&
+          await adapter.noRegistrationFiles(instance, { busMissing: true })) return;
       throw error;
-    });
-    if (registration === null) return;
+    }
     if (!['enabled', 'disabled'].includes(registration)) throw uncertainRegistration();
     const services = await adapter.inspectManaged(instance, record);
     if (services.some(job => !job.idle)) throw busy();

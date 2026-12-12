@@ -190,8 +190,10 @@ test('inventory checks alternate data roots, active foreground, autostart and in
   await unlink(launch);
   registered = 'enabled';
   await assert.rejects(inspect(), /update-registration-unverified/);
-  registered = 'unknown';
-  await assert.rejects(inspect(), /update-registration-unverified/);
+  for (const unexpected of ['unknown', null]) {
+    registered = unexpected;
+    await assert.rejects(inspect(), /update-registration-unverified/);
+  }
   registered = 'disabled';
   service = true;
   await assert.rejects(inspect(), /update-installation-busy/);

@@ -356,7 +356,12 @@ export async function runUpdate(command, { deployment, invoked, io = process, cu
     const shims = await verifyShims(install, replacement);
     if (!await privatePrefix(install, adapter)) throw new LauncherError('update-prefix-unverified');
     await assertInstallationIdle(install, adapter, knownRoots);
-    await swapPackage(install, replacement, workspace, { current, target: release.version, shims });
+    await verifyCurrentPackage(install, deployment);
+    const probe = async (observed, version, workdir) => {
+      await probePackage(observed, version, workdir);
+      if (version === current) await verifyCurrentPackage(observed, deployment);
+    };
+    await swapPackage(install, replacement, workspace, { current, target: release.version, shims, probe });
     output({ previous: current, version: release.version, state: 'updated' });
     return 0;
   } catch (error) {
