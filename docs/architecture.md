@@ -171,6 +171,14 @@ The MCP initialization response offers advisory instructions on capability selec
 
 When `bridge/status` lists `thread/goal/get`, use `codex_query` with the current epoch and an admitted `threadId` to read native Goal status, budget and usage metadata. Bridge omits objective text. Goal is persistent Thread state with its own lifecycle. Goal mutations and native Review dispatch are unavailable through Bridge. The isolated native POC verified paused Goal metadata and cleanup. Real Goal and Review execution remain pending verification.
 
+#### Coordinating several Threads on one task
+
+The host follows the user's workflow, complexity, model, order and stopping points. Ordinary reads and single steps need no extra record, approval or card. Existing authorization and native approval rules still apply.
+
+1. **Share the requirements.** Send each authorized participant the same complete, versioned text, its role, goal, allowed changes, exclusions, code candidate and a counterexample that would fail acceptance. A Thread cannot assume access to another conversation or private host files. Keep private handoffs outside the repository. Link the task to the requirements revision and a digest of the exact text, the commit and tree, and relevant local changes including untracked files. A registry revision tracks binding updates only. Existing bindings keep one primary Thread. Bridge does not store a shared brief or broadcast changes.
+2. **Verify before parallel work.** Start with a read-only check. Associate each role with the original connector, device, epoch, Thread and Turn. Check native acceptance separately, then compare the actual input in scoped history (`thread/items/list` when available) verbatim with what was intended. If the text is incomplete or redacted, report the gap and pause the affected work. Check understanding against the participant's restatement and counterexample. The host independently assesses the implementation and tests. A matching message alone proves neither understanding nor correctness.
+3. **Keep the candidate current.** Only the authorized writer may edit. Readers return evidence without dispatching work. A read-only instruction provides no sandbox. If requirements, scope or code change, pause affected work, send the revision and recheck input and candidate before continuing. For example, a review of an earlier diff cannot validate a later edit at the same commit. Keep late results as historical evidence and reuse unaffected evidence only after checking its scope. Reconcile unknown writes read-only on the original connection. Never replay them.
+
 ### Answer native Plan questions
 
 The H04 ChatGPT test answered a native question and completed in the same Turn. See the [support matrix](support-matrix.md) for the measured result and client limits.

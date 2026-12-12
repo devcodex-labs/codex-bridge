@@ -2245,6 +2245,44 @@ test('F01-R02 a verified evicted receipt retries exactly its original bounded qu
   assert.equal(reads.length, 2);
 });
 
+test('MCP forwards only the supplied text per Thread and scoped history exposes a stale brief', async t => {
+  const { bridge, connection, a, start } = await fixture(t);
+  const server = buildMcp(bridge);
+  const client = new Client({ name: 'handoff-fixture', version: '1.0.0' });
+  const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+  t.after(async () => { await client.close(); await server.close(); });
+  await server.connect(serverSide);
+  await client.connect(clientSide);
+  const tool = async (name, args) => (await client.callTool({ name, arguments: args })).structuredContent;
+  const current = 'Revision 2\n只核对文档。  不修改文件。';
+  const stale = current.replace('Revision 2', 'Revision 1');
+  for (const [role, body] of [['author', current], ['reader', stale]]) {
+    const threadId = await start(a);
+    const input = [{ type: 'text', text: body }, { type: 'text', text: role }];
+    const request = { method: 'turn/start', expectedEpoch: 'e', requestKey: role, params: { threadId, input } };
+    const receipt = await tool('codex_call', request);
+    assert.equal(receipt.state, 'ok');
+    const turnId = receipt.result.turn.id;
+    const sent = connection.history.find(row => row.method === 'turn/start' && row.p.threadId === threadId);
+    assert.deepEqual(sent.p.input, input);
+    // Simulate the native history item using the actual outbound payload.
+    connection.threads.get(threadId).turns = [{ id: turnId, items: [
+      { type: 'userMessage', content: sent.p.input }
+    ] }];
+    const page = await tool('codex_query', { method: 'thread/items/list', expectedEpoch: 'e', params: { threadId, turnId } });
+    assert.equal(page.state, 'ok');
+    const [row] = page.result.data;
+    assert.equal(row.turnId, turnId);
+    assert.deepEqual(row.item.content, input);
+    assert.equal(row.item.content[0].text === current, role === 'author');
+    if (body === stale) {
+      const changed = { ...request, params: { threadId, input: [{ type: 'text', text: current }, input[1]] } };
+      assert.deepEqual((await tool('codex_call', changed)).error, { code: 'requestRejected', message: 'Request key conflict' });
+    }
+  }
+  assert.equal(connection.history.filter(row => row.method === 'turn/start').length, 2);
+});
+
 test('Turn dispatch validates task settings and sends only the normalized Plan override', async t => {
   const fields = new Map(protocolFields);
   fields.set('turn/start', new Set([...fields.get('turn/start'), 'model', 'effort', 'collaborationMode']));

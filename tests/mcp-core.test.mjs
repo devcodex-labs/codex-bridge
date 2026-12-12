@@ -46,6 +46,27 @@ test('progress and approval cards fill their iframe and wrap long content at nar
 });
 
 // Real SDK, fixture Bridge: verifies transport/tool metadata, not native Codex execution.
+function assertCollaborationGuidance(instructions) {
+  // Exercise short previews separately from the full initialization response.
+  const short = instructions.slice(0, 256);
+  assert.match(short, /host independently analyzes requirements and architecture and judges acceptance\./);
+  assert.match(short, /Codex executes\. Bridge checks scope\. Honor user choices and stops\./);
+  assert.match(short, /Refresh is read-only\. Never replay unknown writes\./);
+  assert.match(short, /For shared work, allow one writer\./);
+  const shared = instructions.slice(0, 384);
+  assert.match(shared, /Send each Thread the same versioned text, its role, scope, candidate, exclusions and acceptance counterexample\./);
+  assert.match(shared, /Check actual input, code and diff\./);
+  const preview = instructions.slice(0, 512);
+  assert.match(preview, /Readback cannot prove acceptance\./);
+  assert.match(preview, /requirements or code change, pause affected work, reject stale results and recheck\./);
+  assert.match(instructions, /full authorized requirements\. Threads do not automatically share context/);
+  assert.match(instructions, /requirements revision and text digest, commit, tree and working changes\. Keep registry revision separate/);
+  assert.match(instructions, /Ordinary reads and single steps need no extra tracking/);
+  assert.match(instructions, /Link each role to its original Thread and Turn/);
+  assert.match(instructions, /compare each actual input verbatim.*Check understanding separately/);
+  assert.match(instructions, /Readers return evidence only.*Send changes to affected participants and verify again/);
+}
+
 function assertProgressReportGuidance(guidance) {
   assert.match(guidance, /language the user is currently using and the task context/);
   assert.match(guidance, /verified native status and distinguish it from engineering acceptance/);
@@ -80,6 +101,7 @@ test('official MCP HTTP discovery, auth, four tools and reconnect', async t => {
   const a = await connect(); const b = await connect();
   assert.equal(a.getServerVersion().version, pkg.version);
   const advisory = a.getInstructions();
+  assertCollaborationGuidance(advisory);
   assert.match(advisory, /host independently analyzes requirements and architecture/);
   assert.match(advisory, /Codex performs native local execution, tests and verification/);
   assert.match(advisory, /Use authorized requirements, source, diffs and test evidence directly when available/);
@@ -213,6 +235,7 @@ test('MCP progress resource opens and refreshes only through read-only tools', a
   const { tools } = await client.listTools();
   const card = tools.find(tool => tool.name === 'codex_progress_card');
   const refresh = tools.find(tool => tool.name === 'codex_progress_read');
+  assertCollaborationGuidance(client.getInstructions());
   assert.equal(card?._meta.ui.resourceUri, 'ui://codex-bridge/progress.html');
   assert.deepEqual(refresh._meta.ui, { visibility: ['model', 'app'] });
   assert.match(refresh.description, /A verified empty plan clears prior steps/);

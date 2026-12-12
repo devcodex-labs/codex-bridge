@@ -8,6 +8,8 @@ Codex Bridge is a lightweight bridge between AI hosts and a local Codex executio
 ### AI host
 The AI host (such as ChatGPT) owns user-intent understanding, requirements and task breakdown, device/connector choice, deciding how many native Threads to use, assigning development/review/verification roles, ordering and coordinating work, cross-session context handoff, evidence synthesis, and final acceptance. Bridge exposes reliable primitives; it does not orchestrate workflows or decide business outcomes.
 
+Honor the user's workflow, complexity, model, order and stopping points. For authorized collaboration, send each participant the same versioned requirements and its own scope. Verify the actual input and code candidate before relying on the work. Only the designated writer may edit. Readers return evidence and must not delegate. Pause affected work on changes or conflicts and recheck before resuming. Keep private handoffs, conversation references and operational records out of the repository.
+
 ### Codex CLI
 Codex CLI owns its executable and runtime, user login and authentication, `CODEX_HOME` and CLI configuration, and the native App Server launch entry point. Bridge locates, validates, launches, and diagnoses the CLI. On supported Linux systems, interactive `start` and `configure` can offer to download, verify, and install a pinned official Codex CLI release into Bridge's user data directory when the CLI is missing. Installation requires user confirmation. On other platforms, Bridge uses an existing CLI or a configured executable. Bridge must not implement the CLI, Codex account OAuth, or model inference. It must not collect, manage, or replace Codex user credentials.
 
