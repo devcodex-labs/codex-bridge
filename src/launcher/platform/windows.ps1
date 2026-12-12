@@ -172,6 +172,21 @@ try {
             finally { $handle.Dispose() }
             exit 0
         }
+        'private-prefix' {
+            $current = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+            $trusted = @($current, 'S-1-5-18', 'S-1-5-32-544')
+            $private = $true
+            foreach ($location in @($data.prefix, $data.packageRoot)) {
+                $acl = Get-Acl -LiteralPath $location
+                $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
+                if ($owner -notin $trusted) { $private = $false; break }
+                $rules = $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
+                if (!$rules -or @($rules | Where-Object {
+                    $_.AccessControlType -eq 'Allow' -and $_.IdentityReference.Value -notin $trusted
+                }).Count) { $private = $false; break }
+            }
+            $private
+        }
         'identity' { Process-Identity ([int]$data.pid) }
         'worker-identity' {
             $observed = Process-Identity ([int]$data.pid)

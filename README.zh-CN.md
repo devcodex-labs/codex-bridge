@@ -228,6 +228,20 @@ codex-bridge configure --config .\bridge-config.json
 
 <a name="110-升级与回退"></a>
 
+### 候选版 CLI 更新
+
+v1.2.0 候选新增 `codex-bridge update`（快捷别名 `--update`）。`codex-bridge update --check` 只读查询 npm 官方 latest。`codex-bridge update --version 1.1.0` 选择精确稳定版。回退需在本机终端确认。交互启动时可能提示有新版本。
+
+自动更新要求可核实的 npm 全局安装，prefix 由当前账号私有且可写。请先处理待审批和任务，正常停止使用该安装的所有实例，并临时禁用这些实例的登录自启。更新器检查已知实例，遇到活动、并发或归属不明时退出。成功后可按原意恢复自启，准备好再手动启动。共享或归属不明的 prefix 使用与目标 Node 安装对应的 npm，并显式指定 prefix。源码工作区通过 Git 更新。
+
+更新器使用已校验的 npm 官方归档，暂存时禁用生命周期脚本。出现 `update-rolled-back` 表示旧版 CLI 已复验。出现 `update-recovery-required` 时保留报告的日志和备份，确认受影响实例全部停止，然后检查 `PREFIX/.codex-bridge-update/transaction.json`。将不完整的新包移开，把日志中记录的旧包目录恢复到 `packageRoot`，再通过该 prefix 的 CLI 检查 `--version`。旧包备份缺失时，可用日志记录的原稳定版本恢复：
+
+```sh
+npm install --global --prefix YOUR_PREFIX --ignore-scripts --registry https://registry.npmjs.org/ @devcodex/codex-bridge@PREVIOUS_VERSION
+```
+
+核对 prefix、稳定版和 CLI 后移除升级日志，保留 Bridge 数据目录。
+
 ### 历史 1.1.0 升级与回退示例
 
 以下保留 1.1.0 的历史操作示例。交接记录中的 Windows 已安装构建为 1.1.1，sourceBase 为 `90fd3c22f42b720da13ba99516b648ca3a983dc2`。本仓库的 CUI01/CUI08 和 CUI02 属于源码候选，有独立的验证证据。CUI02 进度数据已有定向 fixture、SDK 和 iframe 模拟证据，真实宿主验收留待 CUI06。升级前请核对实际安装构建及目标包。 [支持矩阵](docs/support-matrix.zh-CN.md)

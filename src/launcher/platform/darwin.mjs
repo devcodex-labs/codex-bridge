@@ -79,7 +79,7 @@ function fields(output, key) {
 
 function argumentsOf(output) {
   const blocks = [...output.matchAll(/^\targuments = \{\n((?:\t\t[^\n]*\n)*)\t\}$/gm)];
-  return blocks.length === 1 ? blocks[0][1].trimEnd().split('\n').map(line => line.slice(2)) : [];
+  return blocks.length === 1 ? blocks[0][1].slice(0, -1).split('\n').map(line => line.slice(2)) : [];
 }
 
 const xml = value => {
@@ -183,7 +183,8 @@ export function createDarwin({ invoke = system, uid = process.getuid?.(), home, 
     if (input && (input.instanceId !== instance.instanceId || input.root !== instance.dataRoot ||
         !path.isAbsolute(input.node) || !path.isAbsolute(input.entry))) throw new LauncherError('owner-unknown');
     const job = target(instance, mode, input);
-    const saved = await readState(job.file, { json: false, optional: true, limit: 8192 });
+    const saved = await stateDirectory(job.directory, instance.dataRoot)
+      ? await readState(job.file, { json: false, optional: true, limit: 8192 }) : null;
     if (saved !== null && saved !== job.contents) throw new LauncherError('owner-unknown');
     let output;
     try {
@@ -265,12 +266,22 @@ export function createDarwin({ invoke = system, uid = process.getuid?.(), home, 
     async stopManaged(instance, record) {
       const job = await inspect(instance, record.mode);
       if (!job.loaded) return;
-      if ((job.pid && !sameProcess(record.owner, await identity(job.pid))) || (!job.pid && !job.idle)) {
+      const owner = job.pid ? await identity(job.pid) : null;
+      if ((job.pid && (!sameProcess(record.owner, owner) || !matchesManaged(job, owner))) || (!job.pid && !job.idle)) {
         throw new LauncherError('owner-unknown');
       }
       await ctl('bootout', job.service);
-      const next = await inspect(instance, record.mode);
-      if (next.loaded || (job.pid && await identity(job.pid))) throw new LauncherError('stop-unconfirmed');
+      const deadline = Date.now() + 30000;
+      do {
+        const next = await inspect(instance, record.mode);
+        const current = job.pid ? await identity(job.pid) : null;
+        if ((next.pid && next.pid !== job.pid) || (current && !sameProcess(current, owner))) {
+          throw new LauncherError('owner-unknown');
+        }
+        if (!next.loaded && !current) return;
+        await delay(150);
+      } while (Date.now() < deadline);
+      throw new LauncherError('stop-unconfirmed');
     },
     async setAutostart(instance, enabled, input) {
       const current = await inspectAutostart(instance);

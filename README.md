@@ -228,6 +228,20 @@ Optional auto-start starts the instance at Windows sign-in or Ubuntu user-manage
 
 <a name="110-upgrade-and-rollback"></a>
 
+### Candidate CLI update
+
+The v1.2.0 candidate adds `codex-bridge update` (alias `--update`). `codex-bridge update --check` reads the official npm latest version without changing the installation or any running instance. `codex-bridge update --version 1.1.0` selects an exact stable release. A downgrade requires confirmation in a local terminal. Interactive start may report an available version.
+
+Self-update requires a verified npm global installation in a private, writable prefix owned by the current account. Finish pending tasks and approvals, stop all instances that can use the installation, and temporarily disable login startup for those instances. The updater checks known instances and refuses live, unverified or concurrent operations. Preserve your choice by enabling login startup again after a successful update when appropriate. Start manually when ready. For a shared or ambiguous prefix, use npm with the intended Node installation and prefix. Source checkouts use Git.
+
+The updater stages the verified official archive with npm lifecycle scripts disabled. When it reports `update-rolled-back`, it has verified the previous CLI. If it reports `update-recovery-required`, keep the reported journal and backup. With all affected instances stopped, inspect `PREFIX/.codex-bridge-update/transaction.json`. Move any incomplete new package aside, restore the recorded backup to `packageRoot`, and run the prefix CLI with `--version`. If the backup is missing, restore the recorded previous stable version with:
+
+```sh
+npm install --global --prefix YOUR_PREFIX --ignore-scripts --registry https://registry.npmjs.org/ @devcodex/codex-bridge@PREVIOUS_VERSION
+```
+
+Remove the journal after you verify the correct prefix, stable version and CLI. Keep the Bridge data directory.
+
 ### Historical 1.1.0 upgrade and rollback example
 
 The steps below document the 1.1.0 example. The handoff records Windows 1.1.1 installed from source base `90fd3c22f42b720da13ba99516b648ca3a983dc2`. This repository's CUI01/CUI08 and CUI02 work is a source candidate with separate evidence. The CUI02 progress data has targeted fixture, SDK and iframe simulation evidence. Live-host acceptance remains in CUI06. For an upgrade, identify the actual installed build and verify the intended package. [Support matrix](docs/support-matrix.md)

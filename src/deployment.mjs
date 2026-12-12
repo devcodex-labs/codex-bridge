@@ -8,6 +8,8 @@ import { promisify } from 'node:util';
 import pkg from '../package.json' with { type: 'json' };
 
 export const bridgeVersion = pkg.version;
+export const stableVersion = value => typeof value === 'string' && value.length <= 90 &&
+  /^(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){2}$/u.test(value) && value.trim() === value;
 const root = fileURLToPath(new URL('..', import.meta.url));
 const approvalHelperFile = 'scripts/local-approval.ps1';
 const files = [
@@ -17,6 +19,7 @@ const files = [
   'src/launcher/config-schema.mjs',
   'src/launcher/config.mjs',
   'src/launcher/credentials.mjs',
+  'src/launcher/installation.mjs',
   'src/launcher/native.mjs',
   'src/launcher/platform/common.mjs',
   'src/launcher/platform/darwin.mjs',
@@ -30,6 +33,7 @@ const files = [
   'src/launcher/runtime.mjs',
   'src/launcher/state.mjs',
   'src/launcher/supervisor.mjs',
+  'src/launcher/update.mjs',
   'src/launcher/validation.mjs',
   'src/app-server.mjs', 'src/approval.html', 'src/approvals.mjs', 'src/boundary.mjs',
   'src/bridge.mjs', 'src/browser-approval.mjs', 'src/codex-executable.mjs', 'src/deployment.mjs',

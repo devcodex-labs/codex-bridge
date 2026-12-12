@@ -209,6 +209,7 @@ export const windows = {
   identity, listener, sameProcess, lock, workerIdentity,
   matchesManaged: (service, owner) => service.pid === owner?.pid,
   inspectWorkerWithoutDescriptor: true,
+  privatePrefix: (prefix, packageRoot) => helper('private-prefix', { prefix, packageRoot }),
   prerequisites: async () => { await pwsh(); },
   async containForeground() {
     const owner = await identity(process.pid);

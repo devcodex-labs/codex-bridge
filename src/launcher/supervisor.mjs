@@ -8,6 +8,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { requireDeployment } from '../deployment.mjs';
 import { digest, LauncherError, loadInstanceConfig, selectInstance, startupSnapshot } from './config.mjs';
 import { collectCredentials, commitCredentials, savedCredentials, savedToken } from './credentials.mjs';
+import { beginInstallationUse } from './installation.mjs';
 import { platform } from './platform/index.mjs';
 import { portFree, waitChild } from './platform/common.mjs';
 import { getHealthPort, launchRuntime, loopback, observeRuntime, prepareRuntime, proxyEnvironment, runtimeSpec, verifyRuntime } from './runtime.mjs';
@@ -550,9 +551,10 @@ async function managedMain(args) {
       !await stateDirectory(instance.directory, instance.dataRoot) || deployment.build.sha256 !== input.build) {
     throw new LauncherError('invalid-internal-entry');
   }
-  let unlock;
+  let unlock, releaseInstallation;
   try {
     if (autoWindows || posixService && mode === 'autostart') {
+      releaseInstallation = await beginInstallationUse(deployment, instance.dataRoot);
       unlock = await platform.lock(commandLock(instance));
       if (await platform.inspectAutostart(instance) !== 'enabled') throw new LauncherError('autostart-unverified');
       if (autoWindows) {
@@ -575,7 +577,7 @@ async function managedMain(args) {
       unlock = undefined;
     } });
   } finally {
-    await unlock?.();
+    try { await unlock?.(); } finally { await releaseInstallation?.(); }
   }
 }
 

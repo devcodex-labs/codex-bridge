@@ -40,3 +40,4 @@ Codex Bridge is available from [npm](https://www.npmjs.com/package/@devcodex/cod
 | Build | Scope | Evidence | Acceptance |
 | --- | --- | --- | --- |
 | v1.2.0 candidate | macOS Intel and Apple Silicon launcher | Ubuntu simulation and upstream artifact verification | Native macOS and host acceptance UNVERIFIED |
+| v1.2.0 candidate | npm global CLI update | Ubuntu fixtures and isolated official rollback-package staging | Windows and macOS native update UNVERIFIED |

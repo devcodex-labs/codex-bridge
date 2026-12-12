@@ -4,7 +4,7 @@ v1.2.0 候选面向 Intel 和 Apple Silicon，要求 Node.js 22.13.0 或以上�
 
 在本机安装官方 Codex CLI 并登录。Bridge 可识别官方 npm 的原生组件、Homebrew 或绝对 `PATH` 目录中的原生二进制。可以用 `codexExecutable` 指定绝对路径。所选二进制须支持当前运行的 Node 架构，建议使用 Mac 对应的原生架构。使用 `codex login` 登录。
 
-按[首次连接说明](../README.zh-CN.md#首次连接)配置独立 Tunnel。启动器使用固定的 Tunnel Runtime-only 0.0.21。Bridge 私有状态保存在 `~/Library/Application Support/CodexBridge`，内建配置启动时创建并使用 `~/workspace`。选择其他实例时，所有命令使用同一个 `--config PATH`。
+按[首次连接说明](../README.zh-CN.md#快速开始)配置独立 Tunnel。启动器使用固定的 Tunnel Runtime-only 0.0.21。Bridge 私有状态保存在 `~/Library/Application Support/CodexBridge`，内建配置启动时创建并使用 `~/workspace`。选择其他实例时，所有命令使用同一个 `--config PATH`。
 
 - `codex-bridge configure` 本地验证凭据并启动实例。`codex-bridge config edit` 按 `VISUAL`、`EDITOR` 和可用的终端编辑器顺序打开配置。
 - `codex-bridge start` 在当前用户 launchd 域临时注册后台任务，关闭 shell 后仍可运行。用户域不可用时，在本机终端运行 `codex-bridge start --foreground`，在原终端按 Ctrl+C 停止。

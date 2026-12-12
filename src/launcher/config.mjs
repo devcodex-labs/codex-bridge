@@ -6,6 +6,7 @@ import path from 'node:path';
 import { localPath } from '../boundary.mjs';
 import { executableDigest } from '../codex-executable.mjs';
 import { readConfig } from './config-schema.mjs';
+import { stateDirectory } from './state.mjs';
 import { resolveLauncherCodex } from './native.mjs';
 
 const windows = process.platform === 'win32';
@@ -23,8 +24,8 @@ export class LauncherError extends Error {
   }
 }
 
-export function userDataRoot(platform = process.platform, home = homedir()) {
-  const parent = platform === 'win32' ? process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local')
+export function userDataRoot(platform = process.platform, home = homedir(), env = process.env) {
+  const parent = platform === 'win32' ? env.LOCALAPPDATA || path.join(home, 'AppData', 'Local')
     : platform === 'darwin' ? path.join(home, 'Library', 'Application Support') : path.join(home, '.local', 'share');
   return path.join(parent, 'CodexBridge');
 }
@@ -53,7 +54,7 @@ async function checkConfigFile(file) {
   const info = await lstat(file).catch(absent);
   if (!info) return false;
   if (!info.isFile() || info.nlink !== 1 || (!windows &&
-    (info.uid !== process.getuid() || (info.mode & 0o022) !== 0))) {
+    (info.uid !== process.getuid() || (info.mode & (process.platform === 'darwin' ? 0o077 : 0o022)) !== 0))) {
     throw new LauncherError('configuration-invalid', 'Select a regular, user-owned JSON file with one hard link');
   }
   return true;
@@ -160,7 +161,10 @@ async function editTarget(instance) {
     }
     let file;
     try {
-      if (instance.isDefault) await mkdir(instance.dataRoot, { recursive: true, mode: 0o700 });
+      if (instance.isDefault) {
+        if (process.platform === 'darwin') await stateDirectory(instance.dataRoot, instance.dataRoot, true);
+        else await mkdir(instance.dataRoot, { recursive: true, mode: 0o700 });
+      }
       file = await open(instance.configPath, 'wx', 0o600);
       await file.writeFile(JSON.stringify(config, null, 2) + '\n');
       process.stderr.write('Created an advanced template. Replace allowedRoots with existing absolute directories. Threads can use a listed root or a directory that resolves inside it. danger-full-access grants the current user’s file and network permissions.\n');

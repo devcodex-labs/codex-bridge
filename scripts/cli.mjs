@@ -3,11 +3,13 @@ import { realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import pkg from '../package.json' with { type: 'json' };
-import { requireDeployment } from '../src/deployment.mjs';
+import { requireDeployment, stableVersion } from '../src/deployment.mjs';
 
 export const usage = 'Usage:\n' +
   '  codex-bridge --help\n' +
   '  codex-bridge --version\n' +
+  '  codex-bridge update [--check | --version VERSION]\n' +
+  '  codex-bridge --update [--check | --version VERSION]\n' +
   '  codex-bridge config edit [--config PATH]\n' +
   '  codex-bridge chrome-dedicated {register|status|unregister|mcp} --config PATH (Windows)\n' +
   '  codex-bridge configure [--config PATH]\n' +
@@ -26,6 +28,14 @@ export function parseCommand([name = '--help', ...args]) {
   if (name === '--help' || name === '--version') {
     if (args.length) invalid();
     return { name };
+  }
+  if (name === 'update' || name === '--update') {
+    if (args.length === 0) return { name: 'update' };
+    if (args.length === 1 && args[0] === '--check') return { name: 'update', check: true };
+    if (args.length === 2 && args[0] === '--version' && stableVersion(args[1])) {
+      return { name: 'update', version: args[1] };
+    }
+    invalid();
   }
   const action = ['config', 'autostart', 'chrome-dedicated'].includes(name) ? args.shift() : undefined;
   if (name === 'config' ? action !== 'edit'
@@ -72,7 +82,15 @@ async function main() {
   if (!['win32', 'linux', 'darwin'].includes(process.platform)) throw new Error('platform-unsupported');
   if (!['x64', 'arm64'].includes(process.arch)) throw new Error('architecture-unsupported');
   if (command.name === 'chrome-dedicated' && process.platform !== 'win32') throw new Error('managed-windows-only');
+  if (command.name === 'update') {
+    const { runUpdate } = await import('../src/launcher/update.mjs');
+    return runUpdate(command, { deployment: command.check ? undefined : await requireDeployment(), invoked: process.argv[1] });
+  }
   const deployment = await requireDeployment();
+  if (command.name === 'start' && deployment.installed && process.stderr.isTTY) {
+    const { showUpdateNotice } = await import('../src/launcher/update.mjs');
+    showUpdateNotice();
+  }
   if (command.name === 'chrome-dedicated') {
     const { runManagedChrome } = await import('./managed-chrome.mjs');
     return runManagedChrome(command.action, command);

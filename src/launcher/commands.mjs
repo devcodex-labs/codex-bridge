@@ -4,6 +4,7 @@ import { executableVersion, pinNativeExecutable } from '../codex-executable.mjs'
 import { filteredEnvironment } from '../app-server.mjs';
 import { defaultWorkspace, digest, LauncherError, editConfig, loadInstanceConfig, resolveAllowedRoots, selectInstance, startupSnapshot } from './config.mjs';
 import { savedCredentials, savedToken } from './credentials.mjs';
+import { beginInstallationUse } from './installation.mjs';
 import { installLauncherCodex, linuxCodexVersion, resolveLauncherCodex } from './native.mjs';
 import { platform } from './platform/index.mjs';
 import { portFree, run } from './platform/common.mjs';
@@ -183,9 +184,18 @@ async function prepareStartup(instance, deployment, restarting, adapter) {
 const launcher = { checkStartupCodex, configure, inspectInstance, prepareStartup, startManaged, supervise };
 
 export async function runCommand(command, { deployment, cwd, dataRoot, adapter = platform, io = process, operations = launcher }) {
+  const instance = await selectInstance(command.configPath, cwd, dataRoot);
+  const reads = ['status', 'logs', 'doctor'].includes(command.name) ||
+    (command.name === 'autostart' && command.action === 'status');
+  const release = reads ? undefined : await beginInstallationUse(deployment, instance.dataRoot, adapter);
+  try {
+    return await dispatch(command, instance, { deployment, adapter, io, operations });
+  } finally { await release?.(); }
+}
+
+async function dispatch(command, instance, { deployment, adapter, io, operations }) {
   const { name, action, configPath } = command;
   let { foreground } = command;
-  const instance = await selectInstance(configPath, cwd, dataRoot);
   const print = value => io.stdout.write(JSON.stringify(value) + '\n');
   const showStatus = status => statusOutput(instance, status, deployment, print, adapter);
   if (name === 'config') {

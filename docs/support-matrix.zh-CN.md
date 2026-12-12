@@ -40,3 +40,4 @@ Codex Bridge 可通过 [npm](https://www.npmjs.com/package/@devcodex/codex-bridg
 | 构建 | 范围 | 证据 | 验收 |
 | --- | --- | --- | --- |
 | v1.2.0 候选 | macOS Intel 与 Apple Silicon 启动器 | Ubuntu 模拟和上游归档校验 | macOS 原生与宿主验收 UNVERIFIED |
+| v1.2.0 候选 | npm 全局 CLI 更新 | Ubuntu 隔离 fixture 与官方回退包暂存 | Windows 和 macOS 原生更新 UNVERIFIED |
