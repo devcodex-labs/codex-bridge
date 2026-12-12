@@ -3,14 +3,15 @@ import assert from 'node:assert/strict';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { execFile } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { access, chmod, link, mkdir, mkdtemp, readFile, realpath, rename, rm, rmdir, stat, symlink, writeFile } from 'node:fs/promises';
+import fs, { access, chmod, link, mkdir, mkdtemp, readFile, realpath, rename, rm, rmdir, stat, symlink, writeFile } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { createBoundary } from '../src/boundary.mjs';
+import { BridgeRequestError, createBoundary } from '../src/boundary.mjs';
 import { createSanitizer } from '../src/bridge.mjs';
 import { buildMcp, startMcp } from '../src/mcp.mjs';
 import { createTaskRegistry } from '../src/task-registry.mjs';
@@ -101,6 +102,278 @@ test('concurrent processes bind once and a new process reads the persisted winne
   assert.deepEqual(await child({ ...f.key, action: 'lookup' }), { state: 'found', binding: winner });
 });
 
+const maxBytes = 4 * 1024 * 1024;
+const stamp = '2026-01-01T00:00:00.000Z';
+const encoded = records => JSON.stringify({ version: 1, records }) + '\n';
+const size = records => Buffer.byteLength(encoded(records));
+const row = (f, fields = {}) => ({
+  ...f.key, threadId: f.args.threadId, lastTurnId: null, status: 'idle', revision: 1,
+  createdAt: stamp, updatedAt: stamp, archivedAt: null, relatedThreadIds: [], ...fields
+});
+
+async function seed(f, rows, targetBytes) {
+  const records = [...rows];
+  if (targetBytes !== undefined) {
+    // Fill with immutable V1 rows. Count UTF-8 bytes, including the final newline.
+    const filler = Array.from({ length: 400 }, (_, i) => row(f, {
+      taskKey: 'old-' + i, cwd: '/', status: 'archived', archivedAt: stamp
+    }));
+    records.push(...filler);
+    let extra = targetBytes - size(records);
+    for (const record of filler) {
+      const n = Math.min(extra, 12000);
+      record.cwd += '界'.repeat(Math.floor(n / 3)) + 'x'.repeat(n % 3);
+      extra -= n;
+    }
+    assert.equal(size(records), targetBytes);
+  }
+  await mkdir(f.dir, { recursive: true, mode: 0o700 });
+  await writeFile(f.file, encoded(records), { mode: 0o600 });
+}
+
+test('V1 byte-full files stay readable and exact-size maintenance preserves old records', async t => {
+  const f = await fixture(t);
+  const original = row(f, { revision: 9 });
+  const lookup = { ...f.key, action: 'lookup' };
+  const edit = { ...f.key, threadId: original.threadId, expectedRevision: 9 };
+  for (const [change, growth] of [[{ action: 'update', status: 'active' }, 3], [{ action: 'archive' }, 27]]) {
+    await seed(f, [original], maxBytes);
+    assert.deepEqual(await f.apply(lookup), { state: 'found', binding: original });
+    assert.equal((await f.apply(f.args)).state, 'existing');
+    const before = await readFile(f.file);
+    await assert.rejects(f.apply({ ...edit, ...change }), { code: 'registryFull' });
+    assert.ok(before.equals(await readFile(f.file)));
+    await seed(f, [original], maxBytes - growth);
+    const changed = await f.apply({ ...edit, ...change });
+    assert.equal(changed.binding.revision, 10);
+    assert.equal((await stat(f.file)).size, maxBytes);
+    assert.deepEqual((await f.apply(lookup)).binding, changed.binding);
+    t.diagnostic(JSON.stringify({ action: change.action, growth, bytes: maxBytes }));
+  }
+  await seed(f, [original], maxBytes + 1);
+  await assert.rejects(f.apply(lookup), { code: 'registryUnavailable' });
+});
+
+test('new bindings reserve the exact largest reachable V1 snapshot across all mutable rows', async t => {
+  const f = await fixture(t);
+  const max = Number.MAX_SAFE_INTEGER;
+  const old = [
+    row(f, { taskKey: 'mutable', revision: 9 }),
+    row(f, { taskKey: 'last-update', revision: max - 1 }),
+    row(f, { taskKey: 'frozen', revision: max }),
+    row(f, { taskKey: 'precision', updatedAt: stamp.replace('.000', '.' + '0'.repeat(100)) })
+  ];
+  const longest = { revision: max, lastTurnId: randomUUID(), status: 'archived', archivedAt: stamp };
+  // With one revision left an update can add a UUID, but it cannot also archive.
+  const future = [{ ...old[0], ...longest }, { ...old[1], ...longest, status: 'completed', archivedAt: null },
+    old[2], old[3], row(f, longest)];
+  const reserve = size(future) - size(old);
+  const lookup = { ...f.key, action: 'lookup' };
+  await seed(f, old, maxBytes - reserve + 1);
+  const before = await readFile(f.file);
+  await assert.rejects(f.apply(lookup), { code: 'registryFull', message: /4 MiB/ });
+  await assert.rejects(f.apply(f.args), { code: 'registryFull', message: /4 MiB/ });
+  assert.ok(before.equals(await readFile(f.file)));
+  await seed(f, old, maxBytes - reserve);
+  assert.deepEqual(await f.apply(lookup), { state: 'notFound' });
+  await assert.rejects(f.apply({ ...f.args, relatedThreadIds: [randomUUID()] }), { code: 'registryFull' });
+  const bound = await f.apply(f.args);
+  assert.equal(bound.state, 'bound');
+  await assert.rejects(f.apply({ ...lookup, taskKey: 'next' }), { code: 'registryFull' });
+  for (const binding of [old[0], old[1], bound.binding]) {
+    const key = { ...f.key, taskKey: binding.taskKey, threadId: binding.threadId };
+    const updated = await f.apply({ ...key, action: 'update', expectedRevision: binding.revision,
+      lastTurnId: randomUUID(), status: 'completed' });
+    assert.equal(updated.state, 'updated');
+    if (updated.binding.revision < max) {
+      assert.equal((await f.apply({ ...key, action: 'archive', expectedRevision: updated.binding.revision })).state, 'archived');
+    }
+  }
+  t.diagnostic(JSON.stringify({ reserve, exactFit: maxBytes, rejected: maxBytes + 1 }));
+});
+
+test('byte preflight counts device identity and bind preserves all eight related IDs at the limit', async t => {
+  const f = await fixture(t);
+  const deviceId = 'a'.repeat(64);
+  const apply = createTaskRegistry({ dataRoot: f.dataRoot, deviceId, directory: async x => x, sanitize: createSanitizer() });
+  const peak = row(f, { deviceId, status: 'archived', archivedAt: stamp,
+    lastTurnId: randomUUID(), revision: Number.MAX_SAFE_INTEGER });
+  const lookup = { ...f.key, action: 'lookup' };
+  // One comma separates the new record from the old records.
+  await seed(f, [], maxBytes - Buffer.byteLength(JSON.stringify(peak)));
+  assert.equal((await f.apply(lookup)).state, 'notFound');
+  await assert.rejects(apply(lookup), { code: 'registryFull' });
+  const relatedThreadIds = Array.from({ length: 8 }, () => randomUUID());
+  const room = Buffer.byteLength(JSON.stringify({ ...peak, relatedThreadIds })) + 1;
+  await seed(f, [], maxBytes - room);
+  const result = await apply({ ...f.args, relatedThreadIds }, f.assertAdmission);
+  assert.deepEqual(result.binding.relatedThreadIds, relatedThreadIds);
+  const records = JSON.parse(await readFile(f.file, 'utf8')).records;
+  // Advance the fixture to its last possible revision, then exercise the real archive.
+  records.at(-1).revision = peak.revision - 1;
+  records.at(-1).lastTurnId = peak.lastTurnId;
+  await seed(f, records);
+  const archived = await apply({ ...f.key, action: 'archive', threadId: peak.threadId, expectedRevision: peak.revision - 1 });
+  assert.equal(archived.binding.revision, peak.revision);
+  assert.deepEqual(archived.binding.relatedThreadIds, relatedThreadIds);
+  assert.equal((await stat(f.file)).size, maxBytes);
+});
+
+test('exact lookup blocks creation at 1024 entries but preserves legacy matches, conflicts and archives', async t => {
+  const f = await fixture(t);
+  const rows = Array.from({ length: 1024 }, (_, i) => row(f, { taskKey: 'old-' + i }));
+  await seed(f, rows);
+  const lookup = { ...f.key, action: 'lookup' };
+  const existing = { ...lookup, taskKey: rows[0].taskKey };
+  await assert.rejects(f.apply(lookup), { code: 'registryFull', message: /1024/ });
+  assert.deepEqual(await f.apply({ action: 'lookup', projectId: f.key.projectId, taskKey: f.key.taskKey }),
+    { state: 'notFound', projectCwd: f.cwd });
+  assert.equal((await f.apply({ ...existing, projectId: 'other' })).reason, 'project-mismatch');
+  assert.equal((await f.apply({ ...existing, cwd: f.other })).reason, 'cwd-mismatch');
+  assert.equal((await f.apply({ ...f.args, taskKey: existing.taskKey })).state, 'existing');
+  const other = randomUUID();
+  f.admitted.add(other);
+  assert.equal((await f.apply({ ...f.args, taskKey: existing.taskKey, threadId: other })).reason, 'thread-mismatch');
+  const archived = await f.apply({ ...existing, action: 'archive', threadId: rows[0].threadId, expectedRevision: 1 });
+  assert.equal(archived.state, 'archived');
+  assert.deepEqual(await f.apply(existing), { state: 'found', binding: archived.binding });
+  await assert.rejects(f.apply(lookup), { code: 'registryFull' });
+  await assert.rejects(f.apply(f.args), { code: 'registryFull' });
+});
+
+// Actual SDK and file registry, simulated native creation and admission. The host keeps receipts.
+async function bindingClient(t, f, starts) {
+  const epoch = randomUUID(), deviceId = 'a'.repeat(64);
+  const admitted = new Set();
+  const registry = createTaskRegistry({ dataRoot: f.dataRoot, deviceId,
+    directory: (await createBoundary({ allowedRoots: [f.cwd], nativeFields: new Map() })).directory,
+    sanitize: createSanitizer([f.secret]) });
+  const bridge = {
+    async call({ method, expectedEpoch, requestKey, params }) {
+      assert.equal(method, 'thread/start');
+      assert.equal(expectedEpoch, epoch);
+      const thread = { id: randomUUID(), cwd: params.cwd };
+      admitted.add(thread.id);
+      starts.push(requestKey);
+      return { state: 'ok', epoch, rpcId: randomUUID(), result: { thread } };
+    },
+    assertTaskRegistryAdmission({ threadId, cwd, expectedEpoch }) {
+      if (expectedEpoch !== epoch || !admitted.has(threadId) || cwd !== f.cwd) {
+        throw new BridgeRequestError('Unverified admission', 'scopeRejected');
+      }
+    }
+  };
+  const server = buildMcp(bridge, undefined, undefined, undefined, registry, { deviceId });
+  const client = new Client({ name: 'binding-fixture', version: '1.0.0' });
+  const [front, back] = InMemoryTransport.createLinkedPair();
+  await server.connect(back);
+  await client.connect(front);
+  let closed = false;
+  const close = async () => {
+    if (closed) return;
+    await client.close();
+    await server.close();
+    closed = true;
+  };
+  t.after(close);
+  const tool = async (name, args) => (await client.callTool({ name,
+    arguments: { expectedDeviceId: deviceId, ...args } })).structuredContent;
+  const task = args => tool('codex_task_registry', args);
+  async function create(key) {
+    const check = await task({ ...key, action: 'lookup' });
+    if (check.state !== 'notFound') return check;
+    const requestKey = randomUUID();
+    const receipt = await tool('codex_call', { method: 'thread/start', expectedEpoch: epoch, requestKey, params: { cwd: key.cwd } });
+    assert.equal(receipt.state, 'ok');
+    assert.equal(receipt.epoch, epoch);
+    assert.equal(receipt.result.thread.cwd, key.cwd);
+    return { key, deviceId, epoch, requestKey, rpcId: receipt.rpcId, threadId: receipt.result.thread.id };
+  }
+  const bind = saved => task({ ...saved.key, action: 'bind', expectedDeviceId: saved.deviceId,
+    expectedEpoch: saved.epoch, threadId: saved.threadId });
+  return { create, bind, task, epoch, admitted, close };
+}
+
+test('two distinct tasks racing for the last slot recheck under lock and keep both creation receipts', async t => {
+  const f = await fixture(t), starts = [];
+  await seed(f, Array.from({ length: 1023 }, (_, i) => row(f, { taskKey: 'old-' + i })));
+  const host = await bindingClient(t, f, starts);
+  const saved = await Promise.all([f.key, { ...f.key, taskKey: 'task-b' }].map(host.create));
+  const results = await Promise.all(saved.map(host.bind));
+  const win = results.findIndex(r => r.state === 'bound');
+  assert.notEqual(win, -1);
+  assert.equal(results[1 - win].error.code, 'registryFull');
+  assert.equal((await host.task({ ...saved[win].key, action: 'lookup' })).binding.threadId, saved[win].threadId);
+  assert.equal((await host.task({ ...saved[1 - win].key, action: 'lookup' })).error?.code, 'registryFull');
+  assert.equal((await host.create({ ...f.key, taskKey: 'task-c' })).error?.code, 'registryFull');
+  assert.equal((await host.bind(saved[win])).state, 'existing');
+  assert.equal((await host.bind({ ...saved[1 - win], key: saved[win].key })).reason, 'thread-mismatch');
+  assert.equal(new Set(saved.map(s => s.rpcId)).size, 2);
+  assert.deepEqual(starts.sort(), saved.map(s => s.requestKey).sort());
+});
+
+test('bind failure before publication requires lookup and renewed admission after reconnect', async t => {
+  const f = await fixture(t), starts = [];
+  await seed(f, [row(f, { taskKey: 'prior' })]);
+  const before = await readFile(f.file);
+  const first = await bindingClient(t, f, starts);
+  const saved = await first.create(f.key);
+  const originalRename = fs.rename;
+  const publish = t.mock.method(fs, 'rename', (from, to) => {
+    if (to === f.file) throw Object.assign(new Error(f.secret), { code: 'EIO' });
+    return originalRename(from, to);
+  });
+  syncBuiltinESMExports();
+  try {
+    const failed = await first.bind(saved);
+    assert.equal(failed.error.code, 'registryUnavailable');
+    assert.ok(!JSON.stringify(failed).includes(f.secret));
+    assert.equal(publish.mock.callCount(), 1);
+    assert.ok(before.equals(await readFile(f.file)));
+  } finally { publish.mock.restore(); syncBuiltinESMExports(); }
+  await first.close();
+  const next = await bindingClient(t, f, starts);
+  assert.equal((await next.task({ ...saved.key, action: 'lookup' })).state, 'notFound');
+  const renewed = { ...saved, epoch: next.epoch };
+  assert.equal((await next.bind(renewed)).error.code, 'scopeRejected');
+  next.admitted.add(saved.threadId);
+  assert.equal((await next.bind(saved)).error.code, 'scopeRejected');
+  assert.equal((await next.bind(renewed)).state, 'bound');
+  assert.equal((await next.task({ ...saved.key, action: 'lookup' })).binding.threadId, saved.threadId);
+  assert.deepEqual(starts, [saved.requestKey]);
+});
+
+test('release failure after publication and lost bind replies reconcile by lookup alone', async t => {
+  const f = await fixture(t), starts = [];
+  const first = await bindingClient(t, f, starts);
+  const saved = await first.create(f.key);
+  const lock = platform.lock;
+  const fault = t.mock.method(platform, 'lock', async (...args) => {
+    const release = await lock(...args);
+    return async () => { await release(); throw new Error(f.secret); };
+  });
+  const failure = await first.bind(saved);
+  assert.equal(fault.mock.callCount(), 1);
+  fault.mock.restore();
+  assert.equal(failure.error.code, 'registryUnavailable');
+  assert.ok(!JSON.stringify(failure).includes(f.secret));
+  assert.equal((await first.task({ ...saved.key, action: 'lookup' })).binding.threadId, saved.threadId);
+  const second = await first.create({ ...f.key, taskKey: 'lost-reply' });
+  const count = t.mock.method(platform, 'lock');
+  await first.bind(second); // Discard the receipt before reconnecting.
+  await first.close();
+  const next = await bindingClient(t, f, starts);
+  for (const original of [saved, second]) {
+    const check = await next.task({ ...original.key, action: 'lookup' });
+    assert.equal(check.state, 'found');
+    assert.equal(check.binding.deviceId, original.deviceId);
+    assert.equal(check.binding.threadId, original.threadId);
+    assert.equal(check.binding.revision, 1);
+  }
+  assert.equal(count.mock.callCount(), 1);
+  assert.deepEqual(starts, [saved.requestKey, second.requestKey]);
+});
+
 test('task registry rejects redirected paths, linked files, or unsafe permissions', async t => {
   const f = await fixture(t);
   const lookup = { ...f.key, action: 'lookup' };
@@ -140,6 +413,13 @@ test('MCP exposes one registry schema, requires admission for bind, and keeps se
   assert.deepEqual(registryTool.inputSchema.properties.action.enum, ['lookup', 'bind', 'update', 'archive']);
   assert.equal(registryTool.inputSchema.additionalProperties, false);
   assert.match(client.getInstructions(), /Only lookup notFound on the selected device for the exact task and cwd permits thread\/start/);
+  for (const guidance of [client.getInstructions(), registryTool.description, tools.find(x => x.name === 'codex_call').description]) {
+    assert.match(guidance, /registryFull stop creation.*Lookup reserves no slot/);
+    assert.match(guidance, /Before bind.*Connector, device, epoch, task, cwd, Thread ID, requestKey and receipt reference/);
+    assert.match(guidance, /bind error or missing reply, repeat only the exact lookup first/);
+    assert.match(guidance, /Report the original anomaly.*Never repeat thread\/start, even on notFound/);
+    assert.match(guidance, /current admission.*Repair only the binding using the current epoch/);
+  }
   assert.match(tools.find(tool => tool.name === 'codex_call').description, /never fall through to thread\/start/);
   const call = args => client.callTool({ name: 'codex_task_registry', arguments: args });
   const denied = await call({ ...f.args, threadId: randomUUID() });

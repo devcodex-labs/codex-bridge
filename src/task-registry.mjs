@@ -13,7 +13,8 @@ const cwd = z.string().min(1).max(4096).regex(/^[^\u0000-\u001f\u007f]+$/u);
 export const deviceIdentifier = z.string().regex(/^[a-f0-9]{64}$/);
 export const taskIdentity = { projectId, taskKey };
 const nativeId = z.uuid();
-const revision = z.number().int().min(1).max(Number.MAX_SAFE_INTEGER);
+const maxRevision = Number.MAX_SAFE_INTEGER;
+const revision = z.number().int().min(1).max(maxRevision);
 const status = z.enum(['active', 'idle', 'blocked', 'completed']);
 const action = z.enum(['lookup', 'bind', 'update', 'archive']);
 const relatedThreadIds = z.array(nativeId).max(8);
@@ -50,6 +51,36 @@ const conflict = reason => ({ state: 'conflict', reason });
 const invalid = hint => new BridgeRequestError(hint ? 'Invalid task registry parameters. ' + hint : 'Invalid task registry parameters', 'registryInvalid');
 const unavailable = () => new BridgeRequestError('Task registry storage is unavailable', 'registryUnavailable');
 
+// Only these fields can change after bind. Measure JSON values so that null,
+// quotes, revision digits and the original timestamp precision are all counted.
+const sampleId = '00000000-0000-4000-8000-000000000000';
+const timestamp = new Date(0).toISOString();
+const mutableBytes = (...values) => Buffer.byteLength(JSON.stringify(values));
+const largestUpdate = mutableBytes(maxRevision, 'completed', sampleId, timestamp, null);
+const largestArchive = mutableBytes(maxRevision, 'archived', sampleId, timestamp, timestamp);
+function growth(row) {
+  if (row.status === 'archived' || row.revision === maxRevision) return 0;
+  const current = mutableBytes(row.revision, row.status, row.lastTurnId, row.updatedAt, row.archivedAt);
+  // Archive preserves lastTurnId. With one revision left and no Turn, updating
+  // to completed with a UUID is larger than archiving with null.
+  const peak = row.revision === maxRevision - 1 && row.lastTurnId === null ? largestUpdate : largestArchive;
+  return Math.max(0, peak - current);
+}
+
+function checkedSnapshot(records, adding) {
+  if (records.length > limit) {
+    throw new BridgeRequestError('Task registry reached 1024 bindings including archives. Keep existing bindings and any creation receipt. Do not start another Thread.', 'registryFull');
+  }
+  const value = { version: 1, records };
+  const reserve = adding ? records.reduce((total, row) => total + growth(row), 0) : 0;
+  if (Buffer.byteLength(JSON.stringify(value) + '\n') + reserve > bytes) {
+    throw new BridgeRequestError(adding
+      ? 'A new binding and maintenance space would exceed 4 MiB. Keep existing bindings and any creation receipt. Do not start another Thread.'
+      : 'This change would exceed 4 MiB. Keep the existing binding.', 'registryFull');
+  }
+  return value;
+}
+
 export function createTaskRegistry({ dataRoot, directory, sanitize, deviceId }) {
   localPath(dataRoot);
   const root = path.join(dataRoot, 'task-registry');
@@ -79,14 +110,6 @@ export function createTaskRegistry({ dataRoot, directory, sanitize, deviceId }) 
     return records;
   }
 
-  async function save(records) {
-    const value = { version: 1, records };
-    if (records.length > limit || Buffer.byteLength(JSON.stringify(value) + '\n') > bytes) {
-      throw new BridgeRequestError('Task registry capacity reached', 'registryFull');
-    }
-    await replaceState(file, value);
-  }
-
   async function apply(args, assertAdmission) {
     if (!Object.hasOwn(schemas, args?.action)) throw invalid();
     const parsed = schemas[args.action].safeParse(args);
@@ -102,6 +125,12 @@ export function createTaskRegistry({ dataRoot, directory, sanitize, deviceId }) 
     if (containsSecret(cwd)) throw invalid();
     const bindingScope = { expectedEpoch: parsed.data.expectedEpoch, threadId, cwd };
     if (action === 'bind') assertAdmission(bindingScope);
+
+    // An exact lookup can check only the minimum new binding. The locked bind
+    // checks the actual immutable related IDs against the latest snapshot.
+    const initialBinding = (id, now) => ({ projectId, taskKey, cwd, ...(deviceId && { deviceId }),
+      threadId: id, lastTurnId: lastTurnId ?? null, status: status ?? 'idle', revision: 1,
+      createdAt: now, updatedAt: now, archivedAt: null, relatedThreadIds });
 
     let release;
     try {
@@ -126,7 +155,10 @@ export function createTaskRegistry({ dataRoot, directory, sanitize, deviceId }) 
       if (!existing && records.some(row => row.taskKey === taskKey && row.cwd === cwd)) return conflict('project-mismatch');
       if (action === 'lookup') {
         if (existing) return { state: 'found', binding: existing };
-        if (cwd !== undefined) return { state: 'notFound' };
+        if (cwd !== undefined) {
+          checkedSnapshot([...records, initialBinding(sampleId, timestamp)], true);
+          return { state: 'notFound' };
+        }
         const directories = new Set(records.filter(row => row.projectId === projectId && row.status !== 'archived' &&
           (!row.deviceId || row.deviceId === deviceId)).map(row => row.cwd));
         if (directories.size === 1) {
@@ -143,23 +175,23 @@ export function createTaskRegistry({ dataRoot, directory, sanitize, deviceId }) 
         assertAdmission(bindingScope);
         if (existing) return existing.threadId === threadId
           ? { state: 'existing', binding: existing } : conflict('thread-mismatch');
-        const binding = { projectId, taskKey, cwd, ...(deviceId && { deviceId }), threadId, lastTurnId: lastTurnId ?? null,
-          status: status ?? 'idle', revision: 1, createdAt: now, updatedAt: now, archivedAt: null, relatedThreadIds };
+        const binding = initialBinding(threadId, now);
         records.push(binding);
-        await save(records);
+        await replaceState(file, checkedSnapshot(records, true));
         return { state: 'bound', binding };
       }
       if (!existing) return { state: 'notFound' };
       if (existing.threadId !== threadId) return conflict('thread-mismatch');
       if (existing.revision !== expectedRevision) return conflict('revision-mismatch');
       if (existing.status === 'archived') return { state: 'archived', binding: existing };
-      if (existing.revision === Number.MAX_SAFE_INTEGER) throw unavailable();
+      if (existing.revision === maxRevision) throw unavailable();
       const archived = action === 'archive';
       const binding = { ...existing, status: archived ? 'archived' : status ?? existing.status, updatedAt: now,
         revision: existing.revision + 1, archivedAt: archived ? now : null,
         lastTurnId: lastTurnId ?? existing.lastTurnId };
       records[index] = binding;
-      await save(records);
+      // Older snapshots may have no reserve. Allow every maintenance write that actually fits.
+      await replaceState(file, checkedSnapshot(records, false));
       return { state: archived ? 'archived' : 'updated', binding };
     } catch (error) {
       if (error instanceof BridgeRequestError) throw error;

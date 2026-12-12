@@ -35,7 +35,11 @@ const deviceGuidance = 'With multiple Bridge connectors, each device must use a 
   'On a stale epoch, probe again and reconcile any unknown write before retrying. An old card, approval or Turn receipt must stay on its original device.';
 const taskRouting = 'Before dispatching a tracked task, call codex_task_registry lookup with its explicit projectId, taskKey and cwd. ' +
   'Serialize lookup, native creation and bind across dispatchers for the same task. ' +
-  'Only lookup notFound on the selected device for the exact task and cwd permits thread/start for that task. Bind after a successful verified thread/start receipt. ' +
+  'Only lookup notFound on the selected device for the exact task and cwd permits thread/start for that task, and only for a genuinely new task. A device selection or lookup without cwd cannot clear this check. ' +
+  'On registryFull stop creation and preserve existing bindings. Lookup reserves no slot. Bind after a successful verified thread/start receipt. ' +
+  'Before bind, the host must retain the original Connector, device, epoch, task, cwd, Thread ID, requestKey and receipt reference across reconnects. After a bind error or missing reply, repeat only the exact lookup first. ' +
+  'If the same Thread is bound, keep it without rebinding. Report the original anomaly. On conflict, loss of scope or uncertainty, stop and reconcile read-only. Never repeat thread/start, even on notFound. ' +
+  'After confirmed notFound and resolution of the failure, verify the original Thread, account, directory and current admission on the same device. Repair only the binding using the current epoch and read it back. ' +
   'Lookup describes local storage. The host must retain known bindings from other devices and reconcile unknown writes before dispatch. ' +
   'Keep an existing binding. Read its Thread and Turn history, and if notLoaded, try thread/resume once. On resume failure or an unknown result, stop and report; never fall through to thread/start. ' +
   'Use turn/start for new work on the same idle Thread, or turn/steer with the verified active Turn ID. Conflicts, archive and unavailable storage block automatic dispatch.';
