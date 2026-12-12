@@ -1711,6 +1711,114 @@ test('progress SDK carries only whole sanitized executor snapshots until any nat
   assert.equal(connection.history.length, baseline);
 });
 
+async function stepFeed(t) {
+  const nativeProtocol = { ...protocol, events: [...protocol.events, 'turn/plan/updated'],
+    notification: m => protocol.notification(m) || m === 'turn/plan/updated' };
+  const { bridge, connection, a, start, call } = await fixture(t, { nativeProtocol });
+  const threadId = await start(a);
+  const begin = async () => (await call('turn/start', { threadId, input: turnInput })).card.scope;
+  const scope = await begin();
+  const { open, read } = await progressSdk(t, bridge);
+  const emit = (method, params) => connection.emit('notification', { method, params: { ...scope, ...params } });
+  return {
+    fill(n) { for (let i = 0; i < n; i++) emit('turn/diff/updated'); },
+    plan(step) { emit('turn/plan/updated', { plan: step ? [{ step, status: 'inProgress' }] : [] }); },
+    report(name) { emit('item/completed', { item: { type: 'agentMessage', id: 'note', phase: 'commentary',
+      text: 'CB_STEPS_V1\n[>] ' + name } }); },
+    first: async () => (await open(scope)).structuredContent,
+    async next(prior) {
+      assert.ok(prior.cursor && prior.continuation);
+      return (await read({ ...scope, ...progressPosition(prior) })).structuredContent;
+    },
+    async successor() { connection.complete(threadId, scope.turnId); Object.assign(scope, await begin()); }
+  };
+}
+
+for (const kind of ['plan', 'report', 'clear']) test('progress SDK never previews unread steps: ' + kind, async t => {
+  const feed = await stepFeed(t);
+  const send = kind === 'report' ? feed.report : feed.plan;
+  feed.fill(48);
+  send('A');
+  feed.fill(48);
+  send(kind === 'clear' ? '' : 'B');
+  const first = await feed.first();
+  const second = await feed.next(first);
+  const third = await feed.next(second);
+  const steps = view => (view.plan ?? view.reportedSteps)?.map(s => s.step);
+  assert.deepEqual([first, second, third].map(steps), [undefined, ['A'], kind === 'clear' ? [] : ['B']]);
+  for (const page of [first, second]) {
+    assert.deepEqual(page.notices, ['eventMore']);
+    assert.equal(page.planStale, true);
+  }
+  assert.equal(first.stepSequence, undefined);
+  assert.ok(second.stepSequence > 0 && third.stepSequence > second.stepSequence);
+  assert.equal(third.planStale, undefined);
+  const idle = await feed.next(third);
+  assert.equal(idle.stepSequence, third.stepSequence);
+  assert.deepEqual(steps(idle), steps(third));
+});
+
+for (const mode of ['first', 'prior report', 'paged', 'evicted']) test('progress SDK truncated native plan: ' + mode, async t => {
+  const feed = await stepFeed(t);
+  if (mode === 'prior report') feed.report('Earlier');
+  const before = await feed.first();
+  if (mode === 'prior report') assert.equal(before.reportedSteps[0].step, 'Earlier');
+  feed.plan('oversized'.repeat(4000));
+  if (mode === 'paged') feed.fill(48);
+  if (mode === 'evicted') feed.fill(300);
+  feed.report('Fallback');
+  let page = await feed.next(before);
+  assert.ok(page.notices.includes('gap'));
+  assert.equal(page.planTruncated, true);
+  assert.equal(page.reportedSteps, undefined);
+  if (mode !== 'evicted') assert.ok(page.notices.includes('eventTruncated'));
+  if (mode === 'paged') assert.ok(page.notices.includes('eventMore'));
+  for (let i = 0; i < 6 && page.notices.includes('eventMore'); i++) page = await feed.next(page);
+  assert.ok(!page.notices.includes('eventMore'));
+  const idle = await feed.next(page);
+  for (const result of [page, idle]) {
+    assert.equal(result.reportedSteps, undefined);
+    assert.equal(result.plan, undefined);
+    assert.equal(result.planTruncated, true);
+    assert.equal(result.planStale, true);
+    assert.doesNotMatch(JSON.stringify(result), /oversized/);
+  }
+  feed.plan(mode === 'first' ? '' : 'Recovered');
+  feed.report('Ignored');
+  const fresh = await feed.next(idle);
+  assert.deepEqual(fresh.plan.map(s => s.step), mode === 'first' ? [] : ['Recovered']);
+  assert.equal(fresh.planStale, undefined);
+  assert.equal(fresh.planTruncated, undefined);
+  assert.equal(fresh.reportedSteps, undefined);
+});
+
+test('progress SDK truncated native plan stays local to its Turn and unrelated truncation permits reports', async t => {
+  const feed = await stepFeed(t);
+  feed.plan('x'.repeat(26000));
+  await feed.successor();
+  feed.report('x'.repeat(26000));
+  feed.report('Other');
+  const page = await feed.first();
+  assert.ok(page.notices.includes('eventTruncated'));
+  const idle = await feed.next(page);
+  assert.equal(idle.planTruncated, undefined);
+  assert.equal(idle.reportedSteps[0].step, 'Other');
+  assert.equal(idle.planStale, undefined);
+});
+
+test('progress SDK rejects extra fields without reflecting names', async t => {
+  const { bridge } = await fixture(t);
+  const { open, read } = await progressSdk(t, bridge);
+  const errors = [];
+  for (const tool of [open, read]) {
+    const response = await tool({ epoch: 'e', threadId: 't', turnId: 'u', syntheticExtraField: 'sample' });
+    assert.equal(response.isError, true);
+    errors.push(response.content[0].text);
+  }
+  assert.doesNotMatch(errors.join('\n'), /syntheticExtraField|sample/);
+  for (const message of errors) assert.match(message, /Invalid progress fields/);
+});
+
 test('progress SDK keeps the read report until the page with its replacement', async t => {
   const { bridge, connection, a, start, call } = await fixture(t);
   const threadId = await start(a);
@@ -5710,6 +5818,8 @@ test('overall progress pins one explicit task to the admission, Turn and signed 
     candidate: { revision: 1, commit: 'b'.repeat(40), tree: 'c'.repeat(40), diffDigest: 'd'.repeat(64), untrackedDigest: 'e'.repeat(64) },
     requirements: { revision: 1, goal: 'Layout', digest: '1'.repeat(64), limits: 'Private limits', stop: 'Private stop' } };
   const operation = { referenceDigest: '2'.repeat(64), outcome: 'unknown' };
+  const stages = [{ name: '(authorized-wait) Build', status: 'pending' },
+    { name: '(needs-approval) Ship', status: 'pending' }, { name: 'Review', status: 'blocked' }];
   const peer = randomUUID();
   async function create(key, cwd, lastTurnId, reportedTurn) {
     const identity = { projectId, taskKey: key.taskKey, threadId, cwd };
@@ -5718,7 +5828,7 @@ test('overall progress pins one explicit task to the admission, Turn and signed 
     const basis = handoffBasis(data);
     const proof = { basis, role: 'reviewer', scope: 'Layout', threadId, turnId: reportedTurn,
       kind: 'received', referenceDigest: '3'.repeat(64) };
-    data.hostReport = { basis, status: 'completed', steps: [{ name: key.taskKey, status: 'done' }], todo: ['Check'],
+    data.hostReport = { basis, status: 'completed', steps: [{ name: key.taskKey, status: 'done' }, ...stages], todo: ['Check'],
       evidence: [proof, { ...proof, threadId: peer }, { ...proof, threadId: peer, kind: 'accepted' }, proof] };
     assert.equal((await handoffs.save(data)).state, 'saved');
     return data;
@@ -5741,6 +5851,7 @@ test('overall progress pins one explicit task to the admission, Turn and signed 
   assert.deepEqual(open.task, task);
   assert.equal(open.overall.status, 'pending');
   assert.equal(open.overall.needsReconciliation, true);
+  assert.deepEqual(open.overall.steps.slice(1), stages);
   assert.deepEqual(open.overall.groups, [
     { role: 'reviewer', scope: 'Layout', session: 1, kinds: ['received'] },
     { role: 'reviewer', scope: 'Layout', session: 2, kinds: ['received', 'accepted'] }

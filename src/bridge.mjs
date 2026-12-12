@@ -387,10 +387,13 @@ export class Bridge {
         message.params.threadId !== id || message.params.turnId !== p.turnId) return;
     // One bounded projection per admission. Never retain raw commentary or bypass event truncation.
     const snapshot = stepSnapshot(message);
-    if (!snapshot || (snapshot.reportedSteps && t.steps?.turnId === p.turnId && t.steps.snapshot.plan)) return;
+    const prior = t.steps?.turnId === p.turnId ? t.steps.snapshot : undefined;
+    if (!snapshot || (snapshot.reportedSteps && (prior?.plan || prior?.planTruncated))) return;
     const sequence = this.events.lastSequence(id);
     if (Buffer.byteLength(JSON.stringify({ sequence, message })) <= receiveBytes - 64) {
       t.steps = { turnId: p.turnId, sequence, snapshot };
+    } else if (snapshot.plan) {
+      t.steps = { turnId: p.turnId, sequence, snapshot: { planTruncated: true } };
     }
   }
   #retireAccountScope() {

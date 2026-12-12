@@ -310,6 +310,8 @@
     overallNote: ['Reported stages only. Acceptance unverified. Status above and actions below apply to this turn only.',
       '仅为上报阶段，验收未核实。上方状态和下方操作只针对本轮。'],
     openReport: ['Open', '待处理'], waitingReport: ['Waiting', '等待中'], blocked: ['Blocked', '阻塞'],
+    prerequisites: ['Authorized, awaiting prerequisites', '已授权待前置'],
+    authorization: ['Awaiting user authorization', '待用户授权'],
     currentStage: ['Current', '当前项'], todo: ['To do', '待办'], session: ['Session', '会话'],
     author: ['Author', '实施'], reviewer: ['Reviewer', '复审'], verifier: ['Verifier', '验证'], host: ['Host', '宿主'],
     received: ['Receipt', '原生接收'], inputCompared: ['Input comparison', '输入比对'],
@@ -368,6 +370,7 @@
     actionUnknown: ['Delivery is unknown. Check the conversation before trying again.', '送达状态未知。再次操作前请核对当前会话。'],
     gap: ['The event window has a gap.', '事件窗口存在缺口。'],
     eventTruncated: ['Some event details were truncated.', '部分事件详情已截断。'],
+    planTruncated: ['Native steps were truncated. The full list is unavailable.', '原生步骤已截断，无法确认完整清单。'],
     eventMore: ['More execution events are available on the next read.', '下次读取可查看后续执行事件。'],
     historyPending: ['A native history query is pending. Wait and refresh manually.', '原生历史查询仍在等待。稍后手动刷新。'],
     historyUnavailable: ['A history read could not be verified.', '有一项历史读取无法核实。'],
@@ -514,9 +517,11 @@
     marker.setAttribute('aria-hidden', 'true');
     marker.textContent = status === 'completed' ? '✓' : String(index + 1);
     const name = document.createElement('span');
-    name.textContent = step;
+    const tag = reported && status === 'pending' && /^\((authorized-wait|needs-approval)\) (?=\S)/.exec(step);
+    name.textContent = tag ? step.slice(tag[0].length) : step;
     const badge = document.createElement('span');
-    badge.textContent = label(state === 'inactive' ? (live && waiting ? 'onHold' : 'wasActive') :
+    badge.textContent = label(tag ? (tag[1] === 'authorized-wait' ? 'prerequisites' : 'authorization') :
+      state === 'inactive' ? (live && waiting ? 'onHold' : 'wasActive') :
       status === 'pending' ? 'planned' : active && reported ? 'currentStage' : status);
     item.append(marker, name, badge);
     return item;
@@ -644,7 +649,7 @@
     elements.planLabel.textContent = label(stalePlan || terminal.has(view?.status) ? 'priorPlan' : 'planLabel') +
       source + (stalePlan ? ' · ' + label('planOutdated') : '') + partial;
     elements.noSteps.hidden = !view || !current || !layout.includes('plan') || !!plan?.length || !!view?.planPartial;
-    elements.noSteps.textContent = label('noSteps');
+    elements.noSteps.textContent = label(view?.planTruncated ? 'planTruncated' : 'noSteps');
     elements.planSection.hidden = !layout.includes('plan') || !plan || (!plan.length && !view.planPartial);
     const shownPlan = elements.planSection.hidden ? [] : plan;
     const showCount = shownPlan.length > 0 && !stalePlan && !view.planPartial;
@@ -861,6 +866,11 @@
   function apply(data, readSource) {
     const continuous = continuation && data.continuation;
     ({ cursor, continuation } = data);
+    // A scoped retry can start before the last displayed steps, including an explicit clear.
+    if (number(view?.stepSequence) && (!number(data.stepSequence) || data.stepSequence < view.stepSequence)) {
+      data = { ...data, stepSequence: view.stepSequence, plan: undefined, reportedSteps: undefined,
+        planTruncated: view.planTruncated, planStale: true };
+    }
     const facts = Array.isArray(data.notices) ? data.notices.filter(n =>
       caution.has(n) || activityEvidenceWarnings.has(n)) : [];
     const notices = new Set([...(view?.notices ?? []).filter(n =>
@@ -884,7 +894,8 @@
       data.reportedSteps.every(item => typeof item?.step === 'string' && item.step.length <= 180 &&
         /^[\p{L}\p{N}][\p{L}\p{N} ._(),，。、“”（）-]*$/u.test(item.step) && !item.step.endsWith(' ') &&
         ['pending', 'inProgress', 'completed'].includes(item.status));
-    const reportedSteps = plan === undefined ? (validReport ? data.reportedSteps : view?.reportedSteps) : undefined;
+    const planTruncated = data.planTruncated === true;
+    const reportedSteps = plan === undefined && !planTruncated ? (validReport ? data.reportedSteps : view?.reportedSteps) : undefined;
     const confirmed = data.state === 'ready' && data.status === status && status !== 'unknown' && !notices.has('threadFault');
     const succeeded = confirmed && status === 'completed';
     if (succeeded) notices.delete('nativeError');
@@ -893,7 +904,7 @@
       lastReadTick = performance.now();
       lastReadSource = readSource;
     }
-    const planStale = data.planStale === true || (data.plan === undefined && !!view?.plan) ||
+    const planStale = planTruncated || data.planStale === true || (data.plan === undefined && !!view?.plan) ||
       (!!reportedSteps && !validReport) || facts.some(n => activityEvidenceWarnings.has(n));
     const planPartial = Array.isArray(data.plan) ? data.planPartial === true || plan.length !== data.plan.length ||
       data.plan.some(item => typeof item?.step === 'string' && item.step.length > 180) : view?.planPartial;
@@ -919,7 +930,7 @@
     // A cursor-free read may lose the only Turn evidence without disclosing the clearing revision.
     if (!continuous && !overall) withdrawnThrough = latestRevision;
     view = { status, observedTerminal, verifiedTerminal, verifiedDuration, plan, reportedSteps, planStale, planPartial, activity, verification,
-      overall,
+      overall, stepSequence: data.stepSequence, planTruncated,
       unverified: data.state === 'unverified' || provisional, notices: [...notices],
       durationMs, durationSource,
       pendingApprovals: data.pendingApprovals,
@@ -1070,7 +1081,10 @@
             view?.observedTerminal || view?.notices.includes('conflictingStatus')) throw error;
         cursor = undefined;
         continuation = undefined;
-        if (view) view.overall = undefined;
+        if (view) {
+          view.overall = undefined;
+          view.planStale = true;
+        }
         render();
         if (automatic && document.visibilityState === 'hidden') {
           deferred = true;

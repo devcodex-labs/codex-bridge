@@ -3172,6 +3172,71 @@ test('actual Ajv compiles generated-style schemas and checks native request and 
   assert.equal(schema.supportsApprovalsReviewer('thread/read', 'auto_review'), false);
 });
 
+for (const kind of ['plan', 'reportedSteps', 'clear']) test('progress UI fences earlier steps after expiry: ' + kind, async t => {
+  const field = kind === 'clear' ? 'plan' : kind;
+  const steps = (name, stepSequence) => ({ stepSequence, [field]: name ? [{ step: name, status: 'inProgress' }] : [] });
+  const latest = kind === 'clear' ? '' : 'B';
+  const host = await openProgress(t, undefined, progressResult(steps(latest, 98)));
+  const n = id => host.nodes.get(id);
+  const refresh = async (data, expire = false) => {
+    const done = host.click('refresh');
+    let request = host.sent.at(-1).message;
+    if (expire) {
+      host.receive({ id: request.id, result: { isError: true, ...progressText({ state: 'error',
+        error: { code: 'scopeRejected', message: 'Progress continuation expired' } }) } });
+      await uiTick();
+      request = host.sent.at(-1).message;
+      assert.equal(request.params.arguments.continuation, undefined);
+      assert.equal(n('planCount').hidden, true);
+      if (latest) assert.match(n('planLabel').textContent, /可能已过时/);
+    }
+    host.receive({ id: request.id, result: progressResult(data) });
+    await done;
+  };
+  await refresh({ notices: ['eventMore'] }, true);
+  await refresh({ ...steps('A', 49), notices: ['eventMore'] });
+  assert.deepEqual(Array.from(n('plan').children, row => row.children[1].textContent), latest ? ['B'] : []);
+  assert.equal(n('planCount').hidden, true);
+  assert.equal(n('stageSection').hidden || !['A', 'B'].includes(n('stage').textContent), true);
+  if (latest) assert.match(n('planLabel').textContent, /可能已过时/);
+  await refresh(steps(latest, 98));
+  assert.equal(n('planCount').hidden, !latest);
+  await refresh(steps('C', 99));
+  assert.equal(n('plan').children[0].children[1].textContent, 'C');
+  assert.equal(n('planCount').hidden, false);
+});
+
+test('progress UI drops fallback history on a truncated native plan', async t => {
+  const host = await openProgress(t, undefined, progressResult({ stepSequence: 1,
+    reportedSteps: [{ step: 'Report', status: 'inProgress' }] }));
+  const done = host.click('refresh');
+  host.receive({ id: host.sent.at(-1).message.id, result: progressResult({ stepSequence: 2,
+    planTruncated: true, planStale: true }) });
+  await done;
+  assert.equal(host.nodes.get('planSection').hidden, true);
+  assert.equal(host.nodes.get('planCount').hidden, true);
+  assert.match(host.nodes.get('noSteps').textContent, /截断/);
+});
+
+test('overall progress localizes explicit pending stage labels without changing other names or actions', async t => {
+  const task = { projectId: 'demo', taskKey: 'layout', bindingRevision: 7 };
+  const steps = ['(authorized-wait) Build', '(needs-approval) Ship', 'Review', '(custom) Run']
+    .map((name, i) => ({ name, status: i === 2 ? 'blocked' : 'pending' }));
+  const overall = { revision: 2, goal: 'Layout', status: 'blocked', needsReconciliation: false, steps, todo: [], groups: [] };
+  const host = await openProgress(t, undefined, progressResult({ deviceId: 'a'.repeat(64), admissionGeneration: 'first',
+    task, overall, plan: [{ step: steps[0].name, status: 'pending' }] }));
+  const n = id => host.nodes.get(id);
+  assert.equal(n('plan').children[0].children[2].textContent, '待开始');
+  await host.click('overallTask');
+  const badges = () => Array.from(n('overallSteps').children, row => row.children[2].textContent);
+  assert.deepEqual(badges(), ['已授权待前置', '待用户授权', '阻塞', '待开始']);
+  assert.equal(n('overallSteps').children[3].children[1].textContent, '(custom) Run');
+  assert.equal(n('overallCount').textContent, '已完成 0 / 4');
+  host.selectLanguage('en');
+  assert.deepEqual(badges(), ['Authorized, awaiting prerequisites', 'Awaiting user authorization', 'Blocked', 'Pending']);
+  assert.equal(host.sent.length, 2);
+});
+
 test('overall progress keeps reported stages separate from native waiting, actions and acceptance', async t => {
   const task = { projectId: 'demo', taskKey: 'layout', bindingRevision: 7 };
   const overall = { revision: 2, goal: '检查布局', status: 'blocked', waitingFor: '复核', needsReconciliation: true,

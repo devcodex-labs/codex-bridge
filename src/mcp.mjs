@@ -267,7 +267,8 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
         'waiting (verified native request), verification (native execution evidence), updated (last successful check). ' +
         'Status and verified waiting stay first, and warnings stay above actions. Optional evidence keeps its requested order. ' +
         stepEvidence + ' Refresh an existing card with codex_progress_read. The bottom message refresh is read-only text; it never calls this tool.',
-        z.object({ ...progressScope, ...progressBinding, components: progressLayout.optional() }).strict(), { ui: { resourceUri: progressUi } }],
+        z.strictObject({ ...progressScope, ...progressBinding, components: progressLayout.optional() },
+          { error: 'Invalid progress fields' }), { ui: { resourceUri: progressUi } }],
       ['codex_progress_read', 'progress', true,
         'Read a bounded snapshot for the exact native Turn without opening a card or dispatching work. ' +
         overallGuidance + 'For an automatic card decision verify activeTurnVerified: true on the exact original Connector, epoch, Thread, Turn, device and admission. Use scoped text if evidence is missing. This fact is separate from acceptance and pending native requests. Event reads do not long-poll. ' +
@@ -278,8 +279,9 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
         'A native command exit code describes execution only, without test counts or acceptance. Use text when cards are unsupported. ' +
         'For a follow-up read, pass the cursor and signed continuation from the same progress response and Turn. ' +
         'Event cursors from codex_receive are not accepted. Start a fresh read with only the Turn scope when the pair is unavailable.',
-        z.object({ ...progressScope, ...progressBinding, cursor: id.optional(),
-          continuation: z.string().min(1).max(progressContinuationLimit).optional() }).strict(), { ui: { visibility: ['model', 'app'] } }]
+        z.strictObject({ ...progressScope, ...progressBinding, cursor: id.optional(),
+          continuation: z.string().min(1).max(progressContinuationLimit).optional() },
+          { error: 'Invalid progress fields' }), { ui: { visibility: ['model', 'app'] } }]
     );
   }
   const questionUi = approvalHtml && bridge.protocol?.supportsUserInput === true && bridge.userInputCard;

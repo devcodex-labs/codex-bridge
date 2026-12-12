@@ -259,6 +259,8 @@ Bridge uses the admitted directory and checks the exact current binding and hand
 
 The card starts on **Current task**. **Overall progress** shows up to 16 reported stages, outstanding work, waits, blocks and unresolved operations. Only marked stages count toward completion. Session numbers distinguish Threads within this report only. Each role and scope lists distinct reported evidence types. These claims establish neither parallel execution nor acceptance. Switching views sends nothing. Manual and supported automatic refresh use the existing read path. All actions, requests and Turn status remain scoped to the original Turn.
 
+In the host report, use `{"name":"(authorized-wait) Build","status":"pending"}` for an authorized stage waiting on prerequisites, `{"name":"(needs-approval) Ship","status":"pending"}` for a stage awaiting user authorization and `{"name":"Review","status":"blocked"}` for a blocked stage. Only the overall view translates these exact prefixes followed by a space and a name on pending rows. Other names keep their ordinary labels. These display hints grant no permission and schedule no work.
+
 ### Turn steps
 
 For multi-step work, the host asks Codex in the initial input to use `update_plan` at the start, on transitions or changes and at the end. These are Turn steps from `turn/plan/updated`, separate from a formal Plan proposal. When the tool is unavailable, ask for a complete standalone commentary message at each update. Send only the lines below, without fences or surrounding prose.
@@ -272,7 +274,9 @@ CB_STEPS_V1
 
 Use LF and 1–8 lines with one marker and one space before each short, non-sensitive name (up to 180 UTF-16 units). Prefer letters, numbers and spaces. A malformed line invalidates the report. Only sanitized, complete `item/completed` events for a same-Turn `agentMessage` in phase `commentary` qualify. `reportedSteps` is labeled **Executor report** and supplies display evidence only. It cannot authorize actions, enable the next-step action, confirm completion or establish acceptance. Native steps take precedence even when partial, stale or explicitly empty.
 
-Each admission retains at most one bounded step snapshot in memory, scoped to its Turn. Window loss or unread events can leave only history. Stale or partial steps show no current step or total. A fresh complete update can restore them. A failed refresh keeps safe earlier evidence and its check time. Without a list, the card says so and shows available activity. Signed reads stay bound to the original scope.
+Each admission retains at most one bounded step snapshot in memory, scoped to its Turn and excluded from event statistics. Only evicted history can be restored from this cache. Unread pages never supply a preview. On a scoped reread, the card uses `stepSequence` to keep newer steps as history or preserve an explicit clear until the reader catches up. If the event budget truncates a native plan, `planTruncated` preserves its precedence without caching the oversized text. Executor reports cannot fill this gap. A complete native update, including an empty list, resolves it.
+
+Stale or partial steps show no current step or total. A fresh complete update can restore them. A failed refresh keeps safe earlier evidence and its check time. Without a list, the card says so and shows available activity. Signed reads stay bound to the original scope.
 
 The default card counts completed steps and highlights all active rows. Terminal states keep step history without marking remaining work complete. Expand **Execution details and verification evidence** for observations. Warnings and unconfirmed acceptance remain visible. Custom components keep their order, with the full list taking precedence over duplicate completed and pending lists.
 

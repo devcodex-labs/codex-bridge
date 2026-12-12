@@ -2,7 +2,7 @@
 
 ## Local checks
 
-Use Node.js 22.13 or later. On Windows use PowerShell 7.2 or later. From the checkout, install from the committed lockfile and run the regression suites.
+Use Node.js 22.13 or later. On Windows use PowerShell 7.2 or later. The macOS launcher tests need a working `/usr/bin/cc` to compile a fixture and `/usr/bin/plutil` to check its service description. These test prerequisites do not apply to ordinary use. From the checkout, install from the committed lockfile and run the regression suites.
 
 ```powershell
 npm ci --ignore-scripts --no-audit --no-fund

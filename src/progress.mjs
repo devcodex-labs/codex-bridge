@@ -39,11 +39,19 @@ export function stepSnapshot({ method, params }) {
   return { reportedSteps };
 }
 
-function applySteps(view, snapshot) {
-  if (snapshot?.plan) {
+function applySteps(view, snapshot, sequence) {
+  if (snapshot.planTruncated) {
     delete view.reportedSteps;
+    view.planTruncated = true;
+  } else if (snapshot.plan) {
+    delete view.reportedSteps;
+    delete view.planTruncated;
     Object.assign(view, snapshot);
-  } else if (!view.plan && snapshot?.reportedSteps) view.reportedSteps = snapshot.reportedSteps;
+  } else {
+    if (view.plan || view.planTruncated) return;
+    view.reportedSteps = snapshot.reportedSteps;
+  }
+  view.stepSequence = sequence;
 }
 
 // Keep internal history and diagnostics out of the model-facing progress payload.
@@ -51,7 +59,8 @@ export function progressFacts(view) {
   const facts = {};
   for (const key of ['state', 'scope', 'status', 'pendingApprovals', 'waiting', 'plan', 'reportedSteps',
     'deviceId', 'admissionGeneration', 'activeTurnVerified', 'task', 'overall',
-    'planStale', 'planPartial', 'activity', 'verification', 'cursor', 'continuation', 'nativeError', 'nativeErrorDetails', 'terminalUnconfirmed']) {
+    'stepSequence', 'planTruncated', 'planStale', 'planPartial', 'activity', 'verification', 'cursor', 'continuation',
+    'nativeError', 'nativeErrorDetails', 'terminalUnconfirmed']) {
     if (own(view, key)) facts[key] = view[key];
   }
   if (view.terminalUnconfirmed && terminal.has(view.status)) {
@@ -210,7 +219,7 @@ function eventEvidence(page, scope, view, notices, activity, itemKey) {
   function readSteps(entry) {
     const snapshot = stepSnapshot(entry.message);
     if (!snapshot) return;
-    applySteps(view, snapshot);
+    applySteps(view, snapshot, entry.sequence);
     const afterGap = page.windowGap === true && time(page.window?.first) && entry.sequence >= page.window.first;
     if (!snapshot.planPartial && (!windowGap || afterGap)) planUncertain = false;
   }
@@ -223,6 +232,10 @@ function eventEvidence(page, scope, view, notices, activity, itemKey) {
   for (const entry of page.messages) {
     const { method, params } = entry.message ?? {};
     if (entry.truncated) {
+      if (method === 'turn/plan/updated' && params?.threadId === scope.threadId &&
+          params.turnId === scope.turnId && time(entry.sequence)) {
+        applySteps(view, { planTruncated: true }, entry.sequence);
+      }
       if (params?.turnId === undefined || params.turnId === scope.turnId) {
         notices.add('gap');
         notices.add('eventTruncated');
@@ -259,7 +272,7 @@ function eventEvidence(page, scope, view, notices, activity, itemKey) {
         ...(itemStatuses.has(params.item.status) && { status: params.item.status }) };
       observeActivity(activity, itemKey, params.item.id, event, entry.sequence);
       if (method === 'item/completed') {
-        if (!view.plan) readSteps(entry);
+        if (!view.plan && !view.planTruncated) readSteps(entry);
         view.result = finalMessage(params.item) ?? view.result;
         if (params.item.type === 'commandExecution' && ['completed', 'failed'].includes(params.item.status) &&
             Number.isSafeInteger(params.item.exitCode)) {
@@ -370,6 +383,8 @@ export async function readProgress(scope, cursor, reads, resume) {
     view.plan = resume.plan;
     view.planPartial = resume.planPartial === true;
   } else if (resume?.reportedSteps) view.reportedSteps = resume.reportedSteps;
+  if (resume?.planTruncated) view.planTruncated = true;
+  if (time(resume?.stepSequence)) view.stepSequence = resume.stepSequence;
   let verified = !!resume?.terminal || resume?.conflict === true;
   let terminalGap = resume?.terminalGap === true;
   let historyGap = resume?.historyGap === true;
@@ -382,7 +397,7 @@ export async function readProgress(scope, cursor, reads, resume) {
     // Restore evicted steps only as history. Never advance the event cursor or verify a Turn from them.
     if (page.windowGap) {
       const retained = reads.retainedSteps?.();
-      if (retained && retained.sequence < page.window?.first) applySteps(view, retained.snapshot);
+      if (retained && retained.sequence < page.window?.first) applySteps(view, retained.snapshot, retained.sequence);
     }
     const evidence = eventEvidence(page, scope, view, notices, activity, reads.itemKey);
     planUncertain = evidence.planUncertain ?? planUncertain;
@@ -404,7 +419,7 @@ export async function readProgress(scope, cursor, reads, resume) {
   }
   if (page.hasMore) notices.add('eventMore');
   const lostEvents = notices.has('eventTruncated') || notices.has('gap');
-  if (page.hasMore || lostEvents || planUncertain) {
+  if (page.hasMore || lostEvents || planUncertain || view.planTruncated) {
     view.planStale = true;
     if (view.verification) view.verification.prior = true;
   }
@@ -473,12 +488,15 @@ export async function readProgress(scope, cursor, reads, resume) {
     if (notices.has('conflictingDuration')) checkpoint.durationConflict = true;
     if (view.plan) Object.assign(checkpoint, { plan: view.plan, planPartial: view.planPartial, planUncertain });
     else if (view.reportedSteps) Object.assign(checkpoint, { reportedSteps: view.reportedSteps, planUncertain });
+    if (view.planTruncated) checkpoint.planTruncated = true;
+    if (time(view.stepSequence)) checkpoint.stepSequence = view.stepSequence;
     if (provisional || conflict) Object.assign(checkpoint, { provisional, conflict, terminalGap, ...(historyGap && { historyGap }) });
     if (activity) checkpoint.activity = { open: [...activity.open], last: activity.last, incomplete: activity.incomplete };
     // Keep the existing terminal, history and plan checkpoint if the optional activity facts do not fit.
     let position = sealCheckpoint(reads, scope, checkpoint);
     if (!position && checkpoint.reportedSteps) {
       delete checkpoint.reportedSteps;
+      delete checkpoint.stepSequence;
       position = sealCheckpoint(reads, scope, checkpoint);
     }
     if (!position && activity) {
@@ -491,11 +509,6 @@ export async function readProgress(scope, cursor, reads, resume) {
       delete view.cursor;
       notices.add('historyUnavailable');
     }
-  }
-  // Preview missing history without advancing the checkpoint or replacing a continuous paged list.
-  if (page.hasMore && !view.plan && !view.reportedSteps) {
-    const retained = reads.retainedSteps?.();
-    if (retained && retained.sequence <= page.window?.last) applySteps(view, retained.snapshot);
   }
   // Keep terminal evidence in the checkpoint without reporting isolated success.
   if (threadFault && (view.status === 'completed' || view.status === 'inProgress')) view.status = 'unknown';
