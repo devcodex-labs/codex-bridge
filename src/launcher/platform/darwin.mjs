@@ -150,6 +150,8 @@ export function createDarwin({ invoke = system, uid = process.getuid?.(), home, 
   const ctl = (...args) => invoke('launchctl', args, args[0] === 'bootout' ? 35000 : 5000);
   const unavailable = () => new LauncherError('service-manager-unavailable',
     'Use a macOS user launchd session or run start --foreground in a terminal');
+  const missingDomain = (error, mode) => error.code === 112 || (mode === 'autostart' && error.code === 125 &&
+    /Could not print domain: 125: Domain does not support specified action\./.test(error.stderr ?? ''));
 
   async function prerequisites({ allowForeground = false, login = false } = {}) {
     try {
@@ -190,10 +192,13 @@ export function createDarwin({ invoke = system, uid = process.getuid?.(), home, 
     try {
       output = (await ctl('print', job.service)).stdout;
     } catch (error) {
-      if (error.code !== 113) throw unavailable();
-      // 113 is used for both missing domains and missing services.
-      const exists = await ctl('print', domain(mode)).then(() => true, cause => {
-        if (cause.code === 113) return false;
+      if (error.code !== 113 && !missingDomain(error, mode)) throw unavailable();
+      // Confirm a missing job against its domain, including headless sessions.
+      const exists = await ctl('print', domain(mode)).then(() => {
+        if (error.code !== 113) throw unavailable();
+        return true;
+      }, cause => {
+        if (cause.code === 113 || missingDomain(cause, mode)) return false;
         throw unavailable();
       });
       return { ...job, input, exists, saved: saved !== null, loaded: false, idle: true, pid: 0 };

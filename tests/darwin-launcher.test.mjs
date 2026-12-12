@@ -87,7 +87,9 @@ test('Darwin simulated launchctl separates manual registration, login intent and
       return {};
     }
     if (name.startsWith('gui/')) {
-      if (!gui || name.includes('.login')) missing();
+      if (!gui) throw Object.assign(new Error('headless'), { code: 125,
+        stderr: 'Could not print domain: 125: Domain does not support specified action.' });
+      if (name.includes('.login')) missing();
     }
     if (name.endsWith('.manual')) {
       if (!service) missing();

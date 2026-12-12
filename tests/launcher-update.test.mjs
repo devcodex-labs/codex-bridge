@@ -82,6 +82,8 @@ test('read-only check, equal version and network failures never stage or write',
   await assert.rejects(officialVersion(undefined, { request: async () => { throw new Error('synthetic network failure'); } }), /unavailable/);
   await assert.rejects(officialVersion(undefined, { env: { NPM_CONFIG_REGISTRY: 'https://example.invalid' }, request }),
     /update-registry-unsupported/);
+  await assert.rejects(officialVersion(undefined, { env: { NODE_TLS_REJECT_UNAUTHORIZED: '0' }, request }),
+    /update-registry-tls-unverified/);
 });
 
 test('registry metadata or archive mismatch is rejected before npm', async () => {
@@ -106,10 +108,16 @@ test('downgrade requires local TTY confirmation and respects a declined prompt',
     const io = terminal(true);
     const answer = runUpdate(command, { ...options, io });
     const checked = assert.rejects(answer, expected);
-    io.stderr.once('data', line => {
-      assert.match(String(line), /Downgrade Codex Bridge from 1.1.2 to 1.1.0/);
-      io.stdin.write(choice + '\n');
-    });
+    let display = '';
+    const respond = chunk => {
+      display += chunk;
+      if (display.includes('[y/N]')) {
+        io.stderr.off('data', respond);
+        assert.match(display, /Downgrade Codex Bridge from 1.1.2 to 1.1.0/);
+        setImmediate(() => io.stdin.write(choice + '\n'));
+      }
+    };
+    io.stderr.on('data', respond);
     await checked;
   }
 });

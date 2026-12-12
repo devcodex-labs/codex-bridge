@@ -29,6 +29,7 @@ export function compareVersions(left, right) {
 }
 
 function officialRegistry(env = process.env) {
+  if (env.NODE_TLS_REJECT_UNAUTHORIZED === '0') throw new LauncherError('update-registry-tls-unverified');
   for (const [key, value] of Object.entries(env)) {
     if (/^npm_config_(?:registry|@devcodex:registry)$/i.test(key) && value &&
         value !== registry && value !== registry + '/') throw new LauncherError('update-registry-unsupported');
