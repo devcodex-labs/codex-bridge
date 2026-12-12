@@ -257,10 +257,10 @@ async function checkRegistrations(install, instance, record, adapter) {
     if (withoutHistory && await adapter.noRegistrationFiles(instance)) return;
 
     let registration;
-    try { registration = await adapter.inspectAutostart(instance); }
+    try { registration = await adapter.inspectAutostart(instance, { forUpdate: true }); }
     catch (error) {
-      if (withoutHistory && error.code === 'service-manager-unavailable' && error.busMissing &&
-          await adapter.noRegistrationFiles(instance, { busMissing: true })) return;
+      if (withoutHistory && error.code === 'service-manager-unavailable' && error.missingBusPath &&
+          await adapter.noRegistrationFiles(instance, { missingBusPath: error.missingBusPath })) return;
       throw error;
     }
     if (!['enabled', 'disabled'].includes(registration)) throw uncertainRegistration();

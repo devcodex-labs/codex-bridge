@@ -22,8 +22,8 @@ async function systemTool(name) {
   }
 }
 
-async function system(name, args, timeout = 5000) {
-  return run(await systemTool(name), args, { timeout, maxBuffer: 65536 });
+async function system(name, args, timeout = 5000, env) {
+  return run(await systemTool(name), args, { timeout, maxBuffer: 65536, env });
 }
 
 async function identity(pid) {
@@ -136,23 +136,56 @@ function unit(instance, mode, input) {
   return { directory, name, file, descriptor, contents: lines && lines.join('\n') + '\n' };
 }
 
+const localPath = file => typeof file === 'string' && path.isAbsolute(file) &&
+  path.normalize(file) === file && !/[\u0000-\u001f\u007f]/u.test(file);
+
+function queryBusPath(env) {
+  if (env.DBUS_SESSION_BUS_ADDRESS) {
+    // Only a single, literal unix:path address is evidence of a local file.
+    const address = env.DBUS_SESSION_BUS_ADDRESS;
+    const match = /^unix:path=(\/[A-Za-z0-9_./-]+)$/.exec(address);
+    return match?.[0] === address && localPath(match[1]) && !match[1].endsWith('/') ? match[1] : null;
+  }
+  if (env.XDG_RUNTIME_DIR) return localPath(env.XDG_RUNTIME_DIR) ? path.join(env.XDG_RUNTIME_DIR, 'bus') : null;
+}
+
+const pathInfo = file => lstat(file).catch(error => {
+  if (error.code === 'ENOENT') return null;
+  throw error;
+});
+
+async function absentBusPath(file) {
+  if (await pathInfo(file)) return false;
+  let protectedChild = false;
+  for (let directory = path.dirname(file); ; directory = path.dirname(directory)) {
+    const info = await pathInfo(directory);
+    if (info) {
+      if (!info.isDirectory() || ![0, process.getuid()].includes(info.uid) ||
+          ((info.mode & 0o022) && !(protectedChild && info.uid === 0 && (info.mode & 0o1000)))) return false;
+      protectedChild = true;
+    }
+    if (directory === path.dirname(directory)) return true;
+  }
+}
+
 // Bridge creates its persistent units in XDG_CONFIG_HOME and always writes
 // their descriptor first. Check the exact labels in the standard user search
 // paths as well, so on-disk overrides or leftover links keep the gate closed.
 export async function noRegistrationFiles(instance, { env = process.env, home = homedir(), systemHome = userInfo().homedir,
-  userRuntime = '/run/user/' + process.getuid(), busMissing = false } = {}) {
-  if (env.SYSTEMD_UNIT_PATH || env.DBUS_SESSION_BUS_ADDRESS) return false;
+  userRuntime = '/run/user/' + process.getuid(), missingBusPath } = {}) {
+  const configuredBus = queryBusPath(env);
+  if (env.SYSTEMD_UNIT_PATH || configuredBus === null ||
+      (missingBusPath !== undefined && missingBusPath !== configuredBus) ||
+      (env.DBUS_SESSION_BUS_ADDRESS && !missingBusPath)) return false;
   const configs = [path.join(home, '.config'), path.join(systemHome, '.config'), env.XDG_CONFIG_HOME,
     ...(env.XDG_CONFIG_DIRS || '/etc/xdg').split(':')];
   const data = [path.join(home, '.local', 'share'), path.join(systemHome, '.local', 'share'), env.XDG_DATA_HOME,
     ...(env.XDG_DATA_DIRS || '/usr/local/share:/usr/share').split(':')];
   const runtime = [env.XDG_RUNTIME_DIR, userRuntime].filter(Boolean);
-  const exists = file => lstat(file).then(() => true, error => {
-    if (error.code === 'ENOENT') return false;
-    throw error;
-  });
-  if (runtime.some(dir => !path.isAbsolute(dir)) ||
-      (!busMissing && (await Promise.all(runtime.map(dir => exists(path.join(dir, 'bus'))))).some(Boolean))) return false;
+  if (runtime.some(dir => !localPath(dir))) return false;
+  const endpoints = new Set(runtime.flatMap(dir => [path.join(dir, 'bus'), path.join(dir, 'systemd', 'private')]));
+  if (configuredBus) endpoints.add(configuredBus);
+  for (const endpoint of endpoints) if (!await absentBusPath(endpoint)) return false;
   const directories = new Set([...configs.filter(Boolean).map(dir => path.join(dir, 'systemd', 'user')),
     ...data.filter(Boolean).map(dir => path.join(dir, 'systemd', 'user')),
     ...configs.slice(0, 3).filter(Boolean).map(dir => path.join(dir, 'systemd', 'user.control')),
@@ -164,7 +197,7 @@ export async function noRegistrationFiles(instance, { env = process.env, home = 
     for (const mode of ['manual', 'autostart']) {
       const name = unitName(instance, mode);
       for (const file of [name, name + '.d', 'default.target.wants/' + name, 'default.target.requires/' + name]) {
-        if (await exists(path.join(directory, file))) return false;
+        if (await pathInfo(path.join(directory, file))) return false;
       }
     }
   }
@@ -174,13 +207,15 @@ export async function noRegistrationFiles(instance, { env = process.env, home = 
 async function unitState(name) {
   const properties = ['LoadState', 'FragmentPath', 'DropInPaths', 'MainPID', 'ControlGroup', 'ActiveState',
     'Job', 'UnitFileState', 'NeedDaemonReload', 'ExecStart'];
-  const { stdout } = await system('systemctl', ['--user', 'show', '--property=' + properties.join(','), '--', name])
+  const env = { ...process.env, LC_ALL: 'C' };
+  const queriedBus = queryBusPath(env);
+  const { stdout } = await system('systemctl', ['--user', 'show', '--property=' + properties.join(','), '--', name], 5000, env)
     .catch(error => {
       if (error.code === 1 && /^LoadState=not-found$/m.test(error.stdout ?? '')) return { stdout: error.stdout };
       const unavailable = new LauncherError('service-manager-unavailable');
-      unavailable.busMissing = error.code === 1 &&
-        /^Failed to connect to (?:user scope )?bus(?: via local transport)?: (?:No such file or directory|No medium found|Connection refused)\s*$/m
-          .test(error.stderr ?? '');
+      if (queriedBus && error.code === 1 &&
+          /^Failed to connect to (?:user scope )?bus(?: via local transport)?: (?:No such file or directory|No medium found|Connection refused)\s*$/m
+            .test(error.stderr ?? '')) unavailable.missingBusPath = queriedBus;
       throw unavailable;
     });
   const result = Object.fromEntries(stdout.trimEnd().split('\n').map(line => {
@@ -268,7 +303,10 @@ async function stopManaged(instance, record) {
   if (!idle(verified.state)) throw new LauncherError('stop-unconfirmed');
 }
 
-async function inspectAutostart(instance) {
+async function inspectAutostart(instance, { forUpdate = false } = {}) {
+  if (forUpdate && (queryBusPath(process.env) === null || process.env.SYSTEMD_UNIT_PATH)) {
+    throw new LauncherError('service-manager-unavailable');
+  }
   const input = await serviceInput(instance, 'autostart');
   const target = await ownedUnit(instance, 'autostart', input);
   if (!target.exists) return 'disabled';

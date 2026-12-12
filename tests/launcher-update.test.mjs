@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs, { chmod, copyFile, cp, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
+import { createServer } from 'node:net';
+import { promisify } from 'node:util';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import test from 'node:test';
@@ -324,7 +326,7 @@ test('Linux headless inventory permits unregistered empty and stopped foreground
   const home = path.join(root, 'home');
   const xdg = path.join(root, 'xdg');
   const runtime = path.join(root, 'runtime');
-  let nativeReads = 0, busMissing = false;
+  let nativeReads = 0, missingBusPath;
   const adapter = { identity: async () => null,
     noRegistrationFiles: (target, options) => noRegistrationFiles(target, {
       env: { XDG_CONFIG_HOME: xdg, XDG_RUNTIME_DIR: runtime }, home, systemHome: home,
@@ -332,7 +334,7 @@ test('Linux headless inventory permits unregistered empty and stopped foreground
     }),
     inspectAutostart: async () => {
       nativeReads++;
-      throw Object.assign(new Error(), { code: 'service-manager-unavailable', busMissing });
+      throw Object.assign(new Error(), { code: 'service-manager-unavailable', missingBusPath });
     } };
   const inspect = () => assertInstallationIdle(install, adapter, [instance.dataRoot]);
   await inspect();
@@ -358,9 +360,57 @@ test('Linux headless inventory permits unregistered empty and stopped foreground
   await writeFile(path.join(runtime, 'bus'), 'ambiguous manager endpoint');
   await assert.rejects(inspect(), /update-registration-unverified/);
   assert.equal(nativeReads, 3);
-  busMissing = true;
-  await inspect();
+  missingBusPath = path.join(runtime, 'bus');
+  await assert.rejects(inspect(), /update-registration-unverified/);
   assert.equal(nativeReads, 4);
+});
+
+test('Linux ties real missing-bus diagnostics to each isolated socket path', {
+  skip: process.platform !== 'linux', timeout: 25000
+}, async t => {
+  const { root, install, instance } = await updateInventory(t);
+  await mkdir(path.join(root, 'r'), { mode: 0o700 });
+  await mkdir(path.join(root, 'b'), { mode: 0o700 });
+  const runtime = path.join(root, 'r');
+  const fallback = path.join(root, 'b');
+  const missing = path.join(runtime, 'absent');
+  const script = `
+    import assert from 'node:assert/strict';
+    import { linux } from ${JSON.stringify(new URL('../src/launcher/platform/linux.mjs', import.meta.url).href)};
+    import { assertInstallationIdle } from ${JSON.stringify(new URL('../src/launcher/installation.mjs', import.meta.url).href)};
+    const { install, instance, fallback, expected, allow } = JSON.parse(process.argv[1]);
+    await assert.rejects(linux.inspectAutostart(instance, { forUpdate: true }),
+      error => error.code === 'service-manager-unavailable' && error.missingBusPath === expected);
+    const adapter = { ...linux, noRegistrationFiles: (item, options) => linux.noRegistrationFiles(item, {
+      home: process.env.HOME, systemHome: process.env.HOME, userRuntime: fallback, ...options
+    }) };
+    const idle = assertInstallationIdle(install, adapter, [instance.dataRoot]);
+    if (allow) await idle;
+    else await assert.rejects(idle, /update-registration-unverified/);
+  `;
+  const runChild = (address, expected, allow) => promisify(execFile)(process.execPath,
+    ['--input-type=module', '-e', script, JSON.stringify({ install, instance, fallback, expected, allow })], {
+      env: { PATH: '/usr/bin:/bin', HOME: root, XDG_RUNTIME_DIR: runtime, ...(address && { DBUS_SESSION_BUS_ADDRESS: address }) },
+      timeout: 10000, cwd: root
+    });
+  await runChild('unix:path=' + missing, missing, true);
+  await runChild('unix:path=' + missing + ';unix:path=' + missing + '2', undefined, false);
+
+  let accepted = 0;
+  const server = createServer(socket => { accepted++; socket.destroy(); });
+  await new Promise((resolve, reject) => server.once('error', reject).listen(path.join(fallback, 'bus'), resolve));
+  try {
+    await runChild(undefined, path.join(runtime, 'bus'), false);
+    assert.equal(accepted, 0, 'the configured query must not contact the alternate fixture');
+  } finally { await new Promise(resolve => server.close(resolve)); }
+
+  for (const value of ['autolaunch:', 'tcp:host=127.0.0.1', 'unix:abstract=x', 'unix:path=' + missing + '\n']) {
+    assert.equal(await noRegistrationFiles(instance, { env: { DBUS_SESSION_BUS_ADDRESS: value },
+      home: root, systemHome: root, userRuntime: fallback, missingBusPath: missing }), false);
+  }
+  await symlink(path.join(root, 'unknown'), path.join(fallback, 'bus'));
+  assert.equal(await noRegistrationFiles(instance, { env: { XDG_RUNTIME_DIR: runtime },
+    home: root, systemHome: root, userRuntime: fallback, missingBusPath: path.join(runtime, 'bus') }), false);
 });
 
 test('only an idle, native-verified login registration in another prefix is excluded', async t => {
