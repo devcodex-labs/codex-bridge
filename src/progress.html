@@ -517,22 +517,40 @@
     item.textContent = text;
     return item;
   }
-  // Presentation only. Keep the original evidence and re-localize on every render.
+  // Presentation only. Recognize structured fragments even inside a caption.
+  // A route parameter, generic type or API name alone is ordinary label text.
   const machineFormats = [
-    /[\r\n{}]|^\[\s*(?:[\d"'\[\]-]|true|false|null)|["'][\w.-]+["']\s*:/,
-    /~~~|\x60{3}|<\/?[a-z][^>]*>/i,
-    /^(?:diff --|index [\da-f]+\.\.|@@|[+-]{3}\s|[+-]\s|\*\*\* (?:Begin|End) Patch)/i,
+    /[\r\n]|\{(?![\w.-]+\})|["'][\w.-]+["']\s*:/,
+    /\[\s*(?:["'\[\]]|-?\d+(?:\.\d+)?\s*[,\]]|(?:true|false|null)\b)/,
+    /~~~|\x60{3}|<\/[a-z]|<[a-z][\w:-]*\s+[^>]*=|^<[a-z][\w:-]*\s*\/?>$/i,
+    /^(?:diff --|index [\da-f]+\.\.|@@|[+-].|\*\*\* (?:Begin|End|Add|Update|Delete|Move)\b)/i,
     /^(?:\[?\d{4}-\d\d-\d\d[T ]\d\d:|\[?\d\d:\d\d:\d\d|Traceback |at \S+ \()/,
-    /^(?:TRACE|DEBUG|INFO|WARN|ERROR|FATAL)\s/,
-    /^\[?(?:trace|debug|info|warn|error|fatal)[:\]]/i,
-    /^[+-]?(?:const|let|var|def|function|class|import|export)\s+\w+.*[=;:(]|=>|^[\w.]+(?:\s*=|\()/,
-    /^(?:[$#>]\s|npm (?:run|test|ci|install)\b|git (?:diff|status|show|log|add|commit)(?:$| -)|(?:npx|node|python3?|bash|pwsh|curl) [-\w./])/,
+    /(?:^|[\s:：])[\w.]*(?:Error|Exception)(?: \[\w+\])?:/,
+    /^(?:const|let|var|def|function|class|import|export)\s+\w+.*[=;:(]|=>|^[\w.]+\s*=/,
+    /^[\w.]+\((?:[^()]|\([^()]*\))*\)\s*;?$/,
     /\bCB_[A-Z0-9_]+|<\||\[\[|^\[(?:x|>| |internal|tool)\]|^\((?:authorized-wait|needs-approval)\)/i,
-    /^(?:tool(?:_call|_result)?|arguments|result|stdout|stderr)\s*[:=]/i
+    /^(?:tool(?:_call|_result)?|tools\/call|arguments|result|stdout|stderr)\s*[:=]/i
   ];
+  function logLine(value) {
+    const level = /^(?:TRACE|DEBUG|INFO|WARN|ERROR|FATAL)\s/.test(value) ||
+      /^\[?(?:trace|debug|info|warn|error|fatal)[:\]]/i.test(value);
+    if (!level) return false;
+    // A severity label can also be the subject of a check. Keep structured log fields hidden.
+    return /\w+=|:\S/.test(value) || !/(?:日志|级别|\blog(?:s|ging)?\s+\w+)/i.test(value);
+  }
+  // Prefer argument structure over a command name at the start of a sentence.
+  function commandLine(value) {
+    if (/^[$#>]\s|\s--?[\w-]+(?:=\S+)?\s+--?[\w-]/.test(value)) return true;
+    const invocation = /(?:^|[\s:：])(?:git|npm|npx|node|python3?|bash|pwsh|curl|cat|ls|rg|pytest|cargo|go)\s+(.+)$/.exec(value);
+    if (!invocation) return false;
+    const args = invocation[1];
+    return /(?:^|\s)--\s|[/\\]\S+$|\.\w+["']?$/.test(args) ||
+      /(?:^|\s)--?[\w-]+(?:[= ](?:[\w.-]+|".+"|'.+'))?$/.test(args) ||
+      /^(?:run \S+|install(?: [\w@.-]+)*|test|ci|diff|status|show|log)$/.test(args);
+  }
   function displayText(text) {
     const value = text.trim();
-    return machineFormats.some(pattern => pattern.test(value)) ? label('omitted') : text;
+    return machineFormats.some(pattern => pattern.test(value)) || logLine(value) || commandLine(value) ? label('omitted') : text;
   }
   function stepRow({ step, status }, index, live, waiting, reported = false) {
     const item = document.createElement('li');

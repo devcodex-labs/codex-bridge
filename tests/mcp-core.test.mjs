@@ -10,7 +10,8 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { startMcp } from '../src/mcp.mjs';
 import { readDeployment } from '../src/deployment.mjs';
-import { progressContinuations, progressFacts, readProgress } from '../src/progress.mjs';
+import { progressContinuations, progressFacts, readProgress, stepSnapshot } from '../src/progress.mjs';
+import { handoffSaveInput } from '../src/task-handoff.mjs';
 import { loadProtocol } from '../src/protocol.mjs';
 import { canonicalJson } from '../src/browser-approval.mjs';
 import Ajv from 'ajv';
@@ -2601,14 +2602,14 @@ async function refreshProgressCard(host, data) {
   await done;
 }
 
-function assertNoMachineText(host) {
+function assertNoMachineText(host, forbidden = ['MACHINE_SAMPLE', 'CB_STEPS_V1']) {
   function check(node) {
     for (const value of [node.textContent, node.title, node.ariaLabel, ...node.attributes.values()]) {
-      assert.doesNotMatch(String(value), /MACHINE_SAMPLE|CB_STEPS_V1/);
+      for (const text of forbidden) assert.ok(!String(value).includes(text));
     }
     node.children.forEach(check);
   }
-  assert.doesNotMatch(host.document.title, /MACHINE_SAMPLE/);
+  for (const text of forbidden) assert.ok(!host.document.title.includes(text));
   host.nodes.forEach(check);
 }
 
@@ -2657,6 +2658,101 @@ test('progress refresh distinguishes technical descriptions from machine syntax'
     assert.equal(host.nodes.get('stage').textContent, expected[0]);
     assertNoMachineText(host);
   }
+});
+
+const testCommand = 'pytest -q --disable-warnings --maxfail 1';
+const embeddedMaterial = [
+  '结果数组：[1, 2, 3]', '命令输出 ["first","second"]', '+return value;', '-oldValue = 1;',
+  'git diff src/progress.html', 'TypeError: Cannot read properties of undefined', testCommand, '*** Update File: src/progress.html'
+];
+const technicalLabels = [
+  'npm test 结果复核', '检查 /api/users/{id} 接口路径兼容性', 'List<T> 泛型兼容性',
+  'JSON.parse() 接口兼容性', 'INFO 日志脱敏检查', '复核 JSON 返回值', '检查 HTTP 404 处理', 'Review git diff output'
+];
+for (const [kind, names, omit] of [
+  ['embedded machine material', embeddedMaterial, true],
+  ['technical labels', technicalLabels, false],
+  ['machine variants', ['返回值为 [true, false, null]', '执行：cargo test --all --quiet', 'cat ./src/progress.html',
+    'Uncaught RangeError: Invalid array length', 'java.lang.IllegalStateException: failed',
+    '*** Add File: demo.md', '*** Delete File: old.md', '+export default value'], true],
+  ['command and log variants', ['git diff --stat', '运行：node --test tests/sample.mjs', 'pytest --maxfail 1 -q',
+    'runner --quiet --coverage', 'TypeError [ERR_INVALID_ARG_TYPE]: expected a number',
+    'console.log(JSON.stringify(values))', 'INFO 日志 requestId=sample', '结果：[0]'], true],
+  ['descriptions with punctuation', ['Review --json and --verbose compatibility', 'node --test 参数 --watch 兼容性检查',
+    'GET /v1/{itemId} 路径检查', 'Array<string> 兼容性', 'JSON.parse() 兼容性检查 (API)',
+    '[INFO] 日志脱敏检查', 'WARN 与 ERROR 日志检查', 'npm test / CI 结果复核'], false],
+  ['label variants', ['node --test 结果复核', 'API(/v1/items) 兼容性检查', 'Map<string, List<T>> 兼容性',
+    'JSON.parse(text) compatibility review', 'ERROR log redaction checks', '接口参数 (可选) 检查',
+    '检查 API /v1/items 路径', 'npm test results review'], false]
+]) test('progress displays native steps and history appropriately for ' + kind, async t => {
+  const plan = names.map((step, i) => ({ step, status: i === 1 ? 'inProgress' : i === 0 ? 'completed' : 'pending' }));
+  const initial = progressResult({ plan }).structuredContent;
+  const host = await openProgress(t, undefined, progressText(initial));
+  const n = id => host.nodes.get(id);
+  function check(placeholder) {
+    const expected = omit ? names.map(() => placeholder) : names;
+    assert.deepEqual(n('plan').children.map(row => row.children[1].textContent), expected);
+    if (!n('stageSection').hidden) assert.equal(n('stage').textContent, expected[1]);
+    if (omit) assertNoMachineText(host, names);
+  }
+  assert.equal(n('stageSection').hidden, false);
+  assert.equal(n('planCount').textContent, '已完成 1 / 8');
+  assert.deepEqual(n('plan').children.map(row => row.getAttribute('data-step')), plan.map(item => item.status));
+  check('已省略技术内容');
+  host.selectLanguage('en');
+  check('Technical content omitted');
+  await refreshProgressCard(host, { status: 'completed' });
+  assert.equal(n('planSection').hidden, false);
+  check('Technical content omitted');
+  assert.deepEqual(initial.plan.map(item => item.step), names);
+});
+
+test('progress filters a valid multi-option command across executor and overall labels', async t => {
+  const task = { projectId: 'demo', taskKey: 'layout', bindingRevision: 1 };
+  const deviceId = 'a'.repeat(64), id = 'c60e5396-1413-4c84-9fe9-d1e149baa306';
+  const report = stepSnapshot({ method: 'item/completed', params: { item: { type: 'agentMessage', phase: 'commentary',
+    text: 'CB_STEPS_V1\n[x] npm test 结果复核\n[>] ' + testCommand + '\n[ ] INFO 日志脱敏检查' } } });
+  assert.equal(report.reportedSteps[1].step, testCommand);
+  const { request } = handoffSaveInput.parse({ expectedDeviceId: deviceId, ...task, threadId: id, cwd: '/project',
+    expectedRevision: 1, request: {
+      requirements: { revision: 1, digest: deviceId, goal: testCommand, limits: 'Local', stop: 'Review' },
+      candidate: { revision: 1, commit: 'a'.repeat(40), tree: 'b'.repeat(40), diffDigest: deviceId, untrackedDigest: deviceId },
+      hostReport: { basis: deviceId, status: 'waiting', waitingFor: testCommand, todo: [testCommand],
+        steps: [{ name: testCommand, status: 'active' }, { name: 'JSON.parse() 兼容性检查', status: 'done' }],
+        evidence: [{ basis: deviceId, role: 'author', scope: testCommand, threadId: id, turnId: id,
+          referenceDigest: deviceId, kind: 'received' }] }
+    } });
+  const { status, waitingFor, steps, todo, evidence } = request.hostReport;
+  const overall = { revision: 1, goal: request.requirements.goal, status, waitingFor, steps, todo, needsReconciliation: false,
+    groups: evidence.map(({ scope, role, kind }) => ({ session: 1, scope, role, kinds: [kind] })) };
+  const data = { deviceId, admissionGeneration: 'first', task, overall, ...report };
+  const host = await openProgress(t, undefined, progressText(progressResult(data).structuredContent));
+  const n = key => host.nodes.get(key);
+  assert.equal(n('stage').textContent, '已省略技术内容');
+  assert.equal(n('planCount').textContent, '已完成 1 / 3');
+  assert.deepEqual(n('plan').children.map(row => row.children[1].textContent),
+    ['npm test 结果复核', '已省略技术内容', 'INFO 日志脱敏检查']);
+  const forbidden = ['pytest', 'disable-warnings', 'maxfail'];
+  assertNoMachineText(host, forbidden);
+  await host.click('overallTask');
+  assert.match(host.html, /id="overall"[^>]*aria-labelledby="overallGoal"/);
+  function checkOverall(placeholder) {
+    assert.equal(n('overall').hidden, false);
+    for (const key of ['overallGoal', 'overallState', 'overallSteps', 'overallTodo', 'overallGroups']) {
+      assert.ok(n(key).textContent.includes(placeholder), key);
+    }
+    assert.match(n('overallSteps').textContent, /JSON\.parse\(\) 兼容性检查/);
+    assertNoMachineText(host, forbidden);
+  }
+  checkOverall('已省略技术内容');
+  host.selectLanguage('en');
+  checkOverall('Technical content omitted');
+  await refreshProgressCard(host, data);
+  checkOverall('Technical content omitted');
+  await host.click('currentTask');
+  await refreshProgressCard(host, { deviceId, admissionGeneration: 'first', status: 'completed' });
+  assert.match(n('plan').textContent, /Technical content omitted/);
+  assertNoMachineText(host, forbidden);
 });
 
 test('progress omits machine text from executor reports and all overall labels', async t => {
