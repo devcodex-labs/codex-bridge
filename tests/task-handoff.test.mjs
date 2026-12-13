@@ -412,6 +412,8 @@ test('SDK handoff tools require all dependencies and keep registry actions uncha
     const readOnlyHint = name === readTool;
     assert.deepEqual(annotations, { readOnlyHint, idempotentHint: readOnlyHint, destructiveHint: false, openWorldHint: false });
     assert.equal(inputSchema.additionalProperties, false);
+    // Host validators may reject Unicode property escapes in JSON Schema patterns.
+    assert.doesNotMatch(JSON.stringify(inputSchema), /\\[pP]\{/);
     assert.ok(inputSchema.required.includes('expectedDeviceId'));
     assert.ok(inputSchema.properties.request.anyOf.every(branch => branch.additionalProperties === false));
     assert.ok(description.length <= 512);
@@ -434,6 +436,7 @@ test('SDK handoff loopback creates and resets reports, preserves unknowns and ne
   const call = async (name, args) => (await client.callTool({ name, arguments: args })).structuredContent;
   const get = (args = read) => call(readTool, args);
   const put = (args = save) => call(saveTool, args);
+  save.request.preference = { model: '模型/gpt-6.3_astra', effort: 'high' };
   assert.deepEqual((await get(discover)).items, []);
   assert.equal((await put()).state, 'blocked');
   await assert.rejects(access(f.dir), { code: 'ENOENT' });
@@ -453,6 +456,7 @@ test('SDK handoff loopback creates and resets reports, preserves unknowns and ne
   assert.equal((await put()).revision, 2);
   const found = await get();
   assert.equal(found.basis, first.basis);
+  assert.deepEqual(found.record.preference, save.request.preference);
   assert.deepEqual(found.record.hostReport, report);
   assert.equal((await get(discover)).items[0].needsReconciliation, true);
   assert.deepEqual((await get({ ...discover, request: { action: 'discover', afterTaskKey: save.taskKey } })).items, []);
@@ -510,6 +514,12 @@ test('SDK handoff rejects malformed and foreign input without echoing keys, valu
     await reject(name, { ...args, expectedDeviceId: hash('b') }, 'blocked');
   }
   await reject(saveTool, { ...save, expectedRevision: undefined });
+  for (const goal of [' leading', 'trailing ', 'bad/name', 'bad\nlabel', 'x'.repeat(181)]) {
+    await reject(saveTool, { ...save, request: { ...save.request, requirements: { ...save.request.requirements, goal } } });
+  }
+  for (const field of ['preference', 'restore']) {
+    await reject(saveTool, { ...save, request: { ...save.request, [field]: { model: 'bad:model', effort: 'high' } } });
+  }
   await reject(readTool, { ...read, request: { ...read.request, action: 'save' } });
   await reject(saveTool, { ...save, request: { ...save.request, resetBinding: true } });
   await reject(saveTool, { ...save, request: { ...save.request, requirements: { ...save.request.requirements, ...extra } } });

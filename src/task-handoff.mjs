@@ -12,11 +12,16 @@ const fits = row => Buffer.byteLength(JSON.stringify(row)) <= 16 * 1024;
 const revision = z.int().positive();
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const gitId = z.string().regex(/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/);
-const label = z.string().min(1).max(180).regex(/^[\p{L}\p{M}\p{N} .,_()，。、（）-]+$/u).refine(s => s.trim() === s);
+// Keep Unicode property checks in Zod. MCP hosts may reject these escapes
+// in JSON Schema patterns, which cannot carry the JavaScript /u flag.
+const label = z.string().min(1).max(180)
+  .refine(s => s.trim() === s && /^[\p{L}\p{M}\p{N} .,_()，。、（）-]+$/u.test(s))
+  .describe('Trimmed text with letters, marks, numbers, spaces or punctuation .,_()，。、（）-');
 // The SDK formats validation errors before the tool callback. Do not echo unknown keys.
 const fields = shape => z.strictObject(shape, { error: 'Invalid handoff fields' });
 const model = fields({
-  model: z.string().min(1).max(256).regex(/^[\p{L}\p{N}._/-]+$/u),
+  model: z.string().min(1).max(256).refine(s => /^[\p{L}\p{N}._/-]+$/u.test(s))
+    .describe('Model identifier with letters, numbers or ._/-'),
   effort: z.string().max(64).regex(/^[a-z][a-z0-9_-]*$/)
 });
 const domain = { deviceId: deviceIdentifier, projectId: taskScope.projectId, cwd: taskScope.cwd };
