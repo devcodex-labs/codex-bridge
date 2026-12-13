@@ -79,18 +79,25 @@ const planReview = 'For Plan review, read the full plan.text or complete proposa
   'Progress steps and native completion cannot replace the proposal. Independently check requirements, necessity, scope, compatibility, failure recovery and acceptance criteria.';
 const executionReview = 'For review-only requests, do not implement. After Plan, proceed only if review passed and implementation is authorized. Verify the original Thread is idle, then explicitly set mode "default" on the next turn/start. ' +
   'Review the actual candidate diff, tests, fixes and reruns of original failures. Distinguish read-only assistance from native Review. Bridge does not expose review/start.';
-const parallelWork = 'Independent investigations may overlap. Only the designated writer may edit. Serialize dependent steps and shared writes. Match each role’s actual input and original evidence to the same commit and working tree changes, including untracked files. ' +
+const parallelWork = 'Only independent investigations may overlap. Only the designated writer may edit the project. Serialize dependent steps and shared writes. Match each role’s actual input and original evidence to the same commit and working tree changes, including untracked files. ' +
   'Required parallel work needs at least two distinct Threads and evidence of overlapping execution. Leave missing evidence pending and report it. Never silently substitute serial work.';
-const workflowGuidance = [workflow, planReview, executionReview, parallelWork,
+const focusedWork = 'Scope work and review by impact and risk. When authorized, fix simple bugs directly and verify with targeted tests. Batch related fixes and tests. Do not add review rounds by default. Fix confirmed blockers, list optional suggestions separately and report scope or budget overruns.';
+const sharedBrief = 'Threads do not automatically share context. Supply the full authorized requirements for the task on first use, for each new participant or Thread, when requirements change or whenever context is lost or uncertain. Send each Thread the same versioned text, its role, scope, candidate, exclusions and acceptance counterexample. ' +
+  'Only in the same verified Thread with intact context and unchanged revision and text digest may you cite the verified original Thread, Turn, revision and digest plus the exact delta, current candidate and acceptance criteria. Verify the actual delta verbatim and recheck understanding. Summaries, hashes and handoffs cannot replace the initial text, authorization or acceptance. ' +
+  'If scope, requirements or code change, pause affected work, reject stale results and recheck. Rebind affected evidence on scope, baseline or diff changes even at the same HEAD. Reuse only demonstrably unaffected conclusions.';
+const workflowGuidance = [workflow, focusedWork, planReview, executionReview, parallelWork, sharedBrief,
   'Respect refusals and cancellations. After a timeout, reconcile any possible send in the original scope. An old card cannot control a later Turn.'
 ].join(' ');
 const modelCatalog = 'On the target device and current epoch, read bridge/status defaultModel and defaultReasoningEffort and every model/list page using nextCursor as cursor (includeHidden defaults to false). Distinguish the native catalog default from device settings. Use the selected model’s supportedReasoningEfforts[].reasoningEffort without a fixed list. For hight suggest high without autocorrecting.';
 const modelChoice = 'Use the latest explicit instruction, then confirmed stage settings, then existing Thread values or new Thread device defaults. Only thread/start applies device defaults. thread/resume preserves existing settings. Leave an unspecified new Thread model to Codex. Never switch by inferred complexity. ' +
-  'Only for an unresolved choice before deep review or at implementation confirmation, show device, device and catalog defaults, recommendation, selection, scope, confirm and cancel. Suggest xhigh for deep review or high for implementation only if supported. ' +
+  'Only for an unresolved choice before deep review or at implementation confirmation, show device, device and catalog defaults, recommendation, selection, scope, confirm and cancel. Where supported, recommend high by default for all bug fixes, routine development and focused rechecks, and xhigh for high-risk or architectural deep reviews. Never auto-downgrade to medium for simplicity, quota or time. ' +
   'Prefer linked host controls or offer model then supported effort, including by text. Clear incompatible effort on model change. Suggestions and preselection are not confirmation. Do not prompt again for a confirmed stage. ' +
   'Selection covers only the next Codex stage on that device, grants no implementation permission and changes neither ChatGPT nor device configuration. Cancellation, no submission, timeout or expiry means no dispatch.';
 const modelDispatch = 'Before sending, recheck device, epoch, Thread scope and current catalog pair per Thread, including parallel work. Pause only affected new dispatches on stale, unknown or incompatible choices. Do not infer a model from a missing default. ' +
   'Separate selection, request, timestamped thread/read values (missing means unknown) and actual outcome. Overrides persist in that Thread. For a temporary change, verify and record prior values first and restore explicitly on the next authorized turn/start unless superseded. Never send an empty Turn. Neither turn/steer nor progress reads change settings.';
+const turnTiming = 'For timing requests use bounded reads in the authorized scope. Terminal durationMs is total Turn time, not reasoning time. Check durationSource (native or timestamps estimate). Zero is valid. Running elapsedMsAtRead is an estimate.';
+const timingReport = turnTiming + ' Use thread/turns/list startedAt and completedAt in Unix seconds, thread/items/list startedAtMs, completedAtMs and command durationMs in milliseconds. Verify scope and normalize units before subtraction. Mark missing, conflicting, truncated or out-of-scope evidence unknown. ' +
+  'Separate stage wall time from summed execution. Do not double-count overlapping Turns or commands. Gaps cannot identify user, network or host delays. Report host send/receive times only if observed. Give separate test and authorized CI timings with actual results and count verified review rounds. Count only complete readable input or verified full history in labeled UTF-8 bytes or characters. Never infer speedup from a single run.';
 const instructions = [
   // Keep the essentials together for hosts that preview only the first 512 characters.
   'The host independently analyzes requirements and architecture and judges acceptance. Codex executes. Bridge checks scope. Refresh is read-only. Writes need authorization. Never replay unknown writes. One writer.',
@@ -99,13 +106,12 @@ const instructions = [
   workflowGuidance,
   modelChoice, modelCatalog, modelDispatch,
   'Question necessity and scope. Review sources and decide from evidence.',
-  stepDispatch, stepEvidence,
+  stepDispatch, stepEvidence, timingReport,
   'Use authorized requirements, source, diffs and test evidence directly when available. Ask Codex for scoped original evidence when needed. Delegation, summaries, review votes and native completion cannot establish an independent host judgment. State material evidence gaps and choose extra verification according to risk and the evidence needed.',
   'Codex performs native local execution, tests and verification, and can assist analysis, challenge assumptions and implement changes. Bridge discovers capabilities and relays scoped native facts and interactions.',
-  'For shared tasks, supply the full authorized requirements. Threads do not automatically share context. Send each Thread the same versioned text, its role, scope, candidate, exclusions and acceptance counterexample. Link the task to the requirements revision and text digest, commit, tree and working changes. Keep registry revision separate. Link each role to its original Thread and Turn.',
-  'If requirements or code change, pause affected work, reject stale results and recheck.',
+  'Link the task to the requirements revision and text digest, commit, tree and working changes. Keep registry revision separate. Link each role to its original Thread and Turn.',
   'Before shared work, compare each actual input verbatim with the intended text via scoped history. Check understanding separately. Readers return evidence only. Pause on gaps or conflicts. Send changes to affected participants and verify again. Ordinary reads and single steps need no extra tracking.',
-  'Use text or a table for ordinary reads, short work and already-authorized actions. Keep going within unchanged authorization. For an unresolved real decision, show the evidence first, then offer supported choices with exact targets, scope and consequences. Use host capabilities for decisions, blocking diagnostics, comparisons, summaries and delivery, with text as a fallback.',
+  'Use text or a table for ordinary reads, short work and already-authorized actions. Continue within unchanged authorization only in an active, capable host session. Never promise unattended follow-up. For an unresolved real decision, show the evidence first, then offer supported choices with exact targets, scope and consequences. Use host capabilities for decisions, blocking diagnostics, comparisons, summaries and delivery, with text as a fallback.',
   'Use Thread resource cards only for explicit viewing or management, scoped to the original Connector, device and epoch. Report ordinary counts in text. Release requires a fixed selection and explicit authorization.',
   writeConfirmation,
   'Simple tasks can run directly in Default when the chosen workflow permits. Plan is native planning, Goal is a persistent Thread-level objective, and Review is native code review.',
@@ -121,7 +127,7 @@ const tools = [
     'If bridge/status lists collaborationMode/list, query it with empty params for the native Plan and Default presets. ' +
     'If thread/goal/get is listed, read Goal metadata using an admitted threadId and current epoch. ' +
     'thread/read defaults to metadata only and can include the read-only artifactDirectory. ' +
-    'Page native history with thread/turns/list or thread/items/list. For a partial result, follow recovery using the original native page position. ' + planReview,
+    'Page native history with thread/turns/list or thread/items/list. For a partial result, follow recovery using the original native page position. ' + planReview + ' ' + timingReport,
     z.object({ method: id, params: params.optional(), expectedEpoch: id.optional(), expectedDeviceId: deviceIdentifier.optional() }).strict()],
   ['codex_call', 'call', false,
     'Execute an allowed native request. Use an explicit epoch and unique requestKey. Accepted write receipts are retained for 30 minutes after completion. Reconcile an expired or unknown write before taking another action. ' +
@@ -270,7 +276,7 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
         z.strictObject({ ...progressScope, ...progressBinding, components: progressLayout.optional() },
           { error: 'Invalid progress fields' }), { ui: { resourceUri: progressUi } }],
       ['codex_progress_read', 'progress', true,
-        'Read a bounded snapshot for the exact native Turn without opening a card or dispatching work. ' +
+        'Read a bounded snapshot for the exact native Turn without opening a card or dispatching work. ' + turnTiming + ' ' +
         overallGuidance + 'For an automatic card decision verify activeTurnVerified: true on the exact original Connector, epoch, Thread, Turn, device and admission. Use scoped text if evidence is missing. This fact is separate from acceptance and pending native requests. Event reads do not long-poll. ' +
         'A provisional terminal state, stale plan, or missing evidence does not establish a current fact. ' +
         stepEvidence + ' ' +

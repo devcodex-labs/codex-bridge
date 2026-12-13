@@ -159,9 +159,12 @@ Describe the task in natural language. The host proceeds within your existing au
 
 - **Review a change:** “Look at the uncommitted diff in my project. Flag correctness risks and suggest tests. Leave the files unchanged.”
 - **Develop and test:** “Fix the failing test in my authorized project, then run the relevant test suite and summarize the results.” This requires a writable sandbox.
+- **Compare stages** — “For this task, report elapsed time, overlapping work, review rounds and verified input sizes. Mark gaps unknown. Read only.” [Timing example](docs/architecture.md#measuring-work)
 - **Follow up on work:** “Check the progress of the existing task and show its elapsed time. Continue using the same Codex session.” The progress card can refresh while work runs and show the native duration when available.
 - **Pick up a saved task** — “List unfinished tasks for the demo project on its original device. Let me choose, then check the evidence for the selected task. Stop before editing.” When [task handoffs](docs/architecture.md#task-handoffs) are available, the host can use `codex_handoff_read` and, with permission, `codex_handoff_save`. Ordinary questions create no record. A summary grants no permission to continue. If saving fails or is uncertain, the host should say so, offer a short private handoff and check the original receipts before acting. Never replay an uncertain write.
 - **Plan before editing:** “Use Plan mode to propose a migration. Ask me which compatibility path to keep before proceeding.” If native Codex presents a question, choose or provide your answer in ChatGPT.
+
+For bug fixes, routine development and focused rechecks, the host recommends `high` where supported. For high-risk or architectural deep reviews, it recommends `xhigh` when available. Your choices and confirmed settings take priority. Related fixes can share a test run. A simple fix needs no extra review round unless your process requires one.
 
 You can choose the target device’s Codex model and reasoning effort for a stage. For example, “Use `xhigh` for this review if supported. Restore the previous settings on the next authorized turn.” Confirming a choice grants no permission to implement and leaves ChatGPT and device configuration unchanged. [Stage choices and recovery](docs/architecture.md#choose-a-model-reasoning-effort-and-mode)
 

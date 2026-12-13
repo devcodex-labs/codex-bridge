@@ -1350,6 +1350,7 @@ async function progressSdk(t, bridge, approvalHtml, registry, handoffs) {
   t.after(async () => { await client.close(); await server.close(); });
   return {
     version: client.getServerVersion().version,
+    query: args => client.callTool({ name: 'codex_query', arguments: args }),
     open: args => client.callTool({ name: 'codex_progress_card', arguments: args }),
     read: args => client.callTool({ name: 'codex_progress_read', arguments: args }),
     receive: args => client.callTool({ name: 'codex_receive', arguments: args })
@@ -2192,6 +2193,69 @@ test('progress marks only an exact blocking question on a verified active Turn a
   assert.equal(completed.waiting, undefined);
 });
 
+test('SDK timing reports can separate wall time, execution and complete input using scoped reads', async t => {
+  const { bridge, connection, a, start } = await fixture(t);
+  const { query, read } = await progressSdk(t, bridge);
+  const history = async (method, params) => (await query({ method, expectedEpoch: 'e', params: { ...params, limit: 1 } })).structuredContent;
+  const sample = '查 A';
+  const request = connection.request.bind(connection);
+  t.mock.method(connection, 'request', (method, params, ...rest) => {
+    if (method !== 'thread/items/list') return request(method, params, ...rest);
+    const turnId = params.turnId;
+    const item = params.cursor === 'command'
+      ? { type: 'commandExecution', id: 'cmd', durationMs: 250, exitCode: 0, command: 'private' }
+      : { type: 'userMessage', content: [{ type: 'text', text: turnId === 'large' ? sample.repeat(40000) : sample }] };
+    const row = { turnId, item, ...(item.id && { startedAtMs: 100100, completedAtMs: 100350 }) };
+    return { promise: Promise.resolve({ result: { data: [row], nextCursor: item.id ? null : 'command' } }) };
+  });
+  async function observe(id, times) {
+    const threadId = await start(a);
+    const scope = { epoch: 'e', threadId, turnId: id };
+    connection.threads.get(threadId).turns = [{ id, status: 'completed', ...times, items: [] }];
+    const page = await history('thread/turns/list', { threadId });
+    const [turn] = page.result.data;
+    assert.equal(turn.id, id);
+    const facts = (await read(scope)).structuredContent;
+    assert.deepEqual(facts.scope, scope);
+    assert.equal(facts.elapsedMsAtRead, undefined);
+    if (times.completedAt !== undefined) {
+      const input = await history('thread/items/list', { threadId, turnId: id });
+      assert.equal(input.state, 'ok');
+      const text = input.result.data[0].item.content[0].text;
+      assert.equal(text, sample);
+      assert.deepEqual([[...text].length, Buffer.byteLength(text)], [3, 5]);
+      return { threadId, turn, facts, cursor: input.result.nextCursor };
+    }
+    return { threadId, turn, facts };
+  }
+  const first = await observe('first', { startedAt: 100, completedAt: 104, durationMs: 4000 });
+  assert.equal(first.facts.durationSource, 'native');
+  assert.equal(first.turn.durationMs, 4000);
+  for (const [id, startSec, wallMs] of [['serial', 104, 8000], ['parallel', 102, 6000]]) {
+    const other = await observe(id, { startedAt: startSec, completedAt: startSec + 4 });
+    assert.equal(other.facts.durationSource, 'timestamps');
+    assert.equal(first.facts.durationMs + other.facts.durationMs, 8000);
+    assert.equal((other.turn.completedAt - first.turn.startedAt) * 1000, wallMs);
+  }
+  const zero = await observe('zero', { durationMs: 0 });
+  assert.equal(zero.facts.durationMs, 0);
+  const missing = await observe('large', { startedAt: 100 });
+  assert.equal(missing.facts.durationMs, undefined);
+  const items = params => history('thread/items/list', params);
+  const scope = { threadId: first.threadId, turnId: first.turn.id };
+  const command = await items({ ...scope, cursor: first.cursor });
+  const [row] = command.result.data;
+  assert.equal(row.turnId, scope.turnId);
+  assert.equal(row.completedAtMs - row.startedAtMs, 250);
+  assert.equal(row.item.durationMs, 250);
+  assert.equal(row.item.command, undefined);
+  const partial = await items({ threadId: missing.threadId, turnId: missing.turn.id });
+  assert.equal(partial.state, 'partial');
+  assert.equal(partial.truncated, true);
+  assert.equal(partial.result, undefined);
+  assert.equal(connection.history.some(row => row.method === 'turn/start'), false);
+});
+
 test('progress can open late from bounded exact Turn history and preserves native terminal facts', async t => {
   const { bridge, connection, a, start } = await fixture(t);
   const threadId = await start(a);
@@ -2593,6 +2657,7 @@ test('MCP forwards only the supplied text per Thread and scoped history exposes 
   const tool = async (name, args) => (await client.callTool({ name, arguments: args })).structuredContent;
   const current = 'Revision 2\n只核对文档。  不修改文件。';
   const stale = current.replace('Revision 2', 'Revision 1');
+  let original;
   for (const [role, body] of [['author', current], ['reader', stale]]) {
     const threadId = await start(a);
     const input = [{ type: 'text', text: body }, { type: 'text', text: role }];
@@ -2612,12 +2677,31 @@ test('MCP forwards only the supplied text per Thread and scoped history exposes 
     assert.equal(row.turnId, turnId);
     assert.deepEqual(row.item.content, input);
     assert.equal(row.item.content[0].text === current, role === 'author');
+    if (body === current) original = { threadId, turnId };
     if (body === stale) {
       const changed = { ...request, params: { threadId, input: [{ type: 'text', text: current }, input[1]] } };
       assert.deepEqual((await tool('codex_call', changed)).error, { code: 'requestRejected', message: 'Request key conflict' });
     }
   }
   assert.equal(connection.history.filter(row => row.method === 'turn/start').length, 2);
+  // The host supplies the reference and delta. Bridge never expands them into a brief.
+  const { threadId, turnId } = original;
+  connection.complete(threadId, turnId);
+  const digest = createHash('sha256').update(current).digest('hex');
+  const delta = [{ type: 'text', text: `${threadId}/${turnId} revision 2 ${digest}\nCandidate B: check the changed link. Report its target.` }];
+  const followup = await tool('codex_call', { method: 'turn/start', expectedEpoch: 'e', requestKey: 'delta',
+    params: { threadId, input: delta } });
+  assert.equal(followup.state, 'ok');
+  const sent = connection.history.filter(row => row.method === 'turn/start').at(-1).p;
+  assert.equal(sent.threadId, threadId);
+  assert.deepEqual(sent.input, delta);
+  const next = followup.result.turn.id;
+  connection.threads.get(threadId).turns.push({ id: next, items: [{ type: 'userMessage', content: sent.input }] });
+  for (const [id, expected] of [[turnId, current], [next, delta[0].text]]) {
+    const page = await tool('codex_query', { method: 'thread/items/list', expectedEpoch: 'e', params: { threadId, turnId: id } });
+    assert.equal(page.result.data[0].item.content[0].text, expected);
+  }
+  assert.equal(connection.history.filter(row => row.method === 'turn/start').length, 3);
 });
 
 test('model catalog pages stay scoped and Thread reads do not invent model evidence', async t => {
@@ -2696,12 +2780,20 @@ test('Turn dispatch validates task settings and sends normalized Plan and Defaul
   assert.equal((await call('turn/start', next)).state, 'error');
   assert.equal(connection.history.filter(row => row.method === 'turn/start').length, 2);
   connection.complete(threadId, plan.result.turn.id);
-  assert.equal((await call('turn/start', next)).state, 'ok');
+  const restored = await call('turn/start', next);
+  assert.equal(restored.state, 'ok');
   assert.equal(connection.history.at(-1).p.threadId, threadId);
   assert.deepEqual(connection.history.at(-1).p.collaborationMode, {
     mode: 'default', settings: { model, reasoning_effort: effort, developer_instructions: null }
   });
   assert.equal(connection.history.filter(row => row.method === 'turn/start').length, 3);
+  connection.complete(threadId, restored.result.turn.id);
+  for (const requested of ['high', 'medium']) {
+    const receipt = await call('turn/start', { ...input, model, effort: requested });
+    assert.equal(receipt.state, 'ok');
+    assert.equal(connection.history.at(-1).p.effort, requested);
+    connection.complete(threadId, receipt.result.turn.id);
+  }
 });
 
 test('bounded history sends stable native defaults and validates pagination fields once', async t => {

@@ -64,7 +64,8 @@ function assertCollaborationGuidance(instructions) {
   assert.match(preview, /On changes, pause, reject stale results and recheck\./);
   assert.match(instructions, /requirements or code change, pause affected work, reject stale results and recheck\./);
   assert.match(instructions, /Send each Thread the same versioned text, its role, scope, candidate, exclusions and acceptance counterexample\./);
-  assert.match(instructions, /full authorized requirements\. Threads do not automatically share context/);
+  assert.match(instructions, /Threads do not automatically share context.*full authorized requirements/);
+  assert.match(instructions, /unchanged authorization only in an active, capable host session.*Never promise unattended follow-up/);
   assert.match(instructions, /requirements revision and text digest, commit, tree and working changes\. Keep registry revision separate/);
   assert.match(instructions, /Ordinary reads and single steps need no extra tracking/);
   assert.match(instructions, /Link each role to its original Thread and Turn/);
@@ -128,8 +129,20 @@ test('official MCP HTTP discovery, auth, four tools and reconnect', async t => {
   const { tools } = await a.listTools();
   assert.deepEqual(tools.map(x => x.name).sort(), ['codex_call', 'codex_query', 'codex_receive', 'codex_respond']);
   const description = name => tools.find(tool => tool.name === name).description;
+  for (const text of [advisory, description('codex_query')]) {
+    assert.match(text, /bounded reads in the authorized scope.*thread\/turns\/list startedAt and completedAt in Unix seconds.*thread\/items\/list startedAtMs, completedAtMs and command durationMs in milliseconds/);
+    assert.match(text, /normalize units before subtraction.*missing, conflicting, truncated or out-of-scope evidence unknown/);
+    assert.match(text, /stage wall time from summed execution.*overlapping Turns or commands.*Gaps cannot identify user, network or host delays/);
+    assert.match(text, /send\/receive times only if observed.*authorized CI.*verified review rounds.*only complete readable input or verified full history.*UTF-8 bytes or characters/);
+  }
   for (const text of [advisory, description('codex_call')]) {
     assert.match(text, /user’s workflow, complexity, model, order, review count.*project checklist first.*two reviews for a small edit/);
+    assert.match(text, /Scope work and review by impact and risk.*authorized, fix simple bugs directly.*targeted tests.*Batch related fixes and tests.*Do not add review rounds by default/);
+    assert.match(text, /Fix confirmed blockers.*optional suggestions separately.*scope or budget overruns/);
+    assert.match(text, /full authorized requirements.*first use.*new participant or Thread.*requirements change.*context is lost or uncertain.*versioned text.*exclusions and acceptance counterexample/);
+    assert.match(text, /Rebind affected evidence on scope, baseline or diff changes even at the same HEAD.*only demonstrably unaffected conclusions/);
+    assert.match(text, /Only in the same verified Thread with intact context and unchanged revision and text digest.*original Thread, Turn, revision and digest.*exact delta, current candidate and acceptance criteria/);
+    assert.match(text, /Verify the actual delta verbatim and recheck understanding.*handoffs cannot replace the initial text, authorization or acceptance/);
     assert.match(text, /material open decision.*direct handling, plan and review, implement and verify, or custom/);
     assert.match(text, /Selection alone authorizes no writes, including commits\. Ordinary queries start no work/);
     assert.match(text, /review-only requests, do not implement.*review passed and implementation is authorized.*original Thread is idle.*mode "default"/);
@@ -139,7 +152,8 @@ test('official MCP HTTP discovery, auth, four tools and reconnect', async t => {
     assert.match(text, /Respect refusals and cancellations.*timeout.*original scope.*old card cannot control a later Turn/);
     assert.match(text, /latest explicit instruction.*confirmed stage settings.*existing Thread values.*new Thread device defaults.*unspecified new Thread model to Codex/);
     assert.match(text, /Never switch by inferred complexity.*unresolved choice.*deep review.*implementation confirmation.*device and catalog defaults.*selection, scope, confirm and cancel/);
-    assert.match(text, /xhigh for deep review or high for implementation only if supported.*model then supported effort.*by text.*Clear incompatible effort/);
+    assert.match(text, /Where supported, recommend high by default for all bug fixes, routine development and focused rechecks, and xhigh for high-risk or architectural deep reviews/);
+    assert.match(text, /Never auto-downgrade to medium for simplicity, quota or time.*model then supported effort.*by text.*Clear incompatible effort/);
     assert.match(text, /preselection are not confirmation.*Do not prompt again.*next Codex stage.*no implementation permission.*neither ChatGPT nor device configuration/);
     assert.match(text, /Cancellation, no submission, timeout or expiry means no dispatch.*recheck device, epoch, Thread scope and current catalog pair per Thread.*Pause only affected new dispatches/);
     assert.match(text, /selection, request, timestamped thread\/read values.*unknown.*actual outcome.*record prior values.*restore explicitly on the next authorized turn\/start unless superseded/);
@@ -268,6 +282,9 @@ test('MCP progress resource opens and refreshes only through read-only tools', a
   const card = tools.find(tool => tool.name === 'codex_progress_card');
   const refresh = tools.find(tool => tool.name === 'codex_progress_read');
   assertCollaborationGuidance(client.getInstructions());
+  for (const text of [client.getInstructions(), refresh.description]) {
+    assert.match(text, /durationMs is total Turn time, not reasoning time.*durationSource \(native or timestamps estimate\).*Zero is valid.*elapsedMsAtRead is an estimate/);
+  }
   assert.equal(card?._meta.ui.resourceUri, 'ui://codex-bridge/progress.html');
   assert.deepEqual(refresh._meta.ui, { visibility: ['model', 'app'] });
   assert.match(refresh.description, /A verified empty plan clears prior steps/);
