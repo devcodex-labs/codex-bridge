@@ -58,6 +58,10 @@ Runtime Key 只在本机 Bridge 的 `start` 或 `configure` 流程中输入。�
 
 用 `codex-bridge status`、`codex-bridge logs`、`codex-bridge stop` 和 `codex-bridge restart` 管理运行实例。每条命令使用同一配置，例如 `codex-bridge status --config .\config.json`。找不到托管实例或无法确认本机就绪时，status 返回非零。
 
+**以下状态诊断适用于源码候选。** 如果 `status` 或 `restart` 失败后的状态输出显示 `state: unknown`、`config: unchecked`，说明启动器无法确认实例状态，也没有可用的配置比对结果。`reason` 为 `worker-identity-unavailable` 或 `identity-unavailable` 时，表示进程身份未能核实。切换源码入口和全局安装入口可能导致这种情况。请先用原启动入口和原配置查询状态，再决定后续操作。
+
+`config: unreadable` 表示无法生成启动快照，工作目录或 Codex 可执行文件异常也可能导致此结果。`config: mismatch` 表示当前快照与运行实例的启动快照不同。
+
 停止或重启会结束托管进程组，请先核对任务及审批。启动期间若在有限等待内无法核实实例归属，命令会失败，可查询状态后重试。托管模式不会接管现有 Bridge 监听。子进程异常退出时，启动器会清理自身进程组，清理后可再次启动。每个实例保留最多 120 条脱敏生命周期事件。组件检查用 `doctor`，需要控制台输出时使用前台模式。
 
 ### Windows 登录自启

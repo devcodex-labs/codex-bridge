@@ -58,6 +58,10 @@ In ChatGPT, use the card's top **Refresh Progress** control to read the original
 
 Manage the instance with `codex-bridge status`, `codex-bridge logs`, `codex-bridge stop` and `codex-bridge restart`. Select the same configuration for every command, for example `codex-bridge status --config .\config.json`. Status is nonzero when the managed instance is missing or local readiness cannot be verified.
 
+**Status diagnostics in the source candidate.** If `status` or the status shown after a failed `restart` reports `state: unknown` and `config: unchecked`, the launcher could not confirm the instance state or provide a configuration comparison. A reason of `worker-identity-unavailable` or `identity-unavailable` means process identity could not be verified. This can happen when switching between a source checkout and a global installation. Check status with the original launcher and configuration before taking any action.
+
+`config: unreadable` means the launcher could not build the startup snapshot, which also depends on the workspace and Codex executable. `config: mismatch` means the snapshot differs from the running instance's snapshot.
+
 Stop or restart interrupts the managed process group. Check tasks and approvals first. If startup is in progress and the launcher cannot verify the instance owner within a bounded wait, the command fails and you can check status before retrying. Managed mode cannot adopt an existing Bridge listener. On child exit it cleans up its own process group and can be started again after cleanup. The per-instance lifecycle record keeps up to 120 bounded lifecycle events. Use `doctor` for component checks or foreground mode for console output.
 
 ### Start at Windows sign-in

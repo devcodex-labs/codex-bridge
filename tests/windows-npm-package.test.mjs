@@ -15,6 +15,32 @@ const skip = process.platform !== 'win32' ? 'Requires Windows npm shims'
 const repo = fileURLToPath(new URL('..', import.meta.url));
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
+function systemTools(env) {
+  const roots = Object.entries(env).filter(([name]) => /^systemroot$/i.test(name)).map(([, value]) => value);
+  assert(roots.length && roots.every(value => typeof value === 'string' && value.trim()),
+    'Windows npm package test requires a non-empty SystemRoot');
+  assert(new Set(roots).size === 1, 'Windows npm package test found conflicting SystemRoot values');
+  const system32 = path.win32.join(roots[0], 'System32');
+  return { tar: path.win32.join(system32, 'tar.exe'), cmd: path.win32.join(system32, 'cmd.exe') };
+}
+
+test('Windows npm package resolves both system tools from a case-insensitive SystemRoot', () => {
+  const root = 'D:\\Windows';
+  const expected = { tar: 'D:\\Windows\\System32\\tar.exe', cmd: 'D:\\Windows\\System32\\cmd.exe' };
+  for (const key of ['SystemRoot', 'SYSTEMROOT', 'systemroot']) {
+    assert.deepEqual(systemTools({ [key]: root }), expected);
+  }
+  assert.deepEqual(systemTools({ SystemRoot: root, SYSTEMROOT: root }), expected);
+});
+
+test('Windows npm package diagnoses missing, empty or conflicting SystemRoot before invoking tools', () => {
+  for (const env of [{}, { SYSTEMROOT: '' }, { systemroot: '  ' }]) {
+    assert.throws(() => systemTools(env), /requires a non-empty SystemRoot/);
+  }
+  assert.throws(() => systemTools({ SystemRoot: 'C:\\Windows', systemroot: 'D:\\Windows' }),
+    /conflicting SystemRoot values/);
+});
+
 test('Windows npm installs a CRLF checkout bundle with intact package identity', { skip, timeout: 240000 }, t => {
   assert(path.isAbsolute(productionTree));
   const temp = fs.realpathSync(tmpdir());
@@ -29,6 +55,7 @@ test('Windows npm installs a CRLF checkout bundle with intact package identity',
   const npm = path.join(path.dirname(node), 'node_modules/npm/bin/npm-cli.js');
   const env = Object.fromEntries(Object.entries(process.env).filter(([name]) =>
     /^(path|pathext|systemroot|windir|systemdrive|comspec|programfiles(?:\(x86\))?)$/i.test(name)));
+  const tools = systemTools(env);
   for (const name of ['HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'TEMP', 'TMP', 'CODEX_HOME', 'CODEX_SQLITE_HOME']) {
     env[name] = path.join(root, name);
     fs.mkdirSync(env[name], { recursive: true });
@@ -103,7 +130,7 @@ test('Windows npm installs a CRLF checkout bundle with intact package identity',
   const archive = path.join(root, pack.filename);
   checkPackBytes(pack, fs.readFileSync(archive));
   for (const [file, bytes] of expected) {
-    const packed = execFileSync(path.join(env.SystemRoot, 'System32/tar.exe'), ['-xOf', archive, 'package/' + file],
+    const packed = execFileSync(tools.tar, ['-xOf', archive, 'package/' + file],
       { cwd: root, env, windowsHide: true, timeout: 15000 });
     assert.deepEqual(packed, Buffer.from(bytes), file);
   }
@@ -147,7 +174,7 @@ test('Windows npm installs a CRLF checkout bundle with intact package identity',
   const cmdShim = path.join(prefix, 'codex-bridge.cmd');
   const psShim = path.join(prefix, 'codex-bridge.ps1');
   assert(fs.statSync(cmdShim).isFile() && fs.statSync(psShim).isFile());
-  const cmd = arg => run(path.join(env.SystemRoot, 'System32/cmd.exe'), ['/d', '/c', cmdShim, arg]);
+  const cmd = arg => run(tools.cmd, ['/d', '/c', cmdShim, arg]);
   const ps = arg => run('pwsh.exe', ['-NoProfile', '-File', psShim, arg]);
   assert.equal(cmd('--version'), version);
   assert.equal(ps('--version'), version);

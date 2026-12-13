@@ -218,8 +218,12 @@ async function dispatch(command, instance, { deployment, adapter, io, operations
   };
   let previousRunId = name === 'restart' ? null : undefined;
   let restartPhase = 'checking';
-  const observe = () => operations.inspectInstance(instance, deployment).catch(() => ({
-    state: 'unknown', bridge: 'unknown', tunnel: 'unknown', controlPlane: 'unknown', config: 'unreadable'
+  const observe = () => operations.inspectInstance(instance, deployment).catch(error => ({
+    state: 'unknown', bridge: 'unknown', tunnel: 'unknown', controlPlane: 'unknown', config: 'unchecked',
+    ...(error instanceof LauncherError && ['worker-identity-unavailable', 'identity-unavailable'].includes(error.code) && {
+      reason: error.code,
+      guidance: 'Could not verify process identity. Check status with the original launcher and original configuration.'
+    })
   }));
   const showStatus = status => statusOutput(instance, status, deployment, print, adapter, previousRunId);
   if (name === 'config') {

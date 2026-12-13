@@ -809,6 +809,84 @@ test('restart keeps the explicit config for the separate login check and never r
   assert.equal(JSON.parse(local.stdout()).state, 'active');
 });
 
+test('status distinguishes launcher identity failures from the selected instance and configuration', async t => {
+  const active = { state: 'active', mode: 'manual', config: 'match', bridge: 'ready', tunnel: 'ready', controlPlane: 'connected' };
+  const local = await commandFixture(t);
+  const { context, instance } = local;
+  const options = { configPath: instance.configPath };
+  const latest = () => JSON.parse(local.stdout().trim().split('\n').at(-1));
+  // Model the Windows helper result at the inspection boundary, without controlling any worker.
+  context.operations.inspectInstance = async (selected, deployment) => {
+    if (selected.instanceId !== instance.instanceId) return inspectInstance(selected, deployment);
+    if (deployment.installed) throw new LauncherError('worker-identity-unavailable', 'private helper detail');
+    return active;
+  };
+  assert.equal(await local.command('status', options), 0);
+  assert.equal(latest().config, 'match');
+  context.deployment.installed = true;
+  assert.equal(await local.command('status', options), 1);
+  const cross = latest();
+  assert.equal(cross.instanceId, instance.instanceId);
+  assert.equal(cross.state, 'unknown');
+  assert.equal(cross.config, 'unchecked');
+  assert.equal(cross.reason, 'worker-identity-unavailable');
+  assert.match(cross.guidance, /original launcher.*original configuration/);
+  assert.equal(cross.runningBuildSha256, null);
+  assert.equal(await local.command('status', { configPath: path.join(local.cwd, 'other.json') }), 1);
+  assert.notEqual(latest().instanceId, instance.instanceId);
+  assert.equal(latest().state, 'stopped');
+  assert.equal(latest().reason, undefined);
+  assert.doesNotMatch(local.stdout() + local.terminal.screen(), /private helper detail/);
+  assert.deepEqual(local.events, []);
+});
+
+test('status only identifies trusted identity helper errors and never prints exception details', async t => {
+  for (const error of [new LauncherError('identity-unavailable', 'private detail'),
+    new LauncherError('unsafe-state-file', 'private detail'), new Error('private detail'),
+    Object.assign(new Error('private detail'), { code: 'worker-identity-unavailable' })]) {
+    const local = await commandFixture(t);
+    local.context.operations.inspectInstance = async () => { throw error; };
+    assert.equal(await local.command('status'), 1);
+    const status = JSON.parse(local.stdout());
+    assert.equal(status.state, 'unknown');
+    assert.equal(status.config, 'unchecked');
+    assert.equal(status.reason, error.code === 'identity-unavailable' ? error.code : undefined);
+    if (!status.reason) assert.equal(status.guidance, undefined);
+    assert.doesNotMatch(local.stdout() + local.terminal.screen(), /private detail|unsafe-state-file/);
+  }
+});
+
+test('status retains unreadable for a failed startup snapshot after ownership checks', async t => {
+  const local = await restartFixture(t, { os: 'win32' });
+  const { operations, adapter } = local.context;
+  for (const method of ['inspectManaged', 'matchesManaged', 'identity', 'unprotect']) {
+    t.mock.method(platform, method, adapter[method]);
+  }
+  operations.inspectInstance = inspectInstance;
+  await writeFile(local.instance.configPath, JSON.stringify({
+    allowedRoots: [local.cwd], codexExecutable: path.join(local.cwd, 'missing-codex')
+  }), { mode: 0o600 });
+  assert.equal(await local.command('status'), 1);
+  const status = JSON.parse(local.stdout());
+  assert.equal(status.state, 'active');
+  assert.equal(status.config, 'unreadable');
+  assert.equal(status.reason, undefined);
+  assert.doesNotMatch(local.stdout(), /missing-codex/);
+});
+
+test('restart reports an unverified worker without stopping or starting the instance', async t => {
+  const local = await restartFixture(t, { os: 'win32' });
+  local.context.operations.inspectInstance = async () => { throw new LauncherError('worker-identity-unavailable'); };
+  await assert.rejects(local.restart(), { code: 'worker-identity-unavailable' });
+  const status = JSON.parse(local.stdout());
+  assert.equal(status.state, 'unknown');
+  assert.equal(status.config, 'unchecked');
+  assert.equal(status.reason, 'worker-identity-unavailable');
+  assert.equal(status.runChanged, null);
+  assert.match(local.terminal.screen(), /Restart failed before stop/);
+  assert.deepEqual(local.calls, []);
+});
+
 test('launcher status only shows the verified live build and keeps connection evidence separate', async t => {
   const runId = '00000000-0000-4000-8000-000000000001';
   const existing = { state: 'active', mode: 'manual', runId, config: 'mismatch', tunnel: 'ready', controlPlane: 'unknown' };
@@ -822,6 +900,8 @@ test('launcher status only shows the verified live build and keeps connection ev
     assert.equal(result.runningBuildSha256, bridge === 'ready' ? 'a'.repeat(64) : null);
     assert.equal(result.controlPlane, 'unknown');
     assert.equal(result.config, 'mismatch');
+    assert.equal(await local.command('status'), 1);
+    assert.equal(JSON.parse(local.stdout().trim().split('\n').at(-1)).config, 'mismatch');
     assert.doesNotMatch(local.stdout(), /private|bbbbbbbb/);
     assert.match(local.terminal.screen(), /npm run restart/);
   }
@@ -856,6 +936,10 @@ test('restart reports the observed state after shutdown and rejects stale or unv
     assert.deepEqual(local.calls, ['stop', 'start-manual']);
     const result = JSON.parse(local.stdout());
     assert.equal(result.state, failed ? fault : 'active');
+    if (fault === 'unknown') {
+      assert.equal(result.config, 'unchecked');
+      assert.equal(result.reason, undefined);
+    }
     if (fault === 'old') assert.equal(result.runChanged, false);
     assert.match(local.terminal.screen(), /after stop/);
     assertLauncherHints(local.terminal.screen(), { diagnosticsOnly: true });
