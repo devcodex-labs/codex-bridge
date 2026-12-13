@@ -8,7 +8,7 @@ import { createTaskHandoffs, handoffBasis } from '../src/task-handoff.mjs';
 import { localConfirmation, productionBrowserApproval } from '../src/index.mjs';
 import { access, mkdtemp, mkdir, readFile, realpath, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { promisify } from 'node:util';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
@@ -5856,7 +5856,9 @@ test('overall progress pins one explicit task to the admission, Turn and signed 
   const threadId = await start(a);
   const { card: { scope } } = await call('turn/start', { threadId, input: turnInput });
   const { turnId } = scope;
-  const dataRoot = await mkdtemp(join(b, 'state-'));
+  // POSIX registry storage rejects writable ancestors, including a shared tmpdir.
+  const dataRoot = await realpath(await mkdtemp(join(process.platform === 'win32' ? b : homedir(), 'bridge-progress-')));
+  t.after(() => rm(dataRoot, { recursive: true, force: true }));
   const options = { dataRoot, deviceId, sanitize: bridge.sanitize, ...bridge.boundary };
   const registry = createTaskRegistry(options), handoffs = createTaskHandoffs(options);
   const read = t.mock.method(handoffs, 'progress');

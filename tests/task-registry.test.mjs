@@ -377,6 +377,17 @@ test('release failure after publication and lost bind replies reconcile by looku
 test('task registry rejects redirected paths, linked files, or unsafe permissions', async t => {
   const f = await fixture(t);
   const lookup = { ...f.key, action: 'lookup' };
+  if (!windows) {
+    // Keep the writable ancestor inside the private fixture.
+    const dataRoot = await mkdtemp(path.join(f.other, 'state-'));
+    const boundary = await createBoundary({ allowedRoots: [f.cwd], nativeFields: new Map() });
+    const bind = createTaskRegistry({ dataRoot, directory: boundary.directory, sanitize: createSanitizer([]) });
+    await chmod(f.other, 0o775);
+    await assert.rejects(bind(f.args, f.assertAdmission), { code: 'registryUnavailable' });
+    await assert.rejects(access(path.join(dataRoot, 'task-registry')), { code: 'ENOENT' });
+    await chmod(f.other, 0o700);
+    assert.equal((await bind(f.args, f.assertAdmission)).state, 'bound');
+  }
   await symlink(f.other, f.dir, windows ? 'junction' : 'dir');
   await assert.rejects(f.apply(lookup), { code: 'registryUnavailable' });
   await assert.rejects(f.apply(f.args), { code: 'registryUnavailable' });

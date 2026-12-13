@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
 import { isMachExecutable } from '../src/codex-executable.mjs';
@@ -169,15 +169,31 @@ async function temporaryUserJob(home) {
   return { instance, input, label, file: path.join(instance.directory, label + '.plist') };
 }
 
-// execFile errors include the command, paths and stderr. Keep only the stage and numeric results.
-function launchFailure(error, uid, file, run = spawnSync) {
+// Never log command text, paths, raw launchctl output or session identifiers.
+async function launchFailure(error, uid, file, run = spawnSync) {
   if (!error.cmd) return error;
   const exit = Number.isInteger(error.code) ? error.code : 'unknown';
   if (error.cmd !== '/bin/launchctl bootstrap user/' + uid + ' ' + file) {
     return new Error(`launchd ${process.arch} unexpected command failure, exit=${exit}`);
   }
   const lint = run('/usr/bin/plutil', ['-lint', '--', file], { stdio: 'ignore', timeout: 5000 });
-  return new Error(`launchd ${process.arch} user domain readable, bootstrap exit=${exit}, plist lint exit=${lint.status ?? 'unknown'}`);
+  const stderr = String(error.stderr ?? '');
+  const reason = /permission denied|operation not permitted/i.test(stderr) ? 'denied'
+    : /no such file or directory/i.test(stderr) ? 'missing'
+    : /input\/output error/i.test(stderr) ? 'io' : stderr ? 'other' : 'empty';
+  const manager = run('/bin/launchctl', ['managername'], {
+    encoding: 'utf8', timeout: 5000, maxBuffer: 1024, stdio: ['ignore', 'pipe', 'ignore']
+  });
+  const name = manager.status === 0 && manager.stdout?.trim();
+  const session = ['Aqua', 'Background', 'StandardIO', 'LoginWindow', 'System'].includes(name) ? name : 'unknown';
+  const parent = await lstat(path.dirname(file)).catch(() => null);
+  const plist = await lstat(file).catch(() => null);
+  const canonical = await realpath(file).catch(() => null);
+  const mode = info => info ? (info.mode & 0o7777).toString(8) : 'unknown';
+  const owned = parent?.isDirectory() && plist?.isFile() && parent.uid === uid && plist.uid === uid;
+  return new Error(`launchd ${process.arch} user domain readable, bootstrap exit=${exit}, plist lint exit=${lint.status ?? 'unknown'}` +
+    `, stderr=${reason}, manager=${session}, euidMatches=${process.geteuid() === uid}, canonical=${canonical === file}` +
+    `, owned=${!!owned}, parentMode=${mode(parent)}, plistMode=${mode(plist)}`);
 }
 
 test('Darwin simulated readable user domain does not imply bootstrap success', {
@@ -206,8 +222,18 @@ test('Darwin simulated readable user domain does not imply bootstrap success', {
   assert.ok(plist.includes('<key>Label</key><string>' + label + '</string>'));
   const escaped = descriptor.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
   assert.ok(plist.includes('<string>--managed-darwin</string><string>' + escaped + '</string><string>manual</string>'));
-  const diagnostic = launchFailure(failure, 501, file, () => ({ status: 0 }));
-  assert.equal(diagnostic.message, `launchd ${process.arch} user domain readable, bootstrap exit=5, plist lint exit=0`);
+  const diagnostic = await launchFailure(failure, 501, file, () => ({ status: 0, stdout: 'private fixture output' }));
+  const prefix = `launchd ${process.arch} user domain readable, bootstrap exit=5, plist lint exit=0`;
+  assert.equal(diagnostic.message, prefix + `, stderr=other, manager=unknown, euidMatches=${process.geteuid() === 501}` +
+    `, canonical=true, owned=${process.getuid() === 501}, parentMode=700, plistMode=600`);
+  const io = await launchFailure({ ...failure, stderr: 'Bootstrap failed: 5: Input/output error' }, 501, file,
+    (tool, args) => {
+      if (tool === '/usr/bin/plutil') return { status: 0 };
+      assert.equal(tool, '/bin/launchctl');
+      assert.deepEqual(args, ['managername']);
+      return { status: 0, stdout: 'Aqua\n' };
+    });
+  assert.ok(io.message.startsWith(prefix + ', stderr=io, manager=Aqua,'));
 });
 
 test('native macOS launchd registers, owns and stops a temporary user job', {
@@ -224,7 +250,7 @@ test('native macOS launchd registers, owns and stops a temporary user job', {
   try {
     await adapter.startManaged(instance, input);
   } catch (error) {
-    throw launchFailure(error, process.getuid(), file);
+    throw await launchFailure(error, process.getuid(), file);
   }
   const deadline = Date.now() + 10000;
   do {
