@@ -64,9 +64,14 @@ const progressDisplay = 'Before automatically calling codex_progress_card, verif
   'First show real user-visible text explaining the goal, verified acceptance/state and limitations. Put the necessary progress cards together as the final content of that reply, once per Turn. Do not add a second or simulated progress display. ' +
   'If rendering, placement or reuse is unavailable or uncertain, give scoped text and record the host check as BLOCKED or UNVERIFIED. Opening reads a fresh snapshot. If the Turn ends after the last check, show terminal evidence when available on open or on the existing bounded refresh. No host can assume atomic ordering.';
 
+const interruption = 'An interrupted Turn can leave commands running. Before retrying or continuing, check command results, file changes and other side effects. Get authorization and verify the original Thread is idle. A late command exit cannot complete the Turn.';
+const progressFollowUp = 'Each codex_progress_read scans up to three event pages. eventMore means unread events and alone implies neither failure nor loss. If you need a terminal result, use bounded read-only follow-ups on the same Connector, device, epoch, Thread, Turn and admission generation. ' +
+  'Pair the cursor and signed continuation from the same response for that Turn. Never use a codex_receive cursor. On a gap or truncation check scoped native history. ' +
+  'For a missing or expired pair, preserve any terminal evidence or conflict and check history. On expiry a card without such evidence may retry once without the pair in the same scope. Stop on scope mismatch. Report unresolved status as unknown. Never redispatch. ' +
+  'Distinguish Turn completion, command exit code and engineering acceptance. Even exit 0 cannot establish test counts or acceptance.';
 const progressActions = 'When an existing card or user asks for a refresh, read that scope only. The bottom refresh message requests text or a table. Do not call codex_progress_card, open another card, launch a Turn, or write anything for that message. Report verified waiting in the response and use existing card refresh for iframe updates. A refresh does not authorize further work. ' +
   'Use the language the user is currently using and the task context. Start with verified native status and distinguish it from engineering acceptance. Summarize completed, current and remaining work, key evidence, unknowns or blockers, and the next step and whether the user needs to act. Omit inapplicable details. Keep intermediate work notes, raw diagnostics, parameters and unrelated IDs out of the visible reply. When explicitly requested, include only relevant, authorized and redacted evidence. ' +
-  'A progress card message conveys user intent. Before turn/steer or turn/interrupt, verify the current active Turn and user authorization, and supply the expected device and generation. For handlePending, use the scoped native request flow. For inspect, viewResult and inspectFailure, read scoped history. After interruption, inspect first; new work needs authorization and the same verified idle Thread.';
+  'A progress card message conveys user intent. Before turn/steer or turn/interrupt, verify the current active Turn and user authorization, and supply the expected device and generation. For handlePending, use the scoped native request flow. For inspect, viewResult and inspectFailure, read scoped history.';
 
 const writeConfirmation = 'Before the first write, associate the user’s authorization with the exact action, target, scope and existing requestKey or operation receipt. For repeated delivery or click, retain the original confirmation and requestKey or operation receipt and reconcile read-only. For an expired receipt or unknown outcome, check the original receipt and scoped history read-only before proceeding. Never allocate a fresh key or replay the same intent. ' +
   'When the host cannot reliably maintain that association, record the limitation and use the existing explicit authorization and read-only reconciliation flow. Recheck live scope, binding and target after a decision. If a material change invalidates the authorization, stop and resolve the change with the user. A host click or acknowledgement alone does not establish native acceptance, completion or local confirmation.';
@@ -130,14 +135,15 @@ const tools = [
     'Page native history with thread/turns/list or thread/items/list. For a partial result, follow recovery using the original native page position. ' + planReview + ' ' + timingReport,
     z.object({ method: id, params: params.optional(), expectedEpoch: id.optional(), expectedDeviceId: deviceIdentifier.optional() }).strict()],
   ['codex_call', 'call', false,
-    'Execute an allowed native request. Use an explicit epoch and unique requestKey. Accepted write receipts are retained for 30 minutes after completion. Reconcile an expired or unknown write before taking another action. ' +
+    'Send expectedEpoch, expectedDeviceId when available and a unique requestKey outside params. Use expectedAdmissionGeneration for an existing admission, never for thread/start or thread/resume. Accepted write receipts are retained for 30 minutes after completion. Reconcile an expired or unknown write before taking another action. ' +
+    'Replace example values with verified inputs. Use thread/start params {"cwd":"/workspace/project"}. Only ephemeral:false may be added. Use turn/start params {"threadId":"T","input":[{"type":"text","text":"Check the project"}]}. Text items accept only type and text. Omit text_elements. ' +
     'Browser MCP tools run inside native Codex when available. Bridge does not invoke them directly. ' +
     'Use thread/unsubscribe with threadId only when the person explicitly asks to release the idle Thread for all Chats on this Bridge connection. ' +
     'Successful thread/start and thread/resume RPC envelopes can include the read-only artifactDirectory when configured. ' +
-    'Set model and effort on turn/start or omit them to inherit Thread settings. ' + modelChoice + ' ' + modelCatalog + ' ' + modelDispatch + ' ' +
+    'Set model and effort in turn/start params or omit them to inherit Thread settings. ' + modelChoice + ' ' + modelCatalog + ' ' + modelDispatch + ' ' +
     'Plan is a collaboration mode. If collaborationMode/list is available, set turn/start collaborationMode to {mode: "plan", settings: {model, reasoning_effort}}. ' +
-    'Top-level model and effort fill missing settings. Values supplied in both places must match. Explicit mode "default" resets Plan. Codex supplies the built-in developer instructions. ' +
-    'Turn input is forwarded as supplied. For tasks that need temporary files, specify the user’s destination or use artifactDirectory in the task itself. Existing write permissions apply. ' +
+    'Top-level model and effort fill missing settings. Values supplied in both places must match. Explicit mode "default" resets Plan. Omit developer_instructions or set it to null for built-in instructions. ' +
+    interruption + ' For temporary files, specify the user’s destination or use artifactDirectory in the task itself. Existing write permissions apply. ' +
     workflowGuidance,
     z.object({ method: id, params, expectedEpoch: id, expectedDeviceId: deviceIdentifier.optional(), expectedAdmissionGeneration: id.optional(), requestKey: z.string().min(1).max(128) }).strict()],
   ['codex_receive', 'receive', true,
@@ -151,7 +157,7 @@ const tools = [
 export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRegistry, deviceRouting, admissionsHtml, taskHandoffs) {
   const mcp = new McpServer({ name: 'codex-bridge', version: bridgeVersion }, {
     instructions: [instructions, ...(deviceRouting ? [deviceGuidance] : []), ...(taskRegistry ? [taskRouting] : []),
-      turnDisplay, nativePending, ...(progressHtml ? [progressDisplay, progressActions] : [])].join(' ')
+      turnDisplay, nativePending, interruption, ...(progressHtml ? [progressDisplay, progressActions, progressFollowUp] : [])].join(' ')
   });
   const envelope = result => ({ content: [{ type: 'text', text: JSON.stringify(result) }], structuredContent: result });
   function checkDevice(expectedDeviceId) {
@@ -181,7 +187,7 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
   }
   if (taskRegistry) {
     mcp.registerTool('codex_task_registry', {
-      description: 'Manage one durable task binding using lookup, bind, update, or archive. ' + taskRouting + ' ' +
+      description: 'Before dispatch use the exact cwd, for example {"action":"lookup","projectId":"demo","taskKey":"check","cwd":"/workspace/project"}. Omit expectedEpoch on lookup. Bind requires the current expectedEpoch. ' + taskRouting + ' ' +
         Object.values(taskRegistryActionFields).join(' ') + ' expectedDeviceId is optional for all four actions and is checked by MCP. ' +
         'Send only the fields listed for the selected action. Bind is create-only and requires current admission. Archive retains the binding. Never include secrets.',
       inputSchema: taskRegistryInput,
@@ -282,9 +288,7 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
         stepEvidence + ' ' +
         'A verified empty plan clears prior steps. When planPartial is true or the plan is stale, do not infer a unique current stage or complete lists. ' +
         'Activity describes one scoped native item observation. Only activity.state current establishes an active item at read time. State observed is historical evidence. ' +
-        'A native command exit code describes execution only, without test counts or acceptance. Use text when cards are unsupported. ' +
-        'For a follow-up read, pass the cursor and signed continuation from the same progress response and Turn. ' +
-        'Event cursors from codex_receive are not accepted. Start a fresh read with only the Turn scope when the pair is unavailable.',
+        progressFollowUp + ' ' + interruption + ' Use text when cards are unsupported.',
         z.strictObject({ ...progressScope, ...progressBinding, cursor: id.optional(),
           continuation: z.string().min(1).max(progressContinuationLimit).optional() },
           { error: 'Invalid progress fields' }), { ui: { visibility: ['model', 'app'] } }]

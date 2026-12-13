@@ -470,6 +470,8 @@ test('unified R-02 SDK accepts only the selected action fields and checks option
   assert.deepEqual(inputSchema.required, ['action', 'projectId', 'taskKey']);
   assert.equal(inputSchema.oneOf ?? inputSchema.anyOf, undefined);
   assert.match(description, /lookup requires projectId and taskKey; cwd is optional/);
+  assert.ok(description.includes('{"action":"lookup","projectId":"demo","taskKey":"check","cwd":"/workspace/project"}'));
+  assert.match(description, /Omit expectedEpoch on lookup/);
   assert.match(description, /bind requires projectId, taskKey, cwd, expectedEpoch and threadId; lastTurnId, status and relatedThreadIds are optional/);
   assert.match(description, /update requires projectId, taskKey, cwd, threadId and expectedRevision, plus at least one of lastTurnId or status/);
   assert.match(description, /archive requires projectId, taskKey, cwd, threadId and expectedRevision/);
@@ -485,6 +487,7 @@ test('unified R-02 SDK accepts only the selected action fields and checks option
   }
   for (const [args, guidance] of [
     [{ ...lookup, expectedEpoch: fixtureEpoch }, /lookup requires projectId and taskKey; cwd is optional/],
+    [{ ...lookup, cwd: f.cwd, expectedEpoch: fixtureEpoch }, /lookup requires/],
     [{ ...f.args, expectedRevision: 1 }, /bind requires/],
     [{ ...f.args, expectedEpoch: undefined }, /bind requires/],
     [update, /at least one of lastTurnId or status/],
@@ -503,6 +506,8 @@ test('unified R-02 SDK accepts only the selected action fields and checks option
   assert.doesNotMatch(JSON.stringify(rejected), new RegExp(f.secret));
   await assert.rejects(access(f.dir), { code: 'ENOENT' });
   assert.equal((await call({ ...lookup, expectedDeviceId: deviceId })).structuredContent.state, 'notFound');
+  assert.equal((await call({ ...lookup, cwd: f.cwd, expectedDeviceId: deviceId })).structuredContent.state, 'notFound');
+  await assert.rejects(access(f.dir), { code: 'ENOENT' });
   assert.equal((await call({ ...f.args, expectedDeviceId: deviceId })).structuredContent.state, 'bound');
   assert.deepEqual((await call({ ...update, cwd: f.other, status: 'active' })).structuredContent,
     { state: 'conflict', reason: 'cwd-mismatch' });

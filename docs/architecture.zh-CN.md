@@ -82,7 +82,7 @@ Chrome MCP 工具由原生 Codex 发现和执行。Bridge 为 Dedicated 和 Head
 
 签名续接可以保留同一作用域原生 Turn 的 Unix 秒级开始时间。Bridge 可用自身时钟计算 `elapsedMsAtRead`。缺少开始时间、时间冲突或开始时间在未来时不提供估算。卡片从收件起使用本地单调时钟计算距今时间，绝对查询时间则记录收件时的本地墙钟时间。显示定时器在隐藏时暂停，恢复可见时重算，关闭时停止。它不会发送请求。120 秒过时提示仅适用于运行中的快照。终态优先使用原生 `durationMs`，缺少该值时保留使用原生时间戳差值的既有逻辑。终态保留最近可用的原生计划，逐步状态不变。只有完整、当前或终态已核实且没有陈旧或冲突证据的计划才显示步骤计数和进度条。
 
-终态进度成对提供 `durationMs` 和 `durationSource`。原生实测值（`native`）优先于原生起止时间戳差值估算（`timestamps`）。签名续接保留来源，估算只用于填补缺失耗时。同一终态的原生实测值发生冲突时，续接保留 `conflictingDuration`。卡片提示冲突并隐藏耗时数值，已核实的终态仍正常展示。
+终态进度成对提供 `durationMs` 和 `durationSource`。原生实测值（`native`）优先于原生起止时间戳差值估算（`timestamps`）。签名续接保留来源，估算只用于填补缺失耗时。同一终态的原生实测值发生冲突时，续接保留 `conflictingDuration`。卡片提示冲突并隐藏耗时数值，已核实的终态仍正常展示。后续读取状态未知或出现故障时，卡片也不会把有争议的耗时作为历史值重新显示。如果终态本身也有冲突，卡片显示状态未知，并隐藏有争议的历史终态。
 
 进度读取成对签发游标和签名续接，绑定 Turn 作用域和接入代，可携带终态证据和原始有界历史回执，也可用与作用域绑定的带密钥摘要保存最多八个未结束的 item 身份，以及最近一条活动种类和状态。活动续接不包含原始 item ID、命令或输出。若活动续接放不下，优先保留原有计划、终态及历史证据，活动降级为最近观察或未知。进度读取拒绝 `codex_receive` 的事件游标。每个续接值最多 16 KiB，自签发起 30 分钟后过期。刷新取得新的游标和续接值后，新凭证的有效期重新计算。刷新先查询仍保留的历史回执且不等待，回执已淘汰时可重试原有界读取。续接过期且未观察到终态证据或冲突时，卡片可仅用 Turn 作用域重读一次。待处理读取继续使用有界的现有回执表。
 
@@ -106,8 +106,20 @@ Bridge 不自建 OS 沙箱、防火墙、网络过滤、提权组件、第二执
 2. 派发前用 `codex_task_registry` 查询显式任务标识，遵循[持久任务绑定](#持久任务绑定)契约。空闲 Thread 上用新的请求 key 执行 `turn/start`。需要写临时文件时，在任务原文注明用户指定的位置或返回的 `artifactDirectory`。该字段提供目标路径，可按需初始化。写入仍受本机策略控制。
 3. 按[进度展示契约](#chat-只读进度)选择同步或异步。分别核实接受回执、最新 Turn 状态和原生待处理请求，再决定是否需要自动开卡。后续核对原 Turn。
 4. 遇到 gap、截断或结果未知时，通过原生历史核对。同一 key 的保留仅限本 `epoch`。避免重放未知结果或已过期的写入。查找或恢复未接入 Thread 要求已安装 schema 提供账户作用域字段。
-5. `turn/steer` 需要 `expectedTurnId`，`turn/interrupt` 需要显式 `turnId`。`codex_respond` 需要该 Thread 待处理的句柄和原生决定。回复后检查原生事件或 Turn 状态。
+5. `turn/steer` 需要 `expectedTurnId`，`turn/interrupt` 需要显式 `turnId`。`codex_respond` 需要该 Thread 待处理的句柄和原生决定。回复后检查原生事件或 Turn 状态。Turn 中断后，已启动的命令可能仍在运行。命令执行由 Codex 和操作系统控制。迟到的命令退出事件只补充执行证据，Turn 仍为已中断。重试或续接前，先核对原命令结果、文件改动和其他副作用。继续工作须取得授权，并确认原 Thread 已空闲。
 6. 隔离验收中，受控的原生断连应暂时显示 ready: false，恢复成功后在同一监听地址提供新 `epoch`。查询原生历史后再显式恢复空闲 Thread。验收记录原代、新代、关闭确认与恢复状态。
+
+请将示例目录和标识替换为已核实的实际值。每行只展示对应操作的参数。
+
+| 操作 | 派发时的最小示例 |
+| --- | --- |
+| `codex_task_registry` 的 lookup 参数 | `{"action":"lookup","projectId":"demo","taskKey":"check","cwd":"/workspace/project"}` |
+| `codex_call` 的 `thread/start` params | `{"cwd":"/workspace/project"}` |
+| `codex_call` 的 `turn/start` params | `{"threadId":"T","input":[{"type":"text","text":"检查项目"}]}` |
+
+一般查询可省略 `cwd`，派发前必须精确核对目录。lookup 不传 `expectedEpoch`，bind 必须传当前值。原生写入时，将 `method`、`expectedEpoch`、唯一的 `requestKey` 和可用时已核实的 `expectedDeviceId` 放在与 `params` 同级的外层。对已核实的现有接入，携带 `expectedAdmissionGeneration`。`thread/start` 和 `thread/resume` 都拒绝该字段。
+
+`thread/start` 唯一可选参数是 `ephemeral: false`。可选的 `model` 和 `effort` 放在 `turn/start` 的 params 中。文本项只接受 `type` 和 `text`。添加 `text_elements` 或在 `thread/start` 中传入 `model` 会在目标写入派发前遭到拒绝。此时可能已执行只读 Thread 预检。
 
 Bridge 使用一个原生进程承载多个 Thread，通信记录容量有限。[历史验收记录](https://github.com/devcodex-labs/codex-bridge/blob/main/docs/evidence/R2-verification.md)
 
@@ -196,7 +208,7 @@ Bridge 在用户数据根目录的 `task-registry/bindings.json` 保存最多 1,
 }
 ```
 
-嵌套 wire 字段是 `reasoning_effort`。Bridge 补入 `developer_instructions: null`，由 Codex 使用内置模式指令。可用顶层 `model` 或 `effort` 补齐缺失的嵌套值，两处都传时必须一致。原生 Codex 优先采用 `collaborationMode`，因此传入模式时，Bridge 只发送归一化后的模式对象。显式使用 `mode: "default"` 退出 Plan。省略模式时，Codex 沿用当前 Thread 的模式。Plan 仍受现有沙箱和审批策略限制。
+嵌套 wire 字段是 `reasoning_effort`。`developer_instructions` 只能省略或传 `null`。Bridge 传入 `null`，由 Codex 使用内置模式指令，并拒绝自定义指令。可用顶层 `model` 或 `effort` 补齐缺失的嵌套值，两处都传时必须一致。原生 Codex 优先采用 `collaborationMode`，因此传入模式时，Bridge 只发送归一化后的模式对象。显式使用 `mode: "default"` 退出 Plan。省略模式时，Codex 沿用当前 Thread 的模式。Plan 仍受现有沙箱和审批策略限制。
 
 ### 可选 Chrome MCP
 
@@ -250,7 +262,9 @@ H04 在本次 ChatGPT 宿主回答了原生问题，同一 Turn 正常完成。�
 
 `codex_progress_read` 可直接提供文字答复所需事实。若文字足够、客户端无法展示卡片，或客户端无法跨消息复用已开卡片，可直接用文字答复。iframe 的实际可见性及跨消息复用取决于客户端，仍待真实宿主验收。
 
-续读时必须成对传回同一 Turn 的同一个 `codex_progress_card` 或 `codex_progress_read` 响应签发的 `cursor` 和 `continuation`。`codex_receive` 的事件游标会被拒绝。游标与续接值不可用或过期时，可只使用 Turn 作用域重新读取，根据当前仍可取得的证据判断状态。`planPartial: true` 表示计划列表不完整，即使计划本身是当前的，也不能据此确定唯一当前阶段或完整的已完成和待处理事项。
+每次 `codex_progress_read` 最多扫描三页事件。`eventMore` 表示还有未读事件，单凭该标记无法判定失败或事件丢失。需要核实终态时，在同一 Connector、设备、epoch、Thread、Turn 和接入代次内有界只读续读。成对使用同一个 `codex_progress_card` 或 `codex_progress_read` 响应签发的 `cursor` 和 `continuation`，不得混用 `codex_receive` 的事件游标。作用域不符时停止。遇到缺口或截断时核对原生历史。仍无法核实时报告未知，不重派。分别报告 Turn 状态、命令退出码和验收结果。已完成的 Turn 也可能包含非零退出码，退出 0 本身不能证明验收通过。
+
+续读凭证缺失或过期时，保留已观察到的终态证据或冲突，并核对历史。凭证过期时，只有未观察到此类证据的卡片才可在原作用域内不带凭证重读一次。`planPartial: true` 表示计划列表不完整，即使计划本身是当前的，也不能据此确定唯一当前阶段或完整的已完成和待处理事项。
 
 ### 整体进度
 

@@ -14,7 +14,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import Ajv from 'ajv';
 import { NativeConnection, NativeWriteSkipped, idKey as nativeIdKey } from '../src/app-server.mjs';
-import { createBoundary } from '../src/boundary.mjs';
+import { createBoundary, queryMethods } from '../src/boundary.mjs';
 import { PendingRequests, approvalReply } from '../src/approvals.mjs';
 import { Bridge, createSanitizer } from '../src/bridge.mjs';
 import { loadProtocol } from '../src/protocol.mjs';
@@ -2017,6 +2017,80 @@ test('CUI02 progress preserves an explicit empty Plan through missing updates an
   assert.equal(unchanged.planPartial, false);
 });
 
+for (const exitCode of [0, 7]) test(`late command exit ${exitCode} preserves the interrupted Turn across progress pages`, async t => {
+  const { bridge, connection, a, call, start } = await fixture(t, { deviceId: 'a'.repeat(64) });
+  const { read } = await progressSdk(t, bridge);
+  const threadId = await start(a);
+  const scope = (await call('turn/start', { threadId, input: turnInput })).card.scope;
+  const next = async previous => (await read({ ...scope, ...(previous && progressPosition(previous)) })).structuredContent;
+  const baseline = connection.history.length;
+  const command = { id: 'same-command', type: 'commandExecution' };
+  const item = (method, item, turnId = scope.turnId) =>
+    connection.emit('notification', { method, params: { threadId, turnId, item } });
+  item('item/started', { ...command, status: 'inProgress' });
+  const active = await next();
+  assert.equal(active.activeTurnVerified, true);
+  assert.equal(active.activity.state, 'current');
+  const turn = { id: scope.turnId, status: 'interrupted', durationMs: 12862, items: [] };
+  Object.assign(connection.threads.get(threadId), { status: { type: 'idle' }, turns: [turn] });
+  connection.emit('notification', { method: 'turn/completed', params: { threadId, turn } });
+  const interrupted = await next(active);
+  assert.equal(interrupted.verification, undefined);
+  // Force the completion onto a later read of the same Thread.
+  for (let i = 0; i < 48; i++) item('item/completed', { type: 'reasoning' });
+  item('item/completed', { ...command, status: exitCode ? 'failed' : 'completed', exitCode, durationMs: 75267 });
+  item('item/completed', { ...command, status: 'failed', exitCode: 99 }, 'other-turn');
+  const partial = await next(interrupted);
+  assert.ok(partial.notices.includes('eventMore'));
+  assert.equal(partial.status, 'unknown');
+  assert.equal(partial.provisionalTerminal, 'interrupted');
+  assert.equal(partial.verification, undefined);
+  const late = await next(partial);
+  assert.deepEqual(late.verification, { exitCode });
+  assert.equal(late.activity.phase, 'finished');
+  for (const view of [interrupted, late, await next(late)]) {
+    assert.equal(view.status, 'interrupted');
+    assert.equal(view.durationMs, 12862);
+    assert.equal(view.durationSource, 'native');
+    assert.equal(view.activeTurnVerified, undefined);
+    assert.notEqual(view.activity?.state, 'current');
+  }
+  for (const { method } of connection.history.slice(baseline)) assert.ok(queryMethods.includes(method), method);
+  assert.deepEqual(connection.sent, []);
+});
+
+for (const [page, reads] of [[3, 1], [4, 2], [7, 3]]) test(`SDK progress reaches terminal page ${page} in ${reads} bounded reads`, async t => {
+  const { bridge, connection, a, call, start } = await fixture(t, { deviceId: 'a'.repeat(64) });
+  const { read } = await progressSdk(t, bridge);
+  const threadId = await start(a);
+  const scope = (await call('turn/start', { threadId, input: turnInput })).card.scope;
+  const { turnId } = scope;
+  const event = item => connection.emit('notification', { method: 'item/completed', params: { threadId, turnId, item } });
+  // Small entries fill 16 slots per page. Even matching history stays provisional with unread events.
+  for (let i = bridge.events.lastSequence(threadId); i < (page - 1) * 16; i++) event({ type: 'reasoning' });
+  event({ type: 'commandExecution', id: 'check', status: 'failed', exitCode: 7 });
+  const turn = { id: turnId, status: 'completed', durationMs: 218589, items: [] };
+  Object.assign(connection.threads.get(threadId), { status: { type: 'idle' }, turns: [turn] });
+  connection.emit('notification', { method: 'turn/completed', params: { threadId, turn } });
+  const windows = t.mock.method(bridge, 'receive');
+  let view;
+  for (let i = 1; i <= reads; i++) {
+    view = (await read({ ...scope, ...(view && progressPosition(view)) })).structuredContent;
+    assert.equal(windows.mock.callCount(), Math.min(3 * i, page));
+    assert.equal(view.notices.includes('eventMore'), i < reads);
+    assert.ok(!view.notices.includes('gap'));
+    if (i < reads) {
+      assert.equal(view.status, 'unknown');
+      assert.equal(view.durationMs, undefined);
+      assert.ok(view.cursor && view.continuation);
+    }
+  }
+  assert.equal(view.status, 'completed');
+  assert.equal(view.durationMs, 218589);
+  assert.deepEqual(view.verification, { exitCode: 7 });
+  assert.equal(connection.history.filter(row => row.method === 'turn/start').length, 1);
+});
+
 test('V4-R01 SDK progress reconciles terminal pages and rejects cross-tool event cursors', async t => {
   let now = Date.now();
   t.mock.method(Date, 'now', () => now);
@@ -2725,6 +2799,27 @@ test('model catalog pages stay scoped and Thread reads do not invent model evide
   assert.equal(observed.model, 'observed');
   assert.equal(observed.reasoningEffort, 'low');
   assert.equal(connection.history.some(row => row.method === 'turn/start'), false);
+});
+
+test('minimal start parameters dispatch once and unsupported fields never reach native writes', async t => {
+  const { bridge, connection, a, call } = await fixture(t);
+  const writes = () => connection.history.filter(row => ['thread/start', 'thread/resume', 'turn/start'].includes(row.method));
+  const rejected = await call('thread/start', { cwd: a, model: 'fixture-model' });
+  assert.equal(rejected.error.code, 'requestRejected');
+  for (const method of ['thread/start', 'thread/resume']) {
+    await assert.rejects(bridge.call({ method, expectedEpoch: 'e', expectedAdmissionGeneration: 'old',
+      requestKey: method, params: method === 'thread/start' ? { cwd: a } : { threadId: 'existing' } }), { code: 'scopeRejected' });
+  }
+  assert.deepEqual(writes(), []);
+  assert.equal(connection.threads.size, 0);
+  const threadId = (await call('thread/start', { cwd: a, ephemeral: false })).result.thread.id;
+  const invalid = await call('turn/start', { threadId, input: [{ ...turnInput[0], text_elements: [] }] });
+  assert.equal(invalid.error.code, 'requestRejected');
+  assert.deepEqual(writes().map(row => row.method), ['thread/start']);
+  assert.equal(connection.threads.get(threadId).status.type, 'idle');
+  assert.equal((await call('turn/start', { threadId, input: turnInput })).state, 'ok');
+  assert.deepEqual(writes().map(row => row.method), ['thread/start', 'turn/start']);
+  assert.deepEqual(writes()[1].p.input, turnInput);
 });
 
 test('Turn dispatch validates task settings and sends normalized Plan and Default overrides on idle Threads', async t => {

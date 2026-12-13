@@ -298,6 +298,19 @@ test('MCP progress resource opens and refreshes only through read-only tools', a
   assert.equal(resource.contents[0].text, progressHtml);
   assert.match(resource.contents[0].text, /<button id="refresh"[^>]*type="button"[^>]*aria-label="Refresh Progress"[^>]*>[\s\S]*?<span id="refreshLabel">Refresh Progress<\/span>/);
   const call = tools.find(tool => tool.name === 'codex_call');
+  assert.ok(call.description.includes('thread/start params {"cwd":"/workspace/project"}'));
+  assert.ok(call.description.includes('turn/start params {"threadId":"T","input":[{"type":"text","text":"Check the project"}]}'));
+  assert.match(call.description, /expectedEpoch.*expectedDeviceId.*requestKey.*expectedAdmissionGeneration.*thread\/start or thread\/resume/);
+  assert.match(call.description, /ephemeral.*false.*text_elements.*model and effort.*reasoning_effort.*developer_instructions/);
+  for (const guidance of [client.getInstructions(), call.description, refresh.description]) {
+    assert.match(guidance, /interrupted Turn.*commands.*running.*results.*file changes.*side effects.*authorization.*original Thread.*idle/i);
+  }
+  for (const guidance of [client.getInstructions(), refresh.description]) {
+    assert.match(guidance, /three event pages.*eventMore.*unread.*bounded.*read-only.*Connector.*device.*epoch.*Thread.*Turn.*admission/i);
+    assert.match(guidance, /cursor and signed continuation.*same response.*gap.*truncation.*native history/i);
+    assert.match(guidance, /expired.*terminal.*conflict.*once.*scope mismatch.*unknown.*redispatch/i);
+    assert.match(guidance, /Turn completion.*exit code.*acceptance/i);
+  }
   for (const guidance of [client.getInstructions(), call.description]) {
     assert.match(guidance, /initial turn\/start input.*update_plan at the start, on changes and at the end/);
     assert.match(guidance, /separate commentary message.*CB_STEPS_V1.*\[x\].*\[>\].*\[ \]/);
@@ -2546,6 +2559,82 @@ test('H03-P-R01 terminal card keeps actual duration on a fallback refresh', asyn
   assert.equal(host.nodes.get('metrics').hidden, true);
 });
 
+async function refreshProgressCard(host, data) {
+  const done = host.click('refresh');
+  host.receive({ id: host.sent.at(-1).message.id, result: progressResult(data) });
+  await done;
+}
+
+for (const [first, second] of [[4550, 5000], [8250, 9660], [1230, 2400], [0, 5500], [4550, undefined]]) {
+  test(`progress card never restores conflicting duration ${first} after ${second ?? 'a conflict notice'}`, async t => {
+    const initial = { status: 'completed', durationMs: first, durationSource: 'native' };
+    const host = await openProgress(t, undefined, progressResult(initial));
+    const { nodes } = host;
+    assert.equal(nodes.get('elapsedRow').hidden, false);
+    assert.equal(nodes.get('elapsed').textContent, first / 1000 + ' 秒');
+    const conflict = second === undefined ? { status: 'completed', notices: ['conflictingDuration'] }
+      : { ...initial, durationMs: second };
+    const unknown = { status: 'unknown', notices: ['threadFault'] };
+    for (const data of [conflict, unknown, initial, unknown]) {
+      await refreshProgressCard(host, data);
+      const historical = data === unknown;
+      assert.equal(nodes.get('status').textContent, historical ? '状态未知' : '已完成');
+      assert.match(nodes.get('alerts').textContent, /原生耗时记录不一致/);
+      assert.equal(nodes.get('elapsedRow').hidden, true);
+      assert.equal(nodes.get('elapsed').textContent, '不可用');
+      assert.equal(nodes.get('terminalHistory').hidden, !historical);
+      if (historical) assert.equal(nodes.get('terminalHistory').textContent, '上次已核实的历史终态 · 已完成');
+    }
+    await refreshProgressCard(host, { ...initial, scope: { ...progressScope, turnId: 'other' } });
+    assert.equal(nodes.get('status').textContent, '卡片已失效');
+    assert.equal(nodes.get('terminalHistory').hidden, true);
+    assert.equal(nodes.get('refresh').disabled, true);
+  });
+}
+
+test('progress card retains equal native measurements as history until terminal states disagree', async t => {
+  for (const durationMs of [0, 4550]) {
+    const host = await openProgress(t, undefined, progressResult({
+      status: 'completed', durationMs: 12000, durationSource: 'timestamps'
+    }));
+    const { nodes } = host;
+    assert.equal(nodes.get('elapsed').textContent, '约 12 秒');
+    const native = { status: 'completed', durationMs, durationSource: 'native' };
+    for (const data of [native, native, { status: 'unknown', notices: ['threadFault'] }]) {
+      await refreshProgressCard(host, data);
+      assert.equal(nodes.get('elapsedRow').hidden, false);
+      assert.equal(nodes.get('elapsed').textContent, durationMs / 1000 + ' 秒');
+      assert.doesNotMatch(nodes.get('alerts').textContent, /耗时记录不一致/);
+    }
+    assert.equal(nodes.get('status').textContent, '状态未知');
+    assert.match(nodes.get('elapsedLabel').textContent, /历史耗时.*已完成/);
+    for (const data of [{ status: 'failed' }, { status: 'unknown' }, native]) {
+      await refreshProgressCard(host, data);
+      assert.equal(nodes.get('status').textContent, '状态未知');
+      assert.match(nodes.get('alerts').textContent, /终态不一致/);
+      assert.equal(nodes.get('elapsedRow').hidden, true);
+      assert.equal(nodes.get('elapsed').textContent, '不可用');
+      assert.equal(nodes.get('terminalHistory').hidden, true);
+    }
+  }
+});
+
+test('interrupted card keeps the side effect warning after a late command exit in both languages', async t => {
+  const initial = { status: 'interrupted', durationMs: 12862, durationSource: 'native' };
+  const host = await openProgress(t, undefined, progressResult(initial));
+  await refreshProgressCard(host, { ...initial, verification: { exitCode: 0 } });
+  const { nodes } = host;
+  assert.equal(nodes.get('status').textContent, '已中断');
+  assert.equal(nodes.get('elapsed').textContent, '12.862 秒');
+  assert.match(nodes.get('verification').textContent, /命令退出码 0$/);
+  await refreshProgressCard(host, initial);
+  assert.match(nodes.get('verification').textContent, /此前观察到的命令退出码 0$/);
+  assert.equal(nodes.get('advice').hidden, false);
+  assert.match(nodes.get('advice').textContent, /命令.*仍.*运行.*重试.*续接.*结果.*文件.*副作用.*授权.*原 Thread.*空闲/);
+  host.selectLanguage('en');
+  assert.match(nodes.get('advice').textContent, /commands.*still be running.*retrying.*continuing.*results.*file.*side effects.*authorization.*original Thread.*idle/i);
+});
+
 test('V3 progress shows only a verified live plan and keeps its last successful check on failure', async t => {
   const host = await openProgress(t, undefined, progressResult({ plan: [{ step: 'Fixture step', status: 'inProgress' }] }));
   assert.equal(host.nodes.get('planSection').hidden, false);
@@ -2826,6 +2915,32 @@ test('V4-R01 progress UI stops on an expired required checkpoint without a curso
   } } });
   await done;
   assert.equal(host.sent.filter(({ message }) => message.method === 'tools/call').length, 1);
+  assert.equal(host.nodes.get('refresh').disabled, true);
+  assert.equal(host.timerCount(60000), 0);
+});
+
+test('progress keeps an expired conflict checkpoint when a Thread fault obscures the terminal state', async t => {
+  const codec = progressContinuations();
+  const messages = [4550, 5000].map((durationMs, i) => ({ sequence: i + 1, message: {
+    method: 'turn/completed', params: { threadId: progressScope.threadId,
+      turn: { id: progressScope.turnId, status: 'completed', durationMs } }
+  } }));
+  const facts = progressFacts(await readProgress(progressScope, undefined, {
+    receive: () => ({ messages, threadFault: true, pendingRequests: [], nextCursor: 'tail' }),
+    active: () => false, supports: () => false,
+    seal: (cursor, data) => codec.seal(progressScope, cursor, data)
+  }));
+  assert.equal(facts.status, 'unknown');
+  assert.ok(facts.notices.includes('conflictingDuration'));
+  assert.ok(facts.continuation);
+  const host = await openProgress(t, undefined, { structuredContent: facts });
+  const done = host.click('refresh');
+  host.receive({ id: host.sent.at(-1).message.id, result: { isError: true, structuredContent: {
+    state: 'error', error: { code: 'scopeRejected', message: 'Progress continuation expired' }
+  } } });
+  await uiTick();
+  assert.equal(host.sent.filter(({ message }) => message.method === 'tools/call').length, 1);
+  await done;
   assert.equal(host.nodes.get('refresh').disabled, true);
   assert.equal(host.timerCount(60000), 0);
 });
