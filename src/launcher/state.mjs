@@ -47,7 +47,7 @@ function verifyFile(info) {
   }
 }
 
-export async function readState(file, { optional = false, limit = 65536, json = true } = {}) {
+export async function readState(file, { optional = false, limit = 65536, json = true, bytes = false } = {}) {
   let handle;
   try {
     verifyFile(await lstat(file));
@@ -58,6 +58,7 @@ export async function readState(file, { optional = false, limit = 65536, json = 
     const data = Buffer.alloc(info.size + 1);
     const { bytesRead } = await handle.read(data, 0, data.length, 0);
     if (bytesRead !== info.size) throw new LauncherError('unsafe-state-file');
+    if (bytes) return data.subarray(0, bytesRead);
     const content = data.subarray(0, bytesRead).toString('utf8');
     if (!json) return content;
     const value = JSON.parse(content);

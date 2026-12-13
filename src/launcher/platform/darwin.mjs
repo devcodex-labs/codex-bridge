@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
-import { access, lstat, open, realpath, stat, unlink } from 'node:fs/promises';
+import { access, lstat, open, realpath, rename, stat, unlink } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -14,6 +15,10 @@ const systemPaths = {
   launchctl: '/bin/launchctl', lsof: '/usr/sbin/lsof', ruby: '/usr/bin/ruby', unzip: '/usr/bin/unzip'
 };
 const environment = { PATH: '/usr/bin:/bin:/usr/sbin:/sbin', LC_ALL: 'C' };
+const background = '<key>LimitLoadToSessionType</key><string>Background</string>\n';
+const plistLimit = 8192;
+const readPlist = file => readState(file, { bytes: true, optional: true, limit: plistLimit });
+const legacyPlist = job => Buffer.from(job.contents.replace(background, ''));
 
 async function tool(name) {
   const file = systemPaths[name];
@@ -173,6 +178,7 @@ export function createDarwin({ invoke = system, uid = process.getuid?.(), home, 
     const contents = args && '<?xml version="1.0" encoding="UTF-8"?>\n' +
       '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n' +
       '<plist version="1.0"><dict>\n<key>Label</key><string>' + xml(label) + '</string>\n' +
+      (login ? '' : background) +
       '<key>ProgramArguments</key><array>' + args.map(arg => '<string>' + xml(arg) + '</string>').join('') + '</array>\n' +
       '<key>RunAtLoad</key><true/>\n<key>KeepAlive</key><false/>\n<key>Umask</key><integer>63</integer>\n' +
       '<key>ExitTimeOut</key><integer>30</integer>\n</dict></plist>\n';
@@ -183,11 +189,17 @@ export function createDarwin({ invoke = system, uid = process.getuid?.(), home, 
     const base = target(instance, mode);
     input ??= await readState(base.descriptor, { optional: true });
     if (input && (input.instanceId !== instance.instanceId || input.root !== instance.dataRoot ||
+        (instance.configPath !== undefined && input.configPath !== instance.configPath) ||
         !path.isAbsolute(input.node) || !path.isAbsolute(input.entry))) throw new LauncherError('owner-unknown');
     const job = target(instance, mode, input);
-    const saved = await stateDirectory(job.directory, instance.dataRoot)
-      ? await readState(job.file, { json: false, optional: true, limit: 8192 }) : null;
-    if (saved !== null && saved !== job.contents) throw new LauncherError('owner-unknown');
+    const saved = await stateDirectory(job.directory, instance.dataRoot) ? await readPlist(job.file) : null;
+    if (saved && (!input || !saved.equals(Buffer.from(job.contents)))) {
+      // Compare full templates. Never normalize or strip fields from the file on disk.
+      if (!input || mode !== 'manual' || !saved.equals(legacyPlist(job))) {
+        throw new LauncherError('owner-unknown');
+      }
+      job.legacy = true;
+    }
     let output;
     try {
       output = (await ctl('print', job.service)).stdout;
@@ -212,15 +224,57 @@ export function createDarwin({ invoke = system, uid = process.getuid?.(), home, 
     return { ...job, input, exists: true, saved: saved !== null, loaded: true, idle: !pid && state === 'not running', pid };
   }
 
-  async function install(instance, job, input) {
-    if (job.input && ['node', 'entry', 'instanceId', 'configPath'].some(key => job.input[key] !== input[key])) {
+  // Under the command lock, upgrade only an unloaded job. Both templates use
+  // the same descriptor, so the previous descriptor remains valid across rename.
+  async function upgradeManual(instance, job) {
+    const temp = path.join(job.directory, '.new-' + randomUUID());
+    const handle = await open(temp, 'wx', 0o600);
+    try {
+      try {
+        await handle.writeFile(job.contents);
+        await handle.sync();
+      } finally { await handle.close(); }
+      const current = await inspect(instance, 'manual');
+      if (!current.exists) throw unavailable();
+      if (current.loaded) throw new LauncherError('instance-busy');
+      if (!current.legacy || !await stateDirectory(job.directory, instance.dataRoot) ||
+          JSON.stringify(await readState(job.descriptor)) !== JSON.stringify(job.input) ||
+          !(await readPlist(temp))?.equals(Buffer.from(job.contents)) ||
+          !(await readPlist(job.file))?.equals(legacyPlist(job))) {
+        throw new LauncherError('owner-unknown');
+      }
+      await rename(temp, job.file);
+    } catch (error) {
+      // A missing temporary file may mean rename already published the new bytes.
+      await unlink(temp).catch(() => { throw new LauncherError('registration-unconfirmed'); });
+      throw error;
+    }
+    try {
+      const directory = await open(job.directory, 'r');
+      try { await directory.sync(); } finally { await directory.close(); }
+    } catch { throw new LauncherError('registration-unconfirmed'); }
+  }
+
+  function checkRegistration(job, input) {
+    if (job.input && ['node', 'entry', 'instanceId', 'root', 'configPath'].some(key => job.input[key] !== input[key])) {
       throw new LauncherError('owner-unknown');
     }
+  }
+
+  function plannedTarget(instance, mode, input) {
+    const planned = target(instance, mode, input);
+    if (Buffer.byteLength(planned.contents) > plistLimit) throw new LauncherError('unsafe-state-file');
+    return planned;
+  }
+
+  async function install(instance, job, input) {
+    checkRegistration(job, input);
     if (job.loaded && !job.idle && job.input?.build !== input.build) throw new LauncherError('instance-busy');
-    const planned = target(instance, job.mode, input);
+    const planned = plannedTarget(instance, job.mode, input);
     const previous = job.input;
     await stateDirectory(job.directory, instance.dataRoot, true);
     if ((await lstat(job.directory)).uid !== process.getuid()) throw new LauncherError('unsafe-state-directory');
+    if (job.legacy) await upgradeManual(instance, job);
     if (previous) await replaceState(job.descriptor, input);
     else await writeExclusive(job.descriptor, input);
     if (!job.saved) {
@@ -257,15 +311,25 @@ export function createDarwin({ invoke = system, uid = process.getuid?.(), home, 
     identity, listener, lock, prerequisites, sameProcess, matchesManaged, inspectAutostart,
     validateManagedLaunch: true, platformServiceStop: true,
     inspectManaged: instance => Promise.all(['manual', 'autostart'].map(mode => inspect(instance, mode))),
-    async startManaged(instance, input) {
+    validateManualStart(instance, input) { plannedTarget(instance, 'manual', input); },
+    async startManaged(instance, input, _workerFile, dispatch = {}) {
+      // A bootout here belongs to the previous registration, never to the new run.
+      dispatch.attempted = false;
       await prerequisites();
-      const prior = await inspect(instance, 'manual');
+      let prior = await inspect(instance, 'manual');
       if (!prior.idle) throw new LauncherError('instance-busy');
       if (prior.loaded) {
+        checkRegistration(prior, input);
+        plannedTarget(instance, 'manual', input);
         await ctl('bootout', prior.service);
-        if ((await inspect(instance, 'manual')).loaded) throw new LauncherError('stop-unconfirmed');
+        const after = await inspect(instance, 'manual');
+        if (after.loaded) throw new LauncherError('stop-unconfirmed');
+        if ((prior.saved && !after.saved) || (prior.legacy && !after.legacy)) throw new LauncherError('owner-unknown');
+        prior = after;
       }
-      const job = await install(instance, { ...prior, loaded: false }, input);
+      if (!prior.exists) throw unavailable();
+      const job = await install(instance, prior, input);
+      dispatch.attempted = true;
       await ctl('bootstrap', domain('manual'), job.file);
     },
     async stopManaged(instance, record) {

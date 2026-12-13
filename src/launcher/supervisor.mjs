@@ -478,6 +478,7 @@ export async function preflightRestart(instance, deployment, status, adapter) {
       throw new LauncherError('owner-unknown',
         'Restart cancelled before stopping the login service. Check the manual registration with the original launcher');
     }
+    adapter.validateManualStart?.(instance, input);
   } else if (adapter.inspectWorkerWithoutDescriptor) {
     // Windows launches a fresh per-run worker for manual starts.
     const worker = await readState(path.join(run, 'worker.json'), { optional: true });
@@ -502,8 +503,9 @@ export async function startManaged(instance, deployment, mode = 'manual', planne
   if (!caller) throw new LauncherError('owner-unknown');
   await writeExclusive(launchFile(instance), { instanceId: instance.instanceId, mode, runId, caller,
     snapshotHash: digest(snapshot), expires: Date.now() + 180000 });
+  const dispatch = { attempted: true };
   try {
-    const worker = await platform.startManaged(instance, input, workerFile);
+    const worker = await platform.startManaged(instance, input, workerFile, dispatch);
     if (worker && process.platform === 'win32') await writeExclusive(path.join(run, 'dispatch.json'), worker);
     const end = Date.now() + 170000;
     do {
@@ -519,16 +521,23 @@ export async function startManaged(instance, deployment, mode = 'manual', planne
     } while (Date.now() < end);
     throw new LauncherError('readiness-timeout');
   } catch (error) {
-    await stopManaged(instance, { runId, mode, launched: true });
+    // Only an explicit pre-dispatch failure can rule out a new service.
+    if (dispatch.attempted === false) await clearLaunchIntent(instance, { runId });
+    else await stopManaged(instance, { runId, mode, launched: true });
     throw error;
   }
 }
 
-export async function stopManaged(instance, specific) {
+async function clearLaunchIntent(instance, specific) {
   const intent = await readState(launchFile(instance), { optional: true });
   if (intent && (!specific || specific.runId === intent.runId)) {
     await unlink(launchFile(instance)).catch(error => { if (error.code !== 'ENOENT') throw error; });
   }
+  return intent;
+}
+
+export async function stopManaged(instance, specific) {
+  const intent = await clearLaunchIntent(instance, specific);
   const record = await readLifecycle(instance);
   const wanted = specific ?? intent ?? record;
   if (!wanted) {

@@ -1,15 +1,23 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
-import { lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import fs, { link, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
 import test from 'node:test';
 import { isMachExecutable } from '../src/codex-executable.mjs';
-import { userDataRoot } from '../src/launcher/config.mjs';
+import { runCommand } from '../src/launcher/commands.mjs';
+import { selectInstance, userDataRoot } from '../src/launcher/config.mjs';
+import { commitCredentials, savedToken } from '../src/launcher/credentials.mjs';
+import { platform } from '../src/launcher/platform/index.mjs';
+import { readLifecycle, runDirectory, stateDirectory, writeExclusive } from '../src/launcher/state.mjs';
+import { launchFile, startManaged, stopManaged, supervisorEntry } from '../src/launcher/supervisor.mjs';
 import { createDarwin, darwin } from '../src/launcher/platform/darwin.mjs';
-import { portFree, run as execFile } from '../src/launcher/platform/common.mjs';
+import { portFree } from '../src/launcher/platform/common.mjs';
 import { runtimeSpec } from '../src/launcher/runtime.mjs';
+
+const background = '<key>LimitLoadToSessionType</key><string>Background</string>\n';
 
 async function workspace(t) {
   const base = await realpath(new URL('..', import.meta.url));
@@ -77,6 +85,7 @@ test('Darwin simulated launchctl separates manual registration, login intent and
     const [verb, name, file] = call;
     if (verb === 'print-disabled') return { stdout: 'disabled services = {\n}\n' };
     if (verb === 'bootstrap') {
+      assert.equal(name, 'user/' + (uid || 501));
       if (startFailure) throw new Error('bootstrap failed');
       service = file;
       return {};
@@ -122,11 +131,16 @@ test('Darwin simulated launchctl separates manual registration, login intent and
   await assert.rejects(adapter.startManaged(instance, input), /bootstrap failed/);
   assert.equal((await adapter.inspectManaged(instance))[0].loaded, false);
   await adapter.setAutostart(instance, true, input);
+  const loginFile = path.join(home, 'Library', 'LaunchAgents', serviceName.replace(/manual$/, 'login.plist'));
+  assert.doesNotMatch(await readFile(loginFile, 'utf8'), /LimitLoadToSessionType/);
   assert.equal(await adapter.inspectAutostart(instance), 'enabled');
   gui = false;
   assert.equal(await adapter.inspectAutostart(instance), 'enabled');
   await adapter.setAutostart(instance, false);
   assert.equal(await adapter.inspectAutostart(instance), 'disabled');
+  startFailure = false;
+  await adapter.startManaged(instance, input);
+  assert.equal((await readFile(service, 'utf8')).split(background).length, 2);
 });
 
 test('Darwin missing user domain explicitly offers foreground only', async () => {
@@ -156,77 +170,137 @@ test('native macOS kernel identity, listener and lock smoke', { skip: process.pl
   await portFree(port);
 });
 
-async function temporaryUserJob(home, existingEntry) {
+async function temporaryUserJob(home, selected) {
   const dataRoot = path.join(home, 'Application Support', 'CodexBridge');
-  const instanceId = randomBytes(32).toString('hex');
-  const instance = { dataRoot, instanceId, directory: path.join(dataRoot, 'instances', instanceId) };
+  const instanceId = selected?.instanceId ?? randomBytes(32).toString('hex');
+  const instance = selected ?? { dataRoot, instanceId, directory: path.join(dataRoot, 'instances', instanceId) };
   await mkdir(instance.directory, { recursive: true, mode: 0o700 });
-  const entry = existingEntry ?? path.join(home, 'test supervisor.mjs');
-  if (!existingEntry) await writeFile(entry, 'setTimeout(() => process.exit(0), 20000);\n', { mode: 0o600, flag: 'wx' });
+  const entry = path.join(home, 'test supervisor.mjs');
+  await writeFile(entry, 'setTimeout(() => process.exit(0), 20000);\n', { mode: 0o600, flag: 'wx' });
   const input = { node: await realpath(process.execPath), entry, configPath: path.join(home, 'config.json'),
     instanceId, root: dataRoot, build: 'native-launchd-fixture' };
   const label = 'com.devcodex.codex-bridge.' + instanceId + '.manual';
   return { instance, input, label, file: path.join(instance.directory, label + '.plist') };
 }
 
-// A separate short-lived job, never a fallback for the failed registration.
-// Keep the manual plist generator, inspection and stop checks on the same target.
-async function guiControl(home, original, uid, invoke, deadline) {
-  const source = 'user/' + uid, target = 'gui/' + uid;
-  const [prior] = await createDarwin({ home, uid, invoke }).inspectManaged(original.instance);
-  if (!prior.exists || !prior.saved || prior.loaded || prior.input?.entry !== original.input.entry) return 'original-unconfirmed';
-  const { instance, input, label, file } = await temporaryUserJob(home, original.input.entry);
-  let bootstrap, stopping = false;
-  const adapter = createDarwin({ home, uid, invoke: async (tool, args) => {
-    if (tool !== 'launchctl') return invoke(tool, args);
-    const [verb, name, plist] = args;
-    const mapped = name === source ? target : name === source + '/' + label ? target + '/' + label : name;
-    if (verb === 'print') return invoke(tool, [verb, mapped]);
-    if (verb === 'bootstrap' && name === source && plist === file && !bootstrap && Date.now() < deadline - 12000) {
-      await invoke(tool, ['print', target]);
-      bootstrap = 'unknown';
-      try {
-        await invoke(tool, [verb, target, file]);
-        bootstrap = 'ok';
-      } catch (error) {
-        if (Number.isInteger(error.code)) bootstrap = 'exit-' + error.code;
-        throw error;
-      }
-      return;
-    }
-    if (verb === 'bootout' && stopping && name === source + '/' + label) {
-      return invoke(tool, [verb, mapped]);
-    }
-    throw new Error('Unexpected control command');
-  } });
-  try {
-    await adapter.startManaged(instance, input);
-  } catch {
-    if (!bootstrap) return 'preflight-failed';
-    // Reconcile even if the registration receipt was lost. Never bootstrap twice.
+async function legacyManual(t, bytes) {
+  const home = await workspace(t);
+  const selected = bytes && await selectInstance(undefined, home, path.join(home, 'Application Support', 'CodexBridge'));
+  const { instance, input, label, file } = await temporaryUserJob(home, selected);
+  if (selected) input.configPath = selected.configPath;
+  instance.configPath = input.configPath;
+  const descriptor = path.join(instance.directory, 'service-input.json');
+  const args = ['/usr/bin/env', '-i', input.node, input.entry, '--managed-darwin', descriptor, 'manual'];
+  const xml = s => s.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+  const template = () => '<?xml version="1.0" encoding="UTF-8"?>\n' +
+    '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n' +
+    '<plist version="1.0"><dict>\n<key>Label</key><string>' + label + '</string>\n' +
+    '<key>ProgramArguments</key><array>' + args.map(arg => '<string>' + xml(arg) + '</string>').join('') + '</array>\n' +
+    '<key>RunAtLoad</key><true/>\n<key>KeepAlive</key><false/>\n<key>Umask</key><integer>63</integer>\n' +
+    '<key>ExitTimeOut</key><integer>30</integer>\n</dict></plist>\n';
+  if (bytes) {
+    // Two real paths with XML expansion, each below macOS PATH_MAX.
+    args[2] = path.join(home, 'node');
+    args[3] = path.join(home, '启动.mjs');
+    const extra = bytes - Buffer.byteLength(template());
+    // Five components in both paths, each '/' costs one byte and each '&amp;' five.
+    const dir = path.join(home, ...Array(5).fill('&'.repeat(Math.floor((extra - 10) / 50))));
+    await mkdir(dir, { recursive: true });
+    input.node = args[2] = path.join(dir, 'node');
+    args[3] = path.join(dir, '启动.mjs');
+    args[3] += 'x'.repeat(bytes - Buffer.byteLength(template()));
+    input.entry = args[3];
+    await writeFile(input.node, '', { mode: 0o700 });
+    await writeFile(input.entry, '');
+    const resolve = fs.realpath;
+    const paths = t.mock.method(fs, 'realpath', file => resolve(
+      file === process.execPath ? input.node : file === supervisorEntry ? input.entry : file));
+    syncBuiltinESMExports();
+    t.after(() => { paths.mock.restore(); syncBuiltinESMExports(); });
+    assert.equal(Buffer.byteLength(template()), bytes);
   }
-  try {
-    for (let i = 0; i < 10; i++) {
-      const [job] = await adapter.inspectManaged(instance);
-      if (!job.exists) break;
-      if (!job.loaded && (i >= 2 || bootstrap.startsWith('exit-'))) return bootstrap + '/absent';
-      const owner = job.pid ? await adapter.identity(job.pid) : null;
-      if (job.loaded && (job.idle || adapter.matchesManaged(job, owner))) {
-        stopping = true;
-        await adapter.stopManaged(instance, { mode: 'manual', owner });
-        const [after] = await adapter.inspectManaged(instance);
-        if (!after.exists || after.loaded || (owner && await adapter.identity(owner.pid))) break;
-        return bootstrap + (owner ? '/owned-unloaded' : '/idle-unloaded');
-      }
-      if (Date.now() >= deadline - 8000) break;
-      await delay(100);
+  const legacy = template();
+  await writeFile(file, legacy, { mode: 0o600 });
+  await writeFile(descriptor, JSON.stringify(input) + '\n', { mode: 0o600 });
+  const owner = { pid: process.pid === 1234 ? 1235 : 1234, parent: 1, user: 501, birth: '123/456', image: input.node };
+  const state = { loaded: false, live: false, writes: [] };
+  const missing = code => { throw Object.assign(new Error('missing'), { code }); };
+  const adapter = createDarwin({ home, uid: 501, invoke: async (tool, [verb, name, plist]) => {
+    if (tool === 'ruby') return state.live ? { stdout: JSON.stringify(owner) } : missing(3);
+    assert.equal(tool, 'launchctl');
+    if (verb === 'print') {
+      if (name.startsWith('gui/')) return missing(112);
+      if (name === 'user/501') return state.domainLost ? missing(112) : {};
+      assert.equal(name, 'user/501/' + label);
+      await state.onInspect?.();
+      if (!state.loaded) return missing(113);
+      return { stdout: '\tpath = ' + file + '\n\tprogram = /usr/bin/env\n\tstate = ' +
+        (state.live ? 'running\n\tpid = ' + owner.pid : 'not running') +
+        '\n\targuments = {\n' + args.map(arg => '\t\t' + arg + '\n').join('') + '\t}\n' };
     }
-  } catch { /* Do not expose process or command errors. */ }
-  return bootstrap + (stopping ? '/stop-unconfirmed' : '/ownership-unconfirmed');
+    state.writes.push(verb);
+    if (verb === 'bootout') {
+      assert.equal(name, 'user/501/' + label);
+      await state.beforeStop?.();
+      state.loaded = state.live = false;
+      if (state.loseAfterStop) state.domainLost = true;
+      if (state.removeAfterStop) await rm(file);
+      return {};
+    }
+    assert.deepEqual([verb, name, plist], ['bootstrap', 'user/501', file]);
+    if (state.reject) throw new Error('bootstrap rejected');
+    state.loaded = true;
+    await state.onBootstrap?.();
+    return {};
+  } });
+  return { instance, input, file, descriptor, legacy, owner, state, adapter,
+    start: () => adapter.startManaged(instance, { ...input, build: 'new-build' }) };
+}
+
+async function supervisedManual(t, bytes, active = false) {
+  const f = await legacyManual(t, bytes);
+  const { instance, input, adapter, state, owner } = f;
+  state.loaded = true;
+  state.live = active;
+  const identity = adapter.identity;
+  adapter.identity = async pid => pid === process.pid ? { ...owner, pid } : identity(pid);
+  for (const method of ['identity', 'startManaged', 'stopManaged']) t.mock.method(platform, method, adapter[method]);
+  const deployment = { build: { sha256: 'b'.repeat(64) } };
+  const runId = randomUUID();
+  const record = { instanceId: instance.instanceId, mode: 'manual', runId, owner, node: input.node,
+    phase: active ? 'active' : 'stopped', port: 8765 };
+  const lifecycle = path.join(instance.directory, 'lifecycle.json');
+  await stateDirectory(runDirectory(instance, runId), instance.dataRoot, true);
+  await writeExclusive(lifecycle, record);
+  const snapshot = { config: { port: record.port }, build: deployment.build.sha256 };
+  const launch = () => startManaged(instance, deployment, 'manual', snapshot);
+  const restart = async () => {
+    await savedToken(instance, adapter, true);
+    await commitCredentials(instance, adapter, { id: 'tunnel_' + 'a'.repeat(32), key: randomBytes(12).toString('hex') }, null);
+    const sink = { write() {} };
+    return runCommand({ name: 'restart' }, { deployment, dataRoot: instance.dataRoot, cwd: instance.dataRoot,
+      adapter: { ...adapter, lock: async () => () => {} }, io: { stdout: sink, stderr: sink },
+      operations: { startManaged, stopManaged, checkStartupCodex: async () => {},
+        inspectInstance: async () => ({ state: 'active', mode: 'manual', runId, record }),
+        prepareStartup: async () => snapshot, startupSnapshot: async () => snapshot } });
+  };
+  const unchanged = async () => {
+    assert.deepEqual(state.writes, []);
+    assert.equal(platform.stopManaged.mock.callCount(), 0);
+    assert.equal(platform.startManaged.mock.callCount(), active ? 0 : 1);
+    assert.equal(state.loaded, true);
+    assert.equal(state.live, active);
+    assert.equal(await readFile(f.file, 'utf8'), f.legacy);
+    assert.equal(await readFile(f.descriptor, 'utf8'), JSON.stringify(input) + '\n');
+    assert.deepEqual(await readLifecycle(instance), record);
+    await assert.rejects(lstat(launchFile(instance)), { code: 'ENOENT' });
+    await assert.rejects(lstat(path.join(runDirectory(instance, runId), 'stop.json')), { code: 'ENOENT' });
+  };
+  return { ...f, lifecycle, record, launch, restart, unchanged };
 }
 
 // Never log command text, paths, raw launchctl output or session identifiers.
-async function launchFailure(error, uid, file, run = spawnSync, compare) {
+async function launchFailure(error, uid, file, run = spawnSync) {
   if (!error.cmd) return error;
   const exit = Number.isInteger(error.code) ? error.code : 'unknown';
   if (error.cmd !== '/bin/launchctl bootstrap user/' + uid + ' ' + file) {
@@ -250,22 +324,16 @@ async function launchFailure(error, uid, file, run = spawnSync, compare) {
   const canonical = await realpath(file).catch(() => null);
   const mode = info => info ? (info.mode & 0o7777).toString(8) : 'unknown';
   const owned = parent?.isDirectory() && plist?.isFile() && parent.uid === uid && plist.uid === uid;
-  let control = '';
-  if (compare && uid > 0 && uid === process.getuid() && exit === 5 && reason === 'io' && session === 'Aqua' && lint.status === 0 &&
-      owned && canonical === file && process.geteuid() === uid && mode(parent) === '700' && mode(plist) === '600') {
-    try { control = ', guiControl=' + await compare(); } catch { control = ', guiControl=unknown'; }
-  }
   return new Error(`launchd ${process.arch} user domain readable, bootstrap exit=${exit}, plist lint exit=${lint.status ?? 'unknown'}` +
     `, stderr=${reason}, manager=${session}, euidMatches=${process.geteuid() === uid}, canonical=${canonical === file}` +
-    `, owned=${!!owned}, parentMode=${mode(parent)}, plistMode=${mode(plist)}` + control);
+    `, owned=${!!owned}, parentMode=${mode(parent)}, plistMode=${mode(plist)}`);
 }
 
 test('Darwin simulated readable user domain does not imply bootstrap success', {
   skip: process.platform === 'win32'
 }, async t => {
   const home = await workspace(t);
-  const original = await temporaryUserJob(home);
-  const { instance, input, label, file } = original;
+  const { instance, input, label, file } = await temporaryUserJob(home);
   const calls = [];
   const failure = Object.assign(new Error('Bootstrap failed: 5: Input/output error'), {
     code: 5, cmd: '/bin/launchctl bootstrap user/501 ' + file, stderr: 'private fixture output'
@@ -308,88 +376,180 @@ test('Darwin simulated readable user domain does not imply bootstrap success', {
     assert.ok(result.message.includes(failing === '/usr/bin/plutil' ? 'lint exit=unknown' : 'manager=unknown'));
     assert.doesNotMatch(result.message, /private/);
   }
-  await t.test('GUI comparison isolates the job and preserves the manual failure', () => checkComparison(home, original));
-});
-
-async function checkComparison(home, original) {
-  const uid = process.getuid() || 501, gui = 'gui/' + uid, user = 'user/' + uid;
-  const failure = Object.assign(new Error(), { code: 5, stderr: 'Input/output error',
-    cmd: '/bin/launchctl bootstrap ' + user + ' ' + original.file });
-  const missing = () => { throw Object.assign(new Error(), { code: 113 }); };
-  const saved = await readFile(original.file, 'utf8');
-  const probe = () => ({ status: 0, stdout: 'Aqua' });
-  const diagnostic = await launchFailure(failure, uid, original.file, probe, () => { throw new Error('private'); });
-  assert.match(diagnostic.message, /bootstrap exit=5,/);
-  assert.doesNotMatch(diagnostic.message, /private/);
-  if (process.getuid()) assert.match(diagnostic.message, /guiControl=unknown$/);
-  let attempts = 0;
-  await launchFailure(failure, uid, original.file, () => ({ status: 0, stdout: 'Background' }), () => ++attempts);
-  assert.equal(attempts, 0);
-  for (const [scenario, expected] of [
-    ['headless', 'preflight-failed'], ['occupied', 'preflight-failed'], ['expired', 'preflight-failed'],
-    ['denied', 'exit-5/absent'], ['disappeared', 'ok/stop-unconfirmed'],
-    ['wrong path', 'ok/ownership-unconfirmed'], ['reused pid', 'ok/stop-unconfirmed'],
-    ['lost reply', 'unknown/owned-unloaded'], ['success', 'ok/owned-unloaded']
-  ]) {
-    const calls = [];
-    let file, service, loaded = false, identities = 0;
-    const result = await guiControl(home, original, uid, async (tool, args) => {
-      const [verb, target, plist] = args;
-      if (tool === 'ruby') {
-        if (!loaded) throw Object.assign(new Error(), { code: 3 });
-        identities++;
-        return { stdout: JSON.stringify({ pid: 1234, user: uid, parent: 1, image: original.input.node,
-          birth: scenario === 'reused pid' && identities > 1 ? '2/1' : '1/1' }) };
+  await t.test('supervisor leaves an idle registration intact on entry mismatch', async t => {
+    const f = await supervisedManual(t);
+    await assert.rejects(f.launch(), /owner-unknown/);
+    await f.unchanged();
+  });
+  await t.test('supervisor does not repeat an unconfirmed idle bootout', async t => {
+    const f = await supervisedManual(t, 8100);
+    f.state.beforeStop = () => { throw new Error('bootout unknown'); };
+    await assert.rejects(f.launch(), /bootout unknown/);
+    assert.deepEqual(f.state.writes, ['bootout']);
+    assert.equal(await readFile(f.file, 'utf8'), f.legacy);
+    await assert.rejects(lstat(launchFile(f.instance)), { code: 'ENOENT' });
+  });
+  await t.test('supervisor refuses to recreate a current plist lost during bootout', async t => {
+    const f = await supervisedManual(t, 8100);
+    await writeFile(f.file, f.legacy.replace('<key>ProgramArguments', background + '<key>ProgramArguments'));
+    f.state.removeAfterStop = f.state.reject = true;
+    await assert.rejects(f.launch(), /owner-unknown/);
+    assert.deepEqual(f.state.writes, ['bootout']);
+    await assert.rejects(lstat(f.file), { code: 'ENOENT' });
+    assert.deepEqual(JSON.parse(await readFile(f.descriptor)), f.input);
+  });
+  await t.test('descriptor publication failure before bootstrap only cancels the intent', async t => {
+    const f = await supervisedManual(t, 8100);
+    f.state.loaded = false;
+    const rename = fs.rename;
+    const fault = t.mock.method(fs, 'rename', async (from, to) => {
+      await rename(from, to);
+      if (to === f.descriptor) throw new Error('descriptor receipt lost');
+    });
+    syncBuiltinESMExports();
+    try { await assert.rejects(f.launch(), /descriptor receipt lost/); }
+    finally { fault.mock.restore(); syncBuiltinESMExports(); }
+    assert.deepEqual(f.state.writes, []);
+    assert.equal(platform.stopManaged.mock.callCount(), 0);
+    assert.equal(JSON.parse(await readFile(f.descriptor)).build, 'b'.repeat(64));
+    assert.equal((await f.adapter.inspectManaged(f.instance))[0].saved, true);
+    await assert.rejects(lstat(launchFile(f.instance)), { code: 'ENOENT' });
+  });
+  for (const owned of [true, false]) await t.test('supervisor reconciles lost bootstrap receipt with ownership=' + owned, async t => {
+    const f = await supervisedManual(t, 8100);
+    f.state.loaded = false;
+    f.state.onBootstrap = async () => {
+      f.state.live = true;
+      const { runId } = JSON.parse(await readFile(launchFile(f.instance)));
+      if (owned) await writeFile(f.lifecycle, JSON.stringify({ ...f.record, runId, phase: 'active' }));
+      throw new Error('bootstrap unknown');
+    };
+    await assert.rejects(f.launch(), owned ? /bootstrap unknown/ : /owner-unknown/);
+    assert.deepEqual(f.state.writes, owned ? ['bootstrap', 'bootout'] : ['bootstrap']);
+    assert.equal(f.state.live, !owned);
+    await assert.rejects(lstat(launchFile(f.instance)), { code: 'ENOENT' });
+  });
+  for (const active of [false, true]) for (const bytes of [8131, 8132]) {
+    await t.test('manual plist boundary ' + bytes + (active ? ' restart' : ' idle start'), async t => {
+      const f = await supervisedManual(t, bytes, active);
+      const [job] = await f.adapter.inspectManaged(f.instance);
+      assert.equal(Buffer.byteLength(job.contents), bytes + 61);
+      assert.equal(job.contents.replace(background, ''), f.legacy);
+      f.state.reject = true; // Stop at the simulated bootstrap, before readiness probes.
+      const result = active ? f.restart() : f.launch();
+      if (bytes === 8132) {
+        await assert.rejects(result, /unsafe-state-file/);
+        await f.unchanged();
+      } else {
+        await assert.rejects(result, /bootstrap rejected/);
+        assert.deepEqual(f.state.writes, ['bootout', 'bootstrap']);
+        const saved = await readFile(f.file, 'utf8');
+        assert.equal(Buffer.byteLength(saved), 8192);
+        assert.equal(saved.replace(background, ''), f.legacy);
       }
-      calls.push(args);
-      if (verb === 'bootstrap') {
-        file = plist;
-        service = gui + '/' + path.basename(file, '.plist');
-        if (scenario === 'denied') throw failure;
-        loaded = true;
-        if (scenario === 'lost reply') throw new Error('private');
-        return {};
-      }
-      if (verb === 'bootout') { loaded = false; return {}; }
-      if (target === gui && scenario === 'headless') return missing();
-      if (target === user || target === gui) return {};
-      if (scenario === 'occupied' && target.endsWith('.manual') && target.startsWith(gui + '/')) return { stdout: '' };
-      if (scenario === 'disappeared' && identities && target === service) return missing();
-      if (!loaded || target !== service) return missing();
-      const argv = ['/usr/bin/env', '-i', original.input.node, original.input.entry, '--managed-darwin',
-        path.join(path.dirname(file), 'service-input.json'), 'manual'];
-      return { stdout: '\tpath = ' + (scenario === 'wrong path' ? original.file : file) +
-        '\n\tprogram = /usr/bin/env\n\tstate = running\n\tpid = 1234\n\targuments = {\n' +
-        argv.map(arg => '\t\t' + arg + '\n').join('') + '\t}\n' };
-    }, Date.now() + (scenario === 'expired' ? 0 : 60000));
-    assert.equal(result, expected, scenario);
-    if (scenario === 'success' && process.getuid()) {
-      const message = (await launchFailure(failure, uid, original.file, probe, () => result)).message;
-      assert.match(message, /bootstrap exit=5, .*guiControl=ok\/owned-unloaded$/);
-    }
-    const writes = calls.filter(([verb]) => verb !== 'print');
-    if (expected === 'preflight-failed') assert.deepEqual(writes, []);
-    else {
-      assert.ok(file !== original.file && service !== gui + '/' + original.label);
-      assert.deepEqual(calls[calls.indexOf(writes[0]) - 1], ['print', gui]);
-      const expectedWrites = [['bootstrap', gui, file]];
-      if (expected.endsWith('/owned-unloaded')) expectedWrites.push(['bootout', service]);
-      assert.deepEqual(writes, expectedWrites);
-      assert.ok((await readFile(file, 'utf8')).replaceAll(path.basename(path.dirname(file)), original.instance.instanceId) === saved);
-    }
+    });
   }
-  assert.ok(await readFile(original.file, 'utf8') === saved);
-}
+  await t.test('legacy manual registration stays readable and upgrades only after verified stop', async t => {
+    const f = await legacyManual(t);
+    f.state.loaded = f.state.live = true;
+    const [job] = await f.adapter.inspectManaged(f.instance);
+    assert.equal(job.saved && f.adapter.matchesManaged(job, f.owner), true);
+    await assert.rejects(f.start(), /instance-busy/);
+    await assert.rejects(f.adapter.stopManaged(f.instance, { mode: 'manual', owner: { ...f.owner, birth: '1/1' } }), /owner-unknown/);
+    assert.deepEqual(f.state.writes, []);
+    await f.adapter.stopManaged(f.instance, { mode: 'manual', owner: f.owner });
+    assert.equal(await readFile(f.file, 'utf8'), f.legacy);
+    await assert.rejects(f.adapter.startManaged(f.instance, { ...f.input, entry: f.file }), /owner-unknown/);
+    f.state.reject = true;
+    await assert.rejects(f.start(), /bootstrap rejected/);
+    assert.deepEqual(f.state.writes, ['bootout', 'bootstrap']);
+    const upgraded = await readFile(f.file, 'utf8');
+    assert.ok(upgraded.includes(background));
+    assert.equal(upgraded.replace(background, ''), f.legacy);
+    assert.equal((await lstat(f.file)).mode & 0o777, 0o600);
+    const [after] = await f.adapter.inspectManaged(f.instance);
+    assert.equal(after.loaded, false);
+    assert.equal(after.input.build, 'new-build');
+    f.state.reject = false;
+    await f.start();
+    assert.equal(await readFile(f.file, 'utf8'), upgraded);
+  });
+  await t.test('legacy manual registration is not upgraded if the domain disappears after bootout', async t => {
+    const f = await legacyManual(t);
+    f.state.loaded = f.state.loseAfterStop = true;
+    await assert.rejects(f.start(), /service-manager-unavailable/);
+    assert.deepEqual(f.state.writes, ['bootout']);
+    assert.equal(await readFile(f.file, 'utf8'), f.legacy);
+    assert.deepEqual(JSON.parse(await readFile(f.descriptor)), f.input);
+  });
+  await t.test('manual upgrade rechecks whether the job loaded during preparation', async t => {
+    const f = await legacyManual(t);
+    let reads = 0;
+    f.state.onInspect = () => { if (++reads === 2) f.state.loaded = f.state.live = true; };
+    await assert.rejects(f.start(), /instance-busy/);
+    assert.deepEqual(f.state.writes, []);
+    assert.equal(await readFile(f.file, 'utf8'), f.legacy);
+  });
+  await t.test('manual start does not recreate a legacy registration lost during bootout', async t => {
+    const f = await legacyManual(t);
+    f.state.loaded = f.state.removeAfterStop = true;
+    await assert.rejects(f.start(), /owner-unknown/);
+    assert.deepEqual(f.state.writes, ['bootout']);
+    await assert.rejects(lstat(f.file), { code: 'ENOENT' });
+  });
+  await t.test('legacy manual registration rejects modified contents and links before bootstrap', async t => {
+    const f = await legacyManual(t);
+    await writeFile(f.descriptor, JSON.stringify({ ...f.input, configPath: f.file }));
+    await assert.rejects(f.adapter.inspectManaged(f.instance), /owner-unknown/);
+    await writeFile(f.descriptor, JSON.stringify(f.input));
+    const other = f.file + '.copy';
+    await writeFile(other, f.legacy, { mode: 0o600 });
+    for (const makeLink of [link, symlink]) {
+      await rm(f.file);
+      await makeLink(other, f.file);
+      await assert.rejects(f.start(), /unsafe-state-file/);
+    }
+    await rm(f.file);
+    for (const altered of [f.legacy + ' ', f.legacy.replace('<dict>', '<dict>' + background.repeat(2))]) {
+      await writeFile(f.file, altered, { mode: 0o600 });
+      await assert.rejects(f.start(), /owner-unknown/);
+    }
+    await writeFile(f.file, f.legacy);
+    f.state.onInspect = () => writeFile(f.file, f.legacy + ' ');
+    await assert.rejects(f.start(), /owner-unknown/);
+    assert.equal(await readFile(f.file, 'utf8'), f.legacy + ' ');
+    assert.deepEqual(f.state.writes, []);
+  });
+  for (const published of [false, true]) await t.test('manual upgrade failure with published=' + published, async t => {
+    const f = await legacyManual(t);
+    const before = await readdir(f.instance.directory);
+    const rename = fs.rename;
+    const fault = t.mock.method(fs, 'rename', async (from, to) => {
+      if (to !== f.file) return rename(from, to);
+      if (published) await rename(from, to);
+      throw new Error('rename failed');
+    });
+    syncBuiltinESMExports();
+    try { await assert.rejects(f.start(), published ? /registration-unconfirmed/ : /rename failed/); }
+    finally { fault.mock.restore(); syncBuiltinESMExports(); }
+    assert.deepEqual(f.state.writes, []);
+    const actual = await readFile(f.file, 'utf8');
+    assert.equal(actual.includes(background), published);
+    assert.equal(actual.replace(background, ''), f.legacy);
+    assert.deepEqual(JSON.parse(await readFile(f.descriptor)), f.input);
+    assert.deepEqual((await readdir(f.instance.directory)).sort(), before.sort());
+    await f.start();
+    assert.deepEqual(f.state.writes, ['bootstrap']);
+  });
+});
 
 test('native macOS launchd registers, owns and stops a temporary user job', {
   skip: process.platform !== 'darwin', timeout: 75000
 }, async t => {
-  const deadlineForControl = Date.now() + 60000;
   const home = await workspace(t);
   const adapter = createDarwin({ home });
   await adapter.prerequisites();
-  const original = await temporaryUserJob(home);
-  const { instance, input, file } = original;
+  const { instance, input, file } = await temporaryUserJob(home);
   let owner;
   t.after(async () => {
     if (owner) await adapter.stopManaged(instance, { mode: 'manual', owner });
@@ -397,19 +557,7 @@ test('native macOS launchd registers, owns and stops a temporary user job', {
   try {
     await adapter.startManaged(instance, input);
   } catch (error) {
-    const uid = process.getuid();
-    const compare = async () => {
-      await darwin.dependencies();
-      return guiControl(home, original, uid, (tool, args) => {
-        if (tool !== 'launchctl' && tool !== 'ruby') throw new Error('Unexpected control tool');
-        const timeout = Math.min(3000, deadlineForControl - Date.now());
-        if (timeout <= 0) throw new Error('Control timed out');
-        return execFile(tool === 'launchctl' ? '/bin/launchctl' : '/usr/bin/ruby', args, {
-          timeout, maxBuffer: 262144, env: { PATH: '/usr/bin:/bin:/usr/sbin:/sbin', LC_ALL: 'C' }
-        });
-      }, deadlineForControl);
-    };
-    throw await launchFailure(error, uid, file, spawnSync, process.env.GITHUB_ACTIONS === 'true' ? compare : undefined);
+    throw await launchFailure(error, process.getuid(), file);
   }
   const deadline = Date.now() + 10000;
   do {
