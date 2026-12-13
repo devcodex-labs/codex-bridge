@@ -67,10 +67,12 @@ const progressDisplay = 'Before automatically calling codex_progress_card, verif
 const interruption = 'An interrupted Turn can leave commands running. Before retrying or continuing, check command results, file changes and other side effects. Get authorization and verify the original Thread is idle. A late command exit cannot complete the Turn.';
 const progressFollowUp = 'Each codex_progress_read scans up to three event pages. eventMore means unread events and alone implies neither failure nor loss. If you need a terminal result, use bounded read-only follow-ups on the same Connector, device, epoch, Thread, Turn and admission generation. ' +
   'Pair the cursor and signed continuation from the same response for that Turn. Never use a codex_receive cursor. On a gap or truncation check scoped native history. ' +
-  'For a missing or expired pair, preserve any terminal evidence or conflict and check history. On expiry a card without such evidence may retry once without the pair in the same scope. Stop on scope mismatch. Report unresolved status as unknown. Never redispatch. ' +
+  'For a missing or expired pair, preserve any terminal evidence or conflict and check history. A true terminalUnconfirmed flag counts even if the status is unknown. On expiry a card without such evidence may retry once without the pair in the same scope. Stop on scope mismatch. Report unresolved status as unknown. Never redispatch. ' +
   'Distinguish Turn completion, command exit code and engineering acceptance. Even exit 0 cannot establish test counts or acceptance.';
+const reportGuidance = 'Keep progress, interim and final reports concise, task-specific and readable in the user’s current language (Chinese in Chinese conversations). ' +
+  'Separate verified native status from engineering acceptance. Summarize completed, current and remaining work, key evidence, unknowns, blockers, risks, next steps and any user action as applicable. ' +
+  'Never paste raw tool arguments or results, JSON, logs, diffs, code, internal markers, unrelated IDs, diagnostics or intermediate material into ordinary replies or card labels. Only for explicitly requested diagnostics, provide necessary, bounded, authorized and redacted evidence. Never disclose secrets.';
 const progressActions = 'When an existing card or user asks for a refresh, read that scope only. The bottom refresh message requests text or a table. Do not call codex_progress_card, open another card, launch a Turn, or write anything for that message. Report verified waiting in the response and use existing card refresh for iframe updates. A refresh does not authorize further work. ' +
-  'Use the language the user is currently using and the task context. Start with verified native status and distinguish it from engineering acceptance. Summarize completed, current and remaining work, key evidence, unknowns or blockers, and the next step and whether the user needs to act. Omit inapplicable details. Keep intermediate work notes, raw diagnostics, parameters and unrelated IDs out of the visible reply. When explicitly requested, include only relevant, authorized and redacted evidence. ' +
   'A progress card message conveys user intent. Before turn/steer or turn/interrupt, verify the current active Turn and user authorization, and supply the expected device and generation. For handlePending, use the scoped native request flow. For inspect, viewResult and inspectFailure, read scoped history.';
 
 const writeConfirmation = 'Before the first write, associate the user’s authorization with the exact action, target, scope and existing requestKey or operation receipt. For repeated delivery or click, retain the original confirmation and requestKey or operation receipt and reconcile read-only. For an expired receipt or unknown outcome, check the original receipt and scoped history read-only before proceeding. Never allocate a fresh key or replay the same intent. ' +
@@ -108,7 +110,7 @@ const instructions = [
   'The host independently analyzes requirements and architecture and judges acceptance. Codex executes. Bridge checks scope. Refresh is read-only. Writes need authorization. Never replay unknown writes. One writer.',
   'Users set workflow, order, review count, serial or parallel work and stops. Share the same versioned requirements and candidate. Check actual input, code and diff.',
   'Set roles, scope, exclusions and counterexamples. Readback cannot prove acceptance. On changes, pause, reject stale results and recheck.',
-  workflowGuidance,
+  reportGuidance, workflowGuidance,
   modelChoice, modelCatalog, modelDispatch,
   'Question necessity and scope. Review sources and decide from evidence.',
   stepDispatch, stepEvidence, timingReport,
@@ -329,7 +331,9 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
     const guidance = method === 'call'
       ? [stepDispatch, ...(deviceRouting ? [deviceGuidance] : []), ...(taskRegistry ? [taskRouting] : []), writeConfirmation,
         turnDisplay, nativePending, ...(progressHtml ? [progressDisplay, stepEvidence] : [])] : [];
-    mcp.registerTool(name, { description: [...guidance, description].join(' '),
+    guidance.push(description);
+    if (['query', 'call', 'receive', 'progress'].includes(method)) guidance.push(reportGuidance);
+    mcp.registerTool(name, { description: guidance.join(' '),
       inputSchema, ...(meta && { _meta: meta }),
       annotations: { readOnlyHint, destructiveHint: !readOnlyHint, idempotentHint: readOnlyHint, openWorldHint: !readOnlyHint } }, async args => {
       try {

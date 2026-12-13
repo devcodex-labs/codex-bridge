@@ -74,13 +74,11 @@ function assertCollaborationGuidance(instructions) {
 }
 
 function assertProgressReportGuidance(guidance) {
-  assert.match(guidance, /language the user is currently using and the task context/);
-  assert.match(guidance, /verified native status and distinguish it from engineering acceptance/);
-  assert.match(guidance, /completed, current and remaining work, key evidence, unknowns or blockers, and the next step and whether the user needs to act/);
-  assert.match(guidance, /Omit inapplicable details/);
-  assert.match(guidance, /Keep intermediate work notes, raw diagnostics, parameters and unrelated IDs out of the visible reply/);
-  assert.match(guidance, /When explicitly requested, include only relevant, authorized and redacted evidence/);
-  assert.match(guidance, /A refresh does not authorize further work/);
+  assert.match(guidance, /progress, interim and final reports concise.*current language.*Chinese in Chinese conversations/);
+  assert.match(guidance, /Separate verified native status from engineering acceptance/);
+  assert.match(guidance, /completed, current and remaining work.*evidence.*unknowns.*blockers.*risks.*next steps.*user action as applicable/);
+  assert.match(guidance, /Never paste raw tool arguments or results, JSON, logs, diffs, code, internal markers, unrelated IDs, diagnostics or intermediate material into ordinary replies or card labels/);
+  assert.match(guidance, /Only for explicitly requested diagnostics.*necessary, bounded, authorized and redacted evidence.*Never disclose secrets/);
 }
 
 test('official MCP HTTP discovery, auth, four tools and reconnect', async t => {
@@ -129,6 +127,9 @@ test('official MCP HTTP discovery, auth, four tools and reconnect', async t => {
   const { tools } = await a.listTools();
   assert.deepEqual(tools.map(x => x.name).sort(), ['codex_call', 'codex_query', 'codex_receive', 'codex_respond']);
   const description = name => tools.find(tool => tool.name === name).description;
+  for (const text of [advisory, ...['codex_query', 'codex_call', 'codex_receive'].map(description)]) {
+    assertProgressReportGuidance(text);
+  }
   for (const text of [advisory, description('codex_query')]) {
     assert.match(text, /bounded reads in the authorized scope.*thread\/turns\/list startedAt and completedAt in Unix seconds.*thread\/items\/list startedAtMs, completedAtMs and command durationMs in milliseconds/);
     assert.match(text, /normalize units before subtraction.*missing, conflicting, truncated or out-of-scope evidence unknown/);
@@ -267,9 +268,10 @@ test('Thread resources card and host fallback require the exact Connector identi
 test('MCP progress resource opens and refreshes only through read-only tools', async t => {
   const token = randomBytes(32).toString('base64url');
   const seen = [];
+  const plan = [{ step: '{"tool":"MACHINE_SAMPLE"}', status: 'inProgress' }];
   const bridge = { progress: args => {
     seen.push(args);
-    return readProgress(progressScope, args.cursor, { ...progressIntentFixture(), seal: () => fixtureContinuation });
+    return readProgress(progressScope, args.cursor, { ...progressIntentFixture({ plan }), seal: () => fixtureContinuation });
   } };
   const progressHtml = await readFile(new URL('../src/progress.html', import.meta.url), 'utf8');
   const http = await startMcp({ bridge, token, port: 0, progressHtml });
@@ -306,6 +308,7 @@ test('MCP progress resource opens and refreshes only through read-only tools', a
     assert.match(guidance, /interrupted Turn.*commands.*running.*results.*file changes.*side effects.*authorization.*original Thread.*idle/i);
   }
   for (const guidance of [client.getInstructions(), refresh.description]) {
+    assert.match(guidance, /true terminalUnconfirmed flag counts even if the status is unknown/);
     assert.match(guidance, /three event pages.*eventMore.*unread.*bounded.*read-only.*Connector.*device.*epoch.*Thread.*Turn.*admission/i);
     assert.match(guidance, /cursor and signed continuation.*same response.*gap.*truncation.*native history/i);
     assert.match(guidance, /expired.*terminal.*conflict.*once.*scope mismatch.*unknown.*redispatch/i);
@@ -346,7 +349,8 @@ test('MCP progress resource opens and refreshes only through read-only tools', a
   }
   assert.match(refresh.description, /verify activeTurnVerified: true on the exact original Connector/);
   assert.match(client.getInstructions(), /bottom refresh message requests text or a table.*Do not call codex_progress_card/);
-  assertProgressReportGuidance(client.getInstructions());
+  assert.match(client.getInstructions(), /A refresh does not authorize further work/);
+  for (const text of [client.getInstructions(), card.description, refresh.description]) assertProgressReportGuidance(text);
   assert.match(client.getInstructions(), /After browser close or upstream reconnect, use list_pages and fresh page\/element IDs/);
   assert.match(client.getInstructions(), /each encoded stdio message at 8 MiB/);
   assert.match(client.getInstructions(), /Only link to genuinely accessible files/);
@@ -362,13 +366,19 @@ test('MCP progress resource opens and refreshes only through read-only tools', a
     { ...scope, components: ['verification'], action: 'accept' }, { ...scope, status: 'completed' }]) {
     assert.equal((await client.callTool({ name: card.name, arguments: args })).isError, true);
   }
-  const baseline = (await client.callTool({ name: card.name, arguments: scope })).structuredContent;
+  const opening = await client.callTool({ name: card.name, arguments: scope });
+  const baseline = opening.structuredContent;
+  assert.deepEqual(JSON.parse(opening.content[0].text), baseline);
+  assert.deepEqual(baseline.plan, plan);
   assert.deepEqual(baseline.scope, scope);
   const textOnly = await client.callTool({ name: refresh.name,
     arguments: { ...scope, cursor: baseline.cursor, continuation: fixtureContinuation } });
   assert.deepEqual(textOnly.structuredContent, baseline);
-  assert.equal(JSON.parse(textOnly.content[0].text).status, 'inProgress');
+  assert.deepEqual(JSON.parse(textOnly.content[0].text), baseline);
+  assert.equal(baseline.status, 'inProgress');
   const host = await openProgress(t, undefined, { content: textOnly.content });
+  assert.match(host.nodes.get('plan').textContent, /已省略技术内容/);
+  assertNoMachineText(host);
   assert.equal(host.nodes.get('refreshLabel').textContent, '刷新进度');
   assert.equal(host.nodes.get('refresh').disabled, false);
   const reading = host.click('refresh');
@@ -376,6 +386,7 @@ test('MCP progress resource opens and refreshes only through read-only tools', a
   host.receive({ id: message.id, result: await client.callTool(message.params) });
   await reading;
   assert.equal(host.nodes.get('status').textContent, '等待用户回答');
+  assertNoMachineText(host);
   assert.equal(baseline.waiting, 'userInput');
   assert.deepEqual(baseline.verification, { exitCode: 0 });
   assert.equal(baseline.events, undefined);
@@ -542,11 +553,11 @@ const progressIntentPlan = [
   { step: 'Reconcile inventory records', status: 'inProgress' },
   { step: 'Review reconciliation evidence', status: 'pending' }
 ];
-function progressIntentFixture({ gap = false } = {}) {
+function progressIntentFixture({ gap = false, plan = progressIntentPlan } = {}) {
   const completed = (type, extra, scope = progressScope) => ({ method: 'item/completed',
     params: { ...scope, item: { type, status: 'completed', ...extra } } });
   const messages = [
-    { method: 'turn/plan/updated', params: { ...progressScope, plan: progressIntentPlan } },
+    { method: 'turn/plan/updated', params: { ...progressScope, plan } },
     completed('agentMessage', { phase: 'final_answer', text: 'internal-summary' }),
     completed('commandExecution', { exitCode: 0, aggregatedOutput: 'fixture-log', command: 'fixture-command' }),
     completed('commandExecution', { exitCode: 37, status: 'failed' }, { ...progressScope, turnId: 'other-turn' }),
@@ -696,16 +707,41 @@ test('bottom progress refresh sends one scoped read-only request while top and t
   assert.equal(sent.params.content.length, 1);
   assert.equal(sent.params.content[0].type, 'text');
   const [instruction, scope] = sent.params.content[0].text.split('\n');
-  assert.match(instruction, /progress report in this conversation.*only read-only queries.*native events and history/);
-  assert.match(instruction, /Return the report only as text or a table.*Do not call codex_progress_card, open any new card/);
-  assert.match(instruction, /Do not dispatch or re-dispatch work, resume or steer, create a Thread or Turn, change task bindings, or perform any other write/);
-  assertProgressReportGuidance(instruction);
+  assert.match(instruction, /only read-only queries.*original Connector and device.*epoch, Thread, Turn and admission generation.*codex_progress_read.*Stop.*unverified.*native events and history/);
+  assert.match(instruction, /No new cards, codex_progress_card, dispatch, redispatch, resume, steer, new Threads or Turns, binding changes or other writes/);
+  assert.match(instruction, /does not refresh the card or authorize work.*text or a table.*user’s language.*verified status from acceptance/);
+  assert.match(instruction, /completed, current and remaining work.*evidence.*pending requests.*unknowns.*blockers.*risks.*next steps.*user action/);
+  assert.match(instruction, /Omit raw tool inputs and outputs.*JSON.*internal markers.*work notes.*bounded, authorized and redacted diagnostics on explicit request.*Never disclose secrets/);
   assert.deepEqual(JSON.parse(scope), { action: 'refreshProgress', scope: binding });
   host.receive({ id: sent.id, result: {} });
   await sending;
   assert.equal(host.nodes.get('messageRefreshStatus').textContent,
     'The host received the request. Check the conversation for the progress report.');
   assert.equal(messages().length, 3);
+});
+
+test('Chinese bottom progress report sends one scoped read-only request without plan text', async t => {
+  const deviceId = 'a'.repeat(64), admissionGeneration = 'first';
+  const host = await openProgress(t, undefined, progressResult({ deviceId, admissionGeneration,
+    status: 'completed', plan: [{ step: '{"output":"MACHINE_SAMPLE"}', status: 'completed' }] }), { message: { text: {} } });
+  const done = host.click('messageRefresh');
+  const { message } = host.sent.at(-1);
+  assert.equal(message.method, 'ui/message');
+  assert.equal(message.params.role, 'user');
+  assert.equal(message.params.content.length, 1);
+  const [instruction, intent, ...extra] = message.params.content[0].text.split('\n');
+  assert.deepEqual(extra, []);
+  assert.match(instruction, /只读汇报.*原连接和设备.*codex_progress_read.*服务代次、线程、轮次和接入代次.*停止.*原生事件和历史/);
+  assert.match(instruction, /禁止开卡、派发、重试任务、恢复、引导、新建线程或轮次、改绑定及其他写入.*不刷新卡片.*不授权/);
+  assert.match(instruction, /用户当前语言.*状态与验收.*证据摘要.*阻塞.*风险.*用户动作.*省略工具参数.*内部标记.*明确要求诊断.*有界.*获授权.*脱敏.*绝不披露秘密/);
+  assert.doesNotMatch(instruction, /MACHINE_SAMPLE/);
+  assert.deepEqual(JSON.parse(intent), { action: 'refreshProgress', scope: {
+    ...progressScope, expectedDeviceId: deviceId, expectedAdmissionGeneration: admissionGeneration
+  } });
+  host.receive({ id: message.id, result: {} });
+  await done;
+  assert.equal(host.sent.length, 3);
+  assertNoMachineText(host);
 });
 
 test('bottom progress refresh fails closed without support, binding or valid card scope', async t => {
@@ -1561,7 +1597,7 @@ test('progress UI binds once, refreshes with its own cursor, and renders bilingu
       assert.equal(host.nodes.has(id), false, id);
     }
     assert.equal(host.nodes.get('planSection').hidden, false);
-    assert.match(host.nodes.get('plan').children[0].textContent, /<b>Plan<\/b>/);
+    assert.match(host.nodes.get('plan').children[0].textContent, /已省略技术内容/);
     assert.doesNotMatch([...host.nodes.values()].map(node => node.textContent).join(' '), /onerror|private command/);
     assert.match(host.nodes.get('alerts').textContent, /无法确认任务状态/);
     assert.doesNotMatch(host.nodes.get('alerts').textContent, /缺口/);
@@ -2565,6 +2601,83 @@ async function refreshProgressCard(host, data) {
   await done;
 }
 
+function assertNoMachineText(host) {
+  function check(node) {
+    for (const value of [node.textContent, node.title, node.ariaLabel, ...node.attributes.values()]) {
+      assert.doesNotMatch(String(value), /MACHINE_SAMPLE|CB_STEPS_V1/);
+    }
+    node.children.forEach(check);
+  }
+  assert.doesNotMatch(host.document.title, /MACHINE_SAMPLE/);
+  host.nodes.forEach(check);
+}
+
+test('progress omits machine text from stage, steps, history and alternate layouts', async t => {
+  const plan = [
+    { step: '检查 JSON schema 和 src/progress.html', status: 'completed' },
+    { step: '{"arguments":{"command":"MACHINE_SAMPLE"}}', status: 'inProgress' },
+    { step: 'Review git diff and HTTP 500 handling', status: 'pending' },
+    ...['[{"result":"MACHINE_SAMPLE"}]', 'const x = "MACHINE_SAMPLE";', '2026-01-01T12:00:00Z INFO MACHINE_SAMPLE',
+      'diff --git a/MACHINE_SAMPLE b/x', 'CB_STEPS_V1'].map(step => ({ step, status: 'pending' }))
+  ];
+  const host = await openProgress(t, undefined, progressText(progressResult({ plan }).structuredContent));
+  const n = id => host.nodes.get(id);
+  assert.equal(n('stage').textContent, '已省略技术内容');
+  assert.equal(n('planCount').textContent, '已完成 1 / 8');
+  assert.deepEqual(n('plan').children.map(item => item.getAttribute('data-step')), plan.map(item => item.status));
+  for (const [i, { step }] of plan.entries()) {
+    assert.equal(n('plan').children[i].children[1].textContent, i === 0 || i === 2 ? step : '已省略技术内容');
+  }
+  assertNoMachineText(host);
+  host.selectLanguage('en');
+  assert.equal(n('stage').textContent, 'Technical content omitted');
+  await refreshProgressCard(host, { status: 'completed' });
+  assert.match(n('plan').textContent, /Technical content omitted/);
+  assertNoMachineText(host);
+  const other = await openProgress(t, undefined, progressResult({ components: progressIntentLayouts[0], plan: [
+    { step: '@@ -1 +1 @@ MACHINE_SAMPLE', status: 'completed' },
+    { step: 'npm run MACHINE_SAMPLE', status: 'inProgress' },
+    { step: '日志 {"value":"MACHINE_SAMPLE"}', status: 'pending' }
+  ] }));
+  for (const id of ['completedSteps', 'stage', 'nextSteps']) assert.equal(other.nodes.get(id).textContent, '已省略技术内容');
+  assertNoMachineText(other);
+});
+
+test('progress refresh distinguishes technical descriptions from machine syntax', async t => {
+  const host = await openProgress(t);
+  const readable = ['Error handling for JSON responses', 'Debug HTTP 500 retries', 'npm 包兼容性检查',
+    'git diff 与变更说明核对', 'Review update_plan and API v2', '验证 Node.js 24 和 TypeScript'];
+  const machine = ['[ERROR] MACHINE_SAMPLE', 'INFO MACHINE_SAMPLE', 'git diff -- MACHINE_SAMPLE',
+    '+const value = MACHINE_SAMPLE', 'console.log("MACHINE_SAMPLE")', 'tool_call: MACHINE_SAMPLE',
+    '*** Begin Patch MACHINE_SAMPLE', '["MACHINE_SAMPLE", 1]'];
+  for (const names of [machine, readable]) {
+    await refreshProgressCard(host, { plan: names.map((step, i) => ({ step, status: i ? 'pending' : 'inProgress' })) });
+    const expected = names === machine ? names.map(() => '已省略技术内容') : names;
+    assert.deepEqual(host.nodes.get('plan').children.map(item => item.children[1].textContent), expected);
+    assert.equal(host.nodes.get('stage').textContent, expected[0]);
+    assertNoMachineText(host);
+  }
+});
+
+test('progress omits machine text from executor reports and all overall labels', async t => {
+  const task = { projectId: 'demo', taskKey: 'layout', bindingRevision: 1 };
+  const overall = { revision: 1, goal: 'CB_STEPS_V1', status: 'waiting', waitingFor: 'MACHINE_SAMPLE()',
+    needsReconciliation: false, todo: ['console.log(MACHINE_SAMPLE)', '复核 API v2'],
+    steps: [{ name: '(authorized-wait) CB_STEPS_V1', status: 'pending' }],
+    groups: [{ session: 1, role: 'author', scope: 'CB_STEPS_V1', kinds: ['received'] }] };
+  const host = await openProgress(t, undefined, progressResult({ deviceId: 'a'.repeat(64), admissionGeneration: 'first',
+    task, overall, reportedSteps: [{ step: 'CB_STEPS_V1', status: 'inProgress' }] }));
+  assert.equal(host.nodes.get('stage').textContent, '已省略技术内容');
+  assertNoMachineText(host);
+  await host.click('overallTask');
+  for (const id of ['overallGoal', 'overallState', 'overallTodo', 'overallSteps', 'overallGroups']) {
+    assert.match(host.nodes.get(id).textContent, /已省略技术内容/);
+  }
+  assert.match(host.nodes.get('overallTodo').textContent, /复核 API v2/);
+  assert.equal(host.nodes.get('overallCount').textContent, '已完成 0 / 1');
+  assertNoMachineText(host);
+});
+
 for (const [first, second] of [[4550, 5000], [8250, 9660], [1230, 2400], [0, 5500], [4550, undefined]]) {
   test(`progress card never restores conflicting duration ${first} after ${second ?? 'a conflict notice'}`, async t => {
     const initial = { status: 'completed', durationMs: first, durationSource: 'native' };
@@ -2900,9 +3013,14 @@ test('progress keeps scanning for a fourth-page terminal conflict and stops on w
   assert.equal(host.timerCount(60000), 0);
 });
 
-test('V4-R01 progress UI stops on an expired required checkpoint without a cursor-only retry', async t => {
+for (const evidence of [
+  { status: 'unknown', terminalUnconfirmed: true, provisionalTerminal: 'completed' },
+  { status: 'completed' },
+  { status: 'unknown', notices: ['conflictingStatus'] }
+]) test('V4-R01 progress UI stops on an expired required checkpoint for ' +
+    (evidence.provisionalTerminal ? 'provisional' : evidence.status), async t => {
   const host = await openProgress(t, undefined, progressResult({
-    status: 'unknown', terminalUnconfirmed: true, provisionalTerminal: 'completed',
+    ...evidence,
     cursor: 'progress:fixture', continuation: 'fixture.' + 'x'.repeat(43)
   }));
   const done = host.click('refresh');
@@ -2918,6 +3036,58 @@ test('V4-R01 progress UI stops on an expired required checkpoint without a curso
   assert.equal(host.nodes.get('refresh').disabled, true);
   assert.equal(host.timerCount(60000), 0);
 });
+
+for (const automatic of [false, true]) {
+  test(`progress retains a masked terminal checkpoint on ${automatic ? 'visibility return after a gap' : 'manual refresh with unread events'}`, async t => {
+    let now = Date.now(), page = 0;
+    t.mock.method(Date, 'now', () => now);
+    const codec = progressContinuations();
+    const view = await readProgress(progressScope, undefined, {
+      receive: () => ({
+        messages: ++page === 1 ? [{ sequence: 1, message: { method: 'turn/completed',
+          params: { threadId: progressScope.threadId, turn: { id: progressScope.turnId, status: 'completed' } } } }] : [],
+        gap: automatic && page === 2, hasMore: !automatic || page === 1,
+        threadFault: true, pendingRequests: [], nextCursor: 'tail-' + page
+      }),
+      active: () => false, supports: () => false,
+      seal: (cursor, data) => codec.seal(progressScope, cursor, data)
+    });
+    assert.ok(view.notices.includes('historyUnavailable'));
+    const facts = progressFacts(view);
+    assert.equal(facts.status, 'unknown');
+    assert.ok(facts.notices.includes('threadFault'));
+    assert.ok(facts.notices.includes(automatic ? 'gap' : 'eventMore'));
+    assert.equal(facts.terminalUnconfirmed, true);
+    assert.equal(facts.provisionalTerminal, undefined);
+    assert.equal(codec.open(facts.continuation, progressScope, facts.cursor).terminal.status, 'completed');
+    const host = await openProgress(t, undefined, automatic ? progressResult() : { structuredContent: facts });
+    if (automatic) {
+      await refreshProgressCard(host, facts);
+      // A later unknown frame need not repeat the marker.
+      await refreshProgressCard(host, { status: 'unknown', cursor: facts.cursor, continuation: facts.continuation });
+      host.setVisibility('hidden');
+    }
+    assert.equal(host.nodes.get('status').textContent, '状态未知');
+    assert.equal(host.nodes.get('terminalHistory').hidden, true);
+    now += 1_800_001;
+    host.advanceTime(1_800_001);
+    const before = host.sent.length;
+    const done = automatic ? host.setVisibility('visible') : host.click('refresh');
+    const { message } = host.sent.at(-1);
+    assert.equal(message.params.name, 'codex_progress_read');
+    const { cursor, continuation } = message.params.arguments;
+    assert.throws(() => codec.open(continuation, progressScope, cursor), /Progress continuation expired/);
+    host.receive({ id: message.id, result: { isError: true, ...progressText({
+      state: 'error', error: { code: 'scopeRejected', message: 'Progress continuation expired' }
+    }) } });
+    await uiTick();
+    assert.equal(host.sent.length - before, 1);
+    await done;
+    assert.match(host.nodes.get('alerts').textContent, /历史读取已过期/);
+    assert.equal(host.nodes.get('refresh').disabled, true);
+    assert.equal(host.timerCount(60000), 0);
+  });
+}
 
 test('progress keeps an expired conflict checkpoint when a Thread fault obscures the terminal state', async t => {
   const codec = progressContinuations();

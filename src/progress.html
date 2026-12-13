@@ -282,6 +282,13 @@
     language: ['Language', '语言'], refresh: ['Report in chat', '在对话中汇报'],
     refreshCard: ['Refresh Progress', '刷新进度'],
     messageRefreshHint: ['Read-only report. No new work.', '仅请求只读汇报，不派发任务。'],
+    reportPrompt: [
+      'Report in this chat using only read-only queries. On the original Connector and device, verify the exact epoch, Thread, Turn and admission generation below with codex_progress_read. Stop and explain if unverified. Check the latest scoped native events and history. ' +
+      'No new cards, codex_progress_card, dispatch, redispatch, resume, steer, new Threads or Turns, binding changes or other writes. This message does not refresh the card or authorize work. ' +
+      'Use concise text or a table in the user’s language. Separate verified status from acceptance. Summarize completed, current and remaining work, evidence, pending requests, unknowns, blockers, risks, next steps and user action as applicable. Omit raw tool inputs and outputs, JSON, logs, diffs, code, internal markers, IDs and work notes. Only give necessary, bounded, authorized and redacted diagnostics on explicit request. Never disclose secrets.',
+      '请在本对话只读汇报。在原连接和设备上用 codex_progress_read 核实下列服务代次、线程、轮次和接入代次，无法核实就说明并停止。核对本轮最新原生事件和历史。禁止开卡、派发、重试任务、恢复、引导、新建线程或轮次、改绑定及其他写入。此消息不刷新卡片，不授权继续工作。' +
+      '按用户当前语言用简短正文或表格区分已核实状态与验收，按需说明已完成、当前、剩余工作、证据摘要、待处理请求、未知项、阻塞、风险、下一步及用户动作。省略工具参数和结果原文、JSON、日志、差异、代码、内部标记、标识符和过程材料。仅在明确要求诊断时提供必要、有界、获授权且脱敏的证据，绝不披露秘密。'
+    ],
     messageRefreshAccepted: ['The host received the request. Check the conversation for the progress report.', '宿主已收到请求。请在对话中查看进度汇报。'],
     messageRefreshUnsupported: ['This host does not support text messages from cards.', '当前宿主不支持卡片发送文本消息。'],
     messageRefreshUnbound: ['This card has no verified device and admission binding.', '此卡片缺少已核实的设备和接入代次绑定。'],
@@ -304,6 +311,7 @@
     refreshFailed: ['Refresh failed', '刷新失败'], expired: ['Card expired', '卡片已失效'],
     planLabel: ['Turn steps', '本轮步骤'], planned: ['Pending', '待开始'],
     noSteps: ['No step list available for this turn.', '本轮暂无可用步骤清单。'],
+    omitted: ['Technical content omitted', '已省略技术内容'],
     reported: ['Executor report', '执行方上报'],
     currentTask: ['Current task', '当前任务'], overallTask: ['Overall progress', '整体进度'],
     hostReport: ['Host report', '宿主上报'], reconcile: ['Reconciliation needed', '待对账'],
@@ -509,6 +517,23 @@
     item.textContent = text;
     return item;
   }
+  // Presentation only. Keep the original evidence and re-localize on every render.
+  const machineFormats = [
+    /[\r\n{}]|^\[\s*(?:[\d"'\[\]-]|true|false|null)|["'][\w.-]+["']\s*:/,
+    /~~~|\x60{3}|<\/?[a-z][^>]*>/i,
+    /^(?:diff --|index [\da-f]+\.\.|@@|[+-]{3}\s|[+-]\s|\*\*\* (?:Begin|End) Patch)/i,
+    /^(?:\[?\d{4}-\d\d-\d\d[T ]\d\d:|\[?\d\d:\d\d:\d\d|Traceback |at \S+ \()/,
+    /^(?:TRACE|DEBUG|INFO|WARN|ERROR|FATAL)\s/,
+    /^\[?(?:trace|debug|info|warn|error|fatal)[:\]]/i,
+    /^[+-]?(?:const|let|var|def|function|class|import|export)\s+\w+.*[=;:(]|=>|^[\w.]+(?:\s*=|\()/,
+    /^(?:[$#>]\s|npm (?:run|test|ci|install)\b|git (?:diff|status|show|log|add|commit)(?:$| -)|(?:npx|node|python3?|bash|pwsh|curl) [-\w./])/,
+    /\bCB_[A-Z0-9_]+|<\||\[\[|^\[(?:x|>| |internal|tool)\]|^\((?:authorized-wait|needs-approval)\)/i,
+    /^(?:tool(?:_call|_result)?|arguments|result|stdout|stderr)\s*[:=]/i
+  ];
+  function displayText(text) {
+    const value = text.trim();
+    return machineFormats.some(pattern => pattern.test(value)) ? label('omitted') : text;
+  }
   function stepRow({ step, status }, index, live, waiting, reported = false) {
     const item = document.createElement('li');
     const active = status === 'inProgress';
@@ -519,7 +544,7 @@
     marker.textContent = status === 'completed' ? '✓' : String(index + 1);
     const name = document.createElement('span');
     const tag = reported && status === 'pending' && /^\((authorized-wait|needs-approval)\) (?=\S)/.exec(step);
-    name.textContent = tag ? step.slice(tag[0].length) : step;
+    name.textContent = displayText(tag ? step.slice(tag[0].length) : step);
     const badge = document.createElement('span');
     badge.textContent = label(tag ? (tag[1] === 'authorized-wait' ? 'prerequisites' : 'authorization') :
       state === 'inactive' ? (live && waiting ? 'onHold' : 'wasActive') :
@@ -543,9 +568,9 @@
     }
     elements.noSteps.hidden = true;
     const { status, goal, steps, todo, waitingFor, groups, needsReconciliation } = report;
-    elements.overallGoal.textContent = label('hostReport') + ' · ' + goal;
+    elements.overallGoal.textContent = label('hostReport') + ' · ' + displayText(goal);
     const state = status === 'waiting' ? 'waitingReport' : status === 'pending' ? 'openReport' : status;
-    elements.overallState.textContent = [label(state), waitingFor, needsReconciliation && label('reconcile')].filter(Boolean).join(' · ');
+    elements.overallState.textContent = [label(state), waitingFor && displayText(waitingFor), needsReconciliation && label('reconcile')].filter(Boolean).join(' · ');
     elements.overallNote.textContent = label('overallNote');
     const done = steps.filter(s => s.status === 'done').length;
     elements.overallCount.textContent = steps.length ? label('planCount') + ' ' + done + ' / ' + steps.length : '';
@@ -559,10 +584,10 @@
       return segment;
     }));
     elements.overallTodo.hidden = !todo.length;
-    elements.overallTodo.replaceChildren(...todo.map(s => row(label('todo') + ' · ' + s)));
+    elements.overallTodo.replaceChildren(...todo.map(s => row(label('todo') + ' · ' + displayText(s))));
     elements.overallGroups.hidden = !groups.length;
     elements.overallGroups.replaceChildren(...groups.map(g => row([label('session') + ' ' + g.session,
-      label(g.role), g.scope, ...g.kinds.map(label)].join(' · '))));
+      label(g.role), displayText(g.scope), ...g.kinds.map(label)].join(' · '))));
   }
   const since = tick => Math.max(0, performance.now() - tick);
   const readIsOld = () => !blocked && !closed && view?.status === 'inProgress' &&
@@ -687,7 +712,7 @@
       activityText = label(key) + ' · ' + activityKinds[activity.kind][language === 'zh-CN' ? 1 : 0];
       stageText = activityText;
     }
-    if (hasStage) stageText = wait || activeSteps.length === 1 ? activeSteps.map(item => item.step).join(' · ')
+    if (hasStage) stageText = wait || activeSteps.length === 1 ? activeSteps.map(item => displayText(item.step)).join(' · ')
       : label('parallel') + ' · ' + activeSteps.length;
     elements.stage.textContent = elements.stageSection.hidden ? '' : stageText;
     for (const [key, status] of [['completed', 'completed'], ['next', 'pending']]) {
@@ -696,7 +721,7 @@
         (key === 'next' && terminal.has(view?.status));
       elements[key + 'Label'].textContent = label(key + 'Label') +
         (stalePlan || terminal.has(view?.status) ? ' · ' + label('planOutdated') : '') + partial;
-      elements[key + 'Steps'].replaceChildren(...(elements[key + 'Section'].hidden ? [] : steps.map(({ step }) => row(step))));
+      elements[key + 'Steps'].replaceChildren(...(elements[key + 'Section'].hidden ? [] : steps.map(({ step }) => row(displayText(step)))));
     }
     const proof = !blocked && !closed ? view?.verification : undefined;
     elements.details.hidden = layout !== defaultLayout || !view || blocked || closed;
@@ -774,8 +799,7 @@
     try {
       const intent = { action: name, scope: { ...scope, ...binding }, ...(text && { instruction: text }) };
       const prompt = name === 'refreshProgress'
-        ? 'Please provide a new progress report in this conversation. Use only read-only queries on the original device and Connector. Verify the epoch, Thread, Turn and admission generation with codex_progress_read using the exact scope below. Read the latest native events and history for that Turn and report the verified state and evidence. Return the report only as text or a table, including any verified native request that needs attention. Do not call codex_progress_card, open any new card, or claim this message refreshed the existing card. If the scope cannot be verified, report that and stop. Do not dispatch or re-dispatch work, resume or steer, create a Thread or Turn, change task bindings, or perform any other write. A refresh does not authorize further work. ' +
-          'Use the language the user is currently using and the task context. Start with verified native status and distinguish it from engineering acceptance. Summarize completed, current and remaining work, key evidence, unknowns or blockers, and the next step and whether the user needs to act. Omit inapplicable details. Keep intermediate work notes, raw diagnostics, parameters and unrelated IDs out of the visible reply. When explicitly requested, include only relevant, authorized and redacted evidence.'
+        ? label('reportPrompt')
         : 'Codex Bridge progress card intent. Verify scope and authorization before acting.';
       const result = await ask('ui/message', { role: 'user', content: [{ type: 'text', text:
         prompt + '\n' + JSON.stringify(intent) }] });
@@ -881,6 +905,8 @@
     const newTerminal = terminal.has(data.status) ? data.status :
       data.terminalUnconfirmed === true && terminal.has(data.provisionalTerminal) ? data.provisionalTerminal : undefined;
     const observedTerminal = newTerminal ?? priorTerminal;
+    // A Thread fault can hide the status while the signed checkpoint still holds it.
+    const terminalSeen = !!observedTerminal || data.terminalUnconfirmed === true || view?.terminalSeen === true;
     if (priorTerminal && newTerminal && priorTerminal !== newTerminal) notices.add('conflictingStatus');
     const provisional = data.terminalUnconfirmed === true || (terminal.has(data.status) && data.notices?.includes?.('eventMore'));
     const status = notices.has('conflictingStatus') || notices.has('threadFault') || provisional || data.state !== 'ready' ||
@@ -926,7 +952,7 @@
     const overall = confirmed ? overallReport(data) : undefined;
     // A cursor-free read may lose the only Turn evidence without disclosing the clearing revision.
     if (!continuous && !overall) withdrawnThrough = latestRevision;
-    view = { status, observedTerminal, verifiedTerminal, plan, reportedSteps, planStale, planPartial, activity, verification,
+    view = { status, observedTerminal, terminalSeen, verifiedTerminal, plan, reportedSteps, planStale, planPartial, activity, verification,
       overall, stepSequence: data.stepSequence, planTruncated,
       unverified: data.state === 'unverified' || provisional, notices: [...notices],
       durationMs, durationSource,
@@ -1075,7 +1101,7 @@
       try { data = await read(); }
       catch (error) {
         if (closed || error.message !== 'continuationExpired' || !continuation ||
-            view?.observedTerminal || view?.notices.includes('conflictingStatus') ||
+            view?.terminalSeen || view?.notices.includes('conflictingStatus') ||
             view?.notices.includes('conflictingDuration')) throw error;
         cursor = undefined;
         continuation = undefined;
