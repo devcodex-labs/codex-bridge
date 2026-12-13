@@ -2669,7 +2669,14 @@ const technicalLabels = [
   'npm test 结果复核', '检查 /api/users/{id} 接口路径兼容性', 'List<T> 泛型兼容性',
   'JSON.parse() 接口兼容性', 'INFO 日志脱敏检查', '复核 JSON 返回值', '检查 HTTP 404 处理', 'Review git diff output'
 ];
+const commandTitles = ['验证 npm test', '复核 git diff', 'Review git diff', '检查 git status', 'Verify npm test', '检查 npm run build'];
 for (const [kind, names, omit] of [
+  ['titles ending in a command name', commandTitles, false],
+  ['titles with a suffix', ['验证 npm test 结果', '复核 git diff 输出', 'Review git diff output',
+    '检查 git status 结果', 'Verify npm test results', '检查 npm run build 输出'], false],
+  ['standalone commands and explicit arguments', ['npm test', 'git diff', 'git status', 'npm run build',
+    '命令：git diff', 'Review git diff --stat', '复核 git diff src/progress.html', '验证 npm test -- --runInBand'], true],
+  ['shell invocations', ['env npm test', 'exec git status', 'command git diff', 'sudo npm run build'], true],
   ['embedded machine material', embeddedMaterial, true],
   ['technical labels', technicalLabels, false],
   ['machine variants', ['返回值为 [true, false, null]', '执行：cargo test --all --quiet', 'cat ./src/progress.html',
@@ -2696,7 +2703,7 @@ for (const [kind, names, omit] of [
     if (omit) assertNoMachineText(host, names);
   }
   assert.equal(n('stageSection').hidden, false);
-  assert.equal(n('planCount').textContent, '已完成 1 / 8');
+  assert.equal(n('planCount').textContent, '已完成 1 / ' + names.length);
   assert.deepEqual(n('plan').children.map(row => row.getAttribute('data-step')), plan.map(item => item.status));
   check('已省略技术内容');
   host.selectLanguage('en');
@@ -2705,6 +2712,45 @@ for (const [kind, names, omit] of [
   assert.equal(n('planSection').hidden, false);
   check('Technical content omitted');
   assert.deepEqual(initial.plan.map(item => item.step), names);
+});
+
+test('progress preserves four task titles in the stage, executor steps, history and accessible goal', async t => {
+  const names = ['验证 npm test', '验证 npm test 结果', '复核 git diff', '复核 git diff 输出'];
+  const task = { projectId: 'demo', taskKey: 'layout', bindingRevision: 1 };
+  const binding = { deviceId: 'a'.repeat(64), admissionGeneration: 'first', task };
+  const host = await openProgress(t, undefined, progressResult(binding));
+  const n = key => host.nodes.get(key);
+  const titles = () => n('plan').children.map(row => row.children[1].textContent);
+  for (const [i, goal] of names.entries()) {
+    const reportedSteps = names.map((step, j) => ({ step, status: j < i ? 'completed' : j === i ? 'inProgress' : 'pending' }));
+    const overall = { revision: i + 1, goal, status: 'pending', needsReconciliation: false, steps: [], todo: [], groups: [] };
+    await refreshProgressCard(host, { ...binding, reportedSteps, overall });
+    assert.equal(n('stageSection').hidden, false);
+    assert.equal(n('stage').textContent, goal);
+    assert.deepEqual(titles(), names);
+    assert.deepEqual(n('plan').children.map(row => row.getAttribute('data-step')), reportedSteps.map(item => item.status));
+    assert.equal(n('planCount').textContent, '已完成 ' + i + ' / 4');
+    await host.click('overallTask');
+    assert.equal(n('overall').hidden, false);
+    assert.match(host.html, /id="overall"[^>]*aria-labelledby="overallGoal"/);
+    assert.equal(n('overallGoal').textContent, '宿主上报 · ' + goal);
+    await host.click('currentTask');
+  }
+  const plan = names.map(step => ({ step, status: 'completed' }));
+  const completed = { ...binding, status: 'completed', plan };
+  await refreshProgressCard(host, completed);
+  const opened = await openProgress(t, undefined, progressResult(completed));
+  for (const { nodes } of [host, opened]) {
+    assert.equal(nodes.get('planSection').hidden, false);
+    const rows = nodes.get('plan').children;
+    assert.deepEqual(rows.map(row => row.children[1].textContent), names);
+    assert.deepEqual(rows.map(row => row.getAttribute('data-step')), plan.map(item => item.status));
+    assert.equal(nodes.get('planCount').hidden, false);
+    assert.equal(nodes.get('planCount').textContent, '已完成 4 / 4');
+  }
+  await refreshProgressCard(host, { ...binding, status: 'completed' });
+  assert.equal(n('planSection').hidden, false);
+  assert.deepEqual(titles(), names);
 });
 
 test('progress filters a valid multi-option command across executor and overall labels', async t => {

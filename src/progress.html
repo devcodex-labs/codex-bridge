@@ -544,9 +544,14 @@
     const invocation = /(?:^|[\s:：])(?:git|npm|npx|node|python3?|bash|pwsh|curl|cat|ls|rg|pytest|cargo|go)\s+(.+)$/.exec(value);
     if (!invocation) return false;
     const args = invocation[1];
+    // A bare command name can end a task description. Paths and options remain machine evidence.
+    const prefix = value.slice(0, invocation.index).trimEnd();
+    const inProse = /^\s/.test(invocation[0]) && /\p{L}$/u.test(prefix) &&
+      !/^(?:sudo|env|exec|command)\b/.test(prefix);
     return /(?:^|\s)--\s|[/\\]\S+$|\.\w+["']?$/.test(args) ||
       /(?:^|\s)--?[\w-]+(?:[= ](?:[\w.-]+|".+"|'.+'))?$/.test(args) ||
-      /^(?:run \S+|install(?: [\w@.-]+)*|test|ci|diff|status|show|log)$/.test(args);
+      /^install(?: [\w@.-]+)+$/.test(args) ||
+      (!inProse && /^(?:run \S+|install|test|ci|diff|status|show|log)$/.test(args));
   }
   function displayText(text) {
     const value = text.trim();
