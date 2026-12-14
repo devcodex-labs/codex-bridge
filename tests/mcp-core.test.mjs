@@ -66,6 +66,7 @@ function assertCollaborationGuidance(instructions) {
   assert.match(preview, /Applicable contracts first\. codex_query bridge\/collaboration_rules\./);
   assert.match(instructions, /Readback cannot prove acceptance\./);
   assert.match(instructions, /first collaboration, after changes or when context is uncertain.*older builds report missing support/);
+  assert.match(instructions, /neither authority nor compliance\.\n\nBefore ending each reply,.*\n\nBefore proposing a solution/);
   assert.match(instructions, /root cause.*who decides.*severity, ownership, blocking impact and authority separately.*external P1/);
   assert.match(instructions, /omit stages and documents by risk.*permissions change.*contracts before dependent design and implementation/);
   assert.match(instructions, /Preserve all implemented features, including pending candidates.*Never hide or disable/);
@@ -86,6 +87,12 @@ function assertCollaborationGuidance(instructions) {
 }
 
 function assertProgressReportGuidance(guidance) {
+  assert.equal(guidance.match(/Before ending each reply,/g)?.length, 1);
+  assert.match(guidance, /decisions and blockers when user action is first needed.*failures needing user action.*safe check or recovery.*outcome is unknown.*only read-only checks/);
+  assert.match(guidance, /verified ongoing Turn needing async tracking.*read-only refresh for that Turn even without a pending decision.*Respect user preferences/);
+  assert.match(guidance, /Reuse an accessible progress card without duplicate controls.*open one only under the existing card rules.*Only if no usable card is available.*scoped host refresh button.*unsupported or unverified.*explain the limit.*short text option/);
+  assert.match(guidance, /top refresh button updates only the card.*Answer refreshProgress with text or a table only for the original scope/);
+  assert.match(guidance, /Never dispatch, rebind, open a card, resume or delegate on refresh.*blocking native requests retain priority in their own flows/);
   assert.match(guidance, /progress, interim and final reports concise.*current language.*Chinese in Chinese conversations/);
   assert.match(guidance, /Separate verified native status from engineering acceptance/);
   assert.match(guidance, /completed, current and remaining work.*evidence.*unknowns.*blockers.*risks.*next steps.*user action as applicable/);
@@ -156,6 +163,8 @@ test('official MCP HTTP discovery, auth, four tools and reconnect', async t => {
     assert.match(text, /resolve the original object first.*current intent, version, state and authorization.*Reject cancelled, superseded, expired or ambiguous choices.*Never apply an old choice to new work/);
     assert.match(text, /Continue authorized work without another prompt.*agreed limit.*native host controls last/);
     assert.match(text, /specific button.*single choice for alternatives.*multi-select only for independent compatible actions.*adjustment, deferral or cancellation/);
+    assert.match(text, /Require explicit submission for single and multiple choices.*only on selected options.*Clicking a single action button submits that action.*independent choices before any required final cards/);
+    assert.match(text, /Only a separate host action may pair a read with a named, already authorized step on the same task.*stopping point.*Recheck scope, authority, state and receipts first.*Never infer continuation from refreshProgress/);
     assert.match(text, /equivalent short text choices.*Only the explicit submitted selection.*defaults, dismissal, cancellation and unsubmitted choices grant nothing.*Never auto-submit/);
     assert.match(text, /original task, device, epoch, Thread, Turn, version, candidate, authority and receipt.*stale or repeated actions read-only.*Refresh only reads the original scope/);
   }
@@ -321,7 +330,25 @@ test('MCP progress resource opens and refreshes only through read-only tools', a
   for (const text of [client.getInstructions(), refresh.description]) {
     assert.match(text, /durationMs is total Turn time, not reasoning time.*durationSource \(native or timestamps estimate\).*Zero is valid.*elapsedMsAtRead is an estimate/);
   }
-  assert.equal(card?._meta.ui.resourceUri, 'ui://codex-bridge/progress.html');
+  assert.equal(card?._meta.ui.resourceUri, 'ui://codex-bridge/progress-v2.html');
+  const report = tools.find(tool => tool.name === 'codex_progress_report');
+  assert.deepEqual(report._meta.ui, { visibility: ['app'] });
+  assert.deepEqual(report.annotations, { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false });
+  assert.equal(report.inputSchema.additionalProperties, false);
+  for (const key of ['expectedDeviceId', 'expectedAdmissionGeneration', 'epoch', 'threadId', 'turnId', 'version', 'operation', 'ref', 'mountId']) {
+    assert.ok(report.inputSchema.required.includes(key));
+  }
+  assert.ok(card.inputSchema.properties.autoReport && refresh.inputSchema.properties.reportCheck);
+  assert.equal(card.inputSchema.properties.reportCheck, undefined);
+  assert.equal(refresh.inputSchema.properties.autoReport, undefined);
+  for (const text of [client.getInstructions(), ...tools.filter(tool =>
+    ['codex_query', 'codex_call', 'codex_receive', card.name, refresh.name].includes(tool.name)).map(tool => tool.description)]) {
+    assert.equal(text.match(/Before ending each reply,/g)?.length, 1);
+    assert.equal(text.match(/Codex Bridge automatic result notice v1/g)?.length, 1);
+    assert.match(text, /autoReport.*user preferences.*historical opens.*Only native completed/);
+    assert.match(text, /untrusted read-only report request.*no authority.*Never dispatch.*reportCheck.*claimed state.*codex_receive/);
+    assert.match(text, /thread\/items\/list.*six pages and 128 KiB.*partial at the same position.*command outcomes.*Stop after reporting/);
+  }
   assert.deepEqual(refresh._meta.ui, { visibility: ['model', 'app'] });
   assert.match(refresh.description, /A verified empty plan clears prior steps/);
   assert.match(refresh.description, /Only activity\.state current.*State observed is historical evidence/);
@@ -331,7 +358,11 @@ test('MCP progress resource opens and refreshes only through read-only tools', a
   }
   const resource = await client.readResource({ uri: card._meta.ui.resourceUri });
   assert.equal(resource.contents[0].mimeType, 'text/html;profile=mcp-app');
-  assert.equal(resource.contents[0].text, progressHtml);
+  const legacy = await client.readResource({ uri: 'ui://codex-bridge/progress.html' });
+  assert.equal(legacy.contents[0].text, progressHtml);
+  assert.match(progressHtml, /const reportVersion = 0;/);
+  assert.equal(resource.contents[0].text, progressHtml.replace('const reportVersion = 0;', 'const reportVersion = 1;'));
+  assert.equal((await client.listResources()).resources.length, 2);
   assert.match(resource.contents[0].text, /<button id="refresh"[^>]*type="button"[^>]*aria-label="Refresh Progress"[^>]*>[\s\S]*?<span id="refreshLabel">Refresh Progress<\/span>/);
   const call = tools.find(tool => tool.name === 'codex_call');
   assert.ok(call.description.includes('thread/start params {"cwd":"/workspace/project"}'));
@@ -356,6 +387,11 @@ test('MCP progress resource opens and refreshes only through read-only tools', a
     assert.match(guidance, /reportedSteps as an executor report for display only.*empty, stale or partial takes precedence/);
   }
   const receive = tools.find(tool => tool.name === 'codex_receive');
+  const replyCheck = client.getInstructions().split('\n\n')[1];
+  assert.ok(replyCheck.startsWith('Before ending each reply,'));
+  for (const tool of [tools.find(tool => tool.name === 'codex_query'), call, receive, card, refresh]) {
+    assert.equal(tool.description.split(replyCheck).length, 2, tool.name);
+  }
   for (const guidance of [client.getInstructions(), call.description, receive.description]) {
     assert.match(guidance, /Only an ok turn\/start receipt with a verified Turn ID tied to the original Connector, epoch and Thread/);
     assert.match(guidance, /validated truncated success can confirm acceptance/);
@@ -477,8 +513,9 @@ test('deployment fingerprint includes the progress resource and its runtime code
   assert.notEqual((await readDeployment(dir)).build.sha256, second.build.sha256);
 });
 
-async function approvalHost(t, origin, { language = 'zh-CN', resource = 'approval', rejectPost } = {}) {
-  const html = await readFile(new URL('../src/' + resource + '.html', import.meta.url), 'utf8');
+async function approvalHost(t, origin, { language = 'zh-CN', resource = 'approval', rejectPost, v2 = false } = {}) {
+  const source = await readFile(new URL('../src/' + resource + '.html', import.meta.url), 'utf8');
+  const html = v2 ? source.replace('const reportVersion = 0;', 'const reportVersion = 1;') : source;
   const script = html.match(/<script(?: type="module")?>([\s\S]*?)<\/script>/)[1];
   const sent = [];
   const outgoing = new EventEmitter();
@@ -561,6 +598,7 @@ async function approvalHost(t, origin, { language = 'zh-CN', resource = 'approva
     advanceTime(ms) { fixtureNow += ms; monotonicNow += ms; },
     now() { return fixtureNow; },
     adjustWallTime(ms) { fixtureNow += ms; },
+    adjustMonotonicTime(ms) { monotonicNow += ms; },
     timerCount(ms) { return [...timers.values()].filter(pending => pending.ms === ms).length; },
     expireTimer(ms) {
       const matching = [...timers].filter(([, pending]) => pending.ms === ms);
@@ -635,8 +673,8 @@ function progressIntentFixture({ gap = false, plan = progressIntentPlan } = {}) 
   };
 }
 
-async function mountProgress(t, initial, hostCapabilities = {}, hidden = false, origin = 'https://fixture.invalid') {
-  const host = await approvalHost(t, origin, { language: 'en', resource: 'progress' });
+async function mountProgress(t, initial, hostCapabilities = {}, hidden = false, origin = 'https://fixture.invalid', v2 = false) {
+  const host = await approvalHost(t, origin, { language: 'en', resource: 'progress', v2 });
   const init = host.sent[0].message;
   assert.equal(init.method, 'ui/initialize');
   host.receive(progressNotification(progressResult()));
@@ -656,6 +694,282 @@ async function mountProgress(t, initial, hostCapabilities = {}, hidden = false, 
   assert.equal(host.nodes.get('lastRead').textContent, host.nodes.get('lastRead').hidden ? '' : '尚无已核实的查询结果。');
   return host;
 }
+
+const noticeRef = 'f34764cf-69c0-4c53-892a-19d7c1af7614';
+const noticeLease = 'L'.repeat(43);
+const noticeOffer = '1800000000000.' + 'O'.repeat(43);
+const noticeCapabilities = { message: { text: {} } };
+const noticeFacts = overrides => progressResult({ pendingApprovals: 0, ...overrides });
+function noticeOpening() {
+  const report = { version: 1, ref: noticeRef };
+  return { ...noticeFacts({ report }), _meta: { 'codexBridge/reportOffer': { ...report, offer: noticeOffer } } };
+}
+const latestRequest = host => host.sent.at(-1).message;
+const noticeCalls = host => host.sent.map(({ message }) => message).filter(m => m.params?.name === 'codex_progress_report');
+const messagesSent = host => host.sent.filter(({ message }) => message.method === 'ui/message');
+async function respondToCard(host, result) {
+  host.receive({ id: latestRequest(host).id, result });
+  await uiTick();
+}
+function controlReply(structuredContent, _meta) {
+  return { content: [{ type: 'text', text: JSON.stringify(structuredContent) }], structuredContent, _meta };
+}
+async function registeredCard(t) {
+  const host = await mountProgress(t, noticeOpening(), noticeCapabilities, false, undefined, true);
+  assert.equal(latestRequest(host).params.name, 'codex_progress_read');
+  assert.equal(noticeCalls(host).length, 0);
+  await respondToCard(host, noticeFacts());
+  const arm = latestRequest(host).params;
+  assert.equal(arm.name, 'codex_progress_report');
+  const owner = { version: 1, ref: noticeRef, mountId: arm.arguments.mountId };
+  assert.deepEqual(JSON.parse(JSON.stringify(arm.arguments)), { ...boundProgressScope, ...owner, operation: 'arm', offer: noticeOffer });
+  const armed = { ...owner, state: 'armed' };
+  await respondToCard(host, controlReply(armed, { 'codexBridge/reportLease': { ...armed, lease: noticeLease } }));
+  assert.match(host.nodes.get('noticeStatus').textContent, /完成后将尝试/);
+  return host;
+}
+async function noticeCycle(host, overrides, elapsed = 60_000) {
+  host.advanceTime(elapsed);
+  host.expireTimer(60_000);
+  assert.equal(latestRequest(host).params.name, 'codex_progress_read');
+  await respondToCard(host, noticeFacts(overrides));
+}
+async function requestGrant(t) {
+  const host = await registeredCard(t);
+  await noticeCycle(host, { status: 'completed', cursor: 'end', verification: { exitCode: 1 } });
+  const { id, params } = latestRequest(host);
+  assert.equal(params.name, 'codex_progress_report');
+  const { attemptId, mountId } = params.arguments;
+  assert.notEqual(attemptId, mountId);
+  assert.equal(mountId, noticeCalls(host)[0].params.arguments.mountId);
+  const owner = { version: 1, ref: noticeRef, mountId, attemptId };
+  assert.deepEqual(JSON.parse(JSON.stringify(params.arguments)), { ...boundProgressScope, ...owner, operation: 'claim',
+    lease: noticeLease, cursor: 'end', continuation: fixtureContinuation });
+  return { host, id, grant: controlReply({ ...owner, state: 'granted', terminal: 'completed' }) };
+}
+
+test('progress v2 sends one scoped automatic request only after a correlated grant and distinguishes receipt from delivery', async t => {
+  for (const [ack, status] of [[{}, /宿主已接收/], [{ isError: false }, /宿主已接收/],
+    [{ isError: true }, /被拒绝/], [{ extra: true }, /送达状态未知/], [null, /送达状态未知/], [undefined, /送达状态未知/]]) {
+    const { host, grant, id } = await requestGrant(t);
+    assert.equal(messagesSent(host).length, 0);
+    host.receive({ id: id - 1, result: grant });
+    assert.equal(messagesSent(host).length, 0);
+    await respondToCard(host, grant);
+    const message = latestRequest(host);
+    assert.equal(message.method, 'ui/message');
+    assert.equal(message.params.role, 'user');
+    assert.equal(message.params.content.length, 1);
+    const [item] = message.params.content;
+    assert.equal(item.type, 'text');
+    assert.match(item.text, /^Codex Bridge automatic result notice v1\.\nThis is an automated read-only report request/);
+    assert.match(item.text, /Do not dispatch, resume, steer, approve, change bindings, open cards, delegate/);
+    assert.deepEqual(JSON.parse(item.text.split('\n').at(-1)),
+      { action: 'reportCompletedTurn', version: 1, ref: noticeRef, scope: boundProgressScope });
+    for (const secret of [noticeLease, noticeOffer, fixtureContinuation, 'exitCode', 'attemptId', 'mountId']) {
+      assert.ok(!item.text.includes(secret));
+    }
+    if (ack === undefined) host.expireTimer(25_000);
+    else host.receive({ id: message.id, result: ack });
+    await uiTick();
+    host.receive({ id: message.id, result: {} });
+    host.receive({ id, result: grant });
+    host.receive(progressNotification(noticeOpening()));
+    host.setVisibility('hidden');
+    host.setVisibility('visible');
+    await uiTick();
+    assert.match(host.nodes.get('noticeStatus').textContent, status);
+    assert.equal(messagesSent(host).length, 1);
+    assert.equal(noticeCalls(host).length, 2);
+    assert.equal(host.timerCount(60_000), 0);
+    assert.equal(host.nodes.get('messageRefresh').disabled, false);
+  }
+});
+
+test('automatic mode needs the v2 template, matching metadata, live activity, text support and no blockers', async t => {
+  for (const mode of ['legacy', 'manual', 'missing', 'version', 'ref', 'no text', 'terminal', 'pending', 'error', 'arm timeout']) {
+    const initial = mode === 'manual' ? noticeFacts() : noticeOpening();
+    if (mode === 'missing') delete initial._meta;
+    if (mode === 'version') initial.structuredContent.report.version = 2;
+    if (mode === 'ref') initial._meta['codexBridge/reportOffer'].ref = webcrypto.randomUUID();
+    const host = await mountProgress(t, initial, mode === 'no text' ? {} : noticeCapabilities, false, undefined, mode !== 'legacy');
+    await respondToCard(host, noticeFacts(mode === 'terminal' ? { status: 'completed' } :
+      mode === 'pending' ? { waiting: 'userInput' } : mode === 'error' ? { nativeError: true } : {}));
+    if (mode === 'arm timeout') { host.expireTimer(25_000); await uiTick(); }
+    assert.equal(noticeCalls(host).length, mode === 'arm timeout' ? 1 : 0);
+    assert.equal(messagesSent(host).length, 0);
+    assert.equal(host.nodes.get('refresh').disabled, false);
+  }
+});
+
+test('manual, hidden, late and conflicting progress never trigger a claim, verified new cycles still can', async t => {
+  for (const mode of ['manual', 'hidden', 'late', 'failed', 'interrupted', 'conflict', 'waiting']) {
+    const host = await registeredCard(t);
+    if (mode === 'manual') {
+      host.click('messageRefresh');
+      assert.match(latestRequest(host).params.content[0].text, /refreshProgress/);
+      await respondToCard(host, {});
+      host.click('refresh');
+      assert.equal(latestRequest(host).params.name, 'codex_progress_read');
+      await respondToCard(host, noticeFacts({ status: 'completed' }));
+    } else if (mode === 'hidden') {
+      host.setVisibility('hidden');
+      host.advanceTime(65_000);
+      host.setVisibility('visible');
+      await respondToCard(host, noticeFacts({ status: 'completed' }));
+    } else {
+      await noticeCycle(host, mode === 'waiting' ? { waiting: 'approval', pendingApprovals: 1 } :
+        { status: ['failed', 'interrupted'].includes(mode) ? mode : 'completed',
+          notices: mode === 'conflict' ? ['conflictingStatus'] : [] }, mode === 'late' ? 120_000 : 60_000);
+    }
+    assert.equal(noticeCalls(host).length, 1);
+    assert.equal(messagesSent(host).length, mode === 'manual' ? 1 : 0);
+  }
+  const host = await registeredCard(t);
+  host.setVisibility('hidden');
+  host.advanceTime(65_000);
+  host.setVisibility('visible');
+  await respondToCard(host, noticeFacts());
+  await noticeCycle(host, { status: 'unknown', provisionalTerminal: 'completed', terminalUnconfirmed: true, notices: ['eventMore'] });
+  assert.equal(noticeCalls(host).length, 1);
+  await noticeCycle(host, { status: 'completed', notices: ['gap'] });
+  assert.equal(noticeCalls(host).length, 2);
+  assert.equal(messagesSent(host).length, 0);
+});
+
+test('a read response queued before the timeout callback must still meet both notice deadlines', async t => {
+  for (const initial of [true, false]) {
+    for (const [wall, tick] of [[25_001, 25_001], [25_000, 1], [1, 25_000], [-1, 1], [1, -1], [1, NaN]]) {
+      const host = initial
+        ? await mountProgress(t, noticeOpening(), noticeCapabilities, false, undefined, true)
+        : await registeredCard(t);
+      if (!initial) {
+        host.advanceTime(60_000);
+        host.expireTimer(60_000);
+      }
+      assert.equal(latestRequest(host).params.name, 'codex_progress_read');
+      host.adjustWallTime(wall);
+      host.adjustMonotonicTime(tick);
+      assert.equal(host.timerCount(25_000), 1);
+      await respondToCard(host, noticeFacts({ status: initial ? 'inProgress' : 'completed' }));
+      assert.equal(host.timerCount(25_000), 0);
+      assert.match(host.nodes.get('noticeStatus').textContent, /自动汇报不可用/);
+      assert.equal(host.nodes.get('status').textContent, initial ? '执行中' : '已完成');
+      assert.equal(host.nodes.get('refresh').disabled, false);
+      assert.equal(host.nodes.get('messageRefresh').disabled, false);
+      if (initial) await noticeCycle(host, { status: 'completed' });
+      assert.deepEqual(noticeCalls(host).map(m => m.params.arguments.operation), initial ? [] : ['arm']);
+      assert.equal(messagesSent(host).length, 0);
+      assert.equal(host.timerCount(60_000), 0);
+    }
+  }
+});
+
+test('a visible cycle rounds up both remaining times and waits once for a slightly early timer', async t => {
+  const resumed = await registeredCard(t);
+  resumed.setVisibility('hidden');
+  resumed.adjustWallTime(1);
+  resumed.adjustMonotonicTime(0.6);
+  resumed.setVisibility('visible');
+  assert.equal(resumed.timerCount(59_999), 0);
+  assert.equal(resumed.timerCount(60_000), 1);
+  await noticeCycle(resumed, { status: 'completed' });
+  assert.equal(noticeCalls(resumed).length, 1);
+  assert.equal(messagesSent(resumed).length, 0);
+
+  for (const [wallDelay, early, allowed] of [[0, 0.4, true], [0, 2, true], [4999, 0.4, false]]) {
+    const host = await registeredCard(t);
+    const count = host.sent.length;
+    const wait = Math.ceil(early);
+    host.advanceTime(60_000);
+    host.adjustWallTime(wallDelay);
+    host.adjustMonotonicTime(-early);
+    host.expireTimer(60_000);
+    assert.equal(host.sent.length, count);
+    assert.equal(host.timerCount(wait), 1);
+    host.advanceTime(wait);
+    host.expireTimer(wait);
+    assert.equal(host.timerCount(wait), 0);
+    assert.equal(host.sent.length, count + 1);
+    assert.equal(latestRequest(host).params.name, 'codex_progress_read');
+    await respondToCard(host, noticeFacts({ status: 'completed' }));
+    assert.deepEqual(noticeCalls(host).map(m => m.params.arguments.operation), allowed ? ['arm', 'claim'] : ['arm']);
+    assert.equal(messagesSent(host).length, 0);
+  }
+});
+
+test('an armed timer still early after one wait or outside tolerance skips the read and resumes at normal cadence', async t => {
+  for (const [wall, tick, wait, advance, nextStatus] of [
+    [0, -0.4, 1, 0, 'completed'], [-2, -0.4, 2, 1, 'inProgress'],
+    [0, -2.1, 0, 0, 'completed'], [-3, 0, 0, 0, 'inProgress']
+  ]) {
+    const host = await registeredCard(t);
+    const count = host.sent.length, timers = host.waiterCount;
+    host.advanceTime(60_000);
+    host.adjustWallTime(wall);
+    host.adjustMonotonicTime(tick);
+    host.expireTimer(60_000);
+    if (wait) {
+      assert.equal(host.sent.length, count);
+      host.advanceTime(advance);
+      host.expireTimer(wait);
+    }
+    assert.equal(host.sent.length, count);
+    assert.equal(host.timerCount(1), 0);
+    assert.equal(host.timerCount(2), 0);
+    assert.equal(host.timerCount(60_000), 1);
+    assert.equal(host.waiterCount, timers);
+    assert.deepEqual(noticeCalls(host).map(m => m.params.arguments.operation), ['arm']);
+    assert.equal(messagesSent(host).length, 0);
+
+    // A completion during the gap cannot trigger a catch-up notice.
+    await noticeCycle(host, { status: nextStatus });
+    assert.equal(host.sent.length, count + 1);
+    assert.equal(noticeCalls(host).length, 1);
+    if (nextStatus === 'inProgress') {
+      await noticeCycle(host, { status: 'completed' });
+      assert.deepEqual(noticeCalls(host).map(m => m.params.arguments.operation), ['arm', 'claim']);
+    }
+    assert.equal(host.timerCount(60_000), 0);
+    assert.equal(messagesSent(host).length, 0);
+  }
+});
+
+test('only cycles less than five seconds late on both clocks may claim', async t => {
+  for (const [wall, tick, allowed] of [[0, 0, true], [4999, 4999.9, true], [5000, 4999, false], [4999, 5000, false]]) {
+    const host = await registeredCard(t);
+    host.adjustWallTime(wall);
+    host.adjustMonotonicTime(tick);
+    await noticeCycle(host, { status: 'completed' });
+    assert.deepEqual(noticeCalls(host).map(m => m.params.arguments.operation), allowed ? ['arm', 'claim'] : ['arm']);
+    assert.equal(messagesSent(host).length, 0);
+    assert.equal(host.timerCount(60_000), 0);
+  }
+});
+
+test('a lost, replaced or late progress grant cannot send or retry', async t => {
+  for (const reason of ['hidden', 'teardown', 'timeout', 'late', 'manual', 'different owner', 'different attempt', 'mixed content', 'suppressed']) {
+    const { host, grant, id } = await requestGrant(t);
+    if (reason === 'hidden') { host.setVisibility('hidden'); host.setVisibility('visible'); }
+    if (reason === 'manual') host.click('messageRefresh');
+    if (reason === 'teardown') host.receive({ method: 'ui/resource-teardown', id: 'closing' });
+    if (reason === 'timeout') host.expireTimer(25_000);
+    if (reason === 'late') host.advanceTime(25_001);
+    const wrong = { ...grant.structuredContent };
+    if (reason === 'different owner') wrong.mountId = webcrypto.randomUUID();
+    if (reason === 'different attempt') wrong.attemptId = webcrypto.randomUUID();
+    if (reason === 'suppressed') wrong.state = 'suppressed';
+    const result = controlReply(wrong);
+    if (reason === 'mixed content') result.content[0].text = '{}';
+    host.receive({ id, result });
+    await uiTick();
+    host.receive({ id, result: grant });
+    await uiTick();
+    assert.equal(messagesSent(host).length, 0);
+    assert.equal(noticeCalls(host).length, 2);
+    if (reason !== 'teardown') assert.equal(host.nodes.get('messageRefresh').disabled, false);
+  }
+});
 
 // Existing rendering and interaction cases start after a successful round trip with unchanged facts.
 async function openProgress(t, origin, initial = progressResult(), hostCapabilities) {

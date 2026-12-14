@@ -1,4 +1,4 @@
-import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { BridgeRequestError } from './boundary.mjs';
 import { elicitationFormModes, nativeCardKind } from './elicitation.mjs';
 
@@ -114,6 +114,49 @@ export function progressContinuations() {
       return value.history;
     }
   };
+}
+
+// An offer is a short-lived observation, never an owner or a send permit.
+// Bind the opaque MAC to the v2 template, admission-local source and exact task.
+export function reportOffers() {
+  const key = randomBytes(32);
+  const sign = (source, scope, ref, expires) => createHmac('sha256', key)
+    .update('codex-progress-report-offer-v1\0')
+    .update(JSON.stringify(['progress-v2', source, scope, ref, expires])).digest('base64url');
+  return {
+    issue(source, scope) {
+      const ref = randomUUID(), expires = String(Date.now() + 60_000);
+      return { version: 1, ref, offer: expires + '.' + sign(source, scope, ref, expires) };
+    },
+    verify(source, scope, ref, token) {
+      if (!/^\d{13}\.[A-Za-z0-9_-]{43}$/.test(token)) return;
+      const [expires, tag] = token.split('.');
+      if (timingSafeEqual(Buffer.from(tag), Buffer.from(sign(source, scope, ref, expires)))) return Number(expires);
+    }
+  };
+}
+
+// Optional storage cannot hold up a normal progress read. Read the binding
+// last, even when a handoff supplies the Turn association.
+export async function reportTaskMatches({ task, expectedDeviceId: deviceId, threadId, turnId }, cwd, stores) {
+  if (!task) return true;
+  const { projectId, taskKey, bindingRevision } = task;
+  async function lookup() {
+    const handoff = await stores.handoffs.read({ ...task, deviceId, cwd, threadId });
+    if (handoff.state !== 'notFound' && (handoff.state !== 'found' || handoff.needsReconciliation !== false)) return false;
+    const row = await stores.registry({ action: 'lookup', projectId, taskKey, cwd });
+    const b = row.binding;
+    return row.state === 'found' && b?.projectId === projectId && b.taskKey === taskKey &&
+      b.deviceId === deviceId && b.cwd === cwd && b.threadId === threadId &&
+      b.revision === bindingRevision && b.status !== 'archived' &&
+      (b.lastTurnId === turnId || handoff.record?.hostReport?.evidence.some(e =>
+        e.threadId === threadId && e.turnId === turnId) === true);
+  }
+  let timer;
+  try {
+    return await Promise.race([lookup(), new Promise(resolve => { timer = setTimeout(resolve, 1500, false); })]);
+  } catch { return false; }
+  finally { clearTimeout(timer); }
 }
 
 function observeDuration(turn, view, notices) {

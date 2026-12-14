@@ -1,5 +1,5 @@
 import { bridgeVersion } from './deployment.mjs';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { collaborationInstructions, rulesMethod, rulesRevision } from './collaboration-rules.mjs';
 import { join } from 'node:path';
 import { ReleasedThreads, RpcCapacityError, RpcLedger, ThreadEvents, eventThread } from './messages.mjs';
@@ -9,7 +9,7 @@ import { nativeCardKind, validApprovalContent } from './elicitation.mjs';
 import { userInputRequest } from './user-input.mjs';
 import { NativeCapacityError, NativeWriteSkipped } from './app-server.mjs';
 import { nativeErrorDetails, nativeFault } from './diagnostics.mjs';
-import { progressContinuations, readProgress, stepSnapshot } from './progress.mjs';
+import { progressContinuations, readProgress, reportOffers, reportTaskMatches, stepSnapshot } from './progress.mjs';
 import { goalNotifications } from './protocol.mjs';
 import { admissionList, matchesAdmission, releaseAction, resourceInput, ThreadResources } from './thread-resources.mjs';
 
@@ -17,6 +17,9 @@ const object = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const rpcError = (code, message) => ({ state: 'error', error: { code, message } });
 const error = message => rpcError('requestRejected', message);
 const scopeError = message => new BridgeRequestError(message, 'scopeRejected');
+const suppress = reason => ({ version: 1, state: 'suppressed', reason });
+const leaseHash = lease => createHash('sha256').update(lease).digest();
+const reportBudget = 128;
 const unsubscribeMethod = 'thread/unsubscribe';
 const rules = collaborationInstructions({ deviceRouting: true, taskRegistry: true, progressHtml: true });
 const rulesDigest = createHash('sha256').update(rules, 'utf8').digest('hex');
@@ -176,6 +179,7 @@ export class Bridge {
   #earlyTurns = new Set();
   #scoped = new Map();
   #progressContinuations = progressContinuations();
+  #offers = reportOffers();
   #nativeBeforeReport = new WeakMap();
   #releaseEnabled;
   #releasedThreads;
@@ -256,7 +260,9 @@ export class Bridge {
     if (m.method === 'thread/closed') {
       // The stable notification carries no listener generation. Record it only as an observation.
       if (this.protocol.events.includes(m.method) && this.protocol.notification(m.method, m.params)) {
-        const transaction = this.#threads.get(eventThread(m))?.releasing;
+        const admission = this.#threads.get(eventThread(m));
+        if (admission?.report) admission.report.fault = true;
+        const transaction = admission?.releasing;
         if (transaction?.dispatched) transaction.closeObserved = true;
       }
       return;
@@ -352,6 +358,22 @@ export class Bridge {
       return;
     }
     if (this.#turnScopeConflict(id, m)) throw new Error('Conflicting native notification scope');
+    if (t?.starting && m.method === 'error' && p.willRetry !== true) t.reportFault = true;
+    const report = t?.report;
+    if (report?.completed && m.method === 'thread/status/changed' && p.status?.type === 'active') report.fault = true;
+    if (report && m.method === 'error' && p.willRetry !== true && (!p.turnId || p.turnId === report.turnId)) {
+      report.fault = true;
+    }
+    if (report && m.method === 'turn/completed') {
+      const turn = p.turn;
+      if (turn.id !== report.turnId || turn.status !== 'completed' || turn.error != null || this.#reportPending(id) ||
+          (!report.completed && t.active !== turn.id) ||
+          (report.duration != null && turn.durationMs != null && report.duration !== turn.durationMs)) report.fault = true;
+      else {
+        report.completed = true;
+        report.duration ??= turn.durationMs;
+      }
+    }
     if (m.method === 'turn/completed') {
       this.pending.completed(id, p.turn?.id);
       if (t && t.active === p.turn.id) {
@@ -683,7 +705,7 @@ export class Bridge {
       ...(!threadWrite && { threadId, ...(method === 'turn/interrupt' && { turnId }) }),
       ...(artifactDirectory !== undefined && { artifactDirectory }), recovery: 'Use scoped native history for details.' };
   }
-  async #run(kind, method, params, { signal, markDispatched, onExpire, onOversize }, writeGuard) {
+  async #run(kind, method, params, { signal, markDispatched, onExpire, onOversize, reportPreflight }, writeGuard) {
     let prepared, t, writeThread, meta, resumeId, reserved = false, start = false, dispatched = false;
     let scopedId, admission, releaseId, transaction;
     const goalRead = method === 'thread/goal/get';
@@ -764,6 +786,7 @@ export class Bridge {
           this.#scoped.set(id, (this.#scoped.get(id) ?? 0) + 1);
         }
         meta = await this.#metadata(id, rpc, writeThread);
+        if (reportPreflight && method === 'thread/turns/list') reportPreflight.status = meta.thread.status?.type;
         return meta.thread;
       });
       if (this.nativeProxyVariables.length && (method === 'thread/start' || method === 'thread/resume')) {
@@ -798,6 +821,9 @@ export class Bridge {
         if (method === 'turn/start') {
           if (t.starting || t.active || meta.thread.status?.type !== 'idle') return error('Thread is not idle');
           t.starting = true; t.completedDuringStart = null; start = true;
+          // Invalidate even an in-flight claim before dispatching a successor.
+          t.report = undefined;
+          t.reportFault = false;
           if (t.releaseRisk && this.#earlyTurns.size < earlyTurnSlots) {
             t.earlyTurn = { messages: [], bytes: 0, discarded: new Map() };
             this.#earlyTurns.add(t.earlyTurn);
@@ -889,6 +915,12 @@ export class Bridge {
         response.card = { view: 'progress', tool: 'codex_progress_card',
           scope: { epoch: this.epoch, threadId: prepared.threadId, turnId: result.turn.id,
             ...(this.deviceId && { expectedDeviceId: this.deviceId, expectedAdmissionGeneration: t.generation }) } };
+        // Only this validated new native start can create eligibility. Replaying
+        // an RPC receipt, resuming or reading history never enters this branch.
+        if (this.deviceId && !t.reportFault && !t.completedDuringStart && t.completedTurn !== result.turn.id &&
+            result.turn.error == null) {
+          t.report = { turnId: result.turn.id, source: randomUUID(), state: 'eligible' };
+        }
       }
       const { tempArtifactsDir } = this.boundary;
       if (tempArtifactsDir !== undefined && (reserved || method === 'thread/read')) {
@@ -1036,7 +1068,7 @@ export class Bridge {
     if (step.state === 'unknown') this.#threadResources.stop(batch);
   }
 
-  async query(args, { waitMs, progress } = {}) {
+  async query(args, { waitMs, progress, reportPreflight } = {}) {
     fields(args, ['method', 'params', 'expectedEpoch']);
     if (args.method === 'bridge/status') {
       if (args.expectedEpoch !== undefined && args.expectedEpoch !== this.epoch) throw scopeError('Stale epoch');
@@ -1079,7 +1111,7 @@ export class Bridge {
     if (!queryMethods.includes(args.method) || !this.boundary.methods.includes(args.method)) throw new BridgeRequestError('Method not allowed');
     const params = args.params ?? {};
     return this.#submit({ epoch: this.epoch, method: args.method, params, progress },
-      context => this.#run('query', args.method, params, context), (_, reason) => error(reason === 'native-frame-too-large'
+      context => this.#run('query', args.method, params, { ...context, reportPreflight }), (_, reason) => error(reason === 'native-frame-too-large'
         ? 'Native frame exceeded the transport limit. Get the current epoch from bridge/status and retry the original read with less detail or a smaller page. A single oversized item requires local access.'
         : 'Native connection closed before the read could be verified. Get the current epoch from bridge/status before retrying.'), waitMs);
   }
@@ -1167,7 +1199,140 @@ export class Bridge {
       !admission.releasing && !admission.releaseUnknown && !admission.uncertain &&
       admission.active === turnId && admission.verifiedTurn === turnId;
   }
-  async progress(args, link) {
+  #reportScope(args, t) {
+    const { epoch, threadId, turnId, expectedDeviceId, expectedAdmissionGeneration, task } = args;
+    this.#check(epoch);
+    if (!t || t !== this.#threads.get(threadId) || !this.deviceId || expectedDeviceId !== this.deviceId ||
+        expectedAdmissionGeneration !== t.generation || this.events.generation(threadId) !== t.generation ||
+        t.releasing || t.releaseUnknown || t.isolation || t.uncertain || !this.boundary.isCurrentDirectory(t.cwd)) {
+      throw scopeError('Automatic report scope changed');
+    }
+    const scope = { epoch, threadId, turnId, admissionGeneration: t.generation, deviceId: this.deviceId };
+    const tag = task && this.#progressContinuations.itemKey(scope,
+      ['task', task.projectId, task.taskKey, task.bindingRevision]);
+    return { scope, tag };
+  }
+  #reportPending(threadId) {
+    return this.pending.hasOutstanding(threadId) || this.pending.list(threadId).length > 0;
+  }
+  #reportComplete(t, record) {
+    return t.report === record && !t.starting && !t.active && !t.verifiedTurn && !record.fault &&
+      record.completed && t.completedTurn === record.turnId;
+  }
+  // Both open and reportCheck are pure reads. No allocation of an owner
+  // slot, no renewal of a lease and no consumption during a progress read.
+  #progressReportInfo(args, view, matches) {
+    const { threadId, turnId, reportCheck } = args;
+    const t = this.#threads.get(threadId), r = t?.report;
+    const fallback = reportCheck ? { reportCheck: { ...reportCheck, state: 'unverified' } } : {};
+    if (!r || r.turnId !== turnId || view.state !== 'ready' || view.terminalUnconfirmed || view.nativeError ||
+        view.notices.some(code => ['threadFault', 'eventMore', 'conflictingStatus', 'conflictingDuration'].includes(code))) return fallback;
+    const context = this.#reportScope(args, t);
+    if (!Object.values(context.scope).every(value =>
+      /^[A-Za-z0-9][A-Za-z0-9._-]{0,511}$/.test(value) && this.sanitize(value) === value)) return fallback;
+    if (!matches || r.fault || t.starting || this.#reportPending(threadId)) return fallback;
+    if (reportCheck) {
+      return r.state === 'claimed' && r.ref === reportCheck.ref && r.tag === context.tag &&
+        this.#reportComplete(t, r) && view.status === 'completed'
+        ? { reportCheck: { ...reportCheck, state: 'claimed' } } : fallback;
+    }
+    if (r.state !== 'eligible' || !view.activeTurnVerified || !view.continuation ||
+        !this.#activeTurn(threadId, t, turnId)) return fallback;
+    return { offer: this.#offers.issue(r.source, context) };
+  }
+  #reportSlot() {
+    let used = 0;
+    for (const t of this.#threads.values()) {
+      const r = t.report;
+      if (!r?.deadline) continue;
+      if (Date.now() >= r.deadline) t.report = undefined;
+      else used++;
+    }
+    return used < reportBudget;
+  }
+  async #latestCompleted(args, context, r) {
+    const { epoch, threadId, turnId, continuation, cursor } = args;
+    const checkpoint = this.#progressContinuations.open(continuation, context.scope, cursor);
+    if (!checkpoint?.eventCursor || checkpoint.taskTag !== context.tag) throw scopeError('Invalid report checkpoint');
+    const end = checkpoint.terminal;
+    if (end?.status !== 'completed' || end.error || checkpoint.provisional || checkpoint.conflict ||
+        checkpoint.nativeError || checkpoint.nativeErrorDetails || checkpoint.durationConflict || checkpoint.rpcId) return false;
+    const page = this.events.read({ epoch, threadId, cursor: checkpoint.eventCursor, detail: 'all', limit: 1 });
+    if (page.gap || page.hasMore || page.messages.length || page.nextCursor !== checkpoint.eventCursor) return false;
+    const method = 'thread/turns/list', fields = this.protocol.fields.get(method);
+    if (!this.boundary.methods.includes(method) || !fields?.has('limit') || !fields.has('sortDirection')) return false;
+    const params = { threadId, limit: 1, sortDirection: 'desc', ...(fields.has('itemsView') && { itemsView: 'summary' }) };
+    // A completed history row can coexist with an active Thread even without a status event.
+    // Keep the preflight observation local to this claim, outside the public receipt.
+    const reportPreflight = {};
+    const receipt = await this.query({ method, expectedEpoch: epoch, params },
+      { waitMs: Math.min(this.waitMs, 1500), reportPreflight });
+    if (reportPreflight.status !== 'idle') return false;
+    const rows = receipt.state === 'ok' && !receipt.truncated && receipt.result?.data;
+    const latest = rows?.[0];
+    if (rows?.length !== 1 || latest?.id !== turnId || latest.status !== 'completed' || latest.error != null) return false;
+    const durations = [latest.durationMs, r.duration, end.durationSource === 'native' ? end.durationMs : null]
+      .filter(value => value != null);
+    return durations.every(ms => Number.isSafeInteger(ms) && ms >= 0 && ms === durations[0]);
+  }
+  async progressReport(args, stores) {
+    const { threadId, turnId, ref, mountId, attemptId, operation } = args;
+    const t = this.#threads.get(threadId), context = this.#reportScope(args, t);
+    const r = t.report;
+    if (!r || r.turnId !== turnId || t.starting) return suppress('notEligible');
+    if (r.state === 'claimed' || r.state === 'checking') return suppress('alreadyClaimed');
+    const arm = operation === 'arm';
+    if (arm) {
+      if (r.state !== 'eligible') return suppress('alreadyArmed');
+      const expires = this.#offers.verify(r.source, context, ref, args.offer);
+      if (!expires) throw scopeError('Invalid automatic report offer');
+      if (expires <= Date.now()) {
+        t.report = undefined;
+        return suppress('expired');
+      }
+      if (!this.#reportSlot()) {
+        t.report = undefined;
+        return suppress('unavailable');
+      }
+      Object.assign(r, { state: 'arming', ref, mountId, tag: context.tag, deadline: expires });
+    } else {
+      if (operation !== 'claim' || r.state !== 'armed') return suppress('notEligible');
+      if (r.ref !== ref || r.mountId !== mountId || r.tag !== context.tag ||
+          !timingSafeEqual(r.digest, leaseHash(args.lease))) throw scopeError('Invalid report owner');
+      r.state = 'checking';
+    }
+    // Reserved before the first await. Every unsuccessful exit retires this
+    // reservation, without touching a newer admission or successor Turn.
+    const tail = this.events.lastSequence(threadId);
+    try {
+      if (Date.now() >= r.deadline) return suppress('expired');
+      if (this.#reportPending(threadId)) return suppress('pendingInteraction');
+      if (!arm && (!this.#reportComplete(t, r) || !await this.#latestCompleted(args, context, r))) {
+        return suppress('unverifiedTerminal');
+      }
+      if (!await reportTaskMatches(args, t.cwd, stores)) throw scopeError('Automatic report task binding changed');
+      this.#reportScope(args, t);
+      if (t.report !== r || t.starting || r.fault || r.state !== (arm ? 'arming' : 'checking') ||
+          r.ref !== ref || r.mountId !== mountId || r.tag !== context.tag) return suppress('notEligible');
+      if (Date.now() >= r.deadline) return suppress('expired');
+      if (this.#reportPending(threadId)) return suppress('pendingInteraction');
+      const owner = { version: 1, ref, mountId };
+      if (arm) {
+        if (!this.#activeTurn(threadId, t, turnId) || r.completed) return suppress('notEligible');
+        const lease = randomBytes(32).toString('base64url');
+        Object.assign(r, { state: 'armed', digest: leaseHash(lease), deadline: Date.now() + 86_400_000 });
+        return { ...owner, state: 'armed', lease };
+      }
+      if (!this.#reportComplete(t, r) || this.events.lastSequence(threadId) !== tail ||
+          !this.#progressContinuations.open(args.continuation, context.scope, args.cursor) ||
+          !timingSafeEqual(r.digest, leaseHash(args.lease))) return suppress('unverifiedTerminal');
+      t.report = { state: 'claimed', ref, turnId, tag: r.tag, completed: true, duration: r.duration };
+      return { ...owner, state: 'granted', attemptId, terminal: 'completed' };
+    } finally {
+      if (t.report === r && r.state !== 'armed') t.report = undefined;
+    }
+  }
+  async progress(args, link, reportRequest) {
     fields(args, ['epoch', 'threadId', 'turnId', 'cursor', 'continuation', 'expectedAdmissionGeneration']);
     const scope = { epoch: identifier(args.epoch), threadId: identifier(args.threadId), turnId: identifier(args.turnId) };
     const { epoch, threadId, turnId } = scope;
@@ -1242,6 +1407,8 @@ export class Bridge {
         (field === undefined || this.protocol.fields.get(method)?.has(field)),
       active: () => this.#activeTurn(threadId, admission, turnId)
     }, resume);
+    // Recheck the admission and activity *after* any optional storage I/O.
+    const matches = reportRequest && await reportTaskMatches(reportRequest.args, admission.cwd, reportRequest.stores);
     checkBinding();
     const projectedRunning = view.state === 'ready' && view.status === 'inProgress';
     const stillActive = projectedRunning && this.#activeTurn(threadId, admission, turnId);
@@ -1268,10 +1435,12 @@ export class Bridge {
     }
     const activeTurnVerified = stillActive && !view.terminalUnconfirmed && !view.nativeError &&
       this.deviceId && args.expectedAdmissionGeneration === admission.generation;
-    return { ...view, ...(this.deviceId && { deviceId: this.deviceId, admissionGeneration: admission.generation }),
+    const result = { ...view, ...(this.deviceId && { deviceId: this.deviceId, admissionGeneration: admission.generation }),
       ...(overall && view.state === 'ready' && !view.terminalUnconfirmed && view.status !== 'unknown' &&
         !view.notices.includes('conflictingStatus') && !admission.isolation && { task, overall }),
       ...(activeTurnVerified && { activeTurnVerified: true }) };
+    if (reportRequest) result.reportInfo = this.#progressReportInfo(reportRequest.args, result, matches);
+    return result;
   }
   async #checkApprovalScope({ epoch, threadId, requestHandle }) {
     if (epoch !== this.epoch || this.#accountScopeChanged) return false;

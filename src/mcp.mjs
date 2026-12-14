@@ -1,7 +1,7 @@
 import { createServer } from 'node:http';
 import { timingSafeEqual } from 'node:crypto';
 import {
-  actions, collaborationInstructions, deviceGuidance, interruption, modelCatalog, modelChoice, modelDispatch,
+  actions, automaticReport, collaborationInstructions, deviceGuidance, interruption, modelCatalog, modelChoice, modelDispatch,
   nativePending, planReview, progressDisplay, progressFollowUp, reportGuidance, rulesMethod, stepDispatch, stepEvidence,
   taskRouting, timingReport, toolIntro, turnAcceptance, turnDisplay, turnTiming, workflowGuidance, writeConfirmation
 } from './collaboration-rules.mjs';
@@ -35,6 +35,22 @@ const progressLayout = z.array(z.enum(progressComponents)).min(1).max(progressCo
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const approvalUi = 'ui://codex-bridge/approval-v4.html';
 const progressUi = 'ui://codex-bridge/progress.html';
+const progressV2 = 'ui://codex-bridge/progress-v2.html';
+const reportVersion = { version: z.literal(1) };
+const reportRef = { ...reportVersion, ref: z.uuidv4() };
+const reportOwner = { ...progressScope, expectedDeviceId: deviceIdentifier, expectedAdmissionGeneration: id,
+  task: progressTask.optional(), ...reportRef, mountId: z.uuidv4() };
+const offerFields = { offer: z.string().min(1).max(2048) };
+const claimFields = { attemptId: z.uuidv4(), lease: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+  cursor: id, continuation: z.string().min(1).max(progressContinuationLimit) };
+// MCP discovery needs an object root. Validate the exact two alternatives
+// again before handing any capability to Bridge.
+const reportInput = z.strictObject({ ...reportOwner, operation: z.enum(['arm', 'claim']),
+  ...z.strictObject({ ...offerFields, ...claimFields }).partial().shape }, { error: 'Invalid report fields' });
+const reportOperation = z.discriminatedUnion('operation', [
+  z.strictObject({ ...reportOwner, operation: z.literal('arm'), ...offerFields }),
+  z.strictObject({ ...reportOwner, operation: z.literal('claim'), ...claimFields })
+]);
 const appMimeType = 'text/html;profile=mcp-app';
 const tools = [
   ['codex_query', 'query', true,
@@ -72,6 +88,9 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
     instructions: collaborationInstructions({ deviceRouting, taskRegistry, progressHtml })
   });
   const envelope = result => ({ content: [{ type: 'text', text: JSON.stringify(result) }], structuredContent: result });
+  const rejected = e => ({ isError: true, ...envelope({ state: 'error', error: e instanceof BridgeRequestError
+    ? { code: e.code, message: e.message }
+    : { code: 'bridgeError', message: 'Bridge request failed' } }) });
   function checkDevice(expectedDeviceId) {
     if (expectedDeviceId !== undefined && expectedDeviceId !== deviceRouting?.deviceId) {
       throw new BridgeRequestError('Selected Bridge device does not match this connector', 'scopeRejected');
@@ -178,10 +197,31 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
       _meta: { ui: { visibility: ['model', 'app'] } }
     }, wrap((epoch, { action, ...request }) => action === 'list' ? list(epoch, request) : bridge.releaseResource({ epoch, action, ...request })));
   }
+  const reportStores = hasHandoffs ? { registry: taskRegistry, handoffs: taskHandoffs } : undefined;
+  const upgraded = progressHtml?.replace('const reportVersion = 0;', 'const reportVersion = 1;');
   if (progressHtml) {
     mcp.registerResource('codex-progress-card', progressUi, { mimeType: appMimeType }, async () => ({
       contents: [{ uri: progressUi, mimeType: appMimeType, text: progressHtml }]
     }));
+    mcp.registerResource('codex-progress-card-v2', progressV2, { mimeType: appMimeType }, async () => ({
+      contents: [{ uri: progressV2, mimeType: appMimeType, text: upgraded }]
+    }));
+    mcp.registerTool('codex_progress_report', {
+      description: 'Progress v2 app only. Arm once with offer or claim once with attemptId, lease, cursor and continuation. ' +
+        'Changes a temporary notice permission only. Never retry or use for native actions.',
+      inputSchema: reportInput, _meta: { ui: { visibility: ['app'] } },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }
+    }, async args => {
+      try {
+        checkDevice(args.expectedDeviceId);
+        const input = reportOperation.safeParse(args);
+        if (!input.success || args.mountId === args.ref || args.attemptId === args.ref || args.attemptId === args.mountId) {
+          throw new BridgeRequestError('Invalid progress report operation');
+        }
+        const { lease, ...result } = await bridge.progressReport(input.data, reportStores);
+        return { ...envelope(result), ...(lease && { _meta: { 'codexBridge/reportLease': { ...result, lease } } }) };
+      } catch (e) { return rejected(e); }
+    });
     exposedTools.push(
       ['codex_progress_card', 'progress', true,
         'Open a progress view for a verified Turn in an admitted Thread, including explicit historical viewing. ' +
@@ -191,8 +231,9 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
         'waiting (verified native request), verification (native execution evidence), updated (last successful check). ' +
         'Status and verified waiting stay first, and warnings stay above actions. Optional evidence keeps its requested order. ' +
         stepEvidence + ' Refresh an existing card with codex_progress_read. The bottom message refresh is read-only text; it never calls this tool.',
-        z.strictObject({ ...progressScope, ...progressBinding, components: progressLayout.optional() },
-          { error: 'Invalid progress fields' }), { ui: { resourceUri: progressUi } }],
+        z.strictObject({ ...progressScope, ...progressBinding, components: progressLayout.optional(),
+          autoReport: z.strictObject(reportVersion, { error: 'Invalid automatic report fields' }).optional() },
+          { error: 'Invalid progress fields' }), { ui: { resourceUri: progressV2 } }],
       ['codex_progress_read', 'progress', true,
         'Read a bounded snapshot for the exact native Turn without opening a card or dispatching work. ' + turnTiming + ' ' +
         overallGuidance + 'For an automatic card decision verify activeTurnVerified: true on the exact original Connector, epoch, Thread, Turn, device and admission. Use scoped text if evidence is missing. This fact is separate from acceptance and pending native requests. Event reads do not long-poll. ' +
@@ -202,6 +243,7 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
         'Activity describes one scoped native item observation. Only activity.state current establishes an active item at read time. State observed is historical evidence. ' +
         progressFollowUp + ' ' + interruption + ' Use text when cards are unsupported.',
         z.strictObject({ ...progressScope, ...progressBinding, cursor: id.optional(),
+          reportCheck: z.strictObject(reportRef, { error: 'Invalid report check fields' }).optional(),
           continuation: z.string().min(1).max(progressContinuationLimit).optional() },
           { error: 'Invalid progress fields' }), { ui: { visibility: ['model', 'app'] } }]
     );
@@ -243,11 +285,15 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
         turnDisplay, nativePending, ...(progressHtml ? [progressDisplay, stepEvidence] : [])] : [];
     guidance.push(description);
     if (['query', 'call', 'receive', 'progress'].includes(method)) guidance.push(reportGuidance);
+    if (progressHtml && ['query', 'call', 'receive', 'progress'].includes(method)) guidance.push(automaticReport);
     mcp.registerTool(name, { description: guidance.join(' '),
       inputSchema, ...(meta && { _meta: meta }),
       annotations: { readOnlyHint, destructiveHint: !readOnlyHint, idempotentHint: readOnlyHint, openWorldHint: !readOnlyHint } }, async args => {
       try {
-        const { components, expectedDeviceId, ...request } = args;
+        const { components, expectedDeviceId, autoReport, reportCheck, ...request } = args;
+        if ((autoReport || reportCheck) && (!expectedDeviceId || !request.expectedAdmissionGeneration)) {
+          throw new BridgeRequestError('Automatic reports require device and admission. Use manual progress instead.', 'scopeRejected');
+        }
         if (method === 'query' && request.method === 'bridge/thread_admissions' && expectedDeviceId === undefined) {
           throw new BridgeRequestError('Thread admissions require the expected device identity', 'scopeRejected');
         }
@@ -260,15 +306,21 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
           request.params = request.method === rulesMethod ? request.params.raw : params.parse(request.params.raw);
         }
         const isStatus = method === 'query' && request.method === 'bridge/status';
-        let result;
-        if (method === 'progress' && request.task) {
+        if (method === 'progress') {
           const { task, ...native } = request;
-          const link = hasHandoffs && expectedDeviceId && native.expectedAdmissionGeneration && taskHandoffs.progress
+          const link = task && hasHandoffs && expectedDeviceId && native.expectedAdmissionGeneration && taskHandoffs.progress
             ? { task, expectedDeviceId, read: taskHandoffs.progress } : undefined;
-          result = await bridge.progress(native, link);
-        } else result = await (isStatus ? readStatus(request) : bridge[method](request));
+          const enabled = reportCheck || (autoReport && upgraded !== progressHtml);
+          const result = await bridge.progress(native, link, enabled ? { args, stores: reportStores } : undefined);
+          const info = (enabled && result.reportInfo) || {};
+          const { offer } = info;
+          return { ...envelope({ ...progressFacts(result), ...(components && { components }),
+            ...(offer && { report: { version: offer.version, ref: offer.ref }, ...(args.task && { task: args.task }) }),
+            ...(info.reportCheck && { reportCheck: info.reportCheck }) }),
+            ...(offer && { _meta: { 'codexBridge/reportOffer': offer } }) };
+        }
+        let result = await (isStatus ? readStatus(request) : bridge[method](request));
         if (isStatus && deviceRouting) result = { ...result, result: { ...result.result, deviceId: deviceRouting.deviceId } };
-        if (method === 'progress') result = { ...progressFacts(result), ...(components && { components }) };
         if (method === 'receive' && Array.isArray(result.pendingRequests)) {
           const cards = result.pendingRequests.flatMap(request => {
             const kind = nativeCardKind(request);
@@ -282,13 +334,8 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
           });
           if (cards.length) result = { ...result, cards };
         }
-        return { content: [{ type: 'text', text: JSON.stringify(result) }], structuredContent: result };
-      } catch (e) {
-        const result = { state: 'error', error: e instanceof BridgeRequestError
-          ? { code: e.code, message: e.message }
-          : { code: 'bridgeError', message: 'Bridge request failed' } };
-        return { isError: true, content: [{ type: 'text', text: JSON.stringify(result) }], structuredContent: result };
-      }
+        return envelope(result);
+      } catch (e) { return rejected(e); }
     });
   }
   return mcp;
