@@ -1048,7 +1048,7 @@ test('A1.3 synthetic connection retirement preserves an unknown release receipt 
   assert.equal((await bridge.query({ method: 'bridge/status' })).result.rpcCapacity.threads.admitted, 1);
 });
 async function fixture(t, { sandbox, approvalPolicy, approvalsReviewer, networkAccess, defaultModel, defaultReasoningEffort,
-  artifactRootName, nativeProtocol = protocol, ...options } = {}) {
+  artifactRootName, nativeProtocol = protocol, epoch = 'e', ...options } = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'bridge-integrated-'))); const a = join(root, 'a'), b = join(root, 'b'), outside = join(root, 'outside');
   await Promise.all([a,b,outside].map(p => mkdir(p)));
   const tempArtifactsDir = artifactRootName === undefined ? undefined : join(root, artifactRootName);
@@ -1057,9 +1057,10 @@ async function fixture(t, { sandbox, approvalPolicy, approvalsReviewer, networkA
     defaultModel, defaultReasoningEffort, tempArtifactsDir
   });
   const connection = new FixtureConnection();
+  connection.epoch = epoch;
   const bridge = new Bridge({ connection, boundary, protocol: nativeProtocol, idKey, sanitize: createSanitizer(['private-test-secret']), ...options });
   t.after(async () => { connection.close(); await rm(root, { recursive: true, force: true }); });
-  let next = 0; const call = (method, params, requestKey = 'k' + ++next) => bridge.call({ expectedEpoch: 'e', method, params, requestKey });
+  let next = 0; const call = (method, params, requestKey = 'k' + ++next) => bridge.call({ expectedEpoch: epoch, method, params, requestKey });
   const start = async cwd => (await call('thread/start', { cwd })).result.thread.id;
   return { bridge, connection, a, b, outside, call, start, tempArtifactsDir };
 }
@@ -1351,6 +1352,7 @@ async function progressSdk(t, bridge, approvalHtml, registry, handoffs) {
   return {
     version: client.getServerVersion().version,
     instructions: client.getInstructions(),
+    registry: args => client.callTool({ name: 'codex_task_registry', arguments: args }),
     query: args => client.callTool({ name: 'codex_query', arguments: args }),
     open: args => client.callTool({ name: 'codex_progress_card', arguments: args }),
     report: args => client.callTool({ name: 'codex_progress_report', arguments: args }),
@@ -1381,9 +1383,9 @@ test('collaboration rules are a scoped local SDK read with the full initializati
   // Pin the complete public text to this revision, independently of the response digest.
   assert.equal(instructions.match(/Before ending each reply,/g)?.length, 1);
   assert.equal(reply.structuredContent.result.rules.match(/Before ending each reply,/g)?.length, 1);
-  assert.equal(Buffer.byteLength(instructions, 'utf8'), 34131);
-  assert.equal(digest, 'e4fd02bde5012d6f1f52b8386be8500889d22778c1306cd7cc5cd6cc900297c2');
-  const expected = { epoch: before.epoch, state: 'ok', result: { revision: '4', digest, rules: instructions } };
+  assert.equal(Buffer.byteLength(instructions, 'utf8'), 36156);
+  assert.equal(digest, '10737ebb16dfc58690cc128339c11bb3edee257597f4178ef5b15ac5f99099bd');
+  const expected = { epoch: before.epoch, state: 'ok', result: { revision: '5', digest, rules: instructions } };
   assert.deepEqual(reply.structuredContent, expected);
   assert.deepEqual(JSON.parse(reply.content[0].text), expected);
   assert.deepEqual((await query({ ...scope, params: {} })).structuredContent, expected);
@@ -1551,6 +1553,15 @@ test('full MCP discovery retains all legacy tools and templates alongside the re
     'thread_admissions_card', 'thread_resources', 'progress_card', 'progress_read', 'progress_report',
     'approval_card', 'approval_read', 'approval_submit', 'interaction_card', 'interaction_read', 'interaction_answer'
   ].map(name => 'codex_' + name).sort());
+  for (const text of [client.getInstructions(), ...['codex_call', 'codex_task_registry'].map(name =>
+    tools.find(tool => tool.name === name).description)]) {
+    assert.match(text, /omit expectedAdmissionGeneration\. Only bind takes expectedEpoch/);
+    assert.equal(text.match(/After verified turn\/start acceptance for a tracked task/g)?.length, 1);
+    assert.match(text, /Repeat exact lookup.*Reuse a matching lastTurnId or current handoff evidence/);
+    assert.match(text, /link is missing, maintenance is authorized and no conflict exists.*expectedRevision from binding\.revision and lastTurnId from result\.turn\.id/);
+    assert.match(text, /make a handoff stale.*read back binding\.revision as task\.bindingRevision and recheck the handoff.*Never use resetBinding/);
+    assert.match(text, /reconcile read-only and keep manual tracking.*Never drop task, switch keys, rebind or redispatch.*Never update on refresh/);
+  }
   assert.deepEqual((await client.listResources()).resources.map(resource => resource.uri).sort(),
     ['approval-v4', 'progress', 'progress-v2', 'thread-admissions'].map(name => 'ui://codex-bridge/' + name + '.html').sort());
 });
@@ -2462,12 +2473,23 @@ test('V4-R01 SDK progress reconciles terminal pages and rejects cross-tool event
     assert.match(first.cursor, /^progress:/);
     assert.equal(typeof first.continuation, 'string');
     const args = { ...scope, cursor: first.cursor, continuation: first.continuation };
+    const beforeRecovery = connection.history.length;
+    for (const cursor of [first.cursor, 'malformed']) {
+      const rejected = await receive({ ...eventScope, cursor });
+      assert.equal(rejected.isError, true);
+      assert.deepEqual(rejected.structuredContent.error, { code: 'requestRejected', message: 'Invalid cursor' });
+    }
+    const retained = (await receive({ ...eventScope, limit: 100 })).structuredContent;
+    assert.equal(retained.windowGap, false);
+    assert.equal(retained.gap, false);
     const rawBoundary = (await receive({ ...eventScope, cursor: rawStart.nextCursor, limit: 48 })).structuredContent;
     assert.equal(rawBoundary.messages.length, 48);
     assert.equal(rawBoundary.messages[0].message.params.turn.status, 'completed');
     assert.equal(rawBoundary.hasMore, true);
     const rawTail = (await receive({ ...eventScope, cursor: rawBoundary.nextCursor })).structuredContent;
     assert.equal(rawTail.messages[0].message.params.turn.status, fourth);
+    assert.equal(rawTail.nextCursor, retained.nextCursor);
+    assert.equal(connection.history.length, beforeRecovery);
     const confirmed = (await read(args)).structuredContent;
     assert.equal(confirmed.status, fourth === 'completed' ? 'completed' : 'unknown');
     assert.equal(confirmed.notices.includes('conflictingStatus'), fourth === 'failed');
@@ -6379,6 +6401,76 @@ test('permission request without a native turnId binds only to observed owned Tu
   connection.complete(x,turn);
 });
 
+test('tracked reporting needs the accepted Turn link and a current, reconciled binding', async t => {
+  const deviceId = 'a'.repeat(64), epoch = randomUUID();
+  const { bridge, connection, call, start, a, b } = await fixture(t, { deviceId, epoch });
+  connection.makeId = randomUUID;
+  const dataRoot = await realpath(await mkdtemp(join(process.platform === 'win32' ? b : homedir(), 'bridge-progress-')));
+  t.after(() => rm(dataRoot, { recursive: true, force: true }));
+  const options = { dataRoot, deviceId, sanitize: bridge.sanitize, ...bridge.boundary };
+  const registry = createTaskRegistry(options), handoffs = createTaskHandoffs(options);
+  const sdk = await progressSdk(t, bridge, undefined, registry, handoffs);
+  const identity = { projectId: 'fixture', taskKey: 'notice' };
+  const target = { ...identity, cwd: a, expectedDeviceId: deviceId };
+  const lookup = async () => (await sdk.registry({ ...target, action: 'lookup' })).structuredContent;
+  assert.equal((await lookup()).state, 'notFound');
+  const threadId = await start(a);
+  const bound = (await sdk.registry({ ...target, action: 'bind', threadId, expectedEpoch: epoch })).structuredContent;
+  assert.equal(bound.state, 'bound');
+  assert.equal(bound.binding.lastTurnId, null);
+  assert.equal(bound.binding.status, 'idle');
+  const receipt = await call('turn/start', { threadId, input: turnInput });
+  assert.equal(receipt.state, 'ok');
+  const { scope } = receipt.card, turnId = receipt.result.turn.id;
+  assert.ok(scope.expectedAdmissionGeneration);
+  assert.deepEqual(scope, { epoch, threadId, turnId, expectedDeviceId: deviceId,
+    expectedAdmissionGeneration: scope.expectedAdmissionGeneration });
+  const original = (await lookup()).binding;
+  assert.deepEqual(original, bound.binding);
+  const taskFor = binding => ({ ...identity, bindingRevision: binding.revision });
+  const handoff = binding => ({ deviceId, cwd: a, threadId, ...taskFor(binding) });
+  const open = binding => sdk.open({ ...scope, task: taskFor(binding), autoReport: { version: 1 } });
+  const manualOnly = async binding => {
+    const card = await open(binding);
+    assert.equal(card.structuredContent.activeTurnVerified, true);
+    assert.equal(card.structuredContent.report, undefined);
+    assert.equal(card._meta?.['codexBridge/reportOffer'], undefined);
+    assert.equal((await sdk.read({ ...scope, task: taskFor(binding) })).structuredContent.status, 'inProgress');
+  };
+  assert.equal((await handoffs.read(handoff(original))).state, 'notFound');
+  await manualOnly(original);
+  assert.deepEqual((await lookup()).binding, original);
+  const update = { ...target, action: 'update', threadId, expectedRevision: original.revision, lastTurnId: turnId };
+  assert.equal((await sdk.registry({ ...update, expectedEpoch: epoch })).structuredContent.error.code, 'registryInvalid');
+  const updated = (await sdk.registry(update)).structuredContent;
+  assert.equal(updated.state, 'updated');
+  const current = (await lookup()).binding;
+  assert.deepEqual(current, updated.binding);
+  assert.equal(current.lastTurnId, turnId);
+  assert.equal((await handoffs.read(handoff(current))).state, 'notFound');
+  await manualOnly(original);
+  const card = await open(current);
+  assert.deepEqual(card.structuredContent.task, taskFor(current));
+  assert.equal(card.structuredContent.report.version, 1);
+  assert.equal(card._meta['codexBridge/reportOffer'].ref, card.structuredContent.report.ref);
+  assert.ok(card._meta['codexBridge/reportOffer'].offer);
+
+  const pending = await handoffs.save({ ...handoff(current), expectedRevision: 0, hostReport: null,
+    candidate: { revision: 1, commit: 'b'.repeat(40), tree: 'c'.repeat(40), diffDigest: 'd'.repeat(64), untrackedDigest: 'e'.repeat(64) },
+    requirements: { revision: 1, goal: 'Review', digest: '1'.repeat(64), limits: 'Read only', stop: 'Report' },
+    lastOperation: { referenceDigest: '2'.repeat(64), outcome: 'pending' } });
+  assert.equal(pending.state, 'saved');
+  assert.equal((await handoffs.read(handoff(current))).needsReconciliation, true);
+  await manualOnly(current);
+  // Simulate independent Registry drift while the old handoff still exists.
+  const drift = await registry({ ...identity, cwd: a, threadId, action: 'update', expectedRevision: current.revision, status: 'active' });
+  assert.equal(drift.state, 'updated');
+  assert.equal(drift.binding.lastTurnId, turnId);
+  assert.equal((await handoffs.read(handoff(drift.binding))).state, 'stale');
+  await manualOnly(drift.binding);
+  assert.deepEqual(connection.history.filter(r => r.method.endsWith('/start')).map(r => r.method), ['thread/start', 'turn/start']);
+});
+
 test('overall progress pins one explicit task to the admission, Turn and signed position', async t => {
   const deviceId = 'a'.repeat(64);
   const { bridge, connection, call, start, a, b } = await fixture(t, { deviceId });
@@ -6467,6 +6559,15 @@ test('overall progress pins one explicit task to the admission, Turn and signed 
   assert.deepEqual(cleared.overall, { revision: 2 });
   await writeFile(file, original);
   assert.equal((await get({ ...linked, ...progressPosition(cleared) })).overall, undefined);
+  // The second task has no lastTurnId. Its matching evidence suffices only after reconciliation.
+  const openSecond = async () => (await sdk.open({ ...scope, task: second, autoReport: { version: 1 } })).structuredContent;
+  assert.equal((await openSecond()).report, undefined);
+  const resolved = await handoffs.save({ ...evidenceOnly, expectedRevision: 1, lastOperation: { ...operation, outcome: 'ok' } });
+  assert.equal(resolved.state, 'saved');
+  assert.equal((await openSecond()).report.version, 1);
+  const unchanged = await registry({ action: 'lookup', projectId, taskKey: second.taskKey, cwd: a });
+  assert.equal(unchanged.binding.lastTurnId, null);
+  assert.equal(unchanged.binding.revision, second.bindingRevision);
   connection.complete(threadId, turnId);
   connection.threads.get(threadId).turns = [{ id: turnId, status: 'completed', items: [] }];
   const end = await get(follow);

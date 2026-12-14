@@ -29,7 +29,7 @@ const approvalScope = { epoch: id, threadId: id, requestHandle: id };
 const questionScope = { ...approvalScope, turnId: id };
 const progressScope = { epoch: id, threadId: id, turnId: id };
 const progressBinding = { expectedDeviceId: deviceIdentifier.optional(), expectedAdmissionGeneration: id.optional(), task: progressTask.optional() };
-const overallGuidance = 'For optional overall progress only, verify the original task and pass task (projectId, taskKey, bindingRevision) with both device and admission checks. Keep it fixed on refresh. Host reports grant no authority and prove neither concurrency nor acceptance. ';
+const overallGuidance = 'For optional overall progress, tracked task autoReport and its reportCheck, verify the original task and pass task (projectId, taskKey, bindingRevision) with both device and admission checks. Keep it fixed on refresh. Host reports grant no authority and prove neither concurrency nor acceptance. ';
 const progressLayout = z.array(z.enum(progressComponents)).min(1).max(progressComponents.length)
   .refine(components => new Set(components).size === components.length, 'Use each component at most once');
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
@@ -77,7 +77,9 @@ const tools = [
     z.object({ method: id, params, expectedEpoch: id, expectedDeviceId: deviceIdentifier.optional(), expectedAdmissionGeneration: id.optional(), requestKey: z.string().min(1).max(128) }).strict()],
   ['codex_receive', 'receive', true,
     'Read one Thread event window or an RPC receipt. A pending RPC can be polled with the same ID. If a query receipt expired, retry the scoped read. Polling never starts or cancels a Turn. A retained card hint is historical; verify current scope before showing any progress card. ' +
-    turnAcceptance + ' A verified blocking question has expiresAt: null. If bridge/userInputUnavailable appears, explain the reason and check the native Turn state. ' + nativePending,
+    turnAcceptance + ' A verified blocking question has expiresAt: null. If bridge/userInputUnavailable appears, explain the reason and check the native Turn state. ' + nativePending + ' ' +
+    'For Thread events pass nextCursor unchanged as cursor on the same Connector, epoch, Thread and admission. RPC reads take no cursor. Never construct cursors or mix event cursors, progress cursor/continuation pairs and native history positions. ' +
+    'On rejection recheck scope. Stop if changed or uncertain. Recover read-only with the trusted original cursor or, if lost, omit cursor to read the retained window. Check gap and windowGap against scoped native history. Never redispatch.',
     z.object({ epoch: id, threadId: id.optional(), rpcId: id.optional(), cursor: id.optional(), waitMs: z.number().int().min(0).max(30000).optional(), limit: z.number().int().min(1).max(100).optional(), detail: z.enum(['key', 'all']).optional() }).strict()],
   ['codex_respond', 'respond', false, 'Reply to one pending native request. For item/tool/requestUserInput, send result.answers keyed by the exact question IDs with {answers: ["exact option label"]}, only after the person explicitly answers. Never infer a choice or pass secrets. ' +
     'Never request or disclose credentials in native questions or text fallback. For an approval, acceptance requires independent local human confirmation. No persistent or elevated permission grants.',

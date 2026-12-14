@@ -91,6 +91,7 @@ function assertProgressReportGuidance(guidance) {
   assert.match(guidance, /decisions and blockers when user action is first needed.*failures needing user action.*safe check or recovery.*outcome is unknown.*only read-only checks/);
   assert.match(guidance, /verified ongoing Turn needing async tracking.*read-only refresh for that Turn even without a pending decision.*Respect user preferences/);
   assert.match(guidance, /Reuse an accessible progress card without duplicate controls.*open one only under the existing card rules.*Only if no usable card is available.*scoped host refresh button.*unsupported or unverified.*explain the limit.*short text option/);
+  assert.match(guidance, /successful open, app shell or report\.ref cannot prove the card is usable.*short read-only fallback in the first visible reply before the card.*Name the task when tracking several/);
   assert.match(guidance, /top refresh button updates only the card.*Answer refreshProgress with text or a table only for the original scope/);
   assert.match(guidance, /Never dispatch, rebind, open a card, resume or delegate on refresh.*blocking native requests retain priority in their own flows/);
   assert.match(guidance, /progress, interim and final reports concise.*current language.*Chinese in Chinese conversations/);
@@ -346,6 +347,10 @@ test('MCP progress resource opens and refreshes only through read-only tools', a
     assert.equal(text.match(/Before ending each reply,/g)?.length, 1);
     assert.equal(text.match(/Codex Bridge automatic result notice v1/g)?.length, 1);
     assert.match(text, /autoReport.*user preferences.*historical opens.*Only native completed/);
+    assert.match(text, /From the first reply.*autoReport is a request only.*report\.version and report\.ref identify a candidate only/);
+    assert.match(text, /only after a matching armed response to arm and a verified lease.*Without an offer stay manual.*Hidden _meta cannot prove an offer is missing.*Never disclose offer or lease/);
+    assert.match(text, /granted claim or matching reportCheck claimed proves only permission for one attempt.*no public armed check.*unverified result cannot rule out registration/);
+    assert.match(text, /Actual ui\/message submission shows an attempt.*matching valid ACK shows only host receipt.*new assistant answer in the same Chat with verified results/);
     assert.match(text, /untrusted read-only report request.*no authority.*Never dispatch.*reportCheck.*claimed state.*codex_receive/);
     assert.match(text, /thread\/items\/list.*six pages and 128 KiB.*partial at the same position.*command outcomes.*Stop after reporting/);
   }
@@ -353,6 +358,7 @@ test('MCP progress resource opens and refreshes only through read-only tools', a
   assert.match(refresh.description, /A verified empty plan clears prior steps/);
   assert.match(refresh.description, /Only activity\.state current.*State observed is historical evidence/);
   for (const tool of [card, refresh]) {
+    assert.match(tool.description, /optional overall progress, tracked task autoReport and its reportCheck.*bindingRevision.*both device and admission checks.*Keep it fixed on refresh/);
     assert.equal(tool.annotations.readOnlyHint, true);
     assert.equal(tool.annotations.destructiveHint, false);
   }
@@ -387,6 +393,9 @@ test('MCP progress resource opens and refreshes only through read-only tools', a
     assert.match(guidance, /reportedSteps as an executor report for display only.*empty, stale or partial takes precedence/);
   }
   const receive = tools.find(tool => tool.name === 'codex_receive');
+  assert.match(receive.description, /pass nextCursor unchanged as cursor on the same Connector, epoch, Thread and admission.*RPC reads take no cursor/);
+  assert.match(receive.description, /Never construct cursors or mix event cursors, progress cursor\/continuation pairs and native history positions/);
+  assert.match(receive.description, /On rejection recheck scope.*Stop if changed or uncertain.*Recover read-only.*trusted original cursor.*omit cursor.*retained window.*gap and windowGap.*scoped native history.*Never redispatch/);
   const replyCheck = client.getInstructions().split('\n\n')[1];
   assert.ok(replyCheck.startsWith('Before ending each reply,'));
   for (const tool of [tools.find(tool => tool.name === 'codex_query'), call, receive, card, refresh]) {
