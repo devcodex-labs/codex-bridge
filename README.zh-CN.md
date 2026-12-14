@@ -270,7 +270,7 @@ codex-bridge configure --config .\bridge-config.json
 
 Linux 和 macOS 即使当前是登录自启，也需要能核实手动启动登记。如果此前只登记过登录自启，请先用原启动入口和原配置核对 `status` 和 `autostart status`。仅在已确认归属、处理完待办并允许停机后，才用原入口执行 `stop`，确认已停止后再用 `start` 建立手动启动登记。归属不明时请保留原服务，排查登记问题。
 
-`codex-bridge start` 和 `codex-bridge configure` 默认使用托管后台模式。后台启动成功后可以关闭终端。Ubuntu 无法使用 systemd 用户服务或 linger 时，交互命令会询问是否改用前台，按 Enter 同意。非交互启动会报告缺少的条件。也可通过 `codex-bridge start --foreground` 主动选择前台。前台运行时请保持终端打开，在原终端按 Ctrl+C 停止。Ubuntu 后台没有独立人工确认通道，Plan 问答可继续使用。
+`codex-bridge start` 和 `codex-bridge configure` 默认使用托管后台模式。在 Windows 上，关闭终端前先检查[后台运行警告](docs/windows-workspace.md#管理运行实例)。外层 Windows Job 可能在宿主退出时结束整个进程树。Ubuntu 无法使用 systemd 用户服务或 linger 时，交互命令会询问是否改用前台，按 Enter 同意。非交互启动会报告缺少的条件。也可通过 `codex-bridge start --foreground` 主动选择前台。前台运行时请保持终端打开，在原终端按 Ctrl+C 停止。Ubuntu 后台没有独立人工确认通道，Plan 问答可继续使用。
 
 可选自启在 Windows 登录时或 Ubuntu 用户管理器启动时触发。用 `codex-bridge autostart status`、`codex-bridge autostart enable` 或 `codex-bridge autostart disable` 管理同一实例。Ubuntu 需要用户管理器和 linger。 [Windows 指南](docs/windows-workspace.md#windows-登录自启) · [Ubuntu 指南](docs/ubuntu-workspace.md)
 

@@ -155,6 +155,9 @@ async function newRecord(instance, runId, mode) {
     record.worker = await platform.workerIdentity(process.ppid, path.join(run, 'worker.json'));
     if (!record.worker || path.basename(record.worker.image).toLowerCase() !== 'pwsh.exe' ||
         record.worker.user !== record.owner.user) throw new LauncherError('owner-unknown');
+    const outerJob = process.env.CODEX_BRIDGE_WINDOWS_OUTER_JOB;
+    record.windowsOuterJob = ['none', 'present'].includes(outerJob) ? outerJob : 'unknown';
+    delete process.env.CODEX_BRIDGE_WINDOWS_OUTER_JOB;
   }
   return { run, record };
 }

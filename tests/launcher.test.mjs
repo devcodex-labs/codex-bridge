@@ -975,6 +975,32 @@ test('normal first start verifies and saves credentials before Windows managed b
   assert.doesNotMatch(local.stdout() + local.terminal.screen(), /chatgpt|connector/i);
 });
 
+test('Windows outer Job evidence follows the same run on start, repeated start and status', async t => {
+  for (const value of ['none', 'present', 'unknown', undefined, 'private-data']) {
+    const active = { state: 'active', mode: 'manual', config: 'match', bridge: 'ready', tunnel: 'ready',
+      controlPlane: 'connected', record: { worker: {}, windowsOuterJob: value } };
+    const local = await commandFixture(t, { withCredentials: true, tty: false });
+    const { operations } = local.context;
+    let launches = 0;
+    operations.inspectInstance = async () => launches ? active : { state: 'stopped' };
+    operations.startManaged = async () => { launches++; return active; };
+    for (const name of ['start', 'start', 'status']) {
+      assert.equal(await local.command(name), 0);
+      const output = JSON.parse(local.stdout().trim().split('\n').at(-1));
+      assert.equal(output.windowsOuterJob, ['none', 'present'].includes(value) ? value : 'unknown');
+      if (value === 'none') {
+        assert.equal(output.backgroundWarning, undefined);
+        assert.match(local.terminal.screen(), /You can close this terminal/);
+      } else {
+        assert.match(output.backgroundWarning, /Windows Job.*pending writes.*independent local terminal.*--foreground/);
+        assert.ok(local.terminal.screen().includes(output.backgroundWarning));
+        assert.doesNotMatch(local.terminal.screen() + local.stdout(), /You can close|private-data/);
+      }
+    }
+    assert.equal(launches, 1);
+  }
+});
+
 test('explicit foreground first start bypasses background checks and keeps the terminal open', { timeout: 12000 }, async t => {
   const local = await commandFixture(t);
   const result = local.command('start', { foreground: true });

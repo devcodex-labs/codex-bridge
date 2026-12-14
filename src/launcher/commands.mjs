@@ -35,11 +35,22 @@ function runningBuild(instance, { state, bridge, record, runId }) {
     /^[a-f0-9]{64}$/.test(record.build) ? record.build : null;
 }
 
+// Use the running worker's observation, never the Job of a later status caller.
+function windowsJobStatus({ state, mode, record }) {
+  if (state !== 'active' || !record?.worker || !['manual', 'autostart'].includes(mode)) return {};
+  if (record.windowsOuterJob === 'none') return { windowsOuterJob: 'none' };
+  const present = record.windowsOuterJob === 'present';
+  return { windowsOuterJob: present ? 'present' : 'unknown',
+    backgroundWarning: (present ? 'Worker is in an outer Windows Job.' : 'Outer Windows Job membership is unknown.') +
+      ' Closing the original host may stop Bridge. Keep it open. Check tasks, approvals and pending writes before stopping.' +
+      ' Once stopped, use the same configuration in an independent local terminal with start or start --foreground.' };
+}
+
 const statusOutput = async (instance, status, deployment, print, adapter, previousRunId) => {
   const { intent, record, ...output } = status;
   const autostart = await autostartState(instance, deployment, adapter).catch(() => 'unavailable');
   const runningBuildSha256 = runningBuild(instance, status);
-  print({ instanceId: instance.instanceId, approval: 'unavailable', ...output, autostart, runningBuildSha256,
+  print({ instanceId: instance.instanceId, approval: 'unavailable', ...output, ...windowsJobStatus(status), autostart, runningBuildSha256,
     ...(previousRunId !== undefined && { runChanged: runningBuildSha256 && runPattern.test(previousRunId) ? status.runId !== previousRunId : null }) });
 };
 
@@ -93,6 +104,7 @@ async function doctor(instance, deployment, print, adapter,
     ...(authState === 'unknown' && { detail: 'Check the selected local Codex CLI and its configuration.' }) };
   await check('platformDependencies', () => adapter.dependencies());
   await check('background', () => adapter.prerequisites(), status.mode === 'foreground');
+  Object.assign(checks.background, windowsJobStatus(status));
   await check('localConfirmation', async () => ({
     foreground: await adapter.approvalCapability('foreground'),
     background: await adapter.approvalCapability('manual')
@@ -212,8 +224,10 @@ async function dispatch(command, instance, { deployment, adapter, io, operations
   const showCommands = () => io.stderr.write(diagnostics + restartWarning +
     'Use the original launcher only if you intend to stop or restart the background instance.\n' +
     'Stop\t' + hint('stop') + '\nRestart\t' + hint('restart') + '\n');
-  const showBackground = () => {
-    io.stderr.write('Codex Bridge is running in the background. You can close this terminal.\n');
+  const showBackground = status => {
+    const { backgroundWarning } = windowsJobStatus(status);
+    io.stderr.write(backgroundWarning ? 'Local Bridge and Tunnel ready. Warning: ' + backgroundWarning + '\n'
+      : 'Codex Bridge is running in the background. You can close this terminal.\n');
     showCommands();
   };
   let previousRunId = name === 'restart' ? null : undefined;
@@ -308,7 +322,7 @@ async function dispatch(command, instance, { deployment, adapter, io, operations
       await showStatus(status);
       if (['manual', 'autostart'].includes(status.mode)) {
         if (!foreground && statusReady(status)) {
-          showBackground();
+          showBackground(status);
           return 0;
         }
         if (status.state === 'active') showCommands();
@@ -371,7 +385,7 @@ async function dispatch(command, instance, { deployment, adapter, io, operations
       }
     }
     await showStatus(started);
-    showBackground();
+    showBackground(started);
     return 0;
   } catch (error) {
     if (name === 'restart') {

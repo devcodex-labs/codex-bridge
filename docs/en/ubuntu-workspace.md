@@ -10,6 +10,8 @@ This launcher targets Ubuntu Server and Desktop 22.04 and 24.04 LTS. Background 
 - The system `flock`, `unzip` and `tar` commands. Bridge verifies the pinned OpenAI Tunnel Runtime and installs it in the local cache.
 - For background use, a working `systemctl --user` and `loginctl show-user "$(id -u)" --property=Linger --value` returning `yes`. An authorized user or administrator can run `loginctl enable-linger`. With linger, the user manager can keep services running after the last SSH session ends. Foreground mode works without the user manager.
 
+In WSL, the Linux launcher uses the same user service. [Microsoft documents](https://learn.microsoft.com/en-us/windows/wsl/systemd) that systemd services alone cannot keep a WSL instance alive. Linger cannot prevent the host from stopping the distribution. Check the instance again after reconnecting.
+
 In Ubuntu or WSL, run `npm install -g @devcodex/codex-bridge` and check `codex-bridge --version`. The examples below use the installed CLI.
 
 From a Git checkout run `npm ci` in the repository root. Use `npm run start` or `npm run start -- --foreground`. For an existing custom file use `npm run status -- --config "./bridge-config.json"`. [Source commands](../../README.md#commands)

@@ -44,14 +44,30 @@ public static class BridgeProcessJob {
             return result;
         }
     }
-    public static Process Start(string executable, string encodedCommand, string directory) {
+    public static string CurrentJob() {
+        if (!IsProcessInJob(GetCurrentProcess(), IntPtr.Zero, out var result)) return "unknown";
+        return result ? "present" : "none";
+    }
+    static bool TryStart(string executable, string encodedCommand, string directory, bool breakaway, out ProcessInfo info) {
+        const uint CREATE_NO_WINDOW = 0x08000000, CREATE_BREAKAWAY_FROM_JOB = 0x01000000;
         var startup = new StartupInfo { Size = Marshal.SizeOf<StartupInfo>() };
         var command = new StringBuilder("\"" + executable + "\" -NoLogo -NoProfile -NonInteractive -EncodedCommand " + encodedCommand);
         // CREATE_NO_WINDOW and no inherited handles. In particular, no caller's
         // console or npm/stdout pipes are kept open by the managed process.
-        if (!CreateProcess(executable, command, IntPtr.Zero, IntPtr.Zero, false, 0x08000000,
-                           IntPtr.Zero, directory, ref startup, out var info))
-            throw new Win32Exception();
+        uint flags = breakaway ? CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB : CREATE_NO_WINDOW;
+        return CreateProcess(executable, command, IntPtr.Zero, IntPtr.Zero, false, flags,
+                             IntPtr.Zero, directory, ref startup, out info);
+    }
+    public static Process Start(string executable, string encodedCommand, string directory) {
+        // Only the background worker requests breakaway. Windows decides how far
+        // up a nested Job chain it may go. Never retry a successful creation.
+        const int ERROR_ACCESS_DENIED = 5;
+        bool breakaway = CurrentJob() == "present";
+        if (!TryStart(executable, encodedCommand, directory, breakaway, out var info)) {
+            int error = Marshal.GetLastWin32Error();
+            if (!breakaway || error != ERROR_ACCESS_DENIED) throw new Win32Exception(error);
+            if (!TryStart(executable, encodedCommand, directory, false, out info)) throw new Win32Exception();
+        }
         try {
             var process = Process.GetProcessById(info.Pid);
             try { _ = process.Handle; return process; }

@@ -10,6 +10,8 @@
 - 系统提供 `flock`、`unzip` 和 `tar`。Bridge 校验固定版本的 OpenAI Tunnel Runtime 并安装到本地缓存。
 - 后台运行需要 `systemctl --user` 可用，且 `loginctl show-user "$(id -u)" --property=Linger --value` 返回 `yes`。获授权的本机用户或管理员可执行 `loginctl enable-linger`。启用 linger 后，用户管理器可在最后一个 SSH 会话结束后继续运行服务。前台可在没有用户管理器时运行。
 
+WSL 中的 Linux 启动器使用同一套用户服务。[微软文档](https://learn.microsoft.com/en-us/windows/wsl/systemd)说明，仅靠 systemd 服务无法让 WSL 实例持续运行。启用 linger 也无法阻止宿主停止发行版。重连后请重新核实实例状态。
+
 在 Ubuntu 或 WSL 中执行 `npm install -g @devcodex/codex-bridge`，再用 `codex-bridge --version` 核对版本。下文使用安装后的 `codex-bridge` 命令。
 
 从 Git 仓库根目录先执行 `npm ci`。启动用 `npm run start`，前台用 `npm run start -- --foreground`。已有独立配置时可用 `npm run status -- --config "./bridge-config.json"` 查询。[源码命令](../README.zh-CN.md#commands)

@@ -54,9 +54,15 @@ Runtime Key 只在本机 Bridge 的 `start` 或 `configure` 流程中输入。�
 
 在 ChatGPT 中通过卡片顶部 **刷新进度** 原地读取原 Turn。宿主支持卡片消息时，底部按钮请求正文汇报。宿主须只读处理，禁止新增卡片或 Turn。实际送达及工具轨迹需在所用宿主核实。跟进时沿用原项目和任务键。 [宿主路由与进度](architecture.zh-CN.md#chat-只读进度)
 
-`codex-bridge start` 在后台启动 Bridge 和 Tunnel，核实本机就绪后退出，此时可关闭终端。Windows 需要人工审批时使用当前用户交互桌面的独立确认窗口。用 `codex-bridge start --foreground` 在当前终端运行并使用 TTY 确认。前台运行请保持终端打开，并在原终端按 Ctrl+C 停止。
+`codex-bridge start` 在后台启动 Bridge 和 Tunnel，核实本机就绪后退出。关闭终端前请检查后台运行警告。Windows 需要人工审批时使用当前用户交互桌面的独立确认窗口。用 `codex-bridge start --foreground` 在当前终端运行并使用 TTY 确认。前台运行请保持终端打开，并在原终端按 Ctrl+C 停止。
 
 用 `codex-bridge status`、`codex-bridge logs`、`codex-bridge stop` 和 `codex-bridge restart` 管理运行实例。每条命令使用同一配置，例如 `codex-bridge status --config .\config.json`。找不到托管实例或无法确认本机就绪时，status 返回非零。
+
+**源码候选的 Windows Job 诊断。** 托管 worker 按 Windows 许可请求[脱离外层 Job](https://learn.microsoft.com/en-us/windows/win32/procthread/nested-jobs)，在加入自有清理 Job 前检查是否仍属于任何 Job。实例运行时，可查看 `start` 或 `status` 输出的 `windowsOuterJob`，也可查看 `doctor` 的 `checks.background`。
+
+- `none` 表示启动时未检测到外层 Job，通常可关闭终端。断开会话和注销是不同事件，外部清理策略或注销仍可能终止进程。
+- `present` 表示仍有外层 Job，可能来自更高层的嵌套限制。`unknown` 包括未做此检查的旧实例。两者均会给出 `backgroundWarning`。启动返回零只说明本机就绪。请保持原宿主运行。即使没有可见控制台，工具或 CI 宿主退出时也可能回收进程树。
+- 重复执行 `start` 会保留运行中的实例。更换宿主前请先核对任务、审批和未决写入。确认安全后，停止已核实的实例并确认停机。在独立本机终端使用同一入口和配置执行 `start`，或执行 `start --foreground` 并保持终端打开。不要重放结果未知的写入。
 
 **以下状态诊断适用于源码候选。** 如果 `status` 或 `restart` 失败后的状态输出显示 `state: unknown`、`config: unchecked`，说明启动器无法确认实例状态，也没有可用的配置比对结果。`reason` 为 `worker-identity-unavailable` 或 `identity-unavailable` 时，表示进程身份未能核实。切换源码入口和全局安装入口可能导致这种情况。请先用原启动入口和原配置查询状态，再决定后续操作。
 
