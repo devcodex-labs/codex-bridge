@@ -1350,12 +1350,126 @@ async function progressSdk(t, bridge, approvalHtml, registry, handoffs) {
   t.after(async () => { await client.close(); await server.close(); });
   return {
     version: client.getServerVersion().version,
+    instructions: client.getInstructions(),
     query: args => client.callTool({ name: 'codex_query', arguments: args }),
     open: args => client.callTool({ name: 'codex_progress_card', arguments: args }),
     read: args => client.callTool({ name: 'codex_progress_read', arguments: args }),
     receive: args => client.callTool({ name: 'codex_receive', arguments: args })
   };
 }
+
+test('collaboration rules are a scoped local SDK read with the full initialization text and no native requests', async t => {
+  const deviceId = 'a'.repeat(64);
+  const { bridge, connection } = await fixture(t, { deviceId });
+  const registry = t.mock.fn();
+  const { query, instructions } = await progressSdk(t, bridge, undefined, registry);
+  const status = async () => (await query({ method: 'bridge/status' })).structuredContent;
+  const before = await status();
+  const method = 'bridge/collaboration_rules';
+  assert.deepEqual(before.result.localMethods, ['bridge/thread_admissions', method]);
+  assert.equal(before.result.methods.includes(method), false);
+  assert.deepEqual(before.result.methods, bridge.boundary.methods);
+  assert.equal(before.result.deviceId, deviceId);
+  const scope = { method, expectedEpoch: before.epoch, expectedDeviceId: deviceId };
+  const reply = await query(scope);
+  assert.equal(reply.isError ?? false, false);
+  assert.match(instructions, /codex_device_probe/);
+  assert.match(instructions, /codex_task_registry/);
+  assert.match(instructions, /bottom refresh message/);
+  const digest = createHash('sha256').update(Buffer.from(instructions, 'utf8')).digest('hex');
+  // Pin the complete public text to this revision, independently of the response digest.
+  assert.equal(digest, 'db444033431debfd9c2e9cb06bbf7ae1417f08bc2f76467855d3805d0cce9673');
+  const expected = { epoch: before.epoch, state: 'ok', result: { revision: '1', digest, rules: instructions } };
+  assert.deepEqual(reply.structuredContent, expected);
+  assert.deepEqual(JSON.parse(reply.content[0].text), expected);
+  assert.deepEqual((await query({ ...scope, params: {} })).structuredContent, expected);
+  assert.deepEqual((await query({ method, expectedEpoch: before.epoch })).structuredContent, expected);
+  // A reduced tool set changes only the initialization guidance, never the static reference.
+  const reduced = await progressSdk(t, bridge);
+  assert.doesNotMatch(reduced.instructions, /codex_task_registry/);
+  assert.deepEqual((await reduced.query(scope)).structuredContent, expected);
+  for (const [args, code] of [
+    [{ method }, 'scopeRejected'],
+    [{ ...scope, expectedEpoch: 'old' }, 'scopeRejected'],
+    [{ ...scope, expectedDeviceId: 'b'.repeat(64) }, 'scopeRejected'],
+    [{ ...scope, params: JSON.parse('{"__proto__":false}') }, 'requestRejected'],
+    [{ ...scope, params: { path: 'private' } }, 'requestRejected'],
+    [{ ...scope, params: { revision: '1' } }, 'requestRejected'],
+    [{ ...scope, method: 'bridge/unknown' }, 'requestRejected']
+  ]) {
+    const rejected = await query(args);
+    assert.equal(rejected.isError, true);
+    assert.equal(rejected.structuredContent.error.code, code);
+    assert.equal(rejected.structuredContent.result, undefined);
+  }
+  assert.equal((await query({ ...scope, extra: true })).isError, true);
+  for (const params of [null, [], '', false, 0]) {
+    await assert.rejects(bridge.query({ method, expectedEpoch: before.epoch, params }), { code: 'requestRejected' });
+  }
+  await assert.rejects(bridge.call({ method, expectedEpoch: before.epoch, requestKey: 'rules', params: {} }),
+    { code: 'requestRejected' });
+  assert.deepEqual(await status(), before);
+  assert.equal(registry.mock.callCount(), 0);
+  assert.deepEqual(connection.history, []);
+  assert.deepEqual(connection.sent, []);
+  assert.equal(connection.threads.size, 0);
+});
+
+test('collaboration rules reject nonempty JSON params over MCP HTTP even when Zod strips the only key', async t => {
+  const deviceId = 'a'.repeat(64);
+  const { bridge, connection } = await fixture(t, { deviceId });
+  const submit = t.mock.method(bridge.ledger, 'submit');
+  const token = randomUUID();
+  const http = await startMcp({ bridge, token, port: 0, deviceRouting: { deviceId } });
+  t.after(() => { http.close(); http.closeAllConnections(); });
+  let id = 0;
+  async function rpc(method, params) {
+    const response = await fetch(`http://127.0.0.1:${http.address().port}/mcp`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', 'x-codex-bridge-token': token },
+      body: JSON.stringify({ jsonrpc: '2.0', id: ++id, method, params })
+    });
+    assert.equal(response.status, 200);
+    const message = await response.json();
+    assert.equal(message.id, id);
+    assert.equal(message.error, undefined);
+    return message.result;
+  }
+  const { tools } = await rpc('tools/list', {});
+  const schema = name => tools.find(tool => tool.name === name).inputSchema;
+  assert.equal(schema('codex_query').properties.params.type, 'object');
+  assert.deepEqual(schema('codex_query').properties.params, schema('codex_call').properties.params);
+  assert.deepEqual(schema('codex_query').required, ['method']);
+  const query = args => rpc('tools/call', { name: 'codex_query', arguments: args });
+  const status = { method: 'bridge/status' };
+  const before = (await query(status)).structuredContent;
+  assert.equal(before.state, 'ok');
+  const scope = { method: 'bridge/collaboration_rules', expectedDeviceId: deviceId, expectedEpoch: before.epoch };
+  const omitted = await query(scope);
+  assert.equal(omitted.structuredContent.state, 'ok');
+  assert.deepEqual((await query({ ...scope, params: {} })).structuredContent, omitted.structuredContent);
+  // JSON.parse creates an own property here, unlike a JavaScript __proto__ literal.
+  const special = JSON.parse('{"__proto__":{"example":true}}');
+  assert.equal(JSON.stringify(special), '{"__proto__":{"example":true}}');
+  for (const params of [special, JSON.parse('{"__proto__":null}'), { path: 'private' }, { marker: 'stripped query params', raw: {} }]) {
+    const rejected = await query({ ...scope, params });
+    assert.equal(rejected.isError, true);
+    assert.deepEqual(rejected.structuredContent, { state: 'error',
+      error: { code: 'requestRejected', message: 'Unsupported Bridge parameter' } });
+    assert.deepEqual(JSON.parse(rejected.content[0].text), rejected.structuredContent);
+  }
+  for (const mismatch of [{ expectedEpoch: 'old' }, { expectedDeviceId: 'b'.repeat(64) }]) {
+    const rejected = await query({ ...scope, ...mismatch, params: special });
+    assert.equal(rejected.structuredContent.error.code, 'scopeRejected');
+  }
+  // Other queries retain the SDK's existing record normalization.
+  assert.deepEqual((await query({ ...status, params: special })).structuredContent, before);
+  assert.deepEqual((await query(status)).structuredContent, before);
+  assert.equal(submit.mock.callCount(), 0);
+  assert.deepEqual(connection.history, []);
+  assert.deepEqual(connection.sent, []);
+  assert.equal(connection.threads.size, 0);
+});
 
 test('bound progress distinguishes verified activity from history and same-version legacy snapshots', async t => {
   const deviceId = 'a'.repeat(64);
@@ -3278,6 +3392,7 @@ test('R20 native account update revokes cached history, cursors and pending appr
   await dispatched.promise;
   connection.threads.get(threadId).otherAccount = true;
   connection.emit('notification', { method: accountEvent, params: { authMode: null } });
+  await assert.rejects(bridge.query({ method: 'bridge/collaboration_rules', expectedEpoch: bridge.epoch }), { code: 'scopeRejected' });
   await assert.rejects(receive({ rpcId: saved.rpcId }), { code: 'scopeRejected' });
   await assert.rejects(receive({ threadId, cursor: events.nextCursor }), { code: 'scopeRejected' });
   assert.deepEqual(await bridge.respond({ epoch: bridge.epoch, threadId,

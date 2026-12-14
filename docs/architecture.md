@@ -104,6 +104,32 @@ Bridge does not implement an OS sandbox, firewall, network filter, `elevated` he
 
 ## Advanced reference
 
+### Collaboration rules
+
+The host owns decisions, coordination and acceptance. Before proposing a fix, verify the cause and who controls it. Even a severe external review finding needs a separate ownership and authorization check. Reuse the project's workflow. A local typo can use existing criteria. A one-line permission change may need an explicit contract before design and implementation. For formal work link requirements, applicable contracts, decisions, candidate, examples and evidence in both directions. Include runnable integration examples and any necessary service, setup and failure handling.
+
+Apply the [shared input checks](#coordinating-several-threads-on-one-task) to each applicable contract as well as the requirements. Verify both revisions and text digests before using a delta. An independent contract update, changed candidate or change of intent pauses affected work. Update related records and participants, reconcile outstanding effects and recheck authority, actual input and evidence. Honor narrower scope immediately. Cancelled work needs new authorization. Continue authorized work when able and stop at the agreed limit.
+
+**Read the rules.** Initialization and the opening of `codex_call` and `codex_query` point to the same guidance. On first collaboration, a change or uncertain context, obtain the full text. Reuse verified context for routine refreshes and single steps. On the selected connector, call `codex_query` with `{"method":"bridge/status"}`. Check readiness, device and build. Look for `bridge/collaboration_rules` in `result.localMethods`. If missing on an older build, report the limitation and use available instructions. Pause work that depends on unavailable information.
+
+Use the returned top-level `epoch` and verified `result.deviceId` when available. Replace the placeholders below in the next `codex_query`. Omit `expectedDeviceId` only when unavailable. Omit `params` or send exactly `{}`.
+
+```json
+{"method":"bridge/collaboration_rules","expectedEpoch":"<epoch>","expectedDeviceId":"<deviceId>","params":{}}
+```
+
+Expect `{epoch, state: "ok", result: {revision, digest, rules}}`. The revision is a string. The digest is lowercase SHA-256 hex over the exact UTF-8 bytes of the decoded `rules` string, including whitespace. Hash the text without trimming or JSON encoding. The full reference includes optional integrations. Check actual tool availability separately. A stale or missing epoch or mismatched device yields `scopeRejected`. Recheck the original connector and status before retrying the read. Nonempty parameters yield `requestRejected`. Correct the input. Invalid tool shapes can fail MCP validation first.
+
+The read retains account checks and uses no project files, native execution, RPC ledger entry or task write. Native `result.methods` is unchanged. Existing device, admission, directory, write and receipt checks still apply. A recorded version or hash cannot establish user approval or prevent dispatch of stale contract text. Independent contract enforcement is deferred. Verify discovery, actual host behavior, clicks and continuation separately on each client and mode.
+
+**Runnable SDK example.** From a prepared checkout with dependencies installed, run the isolated example below. It uses the real MCP client with a fixture connection to check discovery, exact text, digest, failure cases and absence of native requests.
+
+```sh
+node --test --test-name-pattern="collaboration rules are a scoped local SDK read" tests/bridge.test.mjs
+```
+
+For a separately authorized live check on [Windows](en/windows-workspace.md), use the designated project checkout and configured instance. Check `npm run status` and pending work before `npm run start`. Avoid disrupting an active instance. Use its original connected MCP client to list tools and perform the two reads above. Compare the running build and device with the intended candidate. After reconciling active work and approvals, use `npm run stop` only for the authorized test instance with the same configuration. The fixture cannot verify live host behavior.
+
 ### Call and observe
 
 1. Call `codex_query` with `{"method":"bridge/status"}` and record readiness, Codex version, epoch, and methods. Discovery and status do not create a Thread.
@@ -319,6 +345,8 @@ Synthetic example using the same input `查 A` (3 code points, 5 UTF-8 bytes) pe
 
 Use text or a table for ordinary reads, terminal results and already authorized actions. Host UI can help with a genuine choice, a difficult blocker, a multi-task summary or a delivery decision. Those interactions use the host's own supported capabilities.
 
+When a decision is needed, explain the target, version, scope, recommendation, tradeoffs and stopping point. End with one actionable button for a single step, single choice for alternatives or multiple selection for independent actions. Explain dependencies and offer adjustment, deferral or cancellation when useful. Keep free input and use short equivalent text options if controls are unavailable. Avoid duplicate prompts. Only an explicit submission expresses the selected intent. Defaults, dismissal and cancellation grant nothing. Preserve native questions, approvals and local confirmation. Refresh reads only the original task. Recheck historical actions against the original task and current authorization before acting. A refresh or a completed Turn cannot establish that the host will resume automatically.
+
 | Scenario | Host behavior |
 | --- | --- |
 | Device, directory and task ownership | Show only eligible choices and recheck the selection. Show an offline original binding as ownership evidence. Dispatch requires a ready selected Connector and authorized directory. Legitimate explicit new tasks can proceed when the chosen device reports exact `notFound` and no known binding exists, even if other connectors are offline or unknown. Probe and register each task separately. Preserve blockers for history, archives, conflicts and unknown dispatch outcomes. |
@@ -350,7 +378,7 @@ If npm succeeded and only the GitHub Release job failed, verify the original run
 | `codex_handoff_save` | Conditionally replace a local handoff for an existing binding. |
 | `codex_device_probe` | Read the device identity, readiness, directory and optional existing task binding on this connector. |
 | `codex_device_select` | Select a device from host-supplied observations, offer choices, or report a blocking reason. |
-| `codex_query` | Read `bridge/status` or a scoped native query. The status needs no epoch. Native reads use the returned `expectedEpoch`. |
+| `codex_query` | Read `bridge/status` without an epoch. For advertised local reads such as [collaboration rules](#collaboration-rules) and scoped native queries, pass the returned epoch as `expectedEpoch`. |
 | `codex_call` | Dispatch an allowed native write with `expectedEpoch`, `requestKey`, `method` and `params`. |
 | `codex_receive` | With `epoch`, choose either `threadId` and optional event `cursor`, or `rpcId`. `waitMs` accepts 0–30,000. Polling never starts or cancels a Turn. |
 | `codex_respond` | Reply with `epoch`, `threadId`, `requestHandle` and one native result or error. Acceptance requires independent local human confirmation. |

@@ -80,6 +80,7 @@
     "src/bridge.mjs",
     "src/browser-approval.mjs",
     "src/codex-executable.mjs",
+    "src/collaboration-rules.mjs",
     "src/deployment.mjs",
     "src/device-routing.mjs",
     "src/diagnostics.mjs",

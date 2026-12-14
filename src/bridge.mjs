@@ -1,5 +1,6 @@
 import { bridgeVersion } from './deployment.mjs';
 import { createHash } from 'node:crypto';
+import { collaborationInstructions, rulesMethod, rulesRevision } from './collaboration-rules.mjs';
 import { join } from 'node:path';
 import { ReleasedThreads, RpcCapacityError, RpcLedger, ThreadEvents, eventThread } from './messages.mjs';
 import { PendingRequests } from './approvals.mjs';
@@ -17,6 +18,8 @@ const rpcError = (code, message) => ({ state: 'error', error: { code, message } 
 const error = message => rpcError('requestRejected', message);
 const scopeError = message => new BridgeRequestError(message, 'scopeRejected');
 const unsubscribeMethod = 'thread/unsubscribe';
+const rules = collaborationInstructions({ deviceRouting: true, taskRegistry: true, progressHtml: true });
+const rulesDigest = createHash('sha256').update(rules, 'utf8').digest('hex');
 const admissionRiskLimit = 32;
 const cacheBudget = 32 * 1024 * 1024;
 const earlyTurnSlots = 32;
@@ -1040,7 +1043,7 @@ export class Bridge {
       if (args.params && Object.keys(args.params).length) throw new BridgeRequestError('Status takes no params');
       const { sandbox, approvalPolicy, approvalsReviewer, networkAccess, defaultModel, defaultReasoningEffort, tempArtifactsDir, methods } = this.boundary;
       return { epoch: this.epoch, state: 'ok', result: {
-        ready: this.connection.state === 'ready', nativeState: this.connection.state, localMethods: ['bridge/thread_admissions'],
+        ready: this.connection.state === 'ready', nativeState: this.connection.state, localMethods: ['bridge/thread_admissions', rulesMethod],
         disconnect: this.connection.diagnostic ?? null, bridgeVersion, codexVersion: this.codexVersion,
         version: this.codexVersion, build: this.build, nativeIdentity: this.nativeIdentity, methods, approvals: this.protocol.approvals,
         userInput: this.protocol.supportsUserInput === true,
@@ -1058,6 +1061,10 @@ export class Bridge {
     }
     if (this.#accountRouting) await this.verifyAccountRouting();
     this.#check(args.expectedEpoch);
+    if (args.method === rulesMethod) {
+      if (args.params !== undefined) fields(args.params, []);
+      return { epoch: this.epoch, state: 'ok', result: { revision: rulesRevision, digest: rulesDigest, rules } };
+    }
     if (args.method === 'bridge/thread_admissions') {
       const request = resourceInput(admissionList, args.params ?? {});
       const all = this.#admissionRows({});

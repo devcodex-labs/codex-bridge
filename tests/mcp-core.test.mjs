@@ -9,7 +9,7 @@ import { runInNewContext } from 'node:vm';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { startMcp } from '../src/mcp.mjs';
-import { readDeployment } from '../src/deployment.mjs';
+import { packageFiles, readDeployment } from '../src/deployment.mjs';
 import { progressContinuations, progressFacts, readProgress, stepSnapshot } from '../src/progress.mjs';
 import { handoffSaveInput } from '../src/task-handoff.mjs';
 import { loadProtocol } from '../src/protocol.mjs';
@@ -50,19 +50,30 @@ test('progress and approval cards fill their iframe and wrap long content at nar
 function assertCollaborationGuidance(instructions) {
   // Exercise short previews separately from the full initialization response.
   const short = instructions.slice(0, 256);
-  assert.match(short, /host independently analyzes requirements and architecture and judges acceptance\./);
+  assert.match(short, /^Host independently judges need, ownership, requirements, architecture & acceptance\./);
   assert.match(short, /Codex executes\. Bridge checks scope\./);
-  assert.match(short, /Refresh is read-only\. Writes need authorization\. Never replay unknown writes\./);
+  assert.match(short, /Read-only refresh\. Authorized writes only\. Never replay unknown writes\./);
   assert.match(short, /One writer\./);
   const shared = instructions.slice(0, 384);
-  assert.match(shared, /Users set workflow, order, review count, serial or parallel work and stops\./);
-  assert.match(shared, /Share the same versioned requirements and candidate\./);
-  assert.match(shared, /Check actual input, code and diff\./);
+  assert.match(shared, /User sets workflow\/order\/review count\/serial\/parallel\/stops\./);
+  assert.match(shared, /Match versioned requirements & candidate\./);
+  assert.match(shared, /Check actual input\/code\/diff\./);
   const preview = instructions.slice(0, 512);
-  assert.match(preview, /^[ -~]+$/);
-  assert.match(preview, /Set roles, scope, exclusions and counterexamples\./);
-  assert.match(preview, /Readback cannot prove acceptance\./);
-  assert.match(preview, /On changes, pause, reject stale results and recheck\./);
+  assert.match(preview, /^[ -~]{512}$/);
+  assert.match(preview, /Set roles\/scope\/exclusions\/counterexamples\./);
+  assert.match(preview, /Readback != acceptance\./);
+  assert.match(preview, /On change pause\/recheck\/reject stale\./);
+  assert.match(preview, /Applicable contracts first\. codex_query bridge\/collaboration_rules\./);
+  assert.match(instructions, /Readback cannot prove acceptance\./);
+  assert.match(instructions, /first collaboration, after changes or when context is uncertain.*older builds report missing support/);
+  assert.match(instructions, /root cause.*who decides.*severity, ownership, blocking impact and authority separately.*external P1/);
+  assert.match(instructions, /omit stages and documents by risk.*permissions change.*contracts before dependent design and implementation/);
+  assert.match(instructions, /Preserve all implemented features, including pending candidates.*Never hide or disable/);
+  assert.match(instructions, /both ways.*full relevant contracts.*revision and digest conditions to each contract.*Independent readers must not edit or delegate/);
+  assert.match(instructions, /narrower authority immediately.*Never resume cancelled work without new authorization.*pause affected dispatch.*Update dependent documents/);
+  assert.match(instructions, /stale handoff cannot establish absence.*does not enforce project contract versions or body matching/);
+  assert.match(instructions, /minimal runnable client and verification evidence.*needed service and start\/stop instructions.*Errors alone cannot prove zero sends/);
+  assert.match(instructions, /new host execution opportunity.*Card refresh cannot prove automatic continuation/);
   assert.match(instructions, /requirements or code change, pause affected work, reject stale results and recheck\./);
   assert.match(instructions, /Send each Thread the same versioned text, its role, scope, candidate, exclusions and acceptance counterexample\./);
   assert.match(instructions, /Threads do not automatically share context.*full authorized requirements/);
@@ -128,6 +139,19 @@ test('official MCP HTTP discovery, auth, four tools and reconnect', async t => {
   const { tools } = await a.listTools();
   assert.deepEqual(tools.map(x => x.name).sort(), ['codex_call', 'codex_query', 'codex_receive', 'codex_respond']);
   const description = name => tools.find(tool => tool.name === name).description;
+  for (const name of ['codex_query', 'codex_call']) {
+    const prefix = description(name).slice(0, 256);
+    assert.match(prefix, /^Host checks intent, need, ownership, authorization, actual input and evidence\./);
+    assert.match(prefix, /Apply relevant contracts first and scale work to risk\. Codex executes\. Bridge checks scope\./);
+    assert.match(prefix, /codex_query bridge\/collaboration_rules\./);
+  }
+  assert.match(description('codex_query').slice(0, 512), /bridge\/status.*localMethods.*expectedEpoch.*expectedDeviceId.*Omit params or pass \{\}.*report the limit and use existing guidance/);
+  for (const text of [advisory, description('codex_call')]) {
+    assert.match(text, /Continue authorized work without another prompt.*agreed limit.*native host controls last/);
+    assert.match(text, /specific button.*single choice for alternatives.*multi-select only for independent compatible actions.*adjustment, deferral or cancellation/);
+    assert.match(text, /equivalent short text choices.*Only the explicit submitted selection.*defaults, dismissal, cancellation and unsubmitted choices grant nothing.*Never auto-submit/);
+    assert.match(text, /original task, device, epoch, Thread, Turn, version, candidate, authority and receipt.*stale or repeated actions read-only.*Refresh only reads the original scope/);
+  }
   for (const text of [advisory, ...['codex_query', 'codex_call', 'codex_receive'].map(description)]) {
     assertProgressReportGuidance(text);
   }
@@ -404,6 +428,19 @@ test('MCP progress resource opens and refreshes only through read-only tools', a
   assert.deepEqual(seen, [scope, checkpoint, checkpoint,
     ...progressIntentLayouts.map(() => scope)]);
   assert.equal(tools.some(t => t.name === 'codex_approval_card'), false);
+});
+
+test('package inventory and deployment fingerprint include the shared collaboration rules', async t => {
+  const path = 'src/collaboration-rules.mjs';
+  assert.ok(pkg.files.includes(path));
+  assert.ok(packageFiles.includes(path));
+  const dir = await mkdtemp(join(tmpdir(), 'codex-rules-deployment-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await mkdir(join(dir, 'src'));
+  await writeFile(join(dir, path), 'first rules');
+  const first = await readDeployment(dir);
+  await writeFile(join(dir, path), 'changed rules');
+  assert.notEqual((await readDeployment(dir)).build.sha256, first.build.sha256);
 });
 
 test('deployment fingerprint includes the progress resource and its runtime code', async t => {
