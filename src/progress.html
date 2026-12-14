@@ -352,6 +352,9 @@
       '任务验收尚未确认。请核对测试结果和最终证据，另行核实提交与发布。'],
     lastRead: ['Last successful check', '最近成功查询'],
     noSuccessfulRead: ['No verified check yet.', '尚无已核实的查询结果。'],
+    snapshot: ['Historical snapshot', '历史快照'],
+    notVerified: ['Current state unverified. Refresh or ask in chat to check the original turn.',
+      '当前状态未核实。请刷新或在对话中只读核对原轮次。'],
     initialRead: ['Initial read', '初始读取'], automaticRead: ['Automatic read', '自动读取'], manualRead: ['Manual read', '手动读取'],
     readAgeWarning: ['No successful check for over two minutes. The displayed progress may be outdated.',
       '超过 2 分钟未成功查询，显示的进度可能已过时。'],
@@ -362,6 +365,8 @@
     inputHint: ['Return to this conversation to answer the native question.', '请回到当前会话回答原生问题。'],
     approvalHint: ['Return to this conversation to review the pending request.', '请回到当前会话核对待审批请求。'],
     noReplay: ['Status could not be confirmed. Do not dispatch the task again. Refresh and try again.', '状态无法确认，请勿重复派发；刷新后再试。'],
+    checkOriginal: ['Do not dispatch again. Ask in chat for a read-only check of the original turn.',
+      '请勿重复派发。请在对话中只读核对原轮次。'],
     nativeError: ['Codex reported a task error. Open the local Codex session on the Bridge machine for details.',
       'Codex 执行出错。请在运行 Bridge 的设备上打开本地 Codex 会话查看详情。'],
     supplement: ['Add instruction', '补充指令'], supplementSend: ['Send instruction', '发送补充指令'],
@@ -388,7 +393,7 @@
     conflictingDuration: ['Native durations disagree. Elapsed time is unavailable.', '原生耗时记录不一致，无法显示耗时。'],
     unverifiedTurn: ['This task has yet to be verified.', '尚无法核实此任务。'],
     stale: ['This card has expired. Check the task in the conversation before opening a new card.', '此卡片已失效。请核对会话中的任务后再打开新卡片。'],
-    continuationExpired: ['The history read expired. Check the task before opening a new card.', '历史读取已过期。请核对任务后再打开新卡片。'],
+    continuationExpired: ['The history read expired. Current state unverified.', '历史读取已过期，当前状态未核实。'],
     cursorInvalid: ['The refresh state has expired. Check the conversation before opening a new card.', '刷新状态已失效。请核对会话记录后再打开新卡片。'],
     scopeChanged: ['The card no longer matches this admission. Verify the scope in the conversation and open a new card.', '此卡片与当前接入不再匹配。请在会话中核对作用域后重新开卡。'],
     disconnected: ['Native connection is unavailable.', '原生连接不可用。'],
@@ -424,6 +429,7 @@
   const caution = new Set(['threadFault', 'conflictingStatus', 'conflictingDuration', 'nativeError']);
   const refreshInterval = 60_000;
   let refreshTimer, nextRefresh, clockTimer, shownOutdated = false;
+  let firstCheck = true;
   const tones = {
     inProgress: 'active', completed: 'complete', failed: 'danger', interrupted: 'waiting',
     unknown: 'waiting', expired: 'waiting', refreshFailed: 'danger',
@@ -613,22 +619,27 @@
       label(g.role), displayText(g.scope), ...g.kinds.map(label)].join(' · '))));
   }
   const since = tick => Math.max(0, performance.now() - tick);
+  // The server checks the signed cursor and scope before reporting expiry. This exception is display-only.
+  const visibleEvidence = () => !closed && (!blocked || (continuation && issues.includes('continuationExpired')))
+    ? view : undefined;
   const readIsOld = () => !blocked && !closed && view?.status === 'inProgress' &&
     lastReadTick !== undefined && since(lastReadTick) > 120_000;
   function renderClock() {
-    const estimate = view?.status === 'inProgress' && number(view.elapsedBase) && !shownOutdated;
-    const historical = view?.status === 'unknown' && !!view.verifiedTerminal && number(view.durationMs);
-    const duration = estimate ? Math.floor((view.elapsedBase + since(lastReadTick)) / 1000) * 1000 :
-      terminal.has(view?.status) || historical ? view.durationMs : undefined;
-    elements.elapsedLabel.textContent = historical ? `${label('historicalElapsed')} · ${label(view.verifiedTerminal)}` : label('elapsedLabel');
+    const evidence = visibleEvidence();
+    const estimate = evidence?.status === 'inProgress' && number(evidence.elapsedBase) && !shownOutdated && !issues.length;
+    const history = evidence?.verifiedTerminal;
+    const historical = (evidence?.status === 'unknown' || blocked) && !!history && number(evidence.durationMs);
+    const duration = estimate ? Math.floor((evidence.elapsedBase + since(lastReadTick)) / 1000) * 1000 :
+      terminal.has(evidence?.status) || historical ? evidence.durationMs : undefined;
+    const historyLabel = key => label(evidence?.terminalChecked ? key : 'snapshot');
+    elements.elapsedLabel.textContent = historical ? `${historyLabel('historicalElapsed')} · ${label(history)}` : label('elapsedLabel');
     elements.elapsedRow.hidden = !number(duration);
     const seconds = number(duration) ? new Intl.NumberFormat(language, { maximumFractionDigits: 3 }).format(duration / 1000) : '';
     elements.elapsed.textContent = seconds
-      ? (estimate || view?.durationSource === 'timestamps' ? label('approx') + ' ' : '') + seconds + (language === 'zh-CN' ? ' 秒' : ' s')
+      ? (estimate || evidence?.durationSource === 'timestamps' ? label('approx') + ' ' : '') + seconds + (language === 'zh-CN' ? ' 秒' : ' s')
       : label('notAvailable');
-    const history = view?.verifiedTerminal;
-    elements.terminalHistory.hidden = closed || blocked || view?.status !== 'unknown' || !history || historical;
-    elements.terminalHistory.textContent = elements.terminalHistory.hidden ? '' : `${label('historicalState')} · ${label(history)}`;
+    elements.terminalHistory.hidden = evidence?.status !== 'unknown' || !history || historical;
+    elements.terminalHistory.textContent = elements.terminalHistory.hidden ? '' : `${historyLabel('historicalState')} · ${label(history)}`;
     elements.lastRead.hidden = !layout.includes('updated') || !scope || closed;
     if (!elements.lastRead.hidden && lastRead === undefined) elements.lastRead.textContent = label('noSuccessfulRead');
     if (!elements.lastRead.hidden && lastRead !== undefined) {
@@ -654,17 +665,20 @@
   function render() {
     document.documentElement.lang = language;
     document.title = label('title');
-    for (const key of ['title', 'elapsedLabel', 'pendingLabel', 'noReplay']) elements[key].textContent = label(key);
+    for (const key of ['title', 'elapsedLabel', 'pendingLabel']) elements[key].textContent = label(key);
+    elements.noReplay.textContent = label(blocked ? 'checkOriginal' : 'noReplay');
     elements.language.value = language;
     elements.language.setAttribute('aria-label', label('language'));
     elements.refreshLabel.textContent = label('refreshCard');
     elements.refresh.setAttribute('aria-label', label('refreshCard'));
     elements.refresh.setAttribute('title', label('refreshCard'));
-    const activeView = view?.status === 'inProgress' && !view.unverified && !view.nativeError &&
+    const current = !blocked && !closed && view?.verified && !issues.length;
+    const activeView = current && view.status === 'inProgress' && !view.nativeError &&
       !view.notices.some(n => caution.has(n));
     const wait = activeView ? waitLabels[view.waiting] : undefined;
+    const historical = !closed && !blocked && view && !current && view.status !== 'unknown';
     const display = closed ? 'closed' : blocked ? 'expired' : busy && !wait ? 'refreshing'
-      : view && issues.length ? 'refreshFailed' : view?.unverified ? 'unknown' : wait?.[0] ?? view?.status ?? screen;
+      : view && issues.length ? 'refreshFailed' : historical || view?.unverified ? 'unknown' : wait?.[0] ?? view?.status ?? screen;
     elements.status.textContent = label(display);
     elements.status.setAttribute('data-tone', tones[display] ?? '');
     const evidenceWarnings = blocked || closed ? [] : (view?.notices ?? []).filter(n => activityEvidenceWarnings.has(n) &&
@@ -675,7 +689,8 @@
     elements.advice.hidden = !['interrupted', 'failed'].includes(display);
     elements.advice.textContent = elements.advice.hidden ? '' : label(display === 'failed' ? 'failureHint' : 'interruptHint');
     elements.refresh.disabled = !scope || blocked || busy || closed;
-    elements.metrics.hidden = !view || blocked || closed || (view.unverified || issues.length > 0) && !view.verifiedTerminal;
+    const evidence = visibleEvidence();
+    elements.metrics.hidden = !evidence || (evidence.unverified || issues.length > 0) && !evidence.verifiedTerminal;
     elements.timing.hidden = layout !== defaultLayout || elements.metrics.hidden;
     if (view) {
       elements.pending.textContent = number(view.pendingApprovals) ? String(view.pendingApprovals) : label('notAvailable');
@@ -686,9 +701,8 @@
     renderClock();
     elements.autoRefresh.hidden = !automaticRefreshEnabled();
     elements.autoRefresh.textContent = label(document.visibilityState === 'hidden' ? 'autoRefreshPaused' : 'autoRefresh');
-    const current = !blocked && !closed && !view?.unverified && !issues.length && view?.status !== 'unknown';
     const stalePlan = !current || view?.planStale || shownOutdated || view?.notices.includes('threadFault');
-    const plan = !blocked && !closed ? view?.plan ?? view?.reportedSteps : undefined;
+    const plan = evidence?.plan ?? evidence?.reportedSteps;
     const source = view?.reportedSteps ? ' · ' + label('reported') : '';
     const partial = view?.planPartial ? ' · ' + label('planPartial') : '';
     elements.planLabel.textContent = label(stalePlan || terminal.has(view?.status) ? 'priorPlan' : 'planLabel') +
@@ -746,26 +760,29 @@
         (stalePlan || terminal.has(view?.status) ? ' · ' + label('planOutdated') : '') + partial;
       elements[key + 'Steps'].replaceChildren(...(elements[key + 'Section'].hidden ? [] : steps.map(({ step }) => row(displayText(step)))));
     }
-    const proof = !blocked && !closed ? view?.verification : undefined;
-    elements.details.hidden = layout !== defaultLayout || !view || blocked || closed;
+    const proof = evidence?.verification;
+    elements.details.hidden = layout !== defaultLayout || !evidence;
     elements.detailsLabel.textContent = label('detailsLabel');
     const detailActivity = elements.stageSection.hidden || hasStage ? activityText : '';
     elements.observed.hidden = !detailActivity && (!!proof || terminal.has(view?.status));
     elements.observed.textContent = detailActivity || label('noVerification');
-    elements.verificationSection.hidden = !layout.includes('verification') || blocked || closed ||
+    elements.verificationSection.hidden = !layout.includes('verification') || !evidence ||
       (layout === defaultLayout && !proof && !terminal.has(view?.status));
     elements.verificationLabel.textContent = label('verificationLabel');
     elements.verification.textContent = proof ? label(!current || proof.prior ? 'priorExitCode' : 'exitCode') + ' ' + proof.exitCode
       : label('noVerification');
-    elements.acceptance.hidden = blocked || closed || (!proof && !terminal.has(view?.status));
+    elements.acceptance.hidden = !proof && !terminal.has(evidence?.status);
     elements.acceptance.textContent = label('acceptance');
-    const alerts = [...new Set([...issues, ...(view?.notices ?? []).filter(n => caution.has(n)), ...(view?.nativeError ? ['nativeError'] : [])])];
+    const alerts = [...new Set([...issues, ...(historical ? ['notVerified'] : []),
+      ...(view?.notices ?? []).filter(n => caution.has(n)), ...(view?.nativeError ? ['nativeError'] : [])])];
     const warnReplay = display === 'unknown' || alerts.some(k => !['nativeError', 'historyPending', 'conflictingDuration'].includes(k));
     const visibleAlerts = !elements.waitHint.hidden || !evidenceWarnings.length ? alerts :
       alerts.length ? [...alerts, 'stageIncomplete'] : evidenceWarnings;
     elements.warning.hidden = !visibleAlerts.length && !warnReplay;
     elements.warning.setAttribute('data-tone', view?.nativeError ? 'danger' : '');
-    elements.alerts.replaceChildren(...visibleAlerts.map(k => row(k === 'nativeError' ? taskErrorLabel(view?.nativeErrorDetails) : label(k))));
+    elements.alerts.replaceChildren(...visibleAlerts.map(k => row(k === 'nativeError' ? taskErrorLabel(view?.nativeErrorDetails)
+      : k === 'notVerified' || (k === 'continuationExpired' && evidence)
+        ? [label('snapshot'), label(view.status), label(k)].join(' · ') : label(k))));
     elements.alerts.hidden = !visibleAlerts.length;
     elements.noReplay.hidden = !warnReplay;
     renderOverall(current && !shownOutdated ? view?.overall : undefined);
@@ -773,10 +790,11 @@
   }
   function availableActions() {
     if (!scope || !view || closed || blocked) return [];
-    if (view.unverified || view.status === 'unknown' || issues.length || readIsOld() ||
-        view.notices.includes('threadFault') || view.notices.includes('conflictingStatus')) return ['inspect'];
+    if (issues.length || readIsOld() || view.notices.includes('conflictingDuration')) return ['inspect'];
+    if (view.status === 'inProgress' && view.nativeError) return ['inspectFailure'];
+    if (!view.verified) return ['inspect'];
     if (view.status === 'inProgress' && view.waiting) return ['refreshProgress', 'handlePending'];
-    if (view.status === 'inProgress' && !view.nativeError) return ['refreshProgress', 'supplement', 'interrupt'];
+    if (view.status === 'inProgress') return ['refreshProgress', 'supplement', 'interrupt'];
     if (view.status === 'completed') return ['refreshProgress', 'viewResult', ...(view.plan?.some(step => step.status === 'pending') && !view.planStale && !view.planPartial ? ['nextStep'] : [])];
     if (view.status === 'interrupted') return ['refreshProgress', 'continueTask'];
     return view.status === 'failed' ? ['refreshProgress', 'inspectFailure'] : ['inspectFailure'];
@@ -933,7 +951,7 @@
     if (priorTerminal && newTerminal && priorTerminal !== newTerminal) notices.add('conflictingStatus');
     const provisional = data.terminalUnconfirmed === true || (terminal.has(data.status) && data.notices?.includes?.('eventMore'));
     const status = notices.has('conflictingStatus') || notices.has('threadFault') || provisional || data.state !== 'ready' ||
-      (priorTerminal && !terminal.has(data.status)) ? 'unknown' : data.status;
+      (terminalSeen && !terminal.has(data.status)) ? 'unknown' : data.status;
     const plan = Array.isArray(data.plan) ? data.plan.slice(0, 8).filter(item => typeof item?.step === 'string' &&
       ['pending', 'inProgress', 'completed'].includes(item.status)).map(item => ({ step: item.step.slice(0, 180), status: item.status })) : view?.plan;
     const validReport = Array.isArray(data.reportedSteps) && data.reportedSteps.length > 0 && data.reportedSteps.length <= 8 &&
@@ -943,9 +961,13 @@
     const planTruncated = data.planTruncated === true;
     const reportedSteps = plan === undefined && !planTruncated ? (validReport ? data.reportedSteps : view?.reportedSteps) : undefined;
     const confirmed = data.state === 'ready' && data.status === status && status !== 'unknown' && !notices.has('threadFault');
-    const succeeded = confirmed && status === 'completed';
+    // Tool notifications can be replayed on every mount. Only a matching read can establish freshness.
+    const verified = confirmed && !!readSource && !!binding && (status === 'inProgress'
+      ? data.activeTurnVerified === true && !data.nativeError && !notices.has('nativeError')
+      : data.activeTurnVerified === undefined || data.activeTurnVerified === false);
+    const succeeded = verified && status === 'completed';
     if (succeeded) notices.delete('nativeError');
-    if (confirmed) {
+    if (verified) {
       lastRead = Date.now();
       lastReadTick = performance.now();
       lastReadSource = readSource;
@@ -975,12 +997,14 @@
     const overall = confirmed ? overallReport(data) : undefined;
     // A cursor-free read may lose the only Turn evidence without disclosing the clearing revision.
     if (!continuous && !overall) withdrawnThrough = latestRevision;
-    view = { status, observedTerminal, terminalSeen, verifiedTerminal, plan, reportedSteps, planStale, planPartial, activity, verification,
+    const terminalChecked = view?.terminalChecked || (verified && terminal.has(status));
+    view = { status, verified, observedTerminal, terminalSeen, terminalChecked, verifiedTerminal,
+      plan, reportedSteps, planStale, planPartial, activity, verification,
       overall, stepSequence: data.stepSequence, planTruncated,
       unverified: data.state === 'unverified' || provisional, notices: [...notices],
       durationMs, durationSource,
       pendingApprovals: data.pendingApprovals,
-      elapsedBase: confirmed && status === 'inProgress' && !data.nativeError && number(data.elapsedMsAtRead)
+      elapsedBase: verified && status === 'inProgress' && number(data.elapsedMsAtRead)
         ? data.elapsedMsAtRead : undefined,
       nativeError: !succeeded && (view?.nativeError || data.nativeError === true),
       nativeErrorDetails: succeeded || status === 'interrupted'
@@ -1090,8 +1114,8 @@
         elements.updated.append(elements.lastRead);
       }
       blocked = false;
-      apply(data, 'initialRead');
-      nextRefresh = Date.now() + refreshInterval;
+      apply(data);
+      nextRefresh = 0;
       scheduleRefresh();
     } catch (error) {
       screen = 'unavailable';
@@ -1100,7 +1124,11 @@
     render();
   }
   function automaticRefreshEnabled() {
-    return initialized && !!scope && !closed && !blocked && !terminal.has(view?.status);
+    if (!initialized || !scope || closed || blocked || issues.includes('rpcUnavailable')) return false;
+    if (firstCheck) return true;
+    // A terminal conflict persists across reads. Only unread event pages can justify another scheduled read.
+    if (view?.notices.includes('conflictingStatus')) return view.notices.includes('eventMore');
+    return !view?.terminalChecked && !terminal.has(view?.status);
   }
   function canRefreshAutomatically() {
     return automaticRefreshEnabled() && document.visibilityState !== 'hidden';
@@ -1108,12 +1136,14 @@
   function scheduleRefresh() {
     clearTimeout(refreshTimer);
     if (!canRefreshAutomatically() || busy) return;
-    if (Date.now() >= nextRefresh) void refresh(true);
+    if (firstCheck || Date.now() >= nextRefresh) void refresh(true);
     else refreshTimer = setTimeout(() => { if (canRefreshAutomatically()) void refresh(true); }, nextRefresh - Date.now());
   }
   async function refresh(automatic = false) {
-    if (!initialized || !scope || busy || blocked || closed) return;
+    if (!initialized || !scope || busy || blocked || closed || (firstCheck && document.visibilityState === 'hidden')) return;
     clearTimeout(refreshTimer);
+    const source = !automatic ? 'manualRead' : firstCheck ? 'initialRead' : 'automaticRead';
+    firstCheck = false;
     busy = true;
     let deferred = false;
     render();
@@ -1142,7 +1172,7 @@
       if (closed) return;
       if (!sameScope(data.scope) || (binding && (binding.expectedDeviceId !== data.deviceId ||
           binding.expectedAdmissionGeneration !== data.admissionGeneration))) readFailure('scopeChanged');
-      else apply(data, automatic ? 'automaticRead' : 'manualRead');
+      else apply(data, source);
     } catch (error) {
       if (!closed) readFailure(error.message);
     } finally {
