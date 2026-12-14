@@ -716,6 +716,7 @@ function noticeOpening() {
 const latestRequest = host => host.sent.at(-1).message;
 const noticeCalls = host => host.sent.map(({ message }) => message).filter(m => m.params?.name === 'codex_progress_report');
 const messagesSent = host => host.sent.filter(({ message }) => message.method === 'ui/message');
+const noticeText = host => host.nodes.get('noticeStatus').textContent;
 async function respondToCard(host, result) {
   host.receive({ id: latestRequest(host).id, result });
   await uiTick();
@@ -729,6 +730,7 @@ async function registeredCard(t) {
   assert.equal(noticeCalls(host).length, 0);
   await respondToCard(host, noticeFacts());
   const arm = latestRequest(host).params;
+  assert.match(noticeText(host), /正在请求登记/);
   assert.equal(arm.name, 'codex_progress_report');
   const owner = { version: 1, ref: noticeRef, mountId: arm.arguments.mountId };
   assert.deepEqual(JSON.parse(JSON.stringify(arm.arguments)), { ...boundProgressScope, ...owner, operation: 'arm', offer: noticeOffer });
@@ -748,6 +750,7 @@ async function requestGrant(t) {
   await noticeCycle(host, { status: 'completed', cursor: 'end', verification: { exitCode: 1 } });
   const { id, params } = latestRequest(host);
   assert.equal(params.name, 'codex_progress_report');
+  assert.match(noticeText(host), /正在申请发送许可/);
   const { attemptId, mountId } = params.arguments;
   assert.notEqual(attemptId, mountId);
   assert.equal(mountId, noticeCalls(host)[0].params.arguments.mountId);
@@ -757,6 +760,46 @@ async function requestGrant(t) {
   return { host, id, grant: controlReply({ ...owner, state: 'granted', terminal: 'completed' }) };
 }
 
+test('progress mount markers distinguish initialization, accepted results and the first read without replay', async t => {
+  const stage = host => host.nodes.get('status').getAttribute('data-mount-stage');
+  const host = await approvalHost(t, 'https://fixture.invalid', { resource: 'progress', v2: true });
+  assert.match(host.html, /data-mount-stage="template"/);
+  assert.equal(stage(host), 'initializing');
+  host.receive(progressNotification(noticeOpening()));
+  assert.equal(stage(host), 'initializing');
+  await respondToCard(host, uiInit);
+  assert.equal(stage(host), 'awaiting-result');
+  host.receive(progressNotification(noticeOpening()), { from: 'https://other.invalid' });
+  assert.equal(stage(host), 'awaiting-result');
+  assert.equal(host.sent.length, 2);
+  host.setVisibility('hidden');
+  host.receive(progressNotification(noticeOpening()));
+  assert.equal(stage(host), 'tool-result');
+  host.setVisibility('visible');
+  assert.equal(stage(host), 'first-read');
+  assert.equal(latestRequest(host).params.name, 'codex_progress_read');
+  host.expireTimer(25_000);
+  await uiTick();
+  assert.equal(stage(host), 'first-read-failed');
+  const retry = host.click('refresh');
+  await respondToCard(host, noticeFacts());
+  await retry;
+  assert.equal(stage(host), 'first-read-failed');
+  assert.equal(noticeCalls(host).length, 0);
+  assert.equal(messagesSent(host).length, 0);
+
+  const timeout = await approvalHost(t, 'https://fixture.invalid', { resource: 'progress', v2: true });
+  timeout.expireTimer(25_000);
+  await uiTick();
+  assert.equal(stage(timeout), 'connection-failed');
+  assert.equal(timeout.sent.length, 1);
+  const invalid = await approvalHost(t, 'https://fixture.invalid', { resource: 'progress', v2: true });
+  await respondToCard(invalid, uiInit);
+  invalid.receive(progressNotification({}));
+  assert.equal(stage(invalid), 'invalid-result');
+  assert.equal(invalid.sent.length, 2);
+});
+
 test('progress v2 sends one scoped automatic request only after a correlated grant and distinguishes receipt from delivery', async t => {
   for (const [ack, status] of [[{}, /宿主已接收/], [{ isError: false }, /宿主已接收/],
     [{ isError: true }, /被拒绝/], [{ extra: true }, /送达状态未知/], [null, /送达状态未知/], [undefined, /送达状态未知/]]) {
@@ -765,6 +808,7 @@ test('progress v2 sends one scoped automatic request only after a correlated gra
     host.receive({ id: id - 1, result: grant });
     assert.equal(messagesSent(host).length, 0);
     await respondToCard(host, grant);
+    assert.match(noticeText(host), /正在向宿主发送汇报请求/);
     const message = latestRequest(host);
     assert.equal(message.method, 'ui/message');
     assert.equal(message.params.role, 'user');
@@ -788,6 +832,7 @@ test('progress v2 sends one scoped automatic request only after a correlated gra
     host.setVisibility('visible');
     await uiTick();
     assert.match(host.nodes.get('noticeStatus').textContent, status);
+    assert.doesNotMatch(noticeText(host), /已汇报|已生成答复/);
     assert.equal(messagesSent(host).length, 1);
     assert.equal(noticeCalls(host).length, 2);
     assert.equal(host.timerCount(60_000), 0);
@@ -796,6 +841,8 @@ test('progress v2 sends one scoped automatic request only after a correlated gra
 });
 
 test('automatic mode needs the v2 template, matching metadata, live activity, text support and no blockers', async t => {
+  const expected = { legacy: /^$/, manual: /未收到自动汇报候选/, missing: /登记元数据/, version: /候选信息无效/,
+    ref: /登记元数据/, 'no text': /缺少所需能力/, 'arm timeout': /登记结果未知/ };
   for (const mode of ['legacy', 'manual', 'missing', 'version', 'ref', 'no text', 'terminal', 'pending', 'error', 'arm timeout']) {
     const initial = mode === 'manual' ? noticeFacts() : noticeOpening();
     if (mode === 'missing') delete initial._meta;
@@ -805,9 +852,81 @@ test('automatic mode needs the v2 template, matching metadata, live activity, te
     await respondToCard(host, noticeFacts(mode === 'terminal' ? { status: 'completed' } :
       mode === 'pending' ? { waiting: 'userInput' } : mode === 'error' ? { nativeError: true } : {}));
     if (mode === 'arm timeout') { host.expireTimer(25_000); await uiTick(); }
+    assert.equal(host.nodes.get('status').getAttribute('data-mount-stage'), 'first-read-applied');
+    assert.match(noticeText(host), expected[mode] ?? /未发起登记.*活动状态或安全条件/);
     assert.equal(noticeCalls(host).length, mode === 'arm timeout' ? 1 : 0);
     assert.equal(messagesSent(host).length, 0);
     assert.equal(host.nodes.get('refresh').disabled, false);
+  }
+});
+
+test('progress v2 shows only validated registration and claim outcomes without leaking replies or retrying', async t => {
+  const suppressed = reason => controlReply({ version: 1, state: 'suppressed', reason });
+  const mismatch = suppressed('expired');
+  mismatch.content[0].text = '{}';
+  const rejected = (error, extra = {}) => ({ ...controlReply({ state: 'error', error, ...extra }), isError: true });
+  const refusal = rejected({ code: 'scopeRejected', message: noticeOffer });
+  const ownerError = { code: 'scopeRejected', message: 'Invalid report owner' };
+  const invalidRequest = rejected({ code: 'requestRejected', message: 'Invalid progress report operation' });
+  const mixed = rejected(ownerError);
+  mixed.content = invalidRequest.content;
+  for (const [operation, reply, expected, english] of [
+    // The RPC id matches, but an error body must not identify a different mount.
+    ['claim', rejected(ownerError, { mountId: noticeRef }), /发送许可结果未知/, /Send permission unknown/],
+    ['arm', suppressed('expired'), /登记未获准.*资格已过期/],
+    ['arm', suppressed('alreadyArmed'), /登记未获准.*登记资格已被占用/],
+    ['arm', suppressed('unavailable'), /登记未获准.*资格暂不可用/],
+    ['arm', suppressed('notEligible'), /登记未获准.*不符合资格/],
+    ['arm', suppressed('alreadyClaimed'), /登记未获准.*占用或消费/],
+    ['arm', suppressed('pendingInteraction'), /登记未获准.*未决原生交互/],
+    ['arm', suppressed('unverifiedTerminal'), /登记结果未知/, /Registration outcome unknown/],
+    ['arm', refusal, /登记未获准.*作用域核对未通过/],
+    ['arm', invalidRequest, /登记未获准.*请求被拒绝/],
+    ['arm', rejected({ code: 'scopeRejected' }), /登记结果未知/],
+    ['arm', rejected({ ...ownerError, message: 42 }), /登记结果未知/],
+    ['arm', rejected({ ...ownerError, code: ['scopeRejected'] }), /登记结果未知/],
+    ['arm', rejected(null), /登记结果未知/],
+    ['arm', mismatch, /登记结果未知/],
+    ['arm', null, /未能核实登记凭证/],
+    ['claim', suppressed('pendingInteraction'), /发送许可未获准.*未决原生交互/],
+    ['claim', suppressed('unverifiedTerminal'), /发送许可未获准.*终态未核实/],
+    ['claim', suppressed('alreadyClaimed'), /发送许可未获准.*占用或消费/],
+    ['claim', suppressed('notEligible'), /发送许可未获准.*不符合资格/],
+    ['claim', suppressed('expired'), /发送许可未获准.*资格已过期/],
+    ['claim', suppressed('alreadyArmed'), /发送许可结果未知/],
+    ['claim', suppressed('unavailable'), /发送许可结果未知/],
+    ['claim', rejected(ownerError), /发送许可未获准.*作用域核对未通过/, /Send permission declined.*Scope rejected/],
+    ['claim', invalidRequest, /发送许可未获准.*请求被拒绝/],
+    ['claim', rejected({ ...ownerError, attemptId: noticeRef }), /发送许可结果未知/],
+    ['claim', rejected({ code: 'bridgeError', message: noticeLease }), /发送许可结果未知/],
+    ['claim', mixed, /发送许可结果未知/],
+    ['claim', suppressed(noticeLease), /发送许可结果未知/],
+    ['claim', suppressed('__proto__'), /发送许可结果未知/]
+  ]) {
+    const arm = operation === 'arm';
+    const host = arm ? await mountProgress(t, noticeOpening(), noticeCapabilities, false, undefined, true)
+      : (await requestGrant(t)).host;
+    if (arm) await respondToCard(host, noticeFacts());
+    const { id, params } = latestRequest(host);
+    assert.equal(params.arguments.operation, operation);
+    await respondToCard(host, reply ?? controlReply({ version: 1, ref: noticeRef, mountId: params.arguments.mountId, state: 'armed' }));
+    const observed = noticeText(host);
+    assert.match(observed, expected);
+    if (english) {
+      host.selectLanguage('en');
+      assert.match(noticeText(host), english);
+      assert.ok(!noticeText(host).includes(ownerError.message));
+      host.selectLanguage('zh-CN');
+    }
+    for (const raw of [noticeLease, noticeOffer, noticeRef, fixtureContinuation, '__proto__', ownerError.message,
+      invalidRequest.structuredContent.error.message]) assert.ok(!observed.includes(raw));
+    host.receive({ id, result: suppressed('expired') });
+    if (arm) await noticeCycle(host, { status: 'completed' });
+    assert.equal(noticeText(host), observed);
+    assert.equal(noticeCalls(host).length, arm ? 1 : 2);
+    assert.deepEqual(noticeCalls(host).map(call => call.params.arguments.operation), arm ? ['arm'] : ['arm', 'claim']);
+    assert.equal(messagesSent(host).length, 0);
+    assert.equal(host.nodes.get('messageRefresh').disabled, false);
   }
 });
 

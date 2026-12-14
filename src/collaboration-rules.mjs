@@ -1,6 +1,6 @@
 // Public, static text only. Keep the first 512 characters printable ASCII.
 // Bump the revision whenever the full text changes.
-export const rulesRevision = '5';
+export const rulesRevision = '6';
 export const rulesMethod = 'bridge/collaboration_rules';
 const preview = [
   'Host independently judges need, ownership, requirements, architecture & acceptance. Codex executes. Bridge checks scope. Read-only refresh. Authorized writes only. Never replay unknown writes. One writer.',
@@ -77,9 +77,10 @@ export const taskRouting = 'Before dispatching a tracked task, call codex_task_r
   'Lookup describes local storage. The host must retain known bindings from other devices and reconcile unknown writes before dispatch. ' +
   'Keep an existing binding. Read its Thread and Turn history, and if notLoaded, try thread/resume once. On resume failure or an unknown result, stop and report; never fall through to thread/start. ' +
   'Use turn/start for new work on the same idle Thread, or turn/steer with the verified active Turn ID. Conflicts, archive and unavailable storage block automatic dispatch. ' +
-  'After verified turn/start acceptance for a tracked task, recheck original authority, Connector, device, epoch, Thread and admission generation before autoReport. Repeat exact lookup and check the applicable handoff. Reuse a matching lastTurnId or current handoff evidence for that Thread and Turn. ' +
+  'After verified turn/start acceptance for a tracked task, recheck original authority, Connector, device, epoch, Thread and admission generation before autoReport. Repeat exact lookup. Use the returned binding.cwd verbatim for handoffs and maintenance, without rebuilding paths or changing separators. ' +
+  'Before reuse or update, require a successful exact codex_handoff_read (action read) for the same device, projectId, taskKey, primary threadId and bindingRevision from binding.revision. Only exact notFound or matching current found with needsReconciliation: false passes this check. Never substitute isError alone, empty discover, native activity, zero pending requests or a post-update read. Reuse a matching lastTurnId or current handoff evidence for that Thread and Turn. ' +
   'Only if the link is missing, maintenance is authorized and no conflict exists, use update with the same projectId, taskKey, cwd, threadId, expectedRevision from binding.revision and lastTurnId from result.turn.id. An update can make a handoff stale. Check first, read back binding.revision as task.bindingRevision and recheck the handoff. Never use resetBinding or require a handoff to get a notice. ' +
-  'On pending or unknown operations, stale, archived or mismatched records, missing authority or update failure, reconcile read-only and keep manual tracking within verified scope. Never drop task, switch keys, rebind or redispatch for a notice. Never update on refresh. Ordinary untracked work needs no registration.';
+  'On blocked, invalid, unavailable, stale or unknown results, pending operations, uncertain receipts, archived or mismatched records, missing authority or update failure, stop maintenance, reconcile read-only and keep manual tracking within verified scope. Never drop task, switch keys, rebind or redispatch for a notice. Never update on refresh or automatic notice. Ordinary untracked work needs no registration.';
 export const turnAcceptance = 'Only an ok turn/start receipt with a verified Turn ID tied to the original Connector, epoch and Thread confirms native acceptance. A validated truncated success can confirm acceptance with those same scoped facts. Any result or card hint in the receipt is an observation at receipt time. ' +
   'For pending, read the original rpcId and epoch on that Connector with waitMs: 0. Report error or unknown as returned, without claiming acceptance or dispatching again. Reconcile unknown or expired writes read-only in the original scope.';
 

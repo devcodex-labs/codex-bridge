@@ -107,10 +107,10 @@ Chrome MCP 工具由原生 Codex 发现和执行。Bridge 为 Dedicated 和 Head
 **跟踪任务开卡前关联当前 Turn**
 
 1. 在原 Connector 用 `projectId`、`taskKey`、规范 `cwd` 和 `expectedDeviceId` 精确调用 `codex_task_registry` 的 `lookup`。仅建立新绑定时，才用已核实的 Thread 和当前 `expectedEpoch` 调用 `bind`。`lookup` 与 `update` 均不接受 `expectedEpoch` 或 `expectedAdmissionGeneration`。
-2. 核实 `turn/start` 成功回执后，复核授权、设备、epoch、Thread 及接入代次。重新精确查询登记和适用交接。无未决操作时，复用匹配的 `lastTurnId` 或当前交接中指向同一 Thread 和 Turn 的 `hostReport.evidence`。无交接时仍可使用匹配的登记关联。仅凭登记为 idle 无法判断关联。
-3. 只有缺少关联、获准维护且无冲突时，才以原查询字段、`threadId`、取自 `binding.revision` 的精确 `expectedRevision` 和取自 `result.turn.id` 的 `lastTurnId` 调用 `update`。更新可能使原交接过期，须事先检查，回读绑定后再核对交接。开卡和对应的 `reportCheck` 都使用回读修订作为 `task.bindingRevision`，不得推算。
+2. 核实 `turn/start` 成功回执后，复核授权、设备、epoch、Thread 及接入代次。再次精确查询登记。交接及后续维护须原样使用本次返回的 `binding.cwd`，不得重拼路径或替换分隔符。复用或更新前，用同一设备、项目、任务键、主 Thread 和当前 `binding.revision`（传入 `bindingRevision`）调用 `codex_handoff_read` 的 `read`。仅精确读取返回 `notFound`，或返回匹配当前范围且 `needsReconciliation: false` 的 `found`，才满足交接核查条件。发现列表为空、原生活跃、待办为零、未见 `isError` 或更新后的读取均不能代替事前核查。无未决操作时，复用匹配的 `lastTurnId` 或当前交接中指向同一 Thread 和 Turn 的 `hostReport.evidence`。无交接时仍可使用匹配的登记关联。仅凭登记为 idle 无法判断关联。
+3. 只有缺少关联、获准维护且无冲突时，才以原查询标识、`binding.cwd`、`threadId`、取自 `binding.revision` 的精确 `expectedRevision` 和取自 `result.turn.id` 的 `lastTurnId` 调用 `update`。更新可能使原交接过期，须事先检查，回读绑定后再核对交接。开卡和对应的 `reportCheck` 都使用回读修订作为 `task.bindingRevision`，不得推算。
 
-缺少授权、操作未决、记录过期、已归档、不一致或维护失败时，只读对账并在已核实范围内保留人工跟踪。不得为了通知强制创建交接、调用 `resetBinding`、删除任务关联、换键、重绑或重新起轮。刷新和自动通知均不授权维护登记。
+读取受阻、无效、不可用、过期、结果未知、范围不符、回执不确定、操作未决、记录已归档、缺少授权或更新失败时，停止维护，只读对账并在已核实范围内保留人工跟踪。不得为了通知强制创建交接、调用 `resetBinding`、删除任务关联、换键、重绑或重新起轮。刷新和自动通知均不授权维护登记。
 
 开卡及进度读取仍然只读。只有原接入上已核实活动的新 `turn/start` 能产生资格。实时开卡可返回带随机引用的 `report: {version: 1, ref}`，另在 `_meta["codexBridge/reportOffer"]` 提供有效期 60 秒的签名凭证。复用原 RPC 回执不能新建资格。仅卡片可用 `codex_progress_report`，四项标注均为 false。它改变临时资格，不向 Codex 写入。两个操作均需完整作用域、版本 1、ref 和每次挂载新生成的 UUID `mountId`。
 
@@ -125,6 +125,8 @@ Chrome MCP 工具由原生 Codex 发现和执行。Bridge 为 Dedicated 和 Head
 从首答开始只按证据描述阶段。传入 `autoReport` 表示已请求，返回 `report.version` 和 `report.ref` 表示取得候选。只有 `arm` 的匹配响应为 `armed` 且卡片已核验 lease，才能确认已登记。没有公开的 armed 查询，`unverified` 不能排除已登记。无凭证时保留手动汇报，模型看不到 `_meta` 不能证明凭证缺失。不得披露 offer 或 lease。
 
 领取返回 `granted` 或同范围 `reportCheck` 为 `claimed` 只证明取得一次尝试许可。实际提交 `ui/message` 才表示尝试发送，匹配且有效的 ACK 只确认宿主接收。只有同一对话出现包含核实结果的新助手正文，才可确认已汇报。
+
+卡片状态元素在本地以 `data-mount-stage` 标记初始化、收到工具结果及首次读取阶段。后续刷新不会覆盖首次读取失败的标记。框架未加载时无法取得标记，也不能据此判断宿主排版或实际可见性。v2 卡片区分未收到候选、登记前检查、登记与许可请求、已核实的抑制原因及结果未知。仅显示固定标签，不记录或外发诊断日志。证据不足时使用人工汇报。
 
 保证范围限于原 Bridge 实例、连接、接入代次和 Turn，最多发放一次许可。分别记录取得许可、发送尝试、宿主确认、助手答复和结果核验。拒绝或送达未知时保留手动汇报。登记前回放仍有效的凭证无法识别原渲染页面或 Chat。页面休眠或关闭、跨实例、助手仍在生成答复及最终送达均无保证。须按实际构建和客户端用真实任务核实元数据传递、免点击资格操作及同一对话中的真实答复。不得绕过确认。
 

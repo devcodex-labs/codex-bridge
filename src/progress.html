@@ -196,7 +196,7 @@
     </div>
   </header>
   <div class="status-row" id="statusRow">
-    <p id="status" class="status" role="status" aria-live="polite">Connecting to Chat…</p>
+    <p id="status" class="status" role="status" aria-live="polite" data-mount-stage="template">Connecting to Chat…</p>
     <dl id="metrics" class="metrics" hidden>
       <div id="elapsedRow" hidden><dt><svg class="icon" aria-hidden="true"><use href="#icon-clock"></use></svg> <span id="elapsedLabel">Elapsed</span></dt><dd id="elapsed"></dd></div>
       <div id="pendingRow" hidden><dt><svg class="icon" aria-hidden="true"><use href="#icon-shield"></use></svg> <span id="pendingLabel">Pending approvals</span></dt><dd id="pending"></dd></div>
@@ -279,13 +279,36 @@
     'messageRefreshArea', 'messageRefresh', 'messageRefreshLabel', 'messageRefreshStatus', 'noticeStatus']
     .map(id => [id, document.getElementById(id)]));
   const strings = {
-    noticeManual: ['Use manual reporting in chat.', '可在对话中手动汇报。'],
+    noticeManual: ['No automatic candidate in this card. Report manually in chat.', '本卡未收到自动汇报候选，可在对话中手动汇报。'],
     noticeDisabled: ['Automatic notice unavailable. Check manually.', '自动汇报不可用，请手动核对。'],
-    noticeArmed: ['Will try to request a report on completion.', '完成后将尝试在对话中请求汇报。'],
+    candidateInvalid: ['Invalid candidate.', '候选信息无效。'],
+    metadataInvalid: ['Registration metadata missing or invalid.', '登记元数据缺失或无效。'],
+    capabilityMissing: ['Required card capability unavailable.', '卡片缺少所需能力。'],
+    bindingInvalid: ['Task scope could not be verified.', '任务范围未核实。'],
+    armSkipped: ['Registration skipped.', '未发起登记。'],
+    activityGate: ['Activity or safety checks did not pass.', '活动状态或安全条件未通过核实。'],
+    claimSkipped: ['Registered. No permission requested.', '已登记，未申请发送许可。'],
+    arming: ['Requesting registration…', '正在请求登记…'],
+    claiming: ['Requesting send permission…', '正在申请发送许可…'],
+    armUnknown: ['Registration outcome unknown.', '登记结果未知。'],
+    leaseInvalid: ['Registration reply received but could not be verified.', '已收到登记回复，未能核实登记凭证。'],
+    claimUnknown: ['Send permission unknown.', '发送许可结果未知。'],
+    armDenied: ['Registration declined.', '登记未获准。'],
+    claimDenied: ['Send permission declined.', '发送许可未获准。'],
+    ineligible: ['Not eligible.', '不符合资格。'],
+    armOccupied: ['Registration already reserved.', '登记资格已被占用。'],
+    claimOccupied: ['Permission reserved or consumed.', '发送许可已被占用或消费。'],
+    eligibilityExpired: ['Eligibility expired.', '资格已过期。'],
+    eligibilityUnavailable: ['Eligibility unavailable.', '资格暂不可用。'],
+    interactionPending: ['Native interaction pending.', '有未决原生交互。'],
+    terminalUnverified: ['Terminal state unverified.', '终态未核实。'],
+    scopeRefused: ['Scope rejected.', '作用域核对未通过。'],
+    requestRefused: ['Request rejected.', '请求被拒绝。'],
+    noticeArmed: ['Registered. Will try to request a report on completion.', '已登记，完成后将尝试在对话中请求汇报。'],
     noticeChecking: ['Checking eligibility for a report.', '正在核实自动汇报条件。'],
     noticeGranted: ['One send permitted.', '已取得本次发送资格。'],
-    noticeAttempted: ['Report requested from the host.', '已请求宿主汇报。'],
-    noticeReceived: ['Host received the request. Check the chat.', '宿主已接收请求，请查看对话。'],
+    noticeAttempted: ['Sending a report request…', '正在向宿主发送汇报请求…'],
+    noticeReceived: ['Host received the request. Check the chat for a reply.', '宿主已接收请求，请在对话中核实是否有答复。'],
     noticeRejected: ['Host declined the request. Check manually.', '自动请求被拒绝，可手动核对。'],
     noticeUnknown: ['Delivery unknown. No automatic retry.', '送达状态未知，未自动重试。'],
     title: ['Task progress', '任务进度'],
@@ -306,7 +329,7 @@
     elapsedLabel: ['Elapsed', '耗时'], approx: ['About', '约'], pendingLabel: ['Pending approvals', '待审批'],
     historicalElapsed: ['Last verified terminal duration', '上次已核实终态的历史耗时'],
     historicalState: ['Last verified terminal state', '上次已核实的历史终态'],
-    connecting: ['Connecting to Chat…', '正在连接 Chat…'], waiting: ['Waiting for task status…', '正在等待任务状态…'],
+    connecting: ['Initializing card…', '正在初始化卡片…'], waiting: ['Connected. Waiting for task status…', '已连接，正在等待任务状态…'],
     unavailable: ['Task status unavailable', '无法读取任务状态'], hostUnavailable: ['Chat card connection unavailable', '无法连接 Chat 卡片'],
     notAvailable: ['Unavailable', '不可用'],
     refreshing: ['Refreshing…', '正在刷新…'], closed: ['Card closed', '卡片已关闭'],
@@ -441,6 +464,7 @@
   const requestTimeout = 25_000;
   const reportVersion = 0;
   let notice, noticeStatus, visibilityChange = 0, needsActivity = false, nextTick;
+  let noticeDetail = [], controlStage;
   let refreshTimer, nextRefresh, clockTimer, shownOutdated = false;
   let firstCheck = true;
   const tones = {
@@ -679,7 +703,8 @@
   }
   function render() {
     elements.noticeStatus.hidden = !noticeStatus || closed;
-    elements.noticeStatus.textContent = noticeStatus ? label(noticeStatus) : '';
+    elements.noticeStatus.textContent = noticeStatus === 'noticeDisabled'
+      ? [...noticeDetail, noticeStatus].map(label).join(' ') : noticeStatus ? label(controlStage ?? noticeStatus) : '';
     document.documentElement.lang = language;
     document.title = label('title');
     for (const key of ['title', 'elapsedLabel', 'pendingLabel']) elements[key].textContent = label(key);
@@ -1118,23 +1143,33 @@
     noticeStatus = 'noticeManual';
     if (!data.report) return;
     noticeStatus = 'noticeDisabled';
+    noticeDetail = ['armSkipped', 'candidateInvalid'];
     const { ref } = data.report;
     const offer = meta?.['codexBridge/reportOffer'];
-    if (!uuid(ref) || !equalJson(data.report, { version: 1, ref }) ||
-        !record(offer) || !equalJson(offer, { version: 1, ref, offer: offer.offer }) ||
-        typeof offer.offer !== 'string' || !/^\d{13}\.[A-Za-z0-9_-]{43}$/.test(offer.offer) ||
-        !binding || (data.task !== undefined && !task) || !record(hostCapabilities.message?.text) ||
-        ![...Object.values(scope), ...Object.values(binding)].every(s => /^[A-Za-z0-9][A-Za-z0-9._-]{0,511}$/.test(s)) ||
-        data.status !== 'inProgress' || data.state !== 'ready' || !data.continuation ||
+    if (!uuid(ref) || !equalJson(data.report, { version: 1, ref })) return;
+    noticeDetail = ['armSkipped', 'metadataInvalid'];
+    if (!record(offer) || !equalJson(offer, { version: 1, ref, offer: offer.offer }) ||
+        typeof offer.offer !== 'string' || !/^\d{13}\.[A-Za-z0-9_-]{43}$/.test(offer.offer)) return;
+    noticeDetail = ['armSkipped', 'bindingInvalid'];
+    if (!binding || (data.task !== undefined && !task) ||
+        ![...Object.values(scope), ...Object.values(binding)].every(s => /^[A-Za-z0-9][A-Za-z0-9._-]{0,511}$/.test(s))) return;
+    noticeDetail = ['armSkipped', 'activityGate'];
+    if (data.status !== 'inProgress' || data.state !== 'ready' || !data.continuation ||
         data.activeTurnVerified !== true || data.terminalUnconfirmed || data.waiting || data.pendingApprovals !== 0 ||
         data.nativeError || data.nativeErrorDetails || data.notices?.length) return;
+    noticeDetail = ['armSkipped', 'capabilityMissing'];
+    if (!record(hostCapabilities.message?.text)) return;
     const mountId = window.crypto?.randomUUID?.();
     if (!uuid(mountId)) return;
     notice = { owner: { version: 1, ref, mountId }, offer: offer.offer };
     noticeStatus = 'noticeChecking';
   }
-  function stopNotice() {
-    if (notice) noticeStatus = 'noticeDisabled';
+  function stopNotice(...detail) {
+    if (!notice) return;
+    noticeStatus = 'noticeDisabled';
+    noticeDetail = detail.length ? detail : controlStage === 'arming' ? ['armUnknown'] :
+      controlStage === 'claiming' ? ['claimUnknown'] : [notice.lease ? 'claimSkipped' : 'armSkipped', 'activityGate'];
+    controlStage = undefined;
     notice = undefined;
   }
   // A suspended page may resume with a response queued ahead of the timeout.
@@ -1149,15 +1184,42 @@
     if (!withinRequestTime(start, tick)) throw new Error('timedOut');
     return result;
   }
+  // Only local labels can reach the card. A suppression never counts as an arm or grant.
+  const sharedSuppressions = {
+    notEligible: 'ineligible', alreadyClaimed: 'claimOccupied',
+    pendingInteraction: 'interactionPending', expired: 'eligibilityExpired'
+  };
+  const suppressionLabels = {
+    arm: { ...sharedSuppressions, alreadyArmed: 'armOccupied', unavailable: 'eligibilityUnavailable' },
+    claim: { ...sharedSuppressions, unverifiedTerminal: 'terminalUnverified' }
+  };
   async function control(operation, fields, expected) {
+    controlStage = operation === 'arm' ? 'arming' : 'claiming';
+    render();
     const result = await noticeRequest('tools/call', { name: 'codex_progress_report', arguments: {
       ...scope, ...binding, ...(task && { task }), ...notice.owner, operation, ...fields
     } });
-    const content = result?.content;
-    if (!record(result) || Object.hasOwn(result, 'error') || (result.isError !== undefined && result.isError !== false) ||
-        !equalJson(result.structuredContent, expected) || !Array.isArray(content) || content.length !== 1 ||
-        content[0]?.type !== 'text' || typeof content[0].text !== 'string' || content[0].text.length > 2048 ||
-        !equalJson(JSON.parse(content[0].text), expected)) throw new Error('invalidResponse');
+    const content = result?.content, reply = result?.structuredContent;
+    if (!record(result) || Object.hasOwn(result, 'error') || (result.isError !== undefined && typeof result.isError !== 'boolean') ||
+        !Array.isArray(content) || content.length !== 1 || content[0]?.type !== 'text' ||
+        typeof content[0].text !== 'string' || content[0].text.length > 2048) throw new Error('invalidResponse');
+    const body = JSON.parse(content[0].text);
+    if (result.isError || !equalJson(reply, expected) || !equalJson(body, expected)) {
+      const denied = operation === 'arm' ? 'armDenied' : 'claimDenied';
+      const labels = suppressionLabels[operation], reason = reply?.reason;
+      if (!result.isError && typeof reason === 'string' && Object.hasOwn(labels, reason) &&
+          equalJson(reply, { version: 1, state: 'suppressed', reason }) && equalJson(body, reply)) {
+        stopNotice(denied, labels[reason]);
+      } else if (result.isError && record(reply?.error)) {
+        const { code, message } = reply.error;
+        if (typeof code === 'string' && typeof message === 'string' &&
+            equalJson(reply, { state: 'error', error: { code, message } }) && equalJson(body, reply)) {
+          if (code === 'scopeRejected') stopNotice(denied, 'scopeRefused');
+          if (code === 'requestRejected') stopNotice(denied, 'requestRefused');
+        }
+      }
+      throw new Error('invalidResponse');
+    }
     return result._meta;
   }
   async function sendNotice(ref) {
@@ -1195,8 +1257,10 @@
         const armed = { ...owner, state: 'armed' };
         const meta = await control('arm', { offer: current.offer }, armed);
         const value = meta?.['codexBridge/reportLease'];
-        if (!uninterrupted() || !record(value) || !equalJson(value, { ...armed, lease: value.lease }) ||
-            typeof value.lease !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(value.lease)) return stopNotice();
+        if (!uninterrupted()) return stopNotice();
+        if (!record(value) || !equalJson(value, { ...armed, lease: value.lease }) ||
+            typeof value.lease !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(value.lease)) return stopNotice('leaseInvalid');
+        controlStage = undefined;
         notice = { owner, lease: value.lease };
         noticeStatus = 'noticeArmed';
         needsActivity = false;
@@ -1216,10 +1280,10 @@
       const attemptId = window.crypto.randomUUID();
       if (!uuid(attemptId) || attemptId === owner.mountId) return stopNotice();
       noticeStatus = 'noticeChecking';
-      render();
       await control('claim', { attemptId, lease: current.lease, cursor, continuation },
         { ...owner, attemptId, state: 'granted', terminal: 'completed' });
       if (!uninterrupted()) return stopNotice();
+      controlStage = undefined;
       noticeStatus = 'noticeGranted';
       render();
       await sendNotice(owner.ref);
@@ -1231,8 +1295,11 @@
     blocked = ['cursorInvalid', 'stale', 'scopeChanged', 'continuationExpired'].includes(key);
     issues = [Object.hasOwn(strings, key) ? key : 'readFailed'];
   }
+  // First load only. A later manual refresh cannot establish how the card first mounted.
+  const mountStage = stage => elements.status.setAttribute('data-mount-stage', stage);
   function open(result) {
     if (scope) return;
+    mountStage('tool-result');
     try {
       const data = decodeResult(result);
       if (data.components !== undefined && !validLayout(data.components)) throw new Error('invalidResponse');
@@ -1255,6 +1322,7 @@
       nextRefresh = 0;
       scheduleRefresh();
     } catch (error) {
+      mountStage('invalid-result');
       screen = 'unavailable';
       readFailure(error.message);
     }
@@ -1307,6 +1375,8 @@
     clearTimeout(refreshTimer);
     const source = !automatic ? 'manualRead' : firstCheck ? 'initialRead' : 'automaticRead';
     const generation = visibilityChange, started = Date.now();
+    let firstAttempt = firstCheck;
+    if (firstAttempt) mountStage('first-read');
     firstCheck = false;
     busy = true;
     let deferred = false;
@@ -1319,6 +1389,8 @@
       const readStart = Date.now(), readTick = performance.now();
       try { data = await read(); }
       catch (error) {
+        if (firstAttempt) mountStage('first-read-failed');
+        firstAttempt = false;
         stopNotice();
         if (closed || error.message !== 'continuationExpired' || !continuation ||
             view?.terminalSeen || view?.notices.includes('conflictingStatus') ||
@@ -1338,13 +1410,18 @@
       }
       if (closed) return;
       if (!sameScope(data.scope) || (binding && (binding.expectedDeviceId !== data.deviceId ||
-          binding.expectedAdmissionGeneration !== data.admissionGeneration))) readFailure('scopeChanged');
-      else {
+          binding.expectedAdmissionGeneration !== data.admissionGeneration))) {
+        if (firstAttempt) mountStage('first-read-failed');
+        readFailure('scopeChanged');
+      } else {
         apply(data, source);
+        if (firstAttempt) mountStage('first-read-applied');
+        firstAttempt = false;
         if (notice && !withinRequestTime(readStart, readTick)) stopNotice();
         if (notice) await checkNotice(data, source === 'initialRead', periodic, generation, started);
       }
     } catch (error) {
+      if (firstAttempt) mountStage('first-read-failed');
       if (!closed) readFailure(error.message);
     } finally {
       busy = false;
@@ -1429,6 +1506,7 @@
   }
   window.addEventListener('message', onMessage);
   window.addEventListener('pagehide', close);
+  mountStage('initializing');
   render();
   ask('ui/initialize', { appInfo: { name: 'codex-progress', version: '0.1.0' }, appCapabilities: {}, protocolVersion }).then(data => {
     if (closed) return;
@@ -1437,6 +1515,7 @@
     initialized = true;
     hostCapabilities = data.hostCapabilities;
     screen = 'waiting';
+    mountStage('awaiting-result');
     render();
     post({ method: 'ui/notifications/initialized', params: {} });
     if (!window.ResizeObserver || closed) return;
@@ -1448,7 +1527,7 @@
       post({ method: 'ui/notifications/size-changed', params: { height } });
     });
     observer.observe(document.body, { box: 'border-box' });
-  }).catch(() => { if (!closed) { screen = 'hostUnavailable'; render(); } });
+  }).catch(() => { if (!closed) { mountStage('connection-failed'); screen = 'hostUnavailable'; render(); } });
 </script>
 </body>
 </html>
