@@ -2381,6 +2381,13 @@ test('historical prefix permits only independently verified history on a manual 
     for (const action of ['nextStep', 'continueTask', 'interrupt', 'handlePending']) assert.equal(n(action).hidden, true);
     await refreshProgressCard(host, facts);
   }
+  // The old card can retain a prior exit. It must obtain the list afresh.
+  await refreshProgressCard(host, { status: 'completed', pendingApprovals: 0, planStale: true,
+    notices: ['gap'], historyBlocked: 'eventScope' });
+  assert.equal(n('plan').children.length, 0);
+  assert.match(n('verification').textContent, /此前观察到的命令退出码 0/);
+  await refreshProgressCard(host, facts);
+  assert.equal(n('planCount').textContent, '已完成 3 / 3');
   for (const variation of [{ notices: ['gap', 'eventMore'] }, { notices: ['gap', 'eventTruncated'] },
     { historyGapExcluded: undefined }, { planTruncated: true }, { plan: [] }]) {
     await refreshProgressCard(host, { ...facts, ...variation });

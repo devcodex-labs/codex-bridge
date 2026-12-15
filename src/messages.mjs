@@ -297,8 +297,11 @@ export class ThreadEvents {
     if (this.#closed) fail('Native connection closed');
     if (typeof id !== 'string' || !id || id.length > 512) fail('Invalid thread ID');
     if (!retainEarly && !this.has(id)) this.#delete(id);
+    // Without early notifications #get creates an already admitted window.
+    // Capture the transition first so a repeat admission cannot reset the witness.
+    const firstAdmission = !this.has(id);
     const t = this.#get(id, true);
-    if (historyScope && !t.admitted && !t.lost) t.history = { scope: historyScope, turns: new Set() };
+    if (historyScope && firstAdmission && !t.lost) t.history = { scope: historyScope, turns: new Set() };
     t.admitted = true;
     this.#early.delete(id);
     return t.generation;

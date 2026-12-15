@@ -68,6 +68,9 @@ export function progressFacts(view) {
     'nativeError', 'nativeErrorDetails', 'terminalUnconfirmed']) {
     if (own(view, key)) facts[key] = view[key];
   }
+  if (['eventScope', 'eventPages', 'checkpoint', 'nativeItems', 'windowChanged', 'binding'].includes(view.historyBlocked)) {
+    facts.historyBlocked = view.historyBlocked;
+  }
   if (view.terminalUnconfirmed && terminal.has(view.status)) {
     facts.provisionalTerminal = view.status;
     facts.status = 'unknown';
@@ -564,18 +567,27 @@ export async function readProgress(scope, cursor, reads, resume) {
     // History can verify a Turn without verifying that it is still running.
     view.status = 'unknown';
   }
-  // Exclude only proven unrelated window loss from the historical item read.
-  // Keep the gap and planStale on event evidence and require a fresh list each time.
-  const otherTurns = reads.historySteps && terminal.has(view.status) && windowLoss &&
-    notices.size === 1 && notices.has('gap') && reads.unrelatedPrefix?.();
-  const inspect = reads.historySteps && (!resume?.terminal || resume.terminal.inspectHistory) &&
-    verified && terminal.has(view.status) && (otherTurns || (!notices.size && !planUncertain)) &&
+  // An unread suffix delays inspection. Preserve only permission to recheck,
+  // never a list or a gap exemption. Re-evaluate both windows on the final page.
+  const candidate = reads.historySteps && verified && terminal.has(view.status) &&
     !view.plan && !view.planTruncated && !view.reportedSteps && !time(view.stepSequence) &&
-    !terminalGap && !historyGap && !view.events.length
+    !terminalGap && !view.events.length;
+  const safeLoss = candidate && windowLoss && notices.has('gap') &&
+    [...notices].every(code => code === 'gap' || code === 'eventMore') && reads.unrelatedPrefix?.();
+  const inspectHistory = candidate && (!resume?.terminal || resume.terminal.inspectHistory) &&
+    (page.hasMore || !historyGap) && (safeLoss || (!notices.size && !planUncertain));
+  // A provisional terminal checkpoint must not stand in for a fresh Turn
+  // confirmation after the remaining pages have been consumed.
+  if (inspectHistory && page.hasMore) historyGap = true;
+  const inspect = inspectHistory && !page.hasMore
     ? entries => { view.historical = historicalEvidence(entries, turnId, view.status); } : undefined;
   if (!pending && (resume?.method === items || (terminal.has(view.status) && (!view.result || inspect)))) {
     const result = await historyResult(scope, history, notices, resume?.method === items ? resume : undefined, inspect);
     view.result ??= result;
+  }
+  if (candidate && windowLoss && !view.historical) {
+    view.historyBlocked = page.hasMore ? 'eventPages' : !safeLoss ? 'eventScope' :
+      !inspect ? 'checkpoint' : 'nativeItems';
   }
   if (verified && reads.readOverall && !notices.has('conflictingStatus') &&
       (terminal.has(view.status) || reads.active())) await reads.readOverall();
@@ -604,7 +616,7 @@ export async function readProgress(scope, cursor, reads, resume) {
     if (view.startedAt !== undefined && !terminal.has(view.status)) checkpoint.startedAt = view.startedAt;
     if (view.nativeErrorDetails) checkpoint.nativeErrorDetails = view.nativeErrorDetails;
     if (terminal.has(view.status)) checkpoint.terminal = { status: view.status, durationMs: view.durationMs,
-      durationSource: view.durationSource, error: view.nativeError === true, ...(inspect && { inspectHistory: true }),
+      durationSource: view.durationSource, error: view.nativeError === true, ...(inspectHistory && { inspectHistory: true }),
       ...(reads.historySteps && windowLoss && { windowLoss: true }) };
     else if (view.nativeError === true && !view.nativeErrorDetails) checkpoint.nativeError = true;
     if (notices.has('conflictingDuration')) checkpoint.durationConflict = true;

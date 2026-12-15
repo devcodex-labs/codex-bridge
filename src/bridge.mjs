@@ -48,13 +48,18 @@ const threadLocalNotifications = new Set([
   'item/fileChange/outputDelta', 'item/fileChange/patchUpdated', 'item/mcpToolCall/progress',
   'item/reasoning/summaryTextDelta', 'item/reasoning/summaryPartAdded'
 ]);
-// Thread metadata carries no Turn steps. Any ambiguous evicted payload blocks
-// historical recovery across a gap, independently of the active report window.
+// These notifications cannot supply or clear a plan, complete an item or set
+// a Turn outcome. Without a Turn ID exclude only their effect on historical
+// display. Never infer an owner or use this exception for report registration.
+const historyNeutral = new Set([
+  'thread/started', 'thread/name/updated', 'thread/status/changed', 'thread/tokenUsage/updated',
+  'item/agentMessage/delta', 'item/commandExecution/outputDelta', 'item/fileChange/outputDelta',
+  'item/reasoning/summaryTextDelta', 'item/reasoning/summaryPartAdded'
+]);
 function historyScope(message, bytes) {
   const { method, params } = message;
   if (bytes > receiveBytes - 64 || params.truncated || params.item?.truncated) return;
-  if (['thread/started', 'thread/name/updated', 'thread/status/changed'].includes(method) &&
-      params.turnId === undefined) return null;
+  if (params.turnId == null && historyNeutral.has(method)) return null;
   if (!threadLocalNotifications.has(method) && method !== 'turn/started' && method !== 'turn/completed') return;
   const id = notificationTurnId(message);
   if (typeof id === 'string' && id && id.length <= 512 && !id.includes('[REDACTED]') &&
@@ -1484,12 +1489,18 @@ export class Bridge {
       this.deviceId && args.expectedAdmissionGeneration === admission.generation;
     // Only this read can attest a historical report. It is never part of the
     // signed checkpoint, current plan, approval or automatic notice decision.
-    if (historical && eligible() && (!link || taskVerified) && !view.verification &&
-        eventTail === this.events.lastSequence(threadId) && !view.terminalUnconfirmed &&
-        view.state === 'ready' && view.notices.every(code => code === 'historyMore' ||
-          (code === 'gap' && this.events.unrelatedHistoryPrefix(threadId, turnId)))) {
-      Object.assign(view, historical);
-      if (historical.historicalReportedSteps && view.notices.includes('gap')) view.historyGapExcluded = true;
+    if (historical && !view.verification && !view.terminalUnconfirmed && view.state === 'ready') {
+      const gap = view.notices.includes('gap');
+      // For an already gapped read the bounded proof covers all evictions and
+      // the entire current suffix, including arrivals during native I/O.
+      const stable = gap ? this.events.unrelatedHistoryPrefix(threadId, turnId)
+        : eventTail === this.events.lastSequence(threadId);
+      if (!eligible() || (link && !taskVerified)) view.historyBlocked = 'binding';
+      else if (!stable) view.historyBlocked = 'windowChanged';
+      else if (view.notices.every(code => code === 'historyMore' || code === 'gap')) {
+        Object.assign(view, historical);
+        if (historical.historicalReportedSteps && gap) view.historyGapExcluded = true;
+      }
     }
     const result = { ...view, ...(this.deviceId && { deviceId: this.deviceId, admissionGeneration: admission.generation }),
       ...(overall && view.state === 'ready' && !view.terminalUnconfirmed && view.status !== 'unknown' &&

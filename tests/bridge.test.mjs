@@ -181,7 +181,10 @@ class FixtureConnection extends EventEmitter {
         const model = p.model ?? this.threads.get(id)?.model ?? 'native-default';
         const reasoningEffort = this.effortOverride ?? p.config?.model_reasoning_effort ?? 'low';
         const networkAccess = this.networkOverride ?? p.config?.['sandbox_workspace_write.network_access'];
-        this.threads.set(id, thread); this.emit('notification', { method: 'thread/started', params: { thread } });
+        this.threads.set(id, thread);
+        if (method !== 'thread/resume' || !this.silentResume) {
+          this.emit('notification', { method: 'thread/started', params: { thread } });
+        }
         return { result: { thread, cwd: p.cwd, sandbox: { type: this.sandboxOverride ?? sandboxTypes[p.sandbox], networkAccess },
           approvalPolicy: this.approvalOverride ?? p.approvalPolicy, approvalsReviewer: this.reviewerOverride ?? p.approvalsReviewer,
           model: this.modelOverride ?? model, reasoningEffort } };
@@ -1587,9 +1590,9 @@ test('full MCP discovery retains all legacy tools and templates alongside the re
 
 async function reportFixture(t, task) {
   const deviceId = 'a'.repeat(64);
-  const delta = 'item/agentMessage/delta';
-  const f = await fixture(t, { deviceId, nativeProtocol: { ...protocol, events: [...protocol.events, delta],
-    notification: m => protocol.notification(m) || m === delta } });
+  const extra = ['item/agentMessage/delta', 'turn/plan/updated'];
+  const f = await fixture(t, { deviceId, nativeProtocol: { ...protocol, events: [...protocol.events, ...extra],
+    notification: m => protocol.notification(m) || extra.includes(m) } });
   const { connection, a, start, call, bridge } = f;
   connection.makeId = randomUUID;
   const threadId = await start(a);
@@ -2928,11 +2931,13 @@ test('SDK timing reports can separate wall time, execution and complete input us
   assert.equal(connection.history.some(row => row.method === 'turn/start'), false);
 });
 
-async function historicalCard(t, status = 'completed', epoch = 'new') {
+async function historicalCard(t, status = 'completed', epoch = 'new', earlyNotification = true) {
   const deviceId = 'a'.repeat(64);
   const nativeProtocol = releaseProtocol();
-  nativeProtocol.events.push('item/agentMessage/delta');
+  nativeProtocol.events.push('item/agentMessage/delta', 'item/commandExecution/outputDelta',
+    'thread/tokenUsage/updated', 'turn/plan/updated');
   const { bridge, connection, a, call, start } = await fixture(t, { deviceId, epoch, nativeProtocol });
+  connection.silentResume = !earlyNotification;
   const threadId = 'saved', turnId = 'earlier';
   connection.threads.set(threadId, { id: threadId, cwd: a, ephemeral: false, status: { type: 'idle' } });
   assert.equal((await call('thread/resume', { threadId })).state, 'ok');
@@ -2953,6 +2958,181 @@ async function historicalCard(t, status = 'completed', epoch = 'new') {
   };
   return { ...await progressSdk(t, bridge), bridge, connection, scope, page, reads, old, latest, entry, call, start, a };
 }
+
+test('dense history survives resume without a preceding thread/started notification', async t => {
+  const { bridge, scope, connection, open, read, call } = await historicalCard(t, 'completed', 'new', false);
+  assert.equal(bridge.events.lastSequence(scope.threadId), 0);
+  const before = (await open(scope)).structuredContent;
+  assert.equal(before.historicalReportedSteps.length, 3);
+  const next = (await call('turn/start', { threadId: scope.threadId, input: turnInput })).card.scope;
+  rollReportWindow({ scope: next, connection });
+  const after = (await read(scope)).structuredContent;
+  assert.deepEqual(after.notices, ['gap']);
+  assert.deepEqual(after.historicalReportedSteps, before.historicalReportedSteps);
+});
+
+test('dense history distinguishes thread metadata and unscoped deltas from missing critical scope', async t => {
+  for (const [method, params, safe] of [
+    ['thread/status/changed', { status: { type: 'idle' } }, true],
+    ['thread/tokenUsage/updated', {}, true],
+    ['item/agentMessage/delta', { itemId: 'message', delta: 'x' }, true],
+    ['item/commandExecution/outputDelta', { itemId: 'cmd', delta: 'x' }, true],
+    ['item/completed', { item: { type: 'agentMessage', phase: 'commentary', text: 'Unknown' } }, false],
+    ['turn/plan/updated', { plan: [] }, false],
+    ['turn/plan/updated', { turnId: 'earlier', plan: [] }, false]
+  ]) {
+    const { connection, scope, read } = await historicalCard(t);
+    const { threadId } = scope;
+    connection.emit('notification', { method, params: { threadId, ...params } });
+    rollReportWindow({ connection, scope: { threadId, turnId: 'later' } });
+    const facts = (await read(scope)).structuredContent;
+    assert.deepEqual(facts.notices, ['gap']);
+    assert.equal(facts.historicalReportedSteps?.length, safe ? 3 : undefined, method);
+    if (!safe) assert.equal(facts.historyBlocked, 'eventScope');
+    assert.equal(facts.report, undefined);
+  }
+});
+
+test('dense history waits for the last event page and checks the native list again', async t => {
+  const { connection, scope, read, page, old } = await historicalCard(t);
+  const params = { threadId: scope.threadId, turnId: 'later' };
+  rollReportWindow({ connection, scope: params });
+  for (let i = 0; i < 55; i++) connection.emit('notification', { method: 'turn/diff/updated', params });
+  const first = (await read(scope)).structuredContent;
+  assert.ok(first.notices.includes('eventMore'));
+  assert.equal(first.historicalReportedSteps, undefined);
+  assert.equal(first.historyBlocked, 'eventPages');
+  page.data = [old];
+  const next = (await read({ ...scope, ...progressPosition(first) })).structuredContent;
+  assert.deepEqual(next.notices, ['gap']);
+  assert.equal(next.historicalReportedSteps?.length, 2);
+  connection.threads.get(scope.threadId).turns[1].status = 'inProgress';
+  const changed = (await read({ ...scope, ...progressPosition(first) })).structuredContent;
+  assert.equal(changed.historicalReportedSteps, undefined);
+  assert.equal(changed.terminalUnconfirmed, true);
+});
+
+test('dense history never grants registration when an offer outlives its prefix proof', async t => {
+  for (const missing of [false, true]) {
+    const f = await reportFixture(t);
+    const { connection, scope, sdk, open, arm } = f;
+    rollReportWindow(f);
+    const plan = ['Prepare', 'Run', 'Check', 'Report'].map(step => ({ step, status: 'pending' }));
+    connection.emit('notification', { method: 'turn/plan/updated',
+      params: { threadId: scope.threadId, turnId: scope.turnId, plan } });
+    const card = await open();
+    assert.deepEqual(card.structuredContent.plan, plan);
+    assert.equal(card.structuredContent.reportPrefixVerified, true);
+    assert.ok(card.structuredContent.report.ref);
+    const current = (await sdk.read({ ...scope, ...progressPosition(card.structuredContent) })).structuredContent;
+    assert.equal(current.activeTurnVerified, true);
+    connection.emit('notification', { method: 'item/agentMessage/delta',
+      params: { threadId: scope.threadId, ...(!missing && { turnId: scope.turnId }), itemId: 'text', delta: 'x' } });
+    const result = await sdk.report({ ...arm, ...card._meta['codexBridge/reportOffer'] });
+    assert.equal(result.structuredContent.state, missing ? 'suppressed' : 'armed');
+    if (missing) assert.equal(result.structuredContent.reason, 'notEligible');
+    assert.deepEqual(connection.sent, []);
+  }
+});
+
+test('dense history keeps distinct terminal facts while a successor fills two event windows', async t => {
+  const { connection, bridge, scope, call, open, read, entry, page, reads } =
+    await historicalCard(t, 'completed', 'new', false);
+  const { threadId } = scope;
+  const turns = connection.threads.get(threadId).turns;
+  turns[1].durationMs = 265620;
+  turns.push({ id: 'stopped', status: 'interrupted' }, { id: 'nonzero', status: 'completed' });
+  const command = exitCode => entry(16, { type: 'commandExecution', status: 'completed', exitCode });
+  page.data.splice(2, 0, command(0));
+  const items = new Map([
+    ['later', [page.data[0], entry(20, { text: 'CB_STEPS_V1\n[x] Prepare\n[x] Run' })]],
+    ['nonzero', [command(7)]], ['stopped', []]
+  ]);
+  const request = connection.request.bind(connection);
+  connection.request = (method, p, ...rest) => {
+    if (method !== 'thread/items/list' || !items.has(p.turnId)) return request(method, p, ...rest);
+    const data = items.get(p.turnId).map(row => ({ ...row, turnId: p.turnId }));
+    return { promise: Promise.resolve({ result: { data, nextCursor: null } }) };
+  };
+  const first = (await open(scope)).structuredContent;
+  const second = { ...scope, turnId: 'later' };
+  assert.equal(first.historicalReportedSteps.length, 3);
+  assert.equal(first.verification.exitCode, 0);
+  assert.equal((await read(second)).structuredContent.historicalReportedSteps.length, 2);
+  const next = (await call('turn/start', { threadId, input: turnInput })).card.scope;
+  const { turnId } = next;
+  turns.unshift({ id: turnId, status: 'inProgress' });
+  const emit = (method, params) => connection.emit('notification', { method, params: { threadId, ...params } });
+  emit('thread/status/changed', { status: { type: 'active', activeFlags: [] } });
+  emit('turn/plan/updated', { turnId, plan: [{ step: 'Successor', status: 'inProgress' }] });
+  const fill = (end, from, to) => {
+    for (let i = from; i < to; i++) {
+      const item = { type: i < 29 ? 'commandExecution' : 'agentMessage', id: String(i) };
+      emit('item/started', { turnId, item });
+      emit('item/completed', { turnId, item: { ...item, status: 'completed' } });
+    }
+    for (let i = bridge.events.lastSequence(threadId); i < end; i++) {
+      if (i % 101 === 0) emit('thread/tokenUsage/updated', { turnId });
+      else emit('item/commandExecution/outputDelta', { ...(i % 17 && { turnId }), itemId: 'out', delta: 'x' });
+    }
+  };
+  fill(2525, 0, 21);
+  for (const last of [2525, 7021]) {
+    const window = bridge.events.read({ epoch: scope.epoch, threadId }).window;
+    assert.deepEqual(window, { first: last - 255, last });
+    const card = (await open(scope)).structuredContent;
+    for (const facts of [card, (await read({ ...scope, ...progressPosition(first) })).structuredContent,
+      (await read({ ...scope, ...progressPosition(card) })).structuredContent]) {
+      assert.deepEqual(facts.notices, ['gap']);
+      assert.equal(facts.status, 'completed');
+      assert.equal(facts.durationMs, 265620);
+      assert.equal(facts.planStale, true);
+      assert.equal(facts.historyGapExcluded, true);
+      assert.deepEqual(facts.historicalReportedSteps, first.historicalReportedSteps);
+      assert.deepEqual(facts.verification, { exitCode: 0, prior: true });
+      assert.equal(facts.report, undefined);
+    }
+    const previous = (await read(second)).structuredContent;
+    assert.equal(previous.historicalReportedSteps?.length, 2);
+    assert.equal(previous.verification, undefined);
+    const stopped = (await read({ ...scope, turnId: 'stopped' })).structuredContent;
+    assert.equal(stopped.status, 'interrupted');
+    assert.equal(stopped.verification?.exitCode, last === 7021 ? 0 : undefined);
+    const nonzero = (await read({ ...scope, turnId: 'nonzero' })).structuredContent;
+    assert.equal(nonzero.status, 'completed');
+    assert.deepEqual(nonzero.verification, { exitCode: 7, prior: true });
+    if (last === 2525) {
+      items.set('stopped', [command(0)]);
+      fill(7020, 21, 53);
+      connection.complete(threadId, turnId);
+      turns[0].status = 'completed';
+    }
+  }
+  assert.ok(reads.every(p => p.turnId === scope.turnId && p.limit === 8 && p.sortDirection === 'desc'));
+});
+
+test('dense history rechecks moving windows and rejects late clears during native reads', async t => {
+  for (const clear of [false, true]) {
+    const { scope, read, connection } = await historicalCard(t);
+    const next = { threadId: scope.threadId, turnId: 'later' };
+    rollReportWindow({ connection, scope: next });
+    const request = connection.request.bind(connection);
+    connection.request = (method, ...args) => {
+      const result = request(method, ...args);
+      if (method === 'thread/items/list') {
+        if (clear) connection.emit('notification', { method: 'turn/plan/updated',
+          params: { threadId: scope.threadId, turnId: scope.turnId, plan: [] } });
+        rollReportWindow({ connection, scope: next });
+      }
+      return result;
+    };
+    const facts = (await read(scope)).structuredContent;
+    assert.deepEqual(facts.notices, ['gap']);
+    assert.equal(facts.historicalReportedSteps?.length, clear ? undefined : 3);
+    assert.equal(facts.historyBlocked, clear ? 'windowChanged' : undefined);
+    assert.equal(facts.report, undefined);
+  }
+});
 
 test('historical prefix eviction by a successor keeps the original terminal list on open and refresh', async t => {
   const { bridge, connection, scope, page, entry, old, latest, open, read, call, start, a } = await historicalCard(t);
@@ -3032,6 +3212,8 @@ test('historical prefix eviction cannot bypass uncertain evidence, native priori
     assert.equal(facts.historyGapExcluded, undefined, problem);
     assert.equal(facts.report, undefined, problem);
     if (problem === 'unread') assert.ok(facts.notices.includes('eventMore'));
+    if (['partial', 'order', 'missing'].includes(problem)) assert.equal(facts.historyBlocked, 'nativeItems');
+    if (['unknown', 'clear', 'truncated'].includes(problem)) assert.equal(facts.historyBlocked, 'eventScope');
   }
 });
 
