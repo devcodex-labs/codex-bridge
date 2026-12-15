@@ -1384,9 +1384,9 @@ test('collaboration rules are a scoped local SDK read with the full initializati
   // Pin the complete public text to this revision, independently of the response digest.
   assert.equal(instructions.match(/Before ending each reply,/g)?.length, 1);
   assert.equal(reply.structuredContent.result.rules.match(/Before ending each reply,/g)?.length, 1);
-  assert.equal(Buffer.byteLength(instructions, 'utf8'), 36729);
-  assert.equal(digest, 'af147b1c00c731f36114a6733f7427c4140694264616540634088a0b04f7d7c3');
-  const expected = { epoch: before.epoch, state: 'ok', result: { revision: '6', digest, rules: instructions } };
+  assert.equal(Buffer.byteLength(instructions, 'utf8'), 37396);
+  assert.equal(digest, '83f93295a2211639762cdef7c34e00e316a21b5e502396b5e89be1cb5531b818');
+  const expected = { epoch: before.epoch, state: 'ok', result: { revision: '7', digest, rules: instructions } };
   assert.deepEqual(reply.structuredContent, expected);
   assert.deepEqual(JSON.parse(reply.content[0].text), expected);
   assert.deepEqual((await query({ ...scope, params: {} })).structuredContent, expected);
@@ -1554,8 +1554,12 @@ test('full MCP discovery retains all legacy tools and templates alongside the re
     'thread_admissions_card', 'thread_resources', 'progress_card', 'progress_read', 'progress_report',
     'approval_card', 'approval_read', 'approval_submit', 'interaction_card', 'interaction_read', 'interaction_answer'
   ].map(name => 'codex_' + name).sort());
-  for (const text of [client.getInstructions(), ...['codex_call', 'codex_task_registry'].map(name =>
-    tools.find(tool => tool.name === name).description)]) {
+  const description = name => tools.find(tool => tool.name === name).description;
+  assert.match(client.getInstructions().slice(0, 256), /"Report later" is async even for 1 step\. No card request needed\./);
+  assert.match(description('codex_call').slice(0, 512), /report when done.*one command with no binding.*No explicit card request needed.*eligible v2 card.*autoReport if allowed/);
+  assert.equal(description('codex_handoff_read').length, 512);
+  assert.equal(description('codex_handoff_save').length, 495);
+  for (const text of [client.getInstructions(), description('codex_call'), description('codex_task_registry')]) {
     assert.match(text, /omit expectedAdmissionGeneration\. Only bind takes expectedEpoch/);
     assert.equal(text.match(/After verified turn\/start acceptance for a tracked task/g)?.length, 1);
     assert.match(text, /Repeat exact lookup.*Reuse a matching lastTurnId or current handoff evidence/);

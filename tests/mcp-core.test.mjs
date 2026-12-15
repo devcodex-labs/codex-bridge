@@ -50,20 +50,23 @@ test('progress and approval cards fill their iframe and wrap long content at nar
 function assertCollaborationGuidance(instructions) {
   // Exercise short previews separately from the full initialization response.
   const short = instructions.slice(0, 256);
-  assert.match(short, /^Host independently judges need, ownership, requirements, architecture & acceptance\./);
-  assert.match(short, /Codex executes\. Bridge checks scope\./);
-  assert.match(short, /Read-only refresh\. Authorized writes only\. Never replay unknown writes\./);
+  assert.match(short, /^Host alone judges need\/owner\/specs\/architecture\/acceptance\./);
+  assert.match(short, /Codex runs\. Bridge checks scope\./);
+  assert.match(short, /Read-only refresh\. Authorized writes only\. No unknown write replay\./);
   assert.match(short, /One writer\./);
+  assert.match(short, /"Report later" is async even for 1 step\. No card request needed\./);
   const shared = instructions.slice(0, 384);
-  assert.match(shared, /User sets workflow\/order\/review count\/serial\/parallel\/stops\./);
-  assert.match(shared, /Match versioned requirements & candidate\./);
-  assert.match(shared, /Check actual input\/code\/diff\./);
+  assert.match(shared, /User sets flow\/order\/#reviews\/serial\/parallel\/stops\./);
+  assert.match(shared, /Match spec version\/candidate\./);
+  assert.match(shared, /Check real input\/code\/diff\./);
   const preview = instructions.slice(0, 512);
   assert.match(preview, /^[ -~]{512}$/);
+  assert.equal(instructions.indexOf(' For discovery first read'), 511);
   assert.match(preview, /Set roles\/scope\/exclusions\/counterexamples\./);
   assert.match(preview, /Readback != acceptance\./);
   assert.match(preview, /On change pause\/recheck\/reject stale\./);
-  assert.match(preview, /Applicable contracts first\. codex_query bridge\/collaboration_rules\./);
+  assert.match(preview, /Contracts first\. codex_query bridge\/collaboration_rules\./);
+  assert.match(instructions, /host independently analyzes requirements and architecture and judges acceptance/);
   assert.match(instructions, /Readback cannot prove acceptance\./);
   assert.match(instructions, /first collaboration, after changes or when context is uncertain.*older builds report missing support/);
   assert.match(instructions, /neither authority nor compliance\.\n\nBefore ending each reply,.*\n\nBefore proposing a solution/);
@@ -80,10 +83,21 @@ function assertCollaborationGuidance(instructions) {
   assert.match(instructions, /Threads do not automatically share context.*full authorized requirements/);
   assert.match(instructions, /unchanged authorization only in an active, capable host session.*Never promise unattended follow-up/);
   assert.match(instructions, /requirements revision and text digest, commit, tree and working changes\. Keep registry revision separate/);
-  assert.match(instructions, /Ordinary reads and single steps need no extra tracking/);
+  assert.match(instructions, /Ordinary reads need no project tracking/);
+  assert.match(instructions, /A single step by itself requires neither Plan mode nor project registration\. Async progress rules still apply/);
+  assert.doesNotMatch(instructions, /extra tracking is required for single steps|single steps need no extra tracking/);
   assert.match(instructions, /Link each role to its original Thread and Turn/);
   assert.match(instructions, /compare each actual input verbatim.*Check understanding separately/);
   assert.match(instructions, /Readers return evidence only.*Send changes to affected participants and verify again/);
+}
+
+function assertAsyncDispatch(description) {
+  assert.equal(description.indexOf(' "Start, end this reply'), 235);
+  assert.match(description.slice(0, 256), /codex_query bridge\/collaboration_rules\. "Start,/);
+  assert.match(description.slice(0, 384), /end this reply with an update, report when done" means async tracking even for one command with no binding\. No explicit card request needed\./);
+  assert.match(description.slice(0, 512), /^[ -~]{512}$/);
+  assert.match(description.slice(0, 512), /Check acceptance, live activity and pending requests\. Open one eligible v2 card if permitted\. Request autoReport if allowed\./);
+  assert.match(description, /Avoid redundant confirmation.*neither Plan mode nor project registration\. Async progress rules still apply/);
 }
 
 function assertProgressReportGuidance(guidance) {
@@ -91,7 +105,7 @@ function assertProgressReportGuidance(guidance) {
   assert.match(guidance, /decisions and blockers when user action is first needed.*failures needing user action.*safe check or recovery.*outcome is unknown.*only read-only checks/);
   assert.match(guidance, /verified ongoing Turn needing async tracking.*read-only refresh for that Turn even without a pending decision.*Respect user preferences/);
   assert.match(guidance, /Reuse an accessible progress card without duplicate controls.*open one only under the existing card rules.*Only if no usable card is available.*scoped host refresh button.*unsupported or unverified.*explain the limit.*short text option/);
-  assert.match(guidance, /successful open, app shell or report\.ref cannot prove the card is usable.*short read-only fallback in the first visible reply before the card.*Name the task when tracking several/);
+  assert.match(guidance, /successful open, app shell or report\.ref cannot prove the card is usable.*missing, unusable or unverified, or notice delivery is unknown.*task-specific read-only fallback in the visible reply from the start.*Check this Turn only.*Name the task when tracking several.*Never promise an automatic reply/);
   assert.match(guidance, /top refresh button updates only the card.*Answer refreshProgress with text or a table only for the original scope/);
   assert.match(guidance, /Never dispatch, rebind, open a card, resume or delegate on refresh.*blocking native requests retain priority in their own flows/);
   assert.match(guidance, /progress, interim and final reports concise.*current language.*Chinese in Chinese conversations/);
@@ -147,6 +161,7 @@ test('official MCP HTTP discovery, auth, four tools and reconnect', async t => {
   const { tools } = await a.listTools();
   assert.deepEqual(tools.map(x => x.name).sort(), ['codex_call', 'codex_query', 'codex_receive', 'codex_respond']);
   const description = name => tools.find(tool => tool.name === name).description;
+  assertAsyncDispatch(description('codex_call'));
   for (const name of ['codex_query', 'codex_call']) {
     const prefix = description(name).slice(0, 256);
     assert.match(prefix, /^Host checks intent, need, ownership, authorization, actual input and evidence\./);
@@ -164,7 +179,7 @@ test('official MCP HTTP discovery, auth, four tools and reconnect', async t => {
     assert.match(text, /resolve the original object first.*current intent, version, state and authorization.*Reject cancelled, superseded, expired or ambiguous choices.*Never apply an old choice to new work/);
     assert.match(text, /Continue authorized work without another prompt.*agreed limit.*native host controls last/);
     assert.match(text, /specific button.*single choice for alternatives.*multi-select only for independent compatible actions.*adjustment, deferral or cancellation/);
-    assert.match(text, /Require explicit submission for single and multiple choices.*only on selected options.*Clicking a single action button submits that action.*independent choices before any required final cards/);
+    assert.match(text, /Require explicit submission for single and multiple choices.*only on selected options.*Clicking a single action button submits that action.*independent choices before making any required final card calls/);
     assert.match(text, /Only a separate host action may pair a read with a named, already authorized step on the same task.*stopping point.*Recheck scope, authority, state and receipts first.*Never infer continuation from refreshProgress/);
     assert.match(text, /equivalent short text choices.*Only the explicit submitted selection.*defaults, dismissal, cancellation and unsubmitted choices grant nothing.*Never auto-submit/);
     assert.match(text, /original task, device, epoch, Thread, Turn, version, candidate, authority and receipt.*stale or repeated actions read-only.*Refresh only reads the original scope/);
@@ -393,13 +408,19 @@ test('MCP progress resource opens and refreshes only through read-only tools', a
     assert.match(guidance, /reportedSteps as an executor report for display only.*empty, stale or partial takes precedence/);
   }
   const receive = tools.find(tool => tool.name === 'codex_receive');
+  assertAsyncDispatch(call.description);
+  assert.match(card.description.slice(0, 256), /explicit historical viewing.*tracked task autoReport and its reportCheck/);
+  assert.match(card.description.slice(0, 384), /both device and admission checks.*Keep it fixed on refresh/);
+  assert.match(card.description.slice(0, 512), /Verify native acceptance first.*new async work, request autoReport on one eligible v2 card if allowed/);
   assert.match(receive.description, /pass nextCursor unchanged as cursor on the same Connector, epoch, Thread and admission.*RPC reads take no cursor/);
   assert.match(receive.description, /Never construct cursors or mix event cursors, progress cursor\/continuation pairs and native history positions/);
   assert.match(receive.description, /On rejection recheck scope.*Stop if changed or uncertain.*Recover read-only.*trusted original cursor.*omit cursor.*retained window.*gap and windowGap.*scoped native history.*Never redispatch/);
   const replyCheck = client.getInstructions().split('\n\n')[1];
   assert.ok(replyCheck.startsWith('Before ending each reply,'));
   for (const tool of [tools.find(tool => tool.name === 'codex_query'), call, receive, card, refresh]) {
+    assert.match(tool.description.slice(0, 512), /^[ -~]{512}$/, tool.name);
     assert.equal(tool.description.split(replyCheck).length, 2, tool.name);
+    assertProgressReportGuidance(tool.description);
   }
   for (const guidance of [client.getInstructions(), call.description, receive.description]) {
     assert.match(guidance, /Only an ok turn\/start receipt with a verified Turn ID tied to the original Connector, epoch and Thread/);
@@ -414,13 +435,17 @@ test('MCP progress resource opens and refreshes only through read-only tools', a
   }
   for (const guidance of [client.getInstructions(), call.description]) {
     assert.match(guidance, /5 seconds is a suggested budget, not a protocol limit/);
-    assert.match(guidance, /real user-visible text.*final content of that reply/);
+    assert.match(guidance, /long, unknown-duration or explicitly asynchronous work, do not wait out a sync budget/);
+    assert.match(guidance, /A blocking question, approval or form takes priority/);
     assert.match(guidance, /repeated delivery or click, retain the original confirmation and requestKey or operation receipt/);
     assert.match(guidance, /expired receipt or unknown outcome, check the original receipt and scoped history read-only/);
     assert.match(guidance, /Never allocate a fresh key or replay the same intent/);
     assert.match(guidance, /record the limitation and use the existing explicit authorization and read-only reconciliation flow/);
   }
   for (const guidance of [client.getInstructions(), call.description, card.description]) {
+    assert.match(guidance, /brief user-visible text.*verified acceptance\/state.*read-only fallback.*progress card calls last, once per Turn.*Inline cards appear before the generated reply regardless of call order.*Do not force placement/);
+    assert.doesNotMatch(guidance, /as the final content of that reply|rendering, placement or reuse/);
+    assert.match(guidance, /zero automatic cards for a verified terminal result.*explicit historical card viewing.*user permits cards.*no native interaction blocks it.*no card already covers that scope/);
     assert.match(guidance, /one bounded codex_progress_read on the original Connector/);
     assert.match(guidance, /Require activeTurnVerified: true with ready inProgress status and an exact scope, device and admission match/);
     assert.match(guidance, /Use scoped text if the field is missing or the evidence is uncertain/);
@@ -429,7 +454,7 @@ test('MCP progress resource opens and refreshes only through read-only tools', a
   assert.match(refresh.description, /verify activeTurnVerified: true on the exact original Connector/);
   assert.match(client.getInstructions(), /bottom refresh message requests text or a table.*Do not call codex_progress_card/);
   assert.match(client.getInstructions(), /A refresh does not authorize further work/);
-  for (const text of [client.getInstructions(), card.description, refresh.description]) assertProgressReportGuidance(text);
+  assertProgressReportGuidance(client.getInstructions());
   assert.match(client.getInstructions(), /After browser close or upstream reconnect, use list_pages and fresh page\/element IDs/);
   assert.match(client.getInstructions(), /each encoded stdio message at 8 MiB/);
   assert.match(client.getInstructions(), /Only link to genuinely accessible files/);
