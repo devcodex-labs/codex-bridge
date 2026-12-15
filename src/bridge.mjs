@@ -431,7 +431,11 @@ export class Bridge {
     // One bounded projection per admission. Never retain raw commentary or bypass event truncation.
     const snapshot = stepSnapshot(message);
     const prior = t.steps?.turnId === p.turnId ? t.steps.snapshot : undefined;
-    if (!snapshot) return;
+    if (!snapshot) {
+      if (prior?.reportedSteps && m.method === 'item/completed' &&
+          message.params.item?.text?.startsWith?.('CB_STEPS_V1')) t.steps.incomplete = true;
+      return;
+    }
     if (snapshot.reportedSteps && (prior?.plan || prior?.planTruncated)) {
       // The window can outlive this Turn's snapshot. Keep only provenance, off the public event.
       this.#nativeBeforeReport.set(message, { sequence: t.steps.sequence, truncated: !!prior.planTruncated,
@@ -1400,11 +1404,12 @@ export class Bridge {
       checkBinding();
     } : undefined;
     const progress = { admission, turnId, fromReceipt: resume?.rpcId };
-    let eventTail;
+    let eventTail, eventFirst;
     const { lastObservedActivity, ...view } = await readProgress(scope, args.cursor, {
       receive: async options => {
         const page = await this.receive(options);
         eventTail = page.window?.last;
+        eventFirst = page.window?.first;
         return page;
       },
       pending: () => { checkBinding(); return this.pending.list(threadId); },
@@ -1462,6 +1467,20 @@ export class Bridge {
       ...(overall && view.state === 'ready' && !view.terminalUnconfirmed && view.status !== 'unknown' &&
         !view.notices.includes('conflictingStatus') && !admission.isolation && { task, overall }),
       ...(activeTurnVerified && { activeTurnVerified: true }) };
+    // The signed position may still describe a lost interval. Recheck the
+    // independent admission snapshot on every read, never advance that position.
+    const steps = admission.steps;
+    if (activeTurnVerified && view.planStale && !view.planPartial && !view.planTruncated &&
+        steps?.turnId === turnId && !steps.incomplete && steps.sequence === view.stepSequence &&
+        steps.sequence < eventFirst && eventTail === this.events.lastSequence(threadId) &&
+        this.events.reportPrefix(threadId, turnId) === 'evicted' && view.notices.every(code => code === 'gap') &&
+        !this.#reportPending(threadId) && eligible()) {
+      const { plan, reportedSteps, planPartial } = steps.snapshot;
+      if (!planPartial && (plan?.length || reportedSteps?.length)) {
+        Object.assign(result, steps.snapshot, { stepsRecovered: true });
+        delete result.planStale;
+      }
+    }
     const r = admission.report;
     if (prefix && matches && activeTurnVerified && view.notices.length === 1 && view.continuation &&
         r?.turnId === turnId && r.state === 'eligible' && !r.fault && !r.completed && !admission.starting &&

@@ -1045,8 +1045,10 @@
       lastReadTick = performance.now();
       lastReadSource = readSource;
     }
+    const recovered = verified && data.status === 'inProgress' && data.stepsRecovered === true &&
+      number(data.stepSequence) && equalJson(data.notices, ['gap']) && (Array.isArray(data.plan) || validReport);
     const planStale = planTruncated || data.planStale === true || (data.plan === undefined && !!view?.plan) ||
-      (!!reportedSteps && !validReport) || facts.some(n => activityEvidenceWarnings.has(n));
+      (!!reportedSteps && !validReport) || (!recovered && facts.some(n => activityEvidenceWarnings.has(n)));
     const planPartial = Array.isArray(data.plan) ? data.planPartial === true || plan.length !== data.plan.length ||
       data.plan.some(item => typeof item?.step === 'string' && item.step.length > 180) : validReport ? data.planPartial === true : view?.planPartial;
     const stepChange = continuous && verified && status === 'inProgress' && !planStale && !planPartial &&

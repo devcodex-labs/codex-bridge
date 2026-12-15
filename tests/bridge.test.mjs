@@ -2331,6 +2331,63 @@ test('progress SDK keeps the read report until the page with its replacement', a
   assert.deepEqual((await next(after)).reportedSteps, after.reportedSteps);
 });
 
+for (const kind of ['plan', 'reportedSteps']) {
+  test('bound step recovery rechecks the latest complete evicted ' + kind, async t => {
+    const events = [...protocol.events, 'item/agentMessage/delta', 'turn/plan/updated'];
+    const { bridge, connection, a, start, call } = await fixture(t, {
+      deviceId: 'a'.repeat(64), nativeProtocol: { ...protocol, events, notification: m => events.includes(m) }
+    });
+    const threadId = await start(a);
+    const begin = async () => (await call('turn/start', { threadId, input: turnInput })).card.scope;
+    const scope = await begin();
+    const { open, read } = await progressSdk(t, bridge);
+    const emit = (method, params) => connection.emit('notification', { method, params: { ...scope, ...params } });
+    const list = step => kind === 'plan' ? emit('turn/plan/updated', { plan: [{ step, status: 'inProgress' }] })
+      : emit('item/completed', { item: { type: 'agentMessage', phase: 'commentary', id: step,
+        text: 'CB_STEPS_V1\n[>] ' + step } });
+    list('First');
+    const old = (await open(scope)).structuredContent;
+    list('Second');
+    rollReportWindow({ connection, scope });
+    const latest = async prior => (await read({ ...scope, ...(prior && progressPosition(prior)) })).structuredContent;
+    const refreshed = await latest(old);
+    for (const page of [refreshed, await latest()]) {
+      assert.deepEqual(page.notices, ['gap']);
+      assert.equal(page[kind][0].step, 'Second');
+      assert.ok(page.stepSequence > old.stepSequence);
+      assert.equal(page.activeTurnVerified, true);
+      assert.equal(page.stepsRecovered, true);
+      assert.equal(page.planStale, undefined);
+      assert.notEqual(page.activity?.state, 'current');
+    }
+    assert.equal((await latest(refreshed)).planStale, undefined);
+    if (kind === 'reportedSteps') list('Invalid/label');
+    else emit('turn/plan/updated', { plan: Array(9).fill({ step: 'Partial', status: 'pending' }) });
+    rollReportWindow({ connection, scope });
+    const incomplete = await latest(refreshed);
+    assert.equal(incomplete.stepsRecovered, undefined);
+    assert.equal(incomplete.planStale, true);
+    list('Third');
+    rollReportWindow({ connection, scope });
+    for (let i = 0; i < 60; i++) emit('turn/diff/updated', {});
+    const unread = await latest();
+    assert.ok(unread.notices.includes('eventMore'));
+    assert.equal(unread.stepsRecovered, undefined);
+    assert.equal(unread.planStale, true);
+    bridge.events.append({ method: 'bridge/eventGap', params: scope }, { gap: true });
+    rollReportWindow({ connection, scope });
+    const uncertain = await latest(unread);
+    assert.equal(uncertain.stepsRecovered, undefined);
+    assert.equal(uncertain.planStale, true);
+    connection.complete(threadId, scope.turnId);
+    const successor = await begin();
+    const other = (await read(successor)).structuredContent;
+    assert.equal(other.stepsRecovered, undefined);
+    assert.equal(other[kind], undefined);
+    assert.equal((await read({ ...successor, ...progressPosition(refreshed) })).isError, true);
+  });
+}
+
 test('progress SDK recovers complete steps read after a window gap only on a clean follow-up', async t => {
   const events = [...protocol.events, 'item/agentMessage/delta', 'turn/plan/updated'];
   const { bridge, connection, a, start, call } = await fixture(t, {

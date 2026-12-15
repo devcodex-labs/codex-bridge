@@ -3343,6 +3343,25 @@ for (const source of ['plan', 'reportedSteps']) {
   });
 }
 
+test('bound step recovery keeps event warnings and cannot verify the Turn or old command evidence', async t => {
+  const host = await openProgress(t, undefined, progressResult({ plan: progressIntentPlan, stepSequence: 1 }));
+  const facts = { plan: [{ step: 'Review', status: 'inProgress' }], stepSequence: 9, stepsRecovered: true,
+    verification: { exitCode: 0, prior: true }, notices: ['gap'] };
+  const n = id => host.nodes.get(id);
+  await refreshProgressCard(host, facts);
+  assert.equal(n('stage').textContent, 'Review');
+  assert.match(n('alerts').textContent, /缺口/);
+  assert.match(n('verification').textContent, /此前/);
+  for (const flags of [{ activeTurnVerified: false }, { planStale: true }, { notices: ['gap', 'eventMore'] },
+    { notices: ['gap', 'eventTruncated'] }, { stepsRecovered: undefined }, { stepSequence: 2 }]) {
+    const data = { ...facts, ...flags };
+    if (data.stepsRecovered === undefined) delete data.stepsRecovered;
+    await refreshProgressCard(host, data);
+    assert.equal(n('planCount').hidden, true);
+    assert.doesNotMatch(n('stage').textContent, /Review/);
+  }
+});
+
 test('live step evidence ages command results independently of task acceptance and actions', async t => {
   const host = await openProgress(t, undefined, progressResult({ plan: progressIntentPlan,
     verification: { exitCode: 0 } }), noticeCapabilities);
