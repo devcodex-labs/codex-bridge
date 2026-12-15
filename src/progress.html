@@ -317,6 +317,11 @@
     language: ['Language', '语言'], refresh: ['Report in chat', '在对话中汇报'],
     refreshCard: ['Refresh Progress', '刷新进度'],
     messageRefreshHint: ['Read-only report. No new work.', '仅请求只读汇报，不派发任务。'],
+    resultPrompt: [
+      'Use read-only history on the original Connector. Verify scope and disclosure permission. Show this Turn’s verified final result and command exit codes in chat. State any gaps and stop. No new work, writes or cards.',
+      '仅读取原连接的只读历史，核实作用域和披露权限。在对话中展示本轮已核实的最终结果及命令退出码，说明缺证并停止。不派发任务、不写入、不开卡。'
+    ],
+    resultAccepted: ['Host received the request. Check the chat for the result.', '宿主已收到请求，请在对话中核对结果。'],
     reportPrompt: [
       'Report in this chat using only read-only queries. On the original Connector and device, verify the exact epoch, Thread, Turn and admission generation below with codex_progress_read. Stop and explain if unverified. Check the latest scoped native events and history. ' +
       'No new cards, codex_progress_card, dispatch, redispatch, resume, steer, new Threads or Turns, binding changes or other writes. This message does not refresh the card or authorize work. ' +
@@ -876,7 +881,8 @@
     if (!actions.includes('interrupt')) interruptArmed = false;
     if (!actions.includes('supplement')) supplementOpen = false;
     actionNodes.actionArea.hidden = !actions.length;
-    actionNodes.actionStatus.textContent = actionStatus && lastIntent !== 'refreshProgress' ? label(actionStatus) : supported ? '' : label('actionFallback');
+    const status = lastIntent === 'viewResult' && actionStatus === 'actionAccepted' ? 'resultAccepted' : actionStatus;
+    actionNodes.actionStatus.textContent = status && lastIntent !== 'refreshProgress' ? label(status) : supported ? '' : label('actionFallback');
     for (const name of actionNames) {
       const button = actionNodes[name];
       button.textContent = label(name);
@@ -897,6 +903,8 @@
         !canReport ? 'messageRefreshUnavailable' : lastIntent === 'refreshProgress' && actionStatus ?
           (actionStatus === 'actionAccepted' ? 'messageRefreshAccepted' : actionStatus) : 'messageRefreshHint');
   }
+  const received = ack => record(ack) && Object.keys(ack).every(key => key === 'isError') &&
+    (ack.isError === undefined || ack.isError === false);
   async function sendIntent(name) {
     if (busy && notice) stopNotice();
     if (busy || closed || blocked || !binding || !record(hostCapabilities?.message?.text) || actionStatus === 'actionUnknown' ||
@@ -910,13 +918,13 @@
     render();
     try {
       const intent = { action: name, scope: { ...scope, ...binding }, ...(text && { instruction: text }) };
-      const prompt = name === 'refreshProgress'
-        ? label('reportPrompt')
+      const prompt = name === 'refreshProgress' ? label('reportPrompt') : name === 'viewResult' ? label('resultPrompt')
         : 'Codex Bridge progress card intent. Verify scope and authorization before acting.';
       const result = await ask('ui/message', { role: 'user', content: [{ type: 'text', text:
         prompt + '\n' + JSON.stringify(intent) }] });
-      actionStatus = result?.isError === true ? 'actionRejected' : record(result) &&
-        (result.isError === undefined || result.isError === false) ? 'actionAccepted' : 'actionUnknown';
+      const acknowledged = name === 'viewResult' || name === 'refreshProgress' ? received(result) :
+        record(result) && (result.isError === undefined || result.isError === false);
+      actionStatus = result?.isError === true ? 'actionRejected' : acknowledged ? 'actionAccepted' : 'actionUnknown';
       if (name === 'supplement' && actionStatus === 'actionAccepted') supplementOpen = false;
     } catch (error) {
       actionStatus = ['rpcUnavailable', 'rpcParameters', 'hostUnavailable'].includes(error.message) ? 'actionRejected' : 'actionUnknown';
@@ -1291,8 +1299,7 @@
     try {
       const ack = await noticeRequest('ui/message', { role: 'user', content: [{ type: 'text', text }] });
       noticeStatus = ack?.isError === true ? 'noticeRejected' :
-        record(ack) && Object.keys(ack).every(key => key === 'isError') &&
-        (ack.isError === undefined || ack.isError === false) ? 'noticeReceived' : 'noticeUnknown';
+        received(ack) ? 'noticeReceived' : 'noticeUnknown';
     } catch { noticeStatus = 'noticeUnknown'; }
   }
   async function checkNotice(data, initial, periodic, generation, started) {

@@ -169,6 +169,7 @@ test('official MCP HTTP discovery, auth, four tools and reconnect', async t => {
   }
   for (const text of [advisory, description('codex_call')]) {
     assert.match(text, /cloud browser.*embedded browser.*device CLI.*Chrome extension needs separate authorization/);
+    assert.ok(/browser location.*configuration.*running instance.*verified page action.*site restrictions/.test(text));
   }
   for (const name of ['codex_query', 'codex_call']) {
     const prefix = description(name).slice(0, 256);
@@ -1010,6 +1011,30 @@ test('progress v2 shows only validated registration and claim outcomes without l
   }
 });
 
+test('visible timers require a fresh active read after even a short hidden period', async t => {
+  for (const first of ['completed', 'inProgress']) {
+    const host = await registeredCard(t);
+    host.setVisibility('hidden');
+    host.setVisibility('visible');
+    await noticeCycle(host, { status: first });
+    assert.equal(noticeCalls(host).length, 1);
+    assert.equal(messagesSent(host).length, 0);
+    if (first === 'completed') {
+      assert.equal(host.timerCount(60_000), 0);
+      assert.match(noticeText(host), /已登记.*未申请发送许可/);
+    } else {
+      await noticeCycle(host, { status: 'completed' });
+      assert.equal(noticeCalls(host).length, 2);
+      assert.equal(latestRequest(host).params.arguments.operation, 'claim');
+      host.expireTimer(25_000);
+      await uiTick();
+      assert.match(noticeText(host), /发送许可结果未知/);
+      assert.equal(messagesSent(host).length, 0);
+      assert.equal(host.timerCount(60_000), 0);
+    }
+  }
+});
+
 test('manual, hidden, late and conflicting progress never trigger a claim, verified new cycles still can', async t => {
   for (const mode of ['manual', 'hidden', 'late', 'failed', 'interrupted', 'conflict', 'waiting']) {
     const host = await registeredCard(t);
@@ -1541,6 +1566,29 @@ test('progress actions expose pending, terminal and read-only recovery without d
     await sending;
     assert.deepEqual(host.sent.map(entry => entry.message.method), ['ui/initialize', 'ui/notifications/initialized', 'tools/call', 'ui/message', undefined]);
     assert.equal(host.nodes.get(button).hidden, true);
+  }
+});
+
+test('view result requests only the original outcome and distinguishes ambiguous receipt from chat reporting', async t => {
+  for (const locale of ['en', 'zh-CN']) {
+    const host = await openProgress(t, undefined, progressResult({ status: 'completed' }), noticeCapabilities);
+    host.selectLanguage(locale);
+    const viewing = host.click('viewResult');
+    const [prompt, intent] = latestRequest(host).params.content[0].text.split('\n');
+    assert.deepEqual(JSON.parse(intent), { action: 'viewResult', scope: boundProgressScope });
+    assert.match(prompt, locale === 'en' ? /read-only.*final result.*exit codes.*no new work/i : /只读.*最终结果.*退出码.*不派发/);
+    await respondToCard(host, { isError: false });
+    await viewing;
+    assert.match(host.nodes.get('actionStatus').textContent, /chat for the result|对话中核对结果/);
+    assert.equal(messagesSent(host).length, 1);
+    const reporting = host.click('messageRefresh');
+    assert.match(latestRequest(host).params.content[0].text, /refreshProgress/);
+    await respondToCard(host, { isError: false, unknown: true });
+    await reporting;
+    assert.match(host.nodes.get('messageRefreshStatus').textContent, /unknown|未知/i);
+    assert.equal(messagesSent(host).length, 2);
+    assert.equal(host.nodes.get('messageRefresh').disabled, true);
+    assert.equal(host.nodes.get('refresh').disabled, false);
   }
 });
 

@@ -63,7 +63,7 @@ R20-B1 covers Bridge's contract. It passes and pins supported local sandbox, app
 
 ## Optional browser capability
 
-Native Codex owns Chrome MCP tool discovery and execution. Bridge supplies advisory selection guidance for Dedicated and Headless and a local inventory check through the Windows doctor. Native MCP status and tool RPCs stay outside the public allowlist. The doctor checks fixed local entry metadata using `codex mcp list --json`, without starting a browser or inspecting a profile. Configuration, entry availability, native discovery and runtime health are separate facts. User-owned entries take precedence. [Local configuration preview](en/windows-workspace.md#optional-chrome-mcp)
+Native Codex owns Chrome MCP tool discovery and execution. Bridge supplies advisory selection guidance for Dedicated and Headless and a local inventory check through the Windows doctor. Native MCP status and tool RPCs stay outside the public allowlist. The doctor checks fixed local entry metadata using `codex mcp list --json`, without starting a browser or inspecting a profile. Check the browser location, configuration, entry availability, native discovery and running instance separately. Verify the requested action from the page result. Report site restrictions separately, including sign-in requirements. User-owned entries take precedence. [Local configuration preview](en/windows-workspace.md#optional-chrome-mcp)
 
 ## Threads, events and approval
 
@@ -94,6 +94,8 @@ From the first report on a verified running Turn that needs asynchronous trackin
 The top **Refresh Progress** control reads the exact epoch, Thread and Turn through `codex_progress_read`, using the card's own continuation. Event reads use `waitMs: 0` and history reads are bounded. Visible supported cards can start separate reads every 60 seconds. They hold no server request or stream open between checks. Hidden, terminal, closed and expired cards stop automatic refresh. A valid terminal card remains manually refreshable. An expired epoch or invalid checkpoint displays recovery guidance and cannot launch a new task.
 
 For ordinary progress, interim updates and final reports, use concise language suited to the user and task. Use Chinese in Chinese conversations. Separate verified native status from engineering acceptance. Summarize completed, current and remaining work, key evidence, unknowns, blockers, risks, next steps and required user actions as applicable. Keep raw tool inputs and results, JSON, logs, diffs, code, internal markers, diagnostics and intermediate notes out of the report. Only provide necessary, bounded, authorized and redacted technical evidence on an explicit request for diagnostics. Never disclose secrets.
+
+On a completed Turn, **View result** asks the host to read that Turn’s verified final result and command exit codes in chat. It authorizes no new work. For either chat request, an ambiguous receipt leaves delivery unknown. Check the conversation before acting again.
 
 The bottom **Report in chat** button requires host text support and a verified device and admission binding. It sends one `ui/message` text with a localized request and the original scope. The host checks the original Connector, device, epoch, Thread, Turn and admission generation and returns text or a table including verified pending requests. It must avoid calling `codex_progress_card`, opening any new card or Turn, or writing. Acknowledgement confirms receipt only. The iframe updates through its existing read path.
 
