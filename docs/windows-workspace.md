@@ -10,7 +10,9 @@ Windows 11 上使用 PowerShell 7.2+、带 npm 的 Node.js 22.13+ 和已登录�
 
 在 PowerShell 中执行 `npm install -g @devcodex/codex-bridge`，再用 `codex-bridge --version` 核对版本。下文使用安装后的 `codex-bridge` 命令。
 
-从 Git 仓库根目录先执行 `npm ci`。启动用 `npm run start`，前台用 `npm run start -- --foreground`。已有独立配置时可用 `npm run status -- --config "./bridge-config.json"` 查询。[源码命令](../README.zh-CN.md#commands)确保 PATH 中有 Git。
+从源码运行时，先确保 PATH 中有 Git。在仓库根目录执行 `npm ci`，随后用 `npm run start` 或 `npm run start -- --foreground`。在同一仓库使用 `npm run status`、`npm run doctor`、`npm run stop` 和 `npm run restart`。已有独立配置时可用 `npm run status -- --config "./bridge-config.json"` 查询。[源码命令](../README.zh-CN.md#commands)
+
+先用默认只读工作区验证。若有配置，请先核对原设置。首次检查跳过 `config edit`。文件缺失时，v1.1.2 标签版会创建完全访问模板，源码候选会创建 `{}`。两者都显示 1.1.2，请对照运行构建和可用工具。
 
 ### 首次连接
 
@@ -24,17 +26,16 @@ Windows 11 上使用 PowerShell 7.2+、带 npm 的 Node.js 22.13+ 和已登录�
    | 查看状态 | `codex-bridge status` |
    | 本机诊断 | `codex-bridge doctor` |
 
-   首次启动时，在本机输入 Tunnel ID 和以 `*` 遮罩显示的 Key。使用独立 Tunnel，或确认同一 Tunnel 的其他 Runtime 均已停止。启动器等待成功轮询并确认临时 Runtime 归属，清理临时进程及监听后保存凭据，再启动 Bridge。使用 `--config` 时请全程选择同一文件。
+   首次启动前，核对 Tunnel 为本机独用，或同一 Tunnel 的其他 Runtime 均已停止。确认后在本机提示下输入小写 `yes`，再输入 Tunnel ID 和以 `*` 遮罩显示的 Runtime Key。启动器等待成功轮询并核实临时 Runtime 归属，清理验证资源，保存凭据后启动 Bridge。使用 `--config` 时请全程选择同一文件。
 
 #### 在 ChatGPT 中连接 Codex Bridge
 
-在 ChatGPT 网页版切换到目标工作区，打开 [Plugins](https://chatgpt.com/plugins)。当前 Plugins 界面可以直接创建，无需先开启 Developer Mode。如果工作区仍显示旧版 **Apps** 界面，请参考 OpenAI 帮助中的旧版流程。具体入口取决于账号及工作区权限。
-
-Business 工作区由管理员或所有者创建和发布自定义 MCP 插件。Enterprise/Edu 的管理员和所有者可以创建、测试和发布，管理员可通过 RBAC 授权指定成员创建。Pro 的自定义 MCP 连接限于 read/fetch。完整 MCP 工具能力需要网页版 Business、Enterprise 或 Edu，并受当前工作区权限和政策约束。
+在 ChatGPT 网页版切换到目标工作区，打开 [Plugins](https://chatgpt.com/plugins)。以下步骤对应 Plugins 界面。如入口不同，请查阅工作区的设置说明。向工作区管理员核对谁可以创建、启用和调用私有 MCP 工具。以目标客户端实际允许的工具为准，不能仅凭套餐名称判断。
 
 1. Bridge 运行后，选择 **+** → **Add custom MCP server**。名称可填 **Codex Bridge (private)**，描述可填「在已授权的项目目录使用本机 Codex」。
 2. 在 **Connection** 中选择 **Tunnel**。选择已关联到该工作区且获授权的 Secure MCP Tunnel，或在 Tunnel 字段输入其实际 `tunnel_id`（`tunnel_<your-id>` 是占位符）。插件表单中的认证选择 **No authentication**。本机 Runtime 会为工具发现和调用附加 `X-Codex-Bridge-Token`，Bridge 会校验该请求头。
-3. 阅读风险提示，接受后选择 **Create as a plugin**。检查发现的工具，并按工作区要求启用私有插件。打开新对话，选用该插件，或在界面支持时通过 `@` 提及它。请 ChatGPT 用 `codex_query` 调用 `{"method":"bridge/status"}`。返回 `ready: true` 表明从 ChatGPT 到 Bridge 的链路已就绪。本机 status 和 doctor 仅检查本机组件和 Tunnel 轮询。
+3. 阅读风险提示，接受后选择 **Create as a plugin**。按工作区要求启用私有插件。打开新对话，选用该插件或在界面支持时提及它。请 ChatGPT 用 `codex_query` 调用 `{"method":"bridge/status"}`，确认目标设备及 `ready: true`。仅靠本机诊断无法确认这一点。
+4. **验证一条命令。** 即使只打印文字，启动轮次也需宿主允许 `codex_call`。请在允许的工作区仅运行 `Write-Output 'BRIDGE-HELLO'`，核对实际命令输出 `BRIDGE-HELLO`、退出码 0 和同一轮的原生终态 `completed`。证据缺失时，只查原轮次历史和待处理请求，不重复派发。
 
 Runtime Key 只在本机 Bridge 的 `start` 或 `configure` 流程中输入。不要把它填进 ChatGPT 表单、发到聊天中或放入截图。MCP 默认使用无会话的 Streamable HTTP，监听 `http://127.0.0.1:8765/mcp`。保留本机回环监听，在 ChatGPT 中选择 Tunnel，不要填 localhost URL 或开放公网端口来连接。
 
@@ -46,11 +47,13 @@ Runtime Key 只在本机 Bridge 的 `start` 或 `configure` 流程中输入。�
 
 - **设置入口缺失或权限不足：** 请 Platform 组织所有者或 RBAC 管理员核对组织与对应权限。Runtime poll 返回 403 时，核对受限密钥的 **Read + Use** 和密钥主体对该 Tunnel 的访问。ChatGPT 自定义 MCP 权限或安全限制请向工作区管理员核实。
 - **ChatGPT 中找不到 Tunnel：** 确认已切换至目标工作区，Platform Tunnels 已列出该工作区关联，且创建插件的操作者有 **Read + Use**。只有 Platform 组织关联时，工作区列表可能为空。如果企业组织与工作区无法通过现有设置完成关联，请联系 OpenAI 客户团队，询问经审核的关联方式。 [Secure MCP Tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels#associate-tunnels-with-the-right-organizations-and-workspaces)
-- **连接或工具发现失败：** 凭据未保存时，检查 Tunnel ID、Runtime 密钥权限，以及默认控制平面是否可出站访问 `api.openai.com:443`。若 `doctor` 失败，先看本机组件和 Runtime 的诊断结果。若它通过但 `bridge/status` 失败，确认托管实例仍在运行，私有插件在目标工作区已启用，Tunnel ID 和认证选项与上述步骤一致。恢复连接后刷新插件工具。`doctor` 通过只说明本机检查通过。
+- **连接或工具发现失败。** 核对到 `api.openai.com:443` 的出站 HTTPS、受限密钥的 Tunnel 权限、运行实例和所选插件。本机 `doctor` 通过但状态查询失败时，核对工作区和 Tunnel 选择。只有任务启动失败时，检查 `codex_call` 权限。保留本机文件权限、沙箱和审批设置，继续操作前先核查原回执。
 
 更换凭据前先核对任务和审批，停止对应实例，再运行 `codex-bridge configure`。命令验证并保存新凭据，随后后台启动。凭据提交前失败会保留现有凭据。提交结果未知时先核实持久记录。非交互时，通过本机环境提供完整的 `CONTROL_PLANE_TUNNEL_ID` 与 `CONTROL_PLANE_API_KEY` 对。后续启动、重启和登录自启使用保存的凭据。
 
 ### 管理运行实例
+
+宿主支持时，可见卡片每 60 秒计划一次读取，隐藏暂停，核实终态后停止。仅源码候选中符合条件且已登记的 v2 卡片可在定时检查核实原生完成后请求一次只读汇报。手动刷新不会触发领取。送达不明时可回复“只读核对本轮进度，不继续执行”。后台答复没有必达保证。
 
 在 ChatGPT 中通过卡片顶部 **刷新进度** 原地读取原 Turn。宿主支持卡片消息时，底部按钮请求正文汇报。宿主须只读处理，禁止新增卡片或 Turn。实际送达及工具轨迹需在所用宿主核实。跟进时沿用原项目和任务键。 [宿主路由与进度](architecture.zh-CN.md#chat-只读进度)
 
@@ -109,6 +112,8 @@ Runtime Key 只在本机 Bridge 的 `start` 或 `configure` 流程中输入。�
 编辑 `%LOCALAPPDATA%/CodexBridge/config.json` 或显式指定的配置文件，就能指定 Codex 可以操作的项目目录。目录授权由 Windows 本机配置。远程对话用 `cwd` 选择已授权的目录。
 
 ## 可选 Chrome MCP
+
+先确认浏览器在哪里运行。ChatGPT 可能提供云端浏览器，桌面客户端可能提供内置浏览器。两者都不会让独立 CLI 获得日常 Chrome 的访问权。扩展需要另行取得目标配置和标签页的权限。Windows 上的 Codex 可选用独立配置的可见 `chrome_dedicated`，或在明确要求隔离且无需人工交互时选用 `chrome_headless`。遇到登录时暂停交给用户，切换配置前先征得授权。
 
 `codex-bridge doctor` 的浏览器部分在本机只读执行 `codex mcp list --json`，报告标准条目缺失、禁用、冲突或已配置，以及可识别的本地入口是否存在。检查包版本，并核对 npm lock 中是否记录预期 registry 地址和完整性字段。它不认证已安装文件。条目与文件存在不代表原生已发现工具或浏览器健康。浏览器诊断不影响核心 doctor 退出码或 Bridge 启动。临时 npm 缓存中的入口可能失效。
 
@@ -248,6 +253,8 @@ Windows 上使用 `workspace-write` 时，先在 Codex 原生配置中启用[受
 
 ### 在 ChatGPT 中为任务选择设置
 
+调整 ChatGPT 推理档位不会改变设备模型、强度、Plan 或 Default 模式或任务绑定。优先按你最新的明确选择，其次沿用已确认的阶段设置。其余情况保留原 Thread 参数，新 Thread 使用设备默认值。无需因调整对话设置重发任务。
+
 通过 `model/list` 选择模型及支持的推理强度。用 `turn/start` 发送 `model` 与 `effort`，设置用于当前 Turn 并成为同一 Thread 后续 Turn 的默认值。`turn/steer` 不修改它们。选择 Plan 前，先在 `bridge/status.methods` 中检查是否有 `collaborationMode/list`。上述本机模型偏好仍用于新建 Thread。[请求示例和模式行为](architecture.zh-CN.md#选择模型推理强度与协作模式)
 
 ## 在 ChatGPT 会话里处理审批
@@ -308,7 +315,7 @@ H05 无副作用命令未产生人工审批，H07 本机 TTY 正向验收并入 
 1. 先核对在途任务和挂起审批。按原配置停止旧实例。托管模式用 `codex-bridge stop`，前台模式在原终端按 Ctrl+C。保存新配置后重新执行 `codex-bridge start`。
 2. 核对配置中的 `allowedRoots` 或默认工作区，按同一配置用 `codex-bridge status` 和 `codex-bridge doctor` 检查就绪状态与沙箱。
 3. 在 ChatGPT 中用 `codex_query` 调用 `bridge/status`，确认 `ready: true` 和已配置的字段。`tempArtifactsDir` 显示临时产物根目录，省略时为 `null`。`workspace-write` 还会显示 `workspaceWrite.networkAccess`。后续请求使用新的 `epoch`。
-4. 用 `codex_query` 调用 `thread/list`，在 `params.cwd` 中传入该目录，核对返回的历史会话。空的 `result.data` 表示该目录下没有可见的匹配记录。请 ChatGPT 在该目录只读运行 `Write-Output 'BRIDGE-HELLO'`，核对原命令输出和同一轮完成回执。
+4. 用 `thread/list` 查询所选目录。结果为空只说明没有可见的匹配记录。回查旧任务时，核实原设备、绑定和范围内的原生历史。启动只读检查前，先确认宿主允许 `codex_call`，再执行一次[首条任务](#在-chatgpt-中连接-codex-bridge)，核实输出、终态和退出码。
 
 ```json
 {

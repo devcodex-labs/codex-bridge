@@ -163,6 +163,13 @@ test('official MCP HTTP discovery, auth, four tools and reconnect', async t => {
   assert.deepEqual(tools.map(x => x.name).sort(), ['codex_call', 'codex_query', 'codex_receive', 'codex_respond']);
   const description = name => tools.find(tool => tool.name === name).description;
   assertAsyncDispatch(description('codex_call'));
+  for (const text of [advisory, description('codex_query'), description('codex_call')]) {
+    assert.match(text, /ready bridge\/status confirms a read.*host permits codex_call.*read-only command/);
+    assert.match(text, /local sandbox and approvals intact.*actual output, exit code and terminal state on the same Turn/);
+  }
+  for (const text of [advisory, description('codex_call')]) {
+    assert.match(text, /cloud browser.*embedded browser.*device CLI.*Chrome extension needs separate authorization/);
+  }
   for (const name of ['codex_query', 'codex_call']) {
     const prefix = description(name).slice(0, 256);
     assert.match(prefix, /^Host checks intent, need, ownership, authorization, actual input and evidence\./);
@@ -365,6 +372,7 @@ test('MCP progress resource opens and refreshes only through read-only tools', a
     assert.equal(text.match(/Before ending each reply,/g)?.length, 1);
     assert.equal(text.match(/Codex Bridge automatic result notice v1/g)?.length, 1);
     assert.match(text, /autoReport.*user preferences.*historical opens.*Only native completed/);
+    assert.match(text, /on-time 60-second check on a visible card may claim.*manual refresh cannot trigger.*Never promise background delivery/);
     assert.match(text, /From the first reply.*autoReport is a request only.*report\.version and report\.ref identify a candidate only/);
     assert.match(text, /only after a matching armed response to arm and a verified lease.*Without an offer stay manual.*Hidden _meta cannot prove an offer is missing.*Never disclose offer or lease/);
     assert.match(text, /granted claim or matching reportCheck claimed proves only permission for one attempt.*no public armed check.*unverified result cannot rule out registration/);
@@ -520,6 +528,20 @@ test('MCP progress resource opens and refreshes only through read-only tools', a
   assert.deepEqual(seen, [scope, checkpoint, bound, bound,
     ...progressIntentLayouts.map(() => scope)]);
   assert.equal(tools.some(t => t.name === 'codex_approval_card'), false);
+});
+
+test('English and Chinese setup guides distinguish discovery, dispatch and same-Turn verification', async () => {
+  for (const file of ['README.md', 'README.zh-CN.md', 'docs/en/windows-workspace.md', 'docs/windows-workspace.md']) {
+    const guide = await readFile(new URL('../' + file, import.meta.url), 'utf8');
+    for (const key of ['npm ci', 'npm run start', 'npm run stop', 'npm run restart',
+      'settings/organization/tunnels', 'settings/organization/api-keys', 'Tunnels Read + Use',
+      'CODEX_BRIDGE_TOKEN', 'X-Codex-Bridge-Token', 'codex_query', 'bridge/status', 'ready: true']) {
+      assert.ok(guide.includes(key), file + ' missing ' + key);
+    }
+    const check = guide.split('\n').find(line => line.includes('BRIDGE-HELLO'));
+    assert.match(check, /codex_call.*Write-Output 'BRIDGE-HELLO'.*BRIDGE-HELLO.*(?:exit code|退出码) 0.*completed/, file);
+    assert.match(guide, /60 (?:seconds|秒)/, file);
+  }
 });
 
 test('package inventory and deployment fingerprint include the shared collaboration rules', async t => {

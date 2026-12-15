@@ -1,7 +1,7 @@
 import { createServer } from 'node:http';
 import { timingSafeEqual } from 'node:crypto';
 import {
-  actions, automaticReport, collaborationInstructions, deviceGuidance, interruption, modelCatalog, modelChoice, modelDispatch,
+  actions, automaticReport, browserScope, collaborationInstructions, connectionScope, deviceGuidance, interruption, modelCatalog, modelChoice, modelDispatch,
   nativePending, planReview, progressDisplay, progressFollowUp, reportGuidance, rulesMethod, stepDispatch, stepEvidence,
   taskRouting, timingReport, toolIntro, turnAcceptance, turnDisplay, turnTiming, workflowGuidance, writeConfirmation
 } from './collaboration-rules.mjs';
@@ -56,7 +56,7 @@ const tools = [
   ['codex_query', 'query', true,
     toolIntro + ' First call bridge/status for the current epoch and configured tempArtifactsDir root. ' +
     'Check localMethods for rules. Send current expectedEpoch and, if available, expectedDeviceId. Omit params or pass {}. If unlisted report the limit and use existing guidance. ' +
-    'Read native scoped state. ' +
+    connectionScope + ' Read native scoped state. ' +
     modelCatalog + ' ' +
     'If bridge/status lists collaborationMode/list, query it with empty params for the native Plan and Default presets. ' +
     'If thread/goal/get is listed, read Goal metadata using an admitted threadId and current epoch. ' +
@@ -66,7 +66,7 @@ const tools = [
   ['codex_call', 'call', false,
     'Send expectedEpoch, expectedDeviceId when available and a unique requestKey outside params. Use expectedAdmissionGeneration for an existing admission, never for thread/start or thread/resume. Accepted write receipts are retained for 30 minutes after completion. Reconcile an expired or unknown write before taking another action. ' +
     'Replace example values with verified inputs. Use thread/start params {"cwd":"/workspace/project"}. Only ephemeral:false may be added. Use turn/start params {"threadId":"T","input":[{"type":"text","text":"Check the project"}]}. Text items accept only type and text. Omit text_elements. ' +
-    'Browser MCP tools run inside native Codex when available. Bridge does not invoke them directly. ' +
+    connectionScope + ' ' + browserScope + ' Browser MCP tools run inside native Codex when available. Bridge does not invoke them directly. ' +
     'Use thread/unsubscribe with threadId only when the person explicitly asks to release the idle Thread for all Chats on this Bridge connection. ' +
     'Successful thread/start and thread/resume RPC envelopes can include the read-only artifactDirectory when configured. ' +
     'Set model and effort in turn/start params or omit them to inherit Thread settings. ' + modelChoice + ' ' + modelCatalog + ' ' + modelDispatch + ' ' +

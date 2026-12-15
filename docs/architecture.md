@@ -9,24 +9,43 @@ After `npm ci` in the Git checkout, use `npm run start`. It provisions missing c
 ## Collaborative development
 
 ```mermaid
-flowchart LR
-    User["Developer sets goals and makes decisions"] --> Chat["ChatGPT Chat clarifies, plans and reviews"]
-    Chat -->|"Discover models and dispatch a scoped task"| Bridge["Codex Bridge"]
-    Bridge -->|"Native Turn request"| Codex["Local Codex works in the repository"]
-    Codex -->|"Events, approvals, test and build results"| Bridge
-    Bridge -->|"Scoped progress, results and recovery"| Chat
-    Chat -->|"Review changes and decide the next step"| User
+flowchart TD
+    User["Developer sets repository, roles and stop"] --> Chat["ChatGPT checks scope and permissions"]
+    Chat -->|Read status or history| Bridge["Codex Bridge"]
+    Chat -->|Authorized task| Bridge
+    Bridge -->|Native request| Codex["Codex on the selected device"]
+    Codex -->|Receipt, native events and pending requests| Bridge
+    Bridge -->|Scoped evidence| Chat
+    Chat -->|Question, approval or progress| User
+    Chat -->|Diff, exit codes and test results| Review["Developer reviews the result"]
 ```
 
 ## Communication path
 
 ```mermaid
-flowchart LR
-    Chat[ChatGPT and private connector] <-->|MCP| Tunnel[Tunnel Runtime]
-    Tunnel <-->|Authenticated loopback HTTP| Bridge[Codex Bridge]
-    Bridge <-->|Native JSON-RPC over stdio| Native[Owned Codex App Server]
-    Native --> Execution[Codex tools and operating system]
+flowchart TD
+    Client["ChatGPT web or supported client"] <--> Connector["Private MCP connector"]
+    Client -.-> HostedBrowser["Optional cloud or client browser"]
+    Connector <--> Service["OpenAI Secure MCP Tunnel"]
+    subgraph Device["Selected device"]
+        Runtime["Tunnel Runtime"] <-->|Authenticated loopback HTTP| Bridge["Codex Bridge"]
+        Bridge <-->|Native JSON-RPC over stdio| Native["Codex App Server"]
+        Native <--> Execution["Native tools, sandbox and repository"]
+        Native -.-> Browser["Optional Chrome MCP tools"]
+    end
+    Service <--> Runtime
 ```
+
+The conversation carries the user’s choices. The client controls which tools it permits and how it displays cards. A web reasoning change leaves the device’s model, effort, Plan or Default mode and task binding intact. A desktop client’s embedded browser and a web host’s cloud browser have their own permissions. A standalone CLI needs tools available to its own process. An extension in the user’s Chrome requires separate authorization.
+
+**Discovery with every integration enabled**
+
+| Source | Tools | App only | MCP Apps resources |
+| --- | ---: | ---: | ---: |
+| v1.1.2 tag | 17 | 4 | 3 |
+| Source candidate | 20 | 5 | 4 |
+
+The candidate adds `codex_handoff_read`, `codex_handoff_save`, the app-only `codex_progress_report` and the `progress-v2.html` resource. Device routing, registry and handoff availability, card templates, native question support and local approval capabilities determine the actual list. The client can further restrict calls. A successful `codex_query` for `bridge/status` verifies a read. Starting work requires permission for `codex_call`. Native events feed scoped reads. Bridge advertises no MCP Events subscription or automatic dispatch of a successor Turn.
 
 The Windows launcher sets up an independent token between the Runtime and the Bridge loopback listener. The upstream private connector controls remote access. One trusted local operator owns the deployment. Chats on that connector share the same trust boundary. Thread IDs, Turn IDs, cursors and approval handles associate operations within the connection. They convey no independent Chat identity.
 

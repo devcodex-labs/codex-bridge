@@ -9,24 +9,43 @@
 ## 协作开发流程
 
 ```mermaid
-flowchart LR
-    User["开发者提出目标和作出决策"] --> Chat["ChatGPT Chat 澄清需求、规划和审查"]
-    Chat -->|"查询模型并派发作用域内任务"| Bridge["Codex Bridge"]
-    Bridge -->|"原生 Turn 请求"| Codex["本机 Codex 操作真实仓库"]
-    Codex -->|"事件、审批、测试及构建结果"| Bridge
-    Bridge -->|"作用域内进度、结果和恢复信息"| Chat
-    Chat -->|"审查变更并决定下一步"| User
+flowchart TD
+    User["开发者指定仓库、角色和停点"] --> Chat["ChatGPT 核对范围与权限"]
+    Chat -->|读取状态或历史| Bridge["Codex Bridge"]
+    Chat -->|已授权任务| Bridge
+    Bridge -->|原生请求| Codex["选定设备上的 Codex"]
+    Codex -->|回执、原生事件和待处理请求| Bridge
+    Bridge -->|范围内的证据| Chat
+    Chat -->|提问、审批或进度| User
+    Chat -->|代码差异、退出码和测试结果| Review["开发者核对结果"]
 ```
 
 ## 通信路径
 
 ```mermaid
-flowchart LR
-    Chat[ChatGPT 和私有 Connector] <-->|MCP| Tunnel[Tunnel Runtime]
-    Tunnel <-->|带认证的回环 HTTP| Bridge[Codex Bridge]
-    Bridge <-->|stdio 原生 JSON-RPC| Native[自有 Codex App Server]
-    Native --> Execution[Codex 工具和操作系统]
+flowchart TD
+    Client["ChatGPT 网页或受支持的客户端"] <--> Connector["私有 MCP 连接"]
+    Client -.-> HostedBrowser["可选云端或客户端浏览器"]
+    Connector <--> Service["OpenAI Secure MCP Tunnel"]
+    subgraph Device["选定的设备"]
+        Runtime["Tunnel Runtime"] <-->|已认证的回环 HTTP| Bridge["Codex Bridge"]
+        Bridge <-->|stdio 上的原生 JSON-RPC| Native["Codex App Server"]
+        Native <--> Execution["原生工具、沙箱与仓库"]
+        Native -.-> Browser["可选 Chrome MCP 工具"]
+    end
+    Service <--> Runtime
 ```
+
+对话承载用户选择，客户端控制工具调用权限与卡片展示。网页推理档位调整不会改变设备模型、推理强度、Plan 或 Default 模式和任务绑定。桌面客户端的内置浏览器和网页宿主的云端浏览器各有权限。独立 CLI 使用其进程可用的工具。用户日常 Chrome 的扩展需要另行授权。
+
+**全部集成可用时的发现清单**
+
+| 源码 | 工具 | 其中仅 App 可用 | MCP Apps 资源 |
+| --- | ---: | ---: | ---: |
+| v1.1.2 标签 | 17 | 4 | 3 |
+| 源码候选 | 20 | 5 | 4 |
+
+候选新增 `codex_handoff_read`、`codex_handoff_save`、仅 App 可用的 `codex_progress_report` 及 `progress-v2.html` 资源。实际清单取决于设备路由、登记与交接能力、卡片模板、原生提问支持和本机审批条件。客户端还能限制调用。用 `codex_query` 成功查询 `bridge/status` 可验证读取，启动任务还需 `codex_call` 权限。原生事件为范围内的回查提供数据。Bridge 没有提供 MCP Events 订阅或自动派发后继轮次的能力。
 
 启动器使用独立令牌连接 Runtime 与 Bridge 的回环监听端口。上游私有 Connector 控制远端访问。部署由单个可信本机操作者管理，同一 Connector 中的 Chat 共享信任边界。Thread ID、Turn ID、游标和审批句柄负责在连接内关联操作，不提供独立的 Chat 身份。
 

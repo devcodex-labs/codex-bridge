@@ -10,7 +10,9 @@ On Windows 11, use PowerShell 7.2+, Node.js 22.13+ with npm, and a signed-in loc
 
 In PowerShell, run `npm install -g @devcodex/codex-bridge` and check `codex-bridge --version`. The examples below use the installed CLI.
 
-From a Git checkout run `npm ci` in the repository root. Use `npm run start` or `npm run start -- --foreground`. For an existing custom file use `npm run status -- --config "./bridge-config.json"`. [Source commands](../../README.md#commands) Keep Git on PATH.
+For a Git checkout, keep Git on PATH. Run `npm ci` in the repository root, then `npm run start` or `npm run start -- --foreground`. Use `npm run status`, `npm run doctor`, `npm run stop` and `npm run restart` in that same checkout. For an existing custom file use `npm run status -- --config "./bridge-config.json"`. [Source commands](../../README.md#commands)
+
+Start with the default read-only workspace. Check any existing configuration first. Skip `config edit` for this check. The v1.1.2 tag creates a full-access template for a missing file. The source candidate creates `{}`. Both report 1.1.2, so compare the running build and available tools.
 
 ### First connection
 
@@ -24,17 +26,16 @@ From a Git checkout run `npm ci` in the repository root. Use `npm run start` or 
    | Check status | `codex-bridge status` |
    | Run local diagnostics | `codex-bridge doctor` |
 
-   On first start, enter the Tunnel ID and the key, which is masked with `*`. Use a dedicated Tunnel, or confirm that every other Runtime on it has stopped. The launcher verifies a fresh successful poll and the temporary Runtime’s identity, cleans up the temporary Runtime and validation endpoint, and saves the credentials before starting Bridge. Use the same `--config` throughout.
+   Before first use, confirm the Tunnel is dedicated or all its other Runtimes have stopped. Only then type `yes` at the local prompt, followed by the Tunnel ID and the masked Runtime Key. The launcher verifies a successful poll and temporary Runtime ownership, removes the validation resources, saves the credentials and starts Bridge. Keep the same `--config` throughout.
 
 #### Connect Codex Bridge to ChatGPT
 
-In ChatGPT web, switch to the target workspace and open [Plugins](https://chatgpt.com/plugins). The current Plugins experience opens the creation form directly, with no Developer Mode prerequisite. If your workspace still shows the legacy **Apps** interface, see the legacy workflow in OpenAI Help. Account and workspace permissions apply.
-
-Business workspace admins and owners can create and publish custom MCP plugins. Enterprise/Edu admins and owners can create, test and publish them. Admins can grant selected members creation access through RBAC. Pro custom MCP connections are limited to read/fetch. Full MCP tool support requires Business, Enterprise or Edu on the web and the relevant workspace permissions and policies.
+In ChatGPT on the web, switch to the intended workspace and open [Plugins](https://chatgpt.com/plugins). These steps describe the Plugins interface. If your controls differ, check the workspace’s setup instructions. Ask its administrator which users may create, enable and call private MCP tools. Verify the tools allowed in that client. The plan name alone is insufficient.
 
 1. With Bridge running, select **+** → **Add custom MCP server**. For example, name it **Codex Bridge (private)** and describe it as “Use local Codex in authorized project directories.”
 2. Under **Connection**, select **Tunnel**. Choose the authorized Secure MCP Tunnel linked to this workspace, or enter its actual `tunnel_id` in the Tunnel field (`tunnel_<your-id>` is a placeholder). Choose **No authentication** in the plugin form. The local Runtime supplies `X-Codex-Bridge-Token` for tool discovery and calls, and Bridge checks this header.
-3. Review the risk warning, acknowledge it if you agree, then choose **Create as a plugin**. Review the discovered tools and enable the private plugin in the target workspace as required. In a new conversation, select the plugin or `@mention` it if the interface offers mentions. Ask ChatGPT to call `codex_query` with `{"method":"bridge/status"}`. A result with `ready: true` verifies the path from ChatGPT. Local status and doctor checks cover local components and Tunnel polling.
+3. Review the risk warning and, if you agree, select **Create as a plugin**. Enable the private plugin as required. In a new conversation select it or use an available mention. Ask ChatGPT to call `codex_query` with `{"method":"bridge/status"}`. Verify the intended device and `ready: true`. Local diagnostics alone cannot establish this.
+4. **Check one command.** The host must permit `codex_call` to start a Turn even when the command only prints text. In the allowed workspace ask for just `Write-Output 'BRIDGE-HELLO'`. Check the actual command output for `BRIDGE-HELLO`, exit code 0 and native `completed` on the same Turn. If evidence is missing, check its history and pending requests without dispatching again.
 
 Enter the Runtime Key only in the local Bridge `start` or `configure` flow. Keep it out of the ChatGPT form, chat and screenshots. The default local MCP endpoint is `http://127.0.0.1:8765/mcp` and uses stateless Streamable HTTP. Keep it on loopback and use the Tunnel selection in ChatGPT. Do not enter the localhost URL in ChatGPT or open a public port for this connection.
 
@@ -46,11 +47,13 @@ Enter the Runtime Key only in the local Bridge `start` or `configure` flow. Keep
 
 - **Missing settings or permission denied:** Ask the Platform owner or RBAC administrator to check the organization and the relevant tunnel permissions. For a Runtime polling error such as 403, check the restricted key's **Read + Use** grants and its principal's access to the tunnel. Ask the ChatGPT workspace admin about custom MCP access and security restrictions.
 - **Tunnel missing in ChatGPT:** Confirm you are in the intended workspace, its association is listed in Platform Tunnels, and the person adding the plugin has **Read + Use**. An organization association alone may leave the workspace picker empty. If an enterprise organization and workspace cannot be linked through the available settings, consult your OpenAI account team about a reviewed association. [Secure MCP Tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels#associate-tunnels-with-the-right-organizations-and-workspaces)
-- **Connection or discovery fails:** If credentials were not saved, check the Tunnel ID, Runtime key permissions and outbound HTTPS to `api.openai.com:443` for the default control plane. If `doctor` fails, check its local component and Runtime results first. If it passes but `bridge/status` fails, confirm the managed instance is still running and the private plugin is enabled in the intended workspace with the same Tunnel ID and the authentication setting above. Refresh its tools after restoring connectivity. Local `doctor` success alone does not verify ChatGPT reachability.
+- **Connection or discovery fails.** Check outbound HTTPS to `api.openai.com:443`, the restricted key’s Tunnel access, the running instance and the selected plugin. If local `doctor` succeeds but the status query fails, verify workspace and Tunnel selection. If only task launch fails, check permission for `codex_call`. Keep local file permissions, sandbox and approvals unchanged. Check the original receipt before any further action.
 
 Before rotating credentials, check active tasks and approvals and stop the selected instance. Run `codex-bridge configure`. It verifies and saves replacement credentials, then starts Bridge in the background. Existing credentials stay saved on failure before replacement. If the commit outcome is unknown, verify the persisted state before retrying. For non-interactive configure, supply both `CONTROL_PLANE_TUNNEL_ID` and `CONTROL_PLANE_API_KEY` through the local environment. Subsequent starts, restarts and sign-in use saved credentials.
 
 ### Manage a running instance
+
+A visible card schedules a read every 60 seconds when supported. Hiding the card pauses checks. A verified terminal state stops them. Only the source candidate’s eligible, registered v2 card may request one read-only report after a scheduled check confirms native completion. Manual refresh cannot trigger that claim. If delivery is uncertain, ask “Check only the progress of this Turn. Do not continue.” There is no guaranteed background reply.
 
 In ChatGPT, use the card's top **Refresh Progress** control to read the original Turn in place. When the host supports card messages, the bottom control requests a text report. The host must keep this read-only, with no new card or Turn. Verify message delivery and tool activity on your host. Use the original project and task key when following up. [Host routing and progress](../architecture.md#read-only-chat-progress)
 
@@ -103,6 +106,8 @@ A malformed notification whose type and scope identify an admitted Thread can is
 Unknown notifications, ambiguous or conflicting scope, malformed global state or resolution notifications, and JSONL or process failures can close the native connection. Installed-schema notifications that Bridge does not consume can pass. Keep the fixed diagnostic and `epoch`, then reconcile with native history. Old cursors, unknown writes and approvals belong to their original epochs.
 
 ## Optional Chrome MCP
+
+Check where the browser runs before using it. ChatGPT may offer a cloud browser. A desktop client may provide an embedded browser. Neither gives the standalone CLI access to your everyday Chrome. An extension requires separate permission for the intended profile and tabs. For Codex on Windows, choose visible `chrome_dedicated` for a separate profile or explicitly request isolated `chrome_headless` for work requiring no human interaction. If a login is needed, pause for the user. Ask before changing profiles.
 
 The browser section of `codex-bridge doctor` reads `codex mcp list --json` locally. It reports whether the two standard entries are absent, disabled, conflicting or configured, and whether a recognized local entry exists. It checks the installed package version and available npm lock metadata for the expected registry URL and integrity record. This does not authenticate the installed files. Configuration and files alone say nothing about native discovery or browser health. A browser warning does not affect the core doctor exit code or Bridge startup. A temporary npm cache entry can disappear without warning.
 
@@ -232,6 +237,8 @@ An explicit local approval policy takes precedence over defaults. Native automat
 
 ### Choose settings for a task in ChatGPT
 
+Changing reasoning in ChatGPT leaves the device model, effort, Plan or Default mode and task binding intact. Use your latest explicit choice, then confirmed stage settings. Otherwise keep the existing Thread settings or use the device defaults for a new Thread. Changing a chat setting never requires resending a task.
+
 Use `model/list` to select a model and a supported reasoning effort. Send `model` and `effort` with `turn/start`. They apply to the current Turn and become defaults for later Turns in the same Thread. `turn/steer` does not change them. Use `bridge/status.methods` to check for `collaborationMode/list` before selecting Plan. The local model preferences above still apply to new Threads. [Request example and mode behavior](../architecture.md#choose-a-model-reasoning-effort-and-mode)
 
 ## Handle approvals in ChatGPT
@@ -288,7 +295,7 @@ The harmless H05 command produced no human approval request. Positive local TTY 
 1. Reconcile pending tasks and approvals first. Stop the old instance with its current configuration. Use `codex-bridge stop` for managed mode or press Ctrl+C in the original foreground terminal. Save the new configuration and run `codex-bridge start` again.
 2. Check `allowedRoots` or the default workspace, then use `codex-bridge status` and `codex-bridge doctor` with the same configuration to check readiness and sandbox.
 3. From ChatGPT, query `bridge/status` for ready: true and the new epoch. `tempArtifactsDir` shows the configured root or null, and `workspace-write` also reports workspaceWrite.networkAccess.
-4. Run a scoped `thread/list` query with the selected working directory. An empty result.data means no matching visible records. For a read-only test in that directory ask ChatGPT to run `Write-Output 'BRIDGE-HELLO'`. Check the original output and completion of the same Turn.
+4. Use `thread/list` for the selected directory. An empty result means there are no matching visible records. To check an earlier task, verify its original device, binding and scoped history. To start the read-only check, first confirm the host permits `codex_call`. Run the [first task](#connect-codex-bridge-to-chatgpt) once and check its output, terminal state and exit code.
 
 ```json
 {

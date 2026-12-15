@@ -1384,9 +1384,9 @@ test('collaboration rules are a scoped local SDK read with the full initializati
   // Pin the complete public text to this revision, independently of the response digest.
   assert.equal(instructions.match(/Before ending each reply,/g)?.length, 1);
   assert.equal(reply.structuredContent.result.rules.match(/Before ending each reply,/g)?.length, 1);
-  assert.equal(Buffer.byteLength(instructions, 'utf8'), 38222);
-  assert.equal(digest, 'c25e6d27fac22dda0aef01fbe62beb69ac40cb0bc62b410f10aed1af535aa437');
-  const expected = { epoch: before.epoch, state: 'ok', result: { revision: '8', digest, rules: instructions } };
+  assert.equal(Buffer.byteLength(instructions, 'utf8'), 38955);
+  assert.equal(digest, 'f72830534b8f914cd8d9f9cff392c5c8a964bdfcd4d38711b34fe02f8c120dff');
+  const expected = { epoch: before.epoch, state: 'ok', result: { revision: '9', digest, rules: instructions } };
   assert.deepEqual(reply.structuredContent, expected);
   assert.deepEqual(JSON.parse(reply.content[0].text), expected);
   assert.deepEqual((await query({ ...scope, params: {} })).structuredContent, expected);
@@ -1572,8 +1572,17 @@ test('full MCP discovery retains all legacy tools and templates alongside the re
   }
   assert.match(tools.find(tool => tool.name === 'codex_handoff_read').description,
     /codex_task_registry lookup.*binding\.cwd verbatim.*Never infer notFound from blocked/);
-  assert.deepEqual((await client.listResources()).resources.map(resource => resource.uri).sort(),
+  const { resources } = await client.listResources();
+  assert.deepEqual(resources.map(resource => resource.uri).sort(),
     ['approval-v4', 'progress', 'progress-v2', 'thread-admissions'].map(name => 'ui://codex-bridge/' + name + '.html').sort());
+  const appOnly = tools.filter(tool => tool._meta?.ui?.visibility?.join() === 'app');
+  assert.deepEqual(appOnly.map(tool => tool.name).sort(), [
+    'codex_approval_read', 'codex_approval_submit', 'codex_interaction_answer', 'codex_interaction_read', 'codex_progress_report'
+  ]);
+  for (const file of ['architecture.md', 'architecture.zh-CN.md']) {
+    const doc = await readFile(new URL('../docs/' + file, import.meta.url), 'utf8');
+    assert.ok(doc.includes(`| ${tools.length} | ${appOnly.length} | ${resources.length} |`), file);
+  }
 });
 
 async function reportFixture(t, task) {

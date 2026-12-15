@@ -2,11 +2,11 @@
 
 [English](README.md) · [Windows 指南](docs/windows-workspace.md) · [Ubuntu 指南](docs/ubuntu-workspace.md) · [支持矩阵](docs/support-matrix.zh-CN.md) · [macOS 候选指南](docs/macos-workspace.md)
 
-Codex Bridge 把 ChatGPT 与本机 Codex 接起来。你可以在同一对话中讨论设计，让 Codex 到仓库里执行，查看实际证据，再决定下一步。目前实际验证的宿主是 ChatGPT。
+Codex Bridge 是面向开发者的开源 AI 任务协作工具。**在 ChatGPT 里用自己设备上的 Codex。** 指定仓库，在同一对话中跟进进度、处理审批，检查实际代码差异与测试结果。
 
 **先跑一个只读任务。** 在 Windows 或 Ubuntu [安装](#安装)后，按[快速开始](#快速开始)连接并核对输出。需要 Node.js 22.13+、npm、本机 Codex 登录、Tunnel 访问权和 ChatGPT 工作区权限。Windows 还需要 PowerShell 7.2+。
 
-[稳定版 1.1.2](docs/support-matrix.zh-CN.md#stable) 已有重启命令。[源码候选](docs/support-matrix.zh-CN.md#candidate) 仍显示 1.1.2，新增重启预检、全局 CLI 更新、macOS 启动器和可选整体进度。使用候选功能前先核对构建与可用工具。
+[稳定版 1.1.2](docs/support-matrix.zh-CN.md#stable) 已有重启命令。[源码候选](docs/support-matrix.zh-CN.md#candidate) 仍显示 1.1.2，新增重启预检、全局 CLI 更新、macOS 启动器、任务交接、可选整体进度和 v2 卡片的一次汇报请求。使用前先核对运行构建与可用工具。
 
 [安装](#安装) · [首次获取 ID 和密钥](#快速开始) · [协作示例](#示例从设计到审查) · [支持范围](#支持范围与文档) · [npm](https://www.npmjs.com/package/@devcodex/codex-bridge) · [发行版本](https://github.com/devcodex-labs/codex-bridge/releases) · [MIT](LICENSE)
 
@@ -28,7 +28,7 @@ Codex Bridge 把 ChatGPT 与本机 Codex 接起来。你可以在同一对话中
 - **在现有仓库中工作。** 让本机 Codex 在原生权限范围内查看代码、实现变更和运行测试，并在证据可用时回读真实任务状态、命令输出和测试结果。
 - **跟进和续接原生任务。** 新建或续接 Codex 会话和任务轮次，选择本机 Codex 支持的模型、推理强度和协作模式，并在 ChatGPT 中回答受支持的原生 Plan 提问。进度卡片可以刷新任务状态，在原生耗时可用时显示耗时。刷新行为取决于宿主和客户端。
 - **组织实现和审查。** 宿主或用户按任务需要决定是否使用不同的 Codex 会话。Bridge 转发作用域内的请求和结果。
-- **在后台运行。** 托管启动器提供状态查询、日志和可选的登录后自启。受支持的原生审批请求会转发，需要人工确认时仍须在本机独立确认。
+- **跟进本机服务中的任务。** 查询状态和日志，按需启用登录自启。原生审批可能还需本机独立确认。即使服务一直运行，关闭或隐藏卡片后也无法保证收到答复。
 
 ## 与其他 Codex 使用方式的区别
 
@@ -42,34 +42,41 @@ Codex Bridge 把 ChatGPT 与本机 Codex 接起来。你可以在同一对话中
 
 ## 工作流程
 
-你负责作决定，ChatGPT 可以协助规划和审查，本机 Codex 在仓库中执行。看完结果后，可以在同一对话中要求补充证据或调整方向。
+在对话里指定仓库和停点。例如，“用 Windows 连接，检查已授权仓库的解析器，解释失败用例，先别改代码。”授权修改后，可以要求查看实际差异、测试命令、退出码和运行用例数。
 
 ```mermaid
 flowchart TD
-    Context["当前可用的项目上下文和既有决策"] --> Host["ChatGPT：澄清需求、比较方案和协调"]
-    Host --> Bridge["Bridge：转发作用域内的请求和结果"]
-    Bridge --> Dev["本机 Codex 会话：实现与测试"]
-    Bridge --> Check["可选独立 Codex 会话：审查与验证"]
-    Dev --> Evidence["真实 diff、命令输出和测试结果"]
+    User["开发者选择仓库、范围和停点"] --> Host["ChatGPT 协调任务"]
+    Host -->|已授权请求| Bridge["Codex Bridge 核对设备和范围"]
+    Bridge --> Dev["设备上的 Codex 实现并测试"]
+    Bridge --> Check["按需使用独立 Thread 复审"]
+    Dev --> Evidence["代码差异、命令结果和测试证据"]
     Check --> Evidence
-    Evidence -->|经 Bridge 回读| Host
-    Host --> User["用户：审查证据并作决定"]
-    User -->|确认约束或要求补充验证| Host
+    Evidence -->|经 Bridge 按范围回查| Host
+    Host -->|进度、审批和结果| User
 ```
 
-连接面向单一可信操作者。私有 Connector 在 ChatGPT 工作区内授权，官方 Tunnel Runtime 连接本机 Bridge MCP 端点，Bridge 通过 stdio 与 Codex App Server 通信。执行权限和审批由原生 Codex 与操作系统控制。
+**哪些设置会生效？** 在同一对话里继续即可。调整 ChatGPT 的推理档位只影响宿主。设备上的 Codex 沿用原模型、推理强度、Plan 或 Default 模式和任务绑定。切换档位不会重发任务。
+
+| 使用位置 | 能力边界 |
+| --- | --- |
+| ChatGPT 网页 | 管理对话、工具权限和卡片展示。云端浏览器在设备之外运行，登录状态需单独核实。 |
+| 桌面客户端或独立 Codex CLI | 内置浏览器由提供它的客户端管理。独立 CLI 使用自己可用的工具，需分别核实。 |
+| 你的设备 | Codex 受本机沙箱和审批约束。日常 Chrome 的扩展需另行安装和授权。连接 Bridge 不会获得这些标签页的访问权。 |
 
 ```mermaid
 flowchart TD
-    subgraph Hosted["已授权的 ChatGPT 工作区与 OpenAI 服务"]
-        Chat["ChatGPT 与私有 MCP Connector"] <--> Tunnel["OpenAI Secure MCP Tunnel"]
+    subgraph Hosted["ChatGPT 工作区与 OpenAI 服务"]
+        Chat["ChatGPT 与私有 MCP 连接"] <--> Tunnel["Secure MCP Tunnel"]
+        Chat -.-> Cloud["可选宿主浏览器"]
     end
-    subgraph Local["本机及当前用户权限范围"]
-        Runtime["官方 Tunnel Runtime"] <-->|回环 MCP| MCP["Bridge MCP 端点"]
+    subgraph Local["你的设备"]
+        Runtime["Tunnel Runtime"] <-->|回环 MCP| MCP["Codex Bridge"]
         MCP <-->|stdio 上的 JSON-RPC| App["Codex App Server"]
-        App <--> Tools["Codex 原生工具与本机工作区"]
+        App <--> Tools["原生工具与仓库"]
+        App -.-> Chrome["可选专用可见或无头 Chrome"]
     end
-    Tunnel <-->|已授权的 Tunnel 连接| Runtime
+    Tunnel <--> Runtime
 ```
 
 Bridge 不实现 Agent Loop、执行引擎、远程桌面或独立文件系统沙箱。`allowedRoots` 校验请求的工作目录，Codex 能做什么由原生沙箱和审批决定。连接需要符合条件的 ChatGPT 工作区与 Platform 组织、使用私有自定义 MCP 插件的权限，以及已获授权的 Secure MCP Tunnel。参见[首次连接指南](docs/windows-workspace.md#首次连接)。
@@ -113,11 +120,11 @@ codex-bridge --version
 4. **启动前核对配置。** 若默认 `config.json` 已存在，核对它的沙箱和 `allowedRoots`。Windows 数据目录为 `%LOCALAPPDATA%\CodexBridge`，Ubuntu 为 `~/.local/share/CodexBridge`。默认文件不存在且未传入 `--config` 时，Bridge 使用内建 `read-only` 策略和数据目录下的 `workspace/`。
 5. **在本机启动。** 执行 `codex-bridge start`。没有已保存的凭据时，确认使用独立 Tunnel，或确认同一 Tunnel 的其他 Runtime 均已停止。核实后在该提示下输入小写 `yes`，再输入 Tunnel ID 和用 `*` 遮罩显示的 Runtime Key。Bridge 验证 Tunnel、清理临时验证资源，保存凭据后继续启动。`codex-bridge configure` 可显式设置或更换已停止实例的凭据，之后同样会启动。用 `codex-bridge status` 和 `codex-bridge doctor` 检查本机状态。
 6. **添加并验证私有插件。** 按下文的[在 ChatGPT 中连接 Codex Bridge](#在-chatgpt-中连接-codex-bridge)操作。
-7. **验证只读任务。** 确认 `bridge/status` 返回 `ready: true` 后，请 ChatGPT 在默认工作区或允许目录中仅运行 Windows 的 `Write-Output 'BRIDGE-HELLO'` 或 Ubuntu 的 `printf '%s\n' BRIDGE-HELLO`。核对原命令输出中的 `BRIDGE-HELLO` 和同一轮的完成回执。缺少任一项，先查原轮次和待处理请求。
+7. **验证一个只读任务。** 先用 `codex_query` 核对目标设备的 `bridge/status` 返回 `ready: true`。启动轮次还需宿主允许调用 `codex_call`，即使只打印一行文字也一样。请 ChatGPT 在允许目录中仅运行 Windows 的 `Write-Output 'BRIDGE-HELLO'` 或 Ubuntu 的 `printf '%s\n' BRIDGE-HELLO`。核对实际输出 `BRIDGE-HELLO`、命令退出码 0 和同一轮的原生终态 `completed`。缺少任一项时，只查原轮次和待处理请求，不重复派发。
 
 ### 在 ChatGPT 中连接 Codex Bridge
 
-在 ChatGPT 网页版切换到目标工作区，打开 [Plugins](https://chatgpt.com/plugins)。当前流程无需开启 Developer Mode。若仍显示旧版 **Apps** 界面，请参阅 OpenAI 帮助。
+在 ChatGPT 网页版切换到目标工作区，打开 [Plugins](https://chatgpt.com/plugins)。以下步骤对应 Plugins 界面。若显示 **Apps** 或操作入口不同，请查阅该工作区适用的帮助说明。
 
 1. Bridge 运行后，选择 **+** → **Add custom MCP server**。名称示例为 **Codex Bridge (private)**，描述示例为「在已授权的项目目录使用本机 Codex」。
 2. 将 **Connection** 设为 **Tunnel**。选择已获授权的 Secure MCP Tunnel，或在 Tunnel 字段填入实际 `tunnel_id`（`tunnel_<your-id>` 是占位符）。认证选 **No authentication**。Runtime 为工具发现和调用附加 `X-Codex-Bridge-Token`，本机 Bridge 会校验。
@@ -125,7 +132,7 @@ codex-bridge --version
 
 Runtime Key 只在本机 Bridge 的 `start` 或 `configure` 流程中输入，避免填入 ChatGPT、发送到聊天或放入截图。ChatGPT 中使用 Tunnel 字段，本机 Bridge 保持回环监听。不要在 ChatGPT 填 localhost URL 或开放公网端口。
 
-Business 由管理员或所有者创建和发布。Enterprise/Edu 的管理员和所有者可以创建、测试，管理员可用 RBAC 授权成员创建。Pro 只支持 read/fetch。完整 MCP 工具需要 Business、Enterprise 或 Edu，并受账号和工作区当前权限约束。
+**能查状态却不能启动任务时**，先核对所选插件是否提供 `codex_call`，以及宿主是否允许调用。实际能力取决于账号、工作区策略和客户端，不能只凭套餐名称判断。请工作区管理员核对缺少的权限，保留本机沙箱与审批设置。
 
 [完整连接与排错指南](docs/windows-workspace.md#首次连接) · [OpenAI 自定义 MCP 帮助](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt) · [Secure MCP Tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels)
 
@@ -141,7 +148,7 @@ Business 由管理员或所有者创建和发布。Enterprise/Edu 的管理员�
 
 ## 在 ChatGPT 中使用
 
-任务复杂度、流程、模型、顺序、复审次数、串行或并行及停点由你决定。例如，“按项目清单对这个小改动复审两轮，改文件前停下。”即使没有外部流程工具，宿主也应遵循明确要求。只有实质决策尚未确定时，才通过宿主选项卡或等义文字提供直接处理、方案与复审、实施与复验、自定义四种选择。选择本身不授权写入或提交。查询状态不会启动新任务。[方案与实现复审](docs/architecture.zh-CN.md#方案与实现复审)
+任务复杂度、流程、角色、设备模型和推理强度、顺序、复审次数、串行或并行及停点由你决定。例如，“按项目清单对这个小改动复审两轮，改文件前停下。”即使没有外部流程工具，宿主也应遵循明确要求。只有实质决策尚未确定时，才通过宿主选项卡或等义文字提供直接处理、方案与复审、实施与复验、自定义四种选择。选择本身不授权写入或提交。查询状态不会启动新任务。[方案与实现复审](docs/architecture.zh-CN.md#方案与实现复审)
 
 普通查询和已核实的同步结果直接用正文答复。长任务确需持续跟踪时，宿主在原生接受后核对原 Turn 和待处理请求。即使只有一条命令，“启动后简报进度，完成后汇报”也表示需要异步跟踪，无需明确要求开卡。宿主先简报已核实状态，最后调用必要的进度卡工具。内嵌卡片会显示在生成的答复正文之前。跟进时沿用原项目和任务键。 [进度与任务路由](docs/architecture.zh-CN.md#chat-只读进度)
 
@@ -149,7 +156,9 @@ Business 由管理员或所有者创建和发布。Enterprise/Edu 的管理员�
 
 **自动请求汇报结果（源码候选）**　符合条件的新异步任务，宿主会按你的偏好请求自动汇报。你可以要求只手动汇报。已登记的跟踪任务须核实与本次已接受轮次的关联。提出请求或取得候选引用都不能证明卡片已登记。只有核实登记成功后，卡片才可在定时检查确认原生轮次正常完成时尝试发送一次汇报请求，即使命令执行失败。原生失败或中断仍手动核对。
 
-请求可能显示为用户消息，不授权继续工作。宿主接收请求不能证明已答复或已验收，请查看同一对话中包含核实结果的新助手答复。若无法登记、卡片曾隐藏、已关闭或无法发送，请用 **在对话中汇报** 或要求只读核对原轮次。[客户端条件与限制](docs/architecture.zh-CN.md#自动请求汇报结果)仍待实机验证。
+**已核实的范围。** 在已有的 Windows 连接上，ChatGPT 网页端已验证重启后读取原生历史、恢复原 Thread 和显示新轮次进度卡。重连后先核对当前设备和 epoch，查回原历史再续接。旧卡不能控制新轮次。这次检查未覆盖全新插件接入、无人干预的汇报或手机接管。
+
+卡片的汇报请求可能显示为用户消息，不授权继续工作。宿主接收请求不能证明已答复或已验收，请查看同一对话中包含核实结果的新助手答复。若无法登记、卡片曾隐藏、已关闭或无法发送，请用 **在对话中汇报** 或要求只读核对原轮次。请在实际宿主核对[客户端条件与限制](docs/architecture.zh-CN.md#自动请求汇报结果)。卡片可请求一次只读汇报，送达和助手答复需分别核实。
 
 多步骤任务可在首条指令中写明：“开始时用 `update_plan` 列出本轮步骤，切换、变更和结束时更新。工具不可用时，每次用独立消息发送完整的[执行方上报](docs/architecture.zh-CN.md#本轮步骤)。”单步任务无需清单，也不要求切换到 Plan 模式。
 
@@ -182,7 +191,7 @@ Business 由管理员或所有者创建和发布。Enterprise/Edu 的管理员�
 
 ### 接入 Chrome DevTools MCP
 
-在 **Bridge 所用 Codex CLI 的同一台机器或容器、同一系统账号和同一个 `CODEX_HOME`** 中安装 Chrome 或 Chromium 并注册 Chrome DevTools MCP。浏览器由原生 Codex 启动和操作，Bridge 通过已有的 ChatGPT 连接派发任务。
+如需在设备上操作浏览器，请在运行 Bridge 所用 Codex CLI 的同一台机器或容器、同一操作系统账号和同一 `CODEX_HOME` 下注册 Chrome DevTools MCP。由 Codex 选择并调用浏览器工具。需要可见的独立浏览器配置时选 `chrome_dedicated`，明确要求隔离且无需人工交互时选 `chrome_headless`。需要登录时，暂停并由用户在已授权的可见界面完成。不要把凭据粘贴到对话中。
 
 1. 在该环境运行 `codex mcp list --json`。如果已有同名条目，先核对并复用。`codex mcp add` 会替换同名条目。
 2. Ubuntu 上可注册 `chrome_headless`，用于无需人工交互的隔离任务。以下命令要求浏览器、Node.js 和 Bridge 使用的同一个 `codex` 已在 `PATH` 中。Windows 和有界面专用浏览器的接入方式见 [Chrome MCP 配置指南](docs/windows-workspace.md#可选-chrome-mcp)。
