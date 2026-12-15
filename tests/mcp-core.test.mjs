@@ -3288,6 +3288,105 @@ test('approval UI shows only file paths and change labels and keeps the stale-pr
   assert.deepEqual(uiToolNames(host), ['codex_approval_read', 'codex_approval_submit']);
 });
 
+for (const source of ['plan', 'reportedSteps']) {
+  test('live step completion stays separate from Turn completion for ' + source, async t => {
+    const done = ['Read', 'Check'].map(step => ({ step, status: 'completed' }));
+    const facts = { [source]: done, stepSequence: 1, pendingApprovals: 0,
+      activity: { state: 'current', kind: 'agentMessage', phase: 'started', sequence: 2 } };
+    const host = await openProgress(t, undefined, progressResult(facts), noticeCapabilities);
+    const n = id => host.nodes.get(id);
+    assert.equal(n('status').textContent, '执行中');
+    assert.equal(n('stage').textContent, '当前步骤已完成，任务仍在执行');
+    assert.match(n('observed').textContent, /Codex 消息/);
+    assert.equal(n('planCount').textContent, '已完成 2 / 2');
+    assert.equal(n('viewResult').hidden, true);
+    assert.equal(host.timerCount(60_000), 1);
+    host.selectLanguage('en');
+    assert.match(n('stage').textContent, /steps are complete.*still running/);
+    for (const flags of [{ waiting: 'userInput' }, { planStale: true }, { notices: ['gap'] }, { planPartial: true }]) {
+      await refreshProgressCard(host, { ...facts, ...flags });
+      assert.doesNotMatch(n('stage').textContent, /steps are complete|final report/);
+    }
+    await refreshProgressCard(host, { ...facts, status: 'completed' });
+    assert.equal(n('stageSection').hidden, true);
+    assert.equal(n('status').textContent, 'Completed');
+    assert.equal(host.timerCount(60_000), 0);
+  });
+
+  test('live step changes compare only consecutive verified lists for ' + source, async t => {
+    let sequence = 0;
+    const snapshot = names => ({ [source]: names.map((step, i) => ({ step, status: i < 2 ? 'completed' : 'pending' })),
+      stepSequence: ++sequence });
+    const host = await openProgress(t, undefined, progressResult(snapshot(['Read', 'Check'])));
+    const n = id => host.nodes.get(id);
+    await refreshProgressCard(host, snapshot(['Read', 'Check', 'Review']));
+    assert.equal(n('planCount').textContent, '已完成 2 / 3');
+    assert.match(n('planLabel').textContent, /新增 1 步/);
+    assert.equal(n('status').textContent, '执行中');
+    host.selectLanguage('en');
+    assert.match(n('planLabel').textContent, /1 step added/);
+    host.selectLanguage('zh-CN');
+    await refreshProgressCard(host, snapshot(['Read', 'Review']));
+    assert.match(n('planLabel').textContent, /移除 1 步/);
+    await refreshProgressCard(host, snapshot(['Build', 'Review', 'Check']));
+    assert.match(n('planLabel').textContent, /步骤已调整/);
+    assert.doesNotMatch(n('planLabel').textContent, /新增/);
+    await refreshProgressCard(host, { ...snapshot(['Build']), notices: ['gap'] });
+    await refreshProgressCard(host, snapshot(['Build', 'Check']));
+    assert.doesNotMatch(n('planLabel').textContent, /新增|移除|调整/);
+    await refreshProgressCard(host, { plan: [], stepSequence: ++sequence });
+    assert.equal(n('planCount').hidden, true);
+    assert.equal(n('plan').children.length, 0);
+    assert.match(n('noSteps').textContent, /暂无/);
+    await refreshProgressCard(host, { plan: progressIntentPlan, stepSequence: ++sequence });
+    assert.doesNotMatch(n('planLabel').textContent, /新增|移除|调整/);
+  });
+}
+
+test('live step evidence ages command results independently of task acceptance and actions', async t => {
+  const host = await openProgress(t, undefined, progressResult({ plan: progressIntentPlan,
+    verification: { exitCode: 0 } }), noticeCapabilities);
+  const n = id => host.nodes.get(id);
+  assert.match(n('verification').textContent, /命令退出码 0/);
+  assert.match(n('acceptance').textContent, /验收尚未确认/);
+  host.advanceTime(121_000);
+  host.expireTimer(1000);
+  assert.match(n('verification').textContent, /此前观察到/);
+  assert.equal(n('interrupt').hidden, true);
+  assert.equal(n('planCount').hidden, true);
+  assert.equal(n('inspect').hidden, false);
+  assert.equal(messagesSent(host).length, 0);
+});
+
+test('terminal replay cannot restore active actions across late replies, remounts or a successor Turn', async t => {
+  const terminal = progressResult({ status: 'completed', durationMs: 3100, durationSource: 'native' });
+  const running = progressResult({ plan: progressIntentPlan });
+  const host = await openProgress(t, undefined, terminal, noticeCapabilities);
+  const firstId = latestRequest(host).id;
+  const reading = host.click('refresh');
+  host.receive({ id: firstId, result: running });
+  await respondToCard(host, terminal);
+  await reading;
+  assert.equal(host.nodes.get('status').textContent, '已完成');
+  await refreshProgressCard(host, running.structuredContent);
+  assert.equal(host.nodes.get('status').textContent, '状态未知');
+  assert.match(host.nodes.get('elapsedLabel').textContent, /历史耗时.*已完成/);
+  assert.equal(host.nodes.get('elapsed').textContent, '3.1 秒');
+  assert.equal(host.nodes.get('interrupt').hidden, true);
+  assert.equal(host.timerCount(60_000), 0);
+  const remount = await mountProgress(t, terminal, noticeCapabilities);
+  await respondToCard(remount, running);
+  assert.equal(remount.nodes.get('status').textContent, '状态未知');
+  assert.equal(remount.nodes.get('supplement').hidden, true);
+  const successor = progressResult({ scope: { ...progressScope, turnId: 'new-turn' } });
+  await refreshProgressCard(host, successor.structuredContent);
+  assert.equal(host.nodes.get('status').textContent, '卡片已失效');
+  const next = await openProgress(t, undefined, successor, noticeCapabilities);
+  assert.equal(next.nodes.get('status').textContent, '执行中');
+  assert.equal(next.nodes.get('terminalHistory').hidden, true);
+  for (const card of [host, remount, next]) assert.equal(messagesSent(card).length, 0);
+});
+
 test('H03-P retains native plan steps after any terminal outcome and only counts trustworthy complete lists', async t => {
   for (const [status, flags, showCount] of [
     ['completed', {}, true], ['failed', { nativeError: true }, true], ['interrupted', {}, true],

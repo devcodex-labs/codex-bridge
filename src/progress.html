@@ -348,7 +348,9 @@
     noSteps: ['No step list available for this turn.', '本轮暂无可用步骤清单。'],
     omitted: ['Technical content omitted', '已省略技术内容'],
     reported: ['Executor report', '执行方上报'],
-    currentTask: ['Current task', '当前任务'], overallTask: ['Overall progress', '整体进度'],
+    currentTask: ['This turn', '本轮进度'], overallTask: ['Overall task', '总体任务'],
+    stepsDone: ['Current steps are complete. The task is still running.', '当前步骤已完成，任务仍在执行'],
+    stepsChanged: ['Steps revised', '步骤已调整'],
     hostReport: ['Host report', '宿主上报'], reconcile: ['Reconciliation needed', '待对账'],
     overallNote: ['Reported stages only. Acceptance unverified. Status above and actions below apply to this turn only.',
       '仅为上报阶段，验收未核实。上方状态和下方操作只针对本轮。'],
@@ -380,7 +382,7 @@
     planPartial: ['Partial list', '部分列表'],
     planCount: ['Completed', '已完成'],
     verificationLabel: ['Verification evidence', '验证证据'],
-    exitCode: ['Observed command exit code', '观察到的命令退出码'],
+    exitCode: ['Last observed command exit code', '最近观察到的命令退出码'],
     priorExitCode: ['Earlier observed command exit code', '此前观察到的命令退出码'],
     noVerification: ['No verified execution evidence available.', '暂无可核实的执行证据。'],
     acceptance: ['Task acceptance is unconfirmed. Verify results, commits and releases separately.',
@@ -602,6 +604,24 @@
     const value = text.trim();
     return machineFormats.some(pattern => pattern.test(value)) || logLine(value) || commandLine(value) ? label('omitted') : text;
   }
+  function compareSteps(before, after) {
+    if (!before?.length || !after?.length) return;
+    const names = list => list.map(item => item.step);
+    const a = names(before), b = names(after);
+    if (equalJson(a, b)) return;
+    const [short, long] = a.length < b.length ? [a, b] : [b, a];
+    // A count alone cannot distinguish additions from replacements or reordering.
+    let i = 0;
+    for (const name of long) if (name === short[i]) i++;
+    if (i !== short.length || new Set(long).size !== long.length) return 0;
+    return b.length - a.length;
+  }
+  function changeLabel(delta) {
+    if (!delta) return label('stepsChanged');
+    const n = Math.abs(delta);
+    if (language === 'zh-CN') return (delta > 0 ? '新增 ' : '移除 ') + n + ' 步';
+    return n + (n === 1 ? ' step ' : ' steps ') + (delta > 0 ? 'added' : 'removed');
+  }
   function stepRow({ step, status }, index, live, waiting, reported = false) {
     const item = document.createElement('li');
     const active = status === 'inProgress';
@@ -750,14 +770,18 @@
     const plan = evidence?.plan ?? evidence?.reportedSteps;
     const source = view?.reportedSteps ? ' · ' + label('reported') : '';
     const partial = view?.planPartial ? ' · ' + label('planPartial') : '';
+    const live = activeView && !stalePlan && !view.planPartial;
+    const stepsDone = live && !wait && plan?.length && plan.every(step => step.status === 'completed') &&
+      (!view.reportedSteps || layout.includes('plan'));
+    const change = live && view.stepChange !== undefined ? ' · ' + changeLabel(view.stepChange) : '';
     elements.planLabel.textContent = label(stalePlan || terminal.has(view?.status) ? 'priorPlan' : 'planLabel') +
-      source + (stalePlan ? ' · ' + label('planOutdated') : '') + partial;
+      source + (stalePlan ? ' · ' + label('planOutdated') : '') + partial + change +
+      (stepsDone && !layout.includes('stage') ? ' · ' + label('stepsDone') : '');
     elements.noSteps.hidden = !view || !current || !layout.includes('plan') || !!plan?.length || !!view?.planPartial;
     elements.noSteps.textContent = label(view?.planTruncated ? 'planTruncated' : 'noSteps');
     elements.planSection.hidden = !layout.includes('plan') || !plan || (!plan.length && !view.planPartial);
     const shownPlan = elements.planSection.hidden ? [] : plan;
     const showCount = shownPlan.length > 0 && !stalePlan && !view.planPartial;
-    const live = activeView && !stalePlan && !view.planPartial;
     elements.planCount.hidden = elements.planProgress.hidden = elements.segments.hidden = !showCount;
     elements.segments.replaceChildren(...(showCount ? shownPlan.map(({ status }) => {
       const segment = document.createElement('span');
@@ -781,9 +805,9 @@
     const activity = !blocked && !closed ? view?.activity : undefined;
     const waitingForStage = activeView && !plan?.length;
     elements.stageSection.hidden = !current || !layout.includes('stage') || view?.status !== 'inProgress' ||
-      (!hasStage && !activity && !waitingForStage);
+      (!hasStage && !stepsDone && !activity && !waitingForStage);
     elements.stageSection.setAttribute('data-activity', String(!hasStage && layout === defaultLayout));
-    elements.stageLabel.textContent = hasStage ? label(wait ? 'onHold' : 'stageLabel') + source : label(activity ? 'activityLabel' : 'stageLabel');
+    elements.stageLabel.textContent = hasStage || stepsDone ? label(wait ? 'onHold' : 'stageLabel') + source : label(activity ? 'activityLabel' : 'stageLabel');
     let stageText = label(evidenceWarnings.length ? 'stageIncomplete' :
       activity === null && current && activeView && !shownOutdated && !view.waiting ? 'stageAwaitingActivity' : 'stageUnavailable');
     let activityText = '';
@@ -796,6 +820,7 @@
     }
     if (hasStage) stageText = wait || activeSteps.length === 1 ? activeSteps.map(item => displayText(item.step)).join(' · ')
       : label('parallel') + ' · ' + activeSteps.length;
+    if (stepsDone) stageText = label('stepsDone');
     elements.stage.textContent = elements.stageSection.hidden ? '' : stageText;
     for (const [key, status] of [['completed', 'completed'], ['next', 'pending']]) {
       const steps = plan && !view.reportedSteps ? plan.filter(step => step.status === status) : [];
@@ -808,13 +833,13 @@
     const proof = evidence?.verification;
     elements.details.hidden = layout !== defaultLayout || !evidence;
     elements.detailsLabel.textContent = label('detailsLabel');
-    const detailActivity = elements.stageSection.hidden || hasStage ? activityText : '';
+    const detailActivity = elements.stageSection.hidden || hasStage || stepsDone ? activityText : '';
     elements.observed.hidden = !detailActivity && (!!proof || terminal.has(view?.status));
     elements.observed.textContent = detailActivity || label('noVerification');
     elements.verificationSection.hidden = !layout.includes('verification') || !evidence ||
       (layout === defaultLayout && !proof && !terminal.has(view?.status));
     elements.verificationLabel.textContent = label('verificationLabel');
-    elements.verification.textContent = proof ? label(!current || proof.prior ? 'priorExitCode' : 'exitCode') + ' ' + proof.exitCode
+    elements.verification.textContent = proof ? label(!current || shownOutdated || proof.prior ? 'priorExitCode' : 'exitCode') + ' ' + proof.exitCode
       : label('noVerification');
     elements.acceptance.hidden = !proof && !terminal.has(evidence?.status);
     elements.acceptance.textContent = label('acceptance');
@@ -1023,7 +1048,11 @@
     const planStale = planTruncated || data.planStale === true || (data.plan === undefined && !!view?.plan) ||
       (!!reportedSteps && !validReport) || facts.some(n => activityEvidenceWarnings.has(n));
     const planPartial = Array.isArray(data.plan) ? data.planPartial === true || plan.length !== data.plan.length ||
-      data.plan.some(item => typeof item?.step === 'string' && item.step.length > 180) : view?.planPartial;
+      data.plan.some(item => typeof item?.step === 'string' && item.step.length > 180) : validReport ? data.planPartial === true : view?.planPartial;
+    const stepChange = continuous && verified && status === 'inProgress' && !planStale && !planPartial &&
+      view?.verified && view.status === 'inProgress' && !view.planStale && !view.planPartial && !shownOutdated &&
+      !issues.length && number(view.stepSequence) && number(data.stepSequence) && data.stepSequence > view.stepSequence
+      ? (plan ? compareSteps(view.plan, plan) : compareSteps(view.reportedSteps, reportedSteps)) : undefined;
     const verification = Number.isSafeInteger(data.verification?.exitCode)
       ? { exitCode: data.verification.exitCode, prior: data.verification.prior === true }
       : view?.verification && { ...view.verification, prior: true };
@@ -1047,7 +1076,7 @@
     if (!continuous && !overall) withdrawnThrough = latestRevision;
     const terminalChecked = view?.terminalChecked || (verified && terminal.has(status));
     view = { status, verified, observedTerminal, terminalSeen, terminalChecked, verifiedTerminal,
-      plan, reportedSteps, planStale, planPartial, activity, verification,
+      plan, reportedSteps, planStale, planPartial, stepChange, activity, verification,
       overall, stepSequence: data.stepSequence, planTruncated,
       unverified: data.state === 'unverified' || provisional, notices: [...notices],
       durationMs, durationSource,
