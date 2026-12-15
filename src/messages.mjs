@@ -289,7 +289,7 @@ export class ThreadEvents {
       }
       if (!admitted) this.#early.add(id);
       this.#threads.set(id, { admitted, generation: randomUUID(), sequence: 0, entries: [], bytes: 0,
-        lost: this.#earlyGap, gapAt: 0, waiters: new Set() });
+        lost: this.#earlyGap, unknownPrefix: this.#earlyGap, gapAt: 0, waiters: new Set() });
     }
     return this.#threads.get(id);
   }
@@ -306,6 +306,18 @@ export class ThreadEvents {
   lastSequence(id) {
     const thread = this.#threads.get(id);
     return thread?.admitted ? thread.sequence : undefined;
+  }
+  // One constant-size witness per admission. A new dispatch starts before its
+  // first notification, including notifications preceding the native receipt.
+  beginReportWindow(id, observe) {
+    const t = this.#threads.get(id);
+    if (t?.admitted) t.reportWindow = { observe, uncertain: t.unknownPrefix };
+  }
+  reportPrefix(id, turnId) {
+    const t = this.#threads.get(id), w = t?.reportWindow;
+    if (!t?.admitted || !w || w.blocked) return 'unknown';
+    if (!t.lost) return 'intact';
+    return !w.uncertain && w.turnId === turnId ? 'evicted' : 'unknown';
   }
   get usage() { return { bytes: this.#bytes, budget: this.contentBudget, earlyWindows: this.#early.size }; }
   get windowCount() { return this.#threads.size; }
@@ -349,6 +361,12 @@ export class ThreadEvents {
       entry = truncatedEvent({ ...entry, originalBytes: size(message) }, id, this.maxBytes / 2);
     }
     const bytes = size(entry);
+    const w = t.reportWindow;
+    if (w) {
+      w.blocked ||= gap || entry.truncated === true || message.method === 'bridge/eventGap' ||
+        message.method === 'bridge/threadUncertain';
+      w.uncertain ||= !w.observe(w, message, bytes);
+    }
     t.entries.push({ entry, bytes, order: ++this.#order }); t.bytes += bytes;
     this.#bytes += bytes;
     this.#content.add(id);

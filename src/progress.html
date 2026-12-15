@@ -286,6 +286,8 @@
     capabilityMissing: ['Required card capability unavailable.', '卡片缺少所需能力。'],
     bindingInvalid: ['Task scope could not be verified.', '任务范围未核实。'],
     armSkipped: ['Registration skipped.', '未发起登记。'],
+    prefixHistory: ['Earlier events have left the window. History is incomplete.', '早期事件已移出窗口，历史不完整。'],
+    prefixUnknown: ['Cannot verify what the event gap covers.', '无法核实事件缺口的范围。'],
     activityGate: ['Activity or safety checks did not pass.', '活动状态或安全条件未通过核实。'],
     claimSkipped: ['Registered. No permission requested.', '已登记，未申请发送许可。'],
     arming: ['Requesting registration…', '正在请求登记…'],
@@ -464,7 +466,7 @@
   const requestTimeout = 25_000;
   const reportVersion = 0;
   let notice, noticeStatus, visibilityChange = 0, needsActivity = false, nextTick;
-  let noticeDetail = [], controlStage;
+  let noticeDetail = [], controlStage, prefixHistory = false;
   let refreshTimer, nextRefresh, clockTimer, shownOutdated = false;
   let firstCheck = true;
   const tones = {
@@ -705,6 +707,7 @@
     elements.noticeStatus.hidden = !noticeStatus || closed;
     elements.noticeStatus.textContent = noticeStatus === 'noticeDisabled'
       ? [...noticeDetail, noticeStatus].map(label).join(' ') : noticeStatus ? label(controlStage ?? noticeStatus) : '';
+    if (prefixHistory) elements.noticeStatus.textContent += ' ' + label('prefixHistory');
     document.documentElement.lang = language;
     document.title = label('title');
     for (const key of ['title', 'elapsedLabel', 'pendingLabel']) elements[key].textContent = label(key);
@@ -1138,10 +1141,29 @@
   const noticeBusy = () => ['noticeChecking', 'noticeGranted', 'noticeAttempted'].includes(noticeStatus);
   const uuid = value => typeof value === 'string' &&
     /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(value);
+  function registrationBlocker(data) {
+    if (data.waiting || data.pendingApprovals > 0) return 'interactionPending';
+    if (data.nativeError || data.nativeErrorDetails) return 'nativeError';
+    if (data.status !== 'inProgress' || data.state !== 'ready' || !data.continuation ||
+        data.activeTurnVerified !== true || data.terminalUnconfirmed || data.pendingApprovals !== 0) return 'activityGate';
+    if (!data.notices?.length) return;
+    for (const key of ['threadFault', 'conflictingStatus', 'conflictingDuration', 'eventMore', 'eventTruncated']) {
+      if (data.notices.includes(key)) return key;
+    }
+    if (!equalJson(data.notices, ['gap'])) return 'activityGate';
+    if (data.reportPrefixVerified !== true) return 'prefixUnknown';
+    prefixHistory = true;
+  }
   function prepareNotice(data, meta) {
     if (reportVersion !== 1) return;
     noticeStatus = 'noticeManual';
-    if (!data.report) return;
+    if (!data.report) {
+      if (data.notices?.includes('gap') && data.reportPrefixVerified !== true) {
+        noticeStatus = 'noticeDisabled';
+        noticeDetail = ['armSkipped', registrationBlocker(data)];
+      }
+      return;
+    }
     noticeStatus = 'noticeDisabled';
     noticeDetail = ['armSkipped', 'candidateInvalid'];
     const { ref } = data.report;
@@ -1153,10 +1175,11 @@
     noticeDetail = ['armSkipped', 'bindingInvalid'];
     if (!binding || (data.task !== undefined && !task) ||
         ![...Object.values(scope), ...Object.values(binding)].every(s => /^[A-Za-z0-9][A-Za-z0-9._-]{0,511}$/.test(s))) return;
-    noticeDetail = ['armSkipped', 'activityGate'];
-    if (data.status !== 'inProgress' || data.state !== 'ready' || !data.continuation ||
-        data.activeTurnVerified !== true || data.terminalUnconfirmed || data.waiting || data.pendingApprovals !== 0 ||
-        data.nativeError || data.nativeErrorDetails || data.notices?.length) return;
+    const blocker = registrationBlocker(data);
+    if (blocker) {
+      noticeDetail = ['armSkipped', blocker];
+      return;
+    }
     noticeDetail = ['armSkipped', 'capabilityMissing'];
     if (!record(hostCapabilities.message?.text)) return;
     const mountId = window.crypto?.randomUUID?.();
@@ -1245,6 +1268,8 @@
     const current = notice;
     const uninterrupted = () => !closed && !blocked && notice === current && document.visibilityState === 'visible' &&
       generation === visibilityChange && Date.now() >= started && Date.now() - started < 50_000;
+    const blocker = initial && registrationBlocker(data);
+    if (blocker) return stopNotice('armSkipped', 'activityGate', ...(blocker === 'activityGate' ? [] : [blocker]));
     if (!uninterrupted() || !continuation || data.waiting || data.pendingApprovals !== 0 ||
         data.notices?.some(code => !['gap', 'eventTruncated', 'eventMore'].includes(code)) ||
         data.nativeError || data.nativeErrorDetails || (data.task !== undefined && !equalJson(task, data.task)) ||
@@ -1253,7 +1278,7 @@
     try {
       const { owner } = current;
       if (initial) {
-        if (!view.verified || view.status !== 'inProgress' || data.notices?.length || !current.offer) return stopNotice();
+        if (!view.verified || view.status !== 'inProgress' || !current.offer) return stopNotice();
         const armed = { ...owner, state: 'armed' };
         const meta = await control('arm', { offer: current.offer }, armed);
         const value = meta?.['codexBridge/reportLease'];

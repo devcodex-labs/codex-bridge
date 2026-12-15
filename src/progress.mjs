@@ -58,7 +58,7 @@ function applySteps(view, snapshot, sequence) {
 export function progressFacts(view) {
   const facts = {};
   for (const key of ['state', 'scope', 'status', 'pendingApprovals', 'waiting', 'plan', 'reportedSteps',
-    'deviceId', 'admissionGeneration', 'activeTurnVerified', 'task', 'overall',
+    'deviceId', 'admissionGeneration', 'activeTurnVerified', 'reportPrefixVerified', 'task', 'overall',
     'stepSequence', 'planTruncated', 'planStale', 'planPartial', 'activity', 'verification', 'cursor', 'continuation',
     'nativeError', 'nativeErrorDetails', 'terminalUnconfirmed']) {
     if (own(view, key)) facts[key] = view[key];

@@ -1587,7 +1587,9 @@ test('full MCP discovery retains all legacy tools and templates alongside the re
 
 async function reportFixture(t, task) {
   const deviceId = 'a'.repeat(64);
-  const f = await fixture(t, { deviceId });
+  const delta = 'item/agentMessage/delta';
+  const f = await fixture(t, { deviceId, nativeProtocol: { ...protocol, events: [...protocol.events, delta],
+    notification: m => protocol.notification(m) || m === delta } });
   const { connection, a, start, call, bridge } = f;
   connection.makeId = randomUUID;
   const threadId = await start(a);
@@ -1626,6 +1628,71 @@ async function reportFixture(t, task) {
   const check = async () => (await sdk.read({ ...scope, reportCheck: report })).structuredContent.reportCheck;
   return { ...f, sdk, scope, arm, finish, open, check, startTurn, binding, handoffs };
 }
+
+function rollReportWindow({ connection, scope }) {
+  const { threadId, turnId } = scope;
+  for (let i = 0; i < 270; i++) connection.emit('notification', { method: 'item/agentMessage/delta',
+    params: { threadId, turnId, itemId: 'output', delta: 'a' } });
+}
+
+test('report prefix eviction has bound proof at open and first read without changing the terminal gate', async t => {
+  const f = await reportFixture(t, { projectId: 'demo', taskKey: 'bound', bindingRevision: 1 });
+  const { sdk, scope, open, arm, finish, binding, connection } = f;
+  rollReportWindow(f);
+  const first = await open();
+  const candidate = first.structuredContent;
+  assert.deepEqual(candidate.notices, ['gap']);
+  assert.equal(candidate.reportPrefixVerified, true);
+  assert.equal(candidate.activeTurnVerified, true);
+  rollReportWindow(f);
+  const read = async () => (await sdk.read({ ...scope, ...progressPosition(candidate) })).structuredContent;
+  const refreshed = await read();
+  assert.deepEqual(refreshed.notices, ['gap']);
+  assert.equal(refreshed.reportPrefixVerified, true);
+  binding.revision++;
+  assert.equal((await read()).reportPrefixVerified, undefined);
+  binding.revision--;
+  const armed = await sdk.report({ ...arm, ...first._meta['codexBridge/reportOffer'] });
+  const claim = { ...await finish(armed), ref: candidate.report.ref };
+  connection.threads.get(scope.threadId).status = { type: 'active' };
+  assert.equal((await sdk.report(claim)).structuredContent.reason, 'unverifiedTerminal');
+  assert.equal((await sdk.report(claim)).structuredContent.state, 'suppressed');
+  assert.deepEqual(connection.sent, []);
+});
+
+test('report prefix eviction preserves one successful grant and an explicit gap stops even an earlier offer', async t => {
+  for (const blocked of [true, false]) {
+    const f = await reportFixture(t);
+    const { sdk, arm, finish, check, bridge, scope: { threadId, turnId } } = f;
+    if (blocked) bridge.events.append({ method: 'bridge/eventGap', params: { threadId, turnId } }, { gap: true });
+    else rollReportWindow(f);
+    const response = await sdk.report(arm);
+    if (blocked) assert.equal(response.structuredContent.state, 'suppressed');
+    else {
+      const claim = await finish(response);
+      assert.equal((await sdk.report(claim)).structuredContent.state, 'granted');
+      assert.equal((await sdk.report(claim)).structuredContent.state, 'suppressed');
+      assert.equal((await check()).state, 'claimed');
+    }
+  }
+});
+
+test('report prefix proof excludes evicted markers, truncation, unknowns and mixed Turn evidence', async t => {
+  for (const method of ['bridge/eventGap', 'bridge/threadUncertain', 'error', 'future/delta', 'oversize', 'other', 'pending']) {
+    const f = await reportFixture(t);
+    const { bridge, scope: { threadId, turnId }, open, sdk, arm } = f;
+    if (method !== 'pending') bridge.events.append({ method: ['other', 'oversize'].includes(method) ? 'item/agentMessage/delta' : method,
+      params: { threadId, turnId: method === 'other' ? 'other' : turnId, itemId: 'x',
+        delta: method === 'oversize' ? 'x'.repeat(150000) : 'x' } }, { gap: method === 'bridge/eventGap' });
+    rollReportWindow(f);
+    if (method === 'pending') t.mock.method(bridge.pending, 'hasOutstanding', () => true);
+    const view = (await open()).structuredContent;
+    assert.deepEqual(view.notices, ['gap']);
+    assert.equal(view.reportPrefixVerified, undefined, method);
+    assert.equal((await sdk.report(arm)).structuredContent.state, 'suppressed', method);
+    assert.deepEqual(f.connection.sent, []);
+  }
+});
 
 test('progress v2 gives one owner and one grant across servers, even with a replayed receipt and a failed command', async t => {
   const { bridge, connection, sdk, scope, arm, finish, open, check, startTurn } = await reportFixture(t);

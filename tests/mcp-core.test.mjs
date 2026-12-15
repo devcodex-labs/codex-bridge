@@ -892,6 +892,34 @@ test('progress v2 sends one scoped automatic request only after a correlated gra
   }
 });
 
+for (const phase of ['open', 'first read']) {
+  test('report prefix proof gates registration at ' + phase, async t => {
+    for (const [eligible, extra] of [
+      [true, {}], [false, { reportPrefixVerified: undefined }], [false, { reportPrefixVerified: 1 }],
+      [false, { notices: ['gap', 'eventMore'] }], [false, { notices: ['gap', 'eventTruncated'] }],
+      [false, { notices: ['gap', 'conflictingStatus'] }], [false, { notices: ['gap', 'unknown'] }],
+      [false, { nativeError: true }], [false, { waiting: 'userInput' }], [false, { pendingApprovals: 1 }],
+      [false, { activeTurnVerified: false }], [false, { status: 'completed' }]
+    ]) {
+      const gap = { notices: ['gap'], reportPrefixVerified: true, ...extra };
+      if (gap.reportPrefixVerified === undefined) delete gap.reportPrefixVerified;
+      const initial = noticeOpening();
+      if (phase === 'open') Object.assign(initial.structuredContent, gap);
+      const host = await mountProgress(t, initial, noticeCapabilities, false, undefined, true);
+      await respondToCard(host, noticeFacts(phase === 'open' ? {} : gap));
+      assert.equal(noticeCalls(host).length, eligible ? 1 : 0, JSON.stringify(extra));
+      assert.equal(messagesSent(host).length, 0);
+      if (eligible) {
+        assert.equal(noticeCalls(host)[0].params.arguments.operation, 'arm');
+        assert.match(noticeText(host), /历史/);
+      } else if (!gap.reportPrefixVerified) {
+        assert.match(noticeText(host), /缺口.*手动/);
+        assert.equal(host.nodes.get('refresh').disabled, false);
+      }
+    }
+  });
+}
+
 test('automatic mode needs the v2 template, matching metadata, live activity, text support and no blockers', async t => {
   const expected = { legacy: /^$/, manual: /未收到自动汇报候选/, missing: /登记元数据/, version: /候选信息无效/,
     ref: /登记元数据/, 'no text': /缺少所需能力/, 'arm timeout': /登记结果未知/ };

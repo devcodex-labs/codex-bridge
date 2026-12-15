@@ -48,6 +48,23 @@ const threadLocalNotifications = new Set([
   'item/fileChange/outputDelta', 'item/fileChange/patchUpdated', 'item/mcpToolCall/progress',
   'item/reasoning/summaryTextDelta', 'item/reasoning/summaryPartAdded'
 ]);
+// Only known, scoped progress records may roll out of a reporting window.
+// The receipt and active admission are checked independently of this witness.
+function observeReportEvent(window, message, bytes) {
+  const { method, params } = message;
+  if (bytes > receiveBytes - 64 || params.truncated || params.item?.truncated) return false;
+  if (method === 'thread/status/changed') {
+    return params.status?.type === 'active' && params.status.activeFlags?.length === 0;
+  }
+  const id = notificationTurnId(message);
+  if (method === 'turn/started') {
+    if (params.turn?.status !== 'inProgress' || params.turn.error != null ||
+        (params.turnId !== undefined && params.turnId !== id)) return false;
+  } else if (!threadLocalNotifications.has(method)) return false;
+  if (!id || typeof id !== 'string') return false;
+  window.turnId ??= id;
+  return window.turnId === id;
+}
 function fields(value, allowed) {
   if (!object(value) || Object.keys(value).some(k => !allowed.includes(k))) throw new BridgeRequestError('Unsupported Bridge parameter');
 }
@@ -824,6 +841,7 @@ export class Bridge {
           // Invalidate even an in-flight claim before dispatching a successor.
           t.report = undefined;
           t.reportFault = false;
+          this.events.beginReportWindow(prepared.threadId, observeReportEvent);
           if (t.releaseRisk && this.#earlyTurns.size < earlyTurnSlots) {
             t.earlyTurn = { messages: [], bytes: 0, discarded: new Map() };
             this.#earlyTurns.add(t.earlyTurn);
@@ -1238,6 +1256,7 @@ export class Bridge {
     }
     if (r.state !== 'eligible' || !view.activeTurnVerified || !view.continuation ||
         !this.#activeTurn(threadId, t, turnId)) return fallback;
+    if (view.notices.length && !view.reportPrefixVerified) return fallback;
     return { offer: this.#offers.issue(r.source, context) };
   }
   #reportSlot() {
@@ -1318,7 +1337,8 @@ export class Bridge {
       if (this.#reportPending(threadId)) return suppress('pendingInteraction');
       const owner = { version: 1, ref, mountId };
       if (arm) {
-        if (!this.#activeTurn(threadId, t, turnId) || r.completed) return suppress('notEligible');
+        if (!this.#activeTurn(threadId, t, turnId) || r.completed ||
+            this.events.reportPrefix(threadId, turnId) === 'unknown') return suppress('notEligible');
         const lease = randomBytes(32).toString('base64url');
         Object.assign(r, { state: 'armed', digest: leaseHash(lease), deadline: Date.now() + 86_400_000 });
         return { ...owner, state: 'armed', lease };
@@ -1408,7 +1428,10 @@ export class Bridge {
       active: () => this.#activeTurn(threadId, admission, turnId)
     }, resume);
     // Recheck the admission and activity *after* any optional storage I/O.
-    const matches = reportRequest && await reportTaskMatches(reportRequest.args, admission.cwd, reportRequest.stores);
+    const prefix = view.notices.length === 1 && view.notices[0] === 'gap' &&
+      this.events.reportPrefix(threadId, turnId) === 'evicted' && tag === taskTag;
+    const matches = reportRequest && (!reportRequest.prefixOnly || prefix) &&
+      await reportTaskMatches(reportRequest.args, admission.cwd, reportRequest.stores);
     checkBinding();
     const projectedRunning = view.state === 'ready' && view.status === 'inProgress';
     const stillActive = projectedRunning && this.#activeTurn(threadId, admission, turnId);
@@ -1439,7 +1462,14 @@ export class Bridge {
       ...(overall && view.state === 'ready' && !view.terminalUnconfirmed && view.status !== 'unknown' &&
         !view.notices.includes('conflictingStatus') && !admission.isolation && { task, overall }),
       ...(activeTurnVerified && { activeTurnVerified: true }) };
-    if (reportRequest) result.reportInfo = this.#progressReportInfo(reportRequest.args, result, matches);
+    const r = admission.report;
+    if (prefix && matches && activeTurnVerified && view.notices.length === 1 && view.continuation &&
+        r?.turnId === turnId && r.state === 'eligible' && !r.fault && !r.completed && !admission.starting &&
+        !view.nativeErrorDetails && !view.waiting && view.pendingApprovals === 0 && !this.#reportPending(threadId) &&
+        reportRequest.args.expectedDeviceId === this.deviceId && (!reportRequest.args.task || task) && eligible()) {
+      result.reportPrefixVerified = true;
+    }
+    if (reportRequest && !reportRequest.prefixOnly) result.reportInfo = this.#progressReportInfo(reportRequest.args, result, matches);
     return result;
   }
   async #checkApprovalScope({ epoch, threadId, requestHandle }) {
