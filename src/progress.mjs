@@ -24,9 +24,14 @@ export function stepSnapshot({ method, params }) {
     return { plan: steps.map(step => ({ step: clip(step.step, 180), status: step.status })),
       planPartial: steps.length !== params.plan.length || steps.some(step => step.step.length > 180) };
   }
-  const item = params.item;
-  if (method !== 'item/completed' || item?.type !== 'agentMessage' || item.phase !== 'commentary' ||
-      item.truncated || params.truncated || typeof item.text !== 'string' || item.text.length > 1500 ||
+  if (method !== 'item/completed' || params.truncated) return;
+  const reportedSteps = reportedList(params.item);
+  if (reportedSteps) return { reportedSteps };
+}
+
+function reportedList(item) {
+  if (item?.type !== 'agentMessage' || item.phase !== 'commentary' ||
+      item.truncated || typeof item.text !== 'string' || item.text.length > 1500 ||
       !item.text.startsWith('CB_STEPS_V1\n')) return;
   const lines = item.text.split('\n').slice(1);
   if (lines.length > 8) return;
@@ -36,7 +41,7 @@ export function stepSnapshot({ method, params }) {
     if (!match || match[2].length > 180 || match[2].endsWith(' ')) return;
     reportedSteps.push({ step: match[2], status: match[1] === 'x' ? 'completed' : match[1] === '>' ? 'inProgress' : 'pending' });
   }
-  return { reportedSteps };
+  return reportedSteps;
 }
 
 function applySteps(view, snapshot, sequence) {
@@ -57,7 +62,7 @@ function applySteps(view, snapshot, sequence) {
 // Keep internal history and diagnostics out of the model-facing progress payload.
 export function progressFacts(view) {
   const facts = {};
-  for (const key of ['state', 'scope', 'status', 'pendingApprovals', 'waiting', 'plan', 'reportedSteps',
+  for (const key of ['state', 'scope', 'status', 'pendingApprovals', 'waiting', 'plan', 'reportedSteps', 'historicalReportedSteps',
     'deviceId', 'admissionGeneration', 'activeTurnVerified', 'reportPrefixVerified', 'task', 'overall',
     'stepSequence', 'stepsRecovered', 'planTruncated', 'planStale', 'planPartial', 'activity', 'verification', 'cursor', 'continuation',
     'nativeError', 'nativeErrorDetails', 'terminalUnconfirmed']) {
@@ -389,7 +394,39 @@ async function historyTurn({ threadId, turnId }, { query, supports }, notices, r
   }
 }
 
-async function historyResult({ threadId, turnId }, { query, supports }, notices, resume) {
+// Inspect only the head of an explicitly newest-first native item read. Earlier
+// pages cannot replace a missing or malformed latest report. Never synthesize events.
+function historicalEvidence(entries, turnId, status) {
+  if (entries.length > 8) return;
+  let latest, newer, command;
+  const ids = new Set();
+  for (const entry of entries) {
+    if (entry?.turnId !== turnId || !entry.item || entry.truncated) return;
+    const { item, startedAtMs, completedAtMs } = entry;
+    if (item.type === 'commandExecution') command ??= item;
+    if (item.type !== 'agentMessage' || item.phase !== 'commentary') continue;
+    if (item.truncated || typeof item.text !== 'string') return;
+    if (!item.text.includes('CB_STEPS_V1')) continue;
+    if (typeof item.id !== 'string' || !item.id || ids.has(item.id) ||
+        (startedAtMs != null && !time(startedAtMs)) ||
+        (completedAtMs != null && !time(completedAtMs)) ||
+        (status !== 'completed' && !time(completedAtMs)) ||
+        (time(startedAtMs) && time(completedAtMs) && startedAtMs > completedAtMs)) return;
+    ids.add(item.id);
+    const stamp = completedAtMs ?? startedAtMs;
+    if (time(newer) && time(stamp) && stamp >= newer) return;
+    if (time(stamp)) newer = stamp;
+    const report = reportedList(item);
+    if (!report) return;
+    latest ??= report;
+  }
+  if (latest) return { historicalReportedSteps: latest };
+  if (!command?.truncated && ['completed', 'failed'].includes(command?.status) && Number.isSafeInteger(command.exitCode)) {
+    return { verification: { exitCode: command.exitCode, prior: true } };
+  }
+}
+
+async function historyResult({ threadId, turnId }, { query, supports }, notices, resume, inspect) {
   const method = items;
   if (!supports(method) || !supports(method, 'turnId') || !supports(method, 'limit')) {
     notices.add('historyUnavailable');
@@ -400,6 +437,7 @@ async function historyResult({ threadId, turnId }, { query, supports }, notices,
   const receipt = await query(method, params, 1);
   const page = historyPage(receipt, notices);
   if (!page) return;
+  if (latestFirst && params.sortDirection === 'desc' && !params.cursor && !page.truncated) inspect?.(page.data);
   const entries = latestFirst ? page.data : page.data.slice().reverse();
   for (const entry of entries) {
     if (entry.turnId !== turnId) continue;
@@ -509,8 +547,14 @@ export async function readProgress(scope, cursor, reads, resume) {
     // History can verify a Turn without verifying that it is still running.
     view.status = 'unknown';
   }
-  if (!pending && (resume?.method === items || (terminal.has(view.status) && !view.result))) {
-    const result = await historyResult(scope, history, notices, resume?.method === items ? resume : undefined);
+  // A clean continuation cannot erase the first read's missing scope or evidence gap.
+  const inspect = reads.historySteps && (!resume?.terminal || resume.terminal.inspectHistory) &&
+    verified && terminal.has(view.status) && !notices.size &&
+    !view.plan && !view.planTruncated && !view.reportedSteps && !time(view.stepSequence) && !planUncertain &&
+    !terminalGap && !historyGap && !view.events.length
+    ? entries => { view.historical = historicalEvidence(entries, turnId, view.status); } : undefined;
+  if (!pending && (resume?.method === items || (terminal.has(view.status) && (!view.result || inspect)))) {
+    const result = await historyResult(scope, history, notices, resume?.method === items ? resume : undefined, inspect);
     view.result ??= result;
   }
   if (verified && reads.readOverall && !notices.has('conflictingStatus') &&
@@ -540,7 +584,7 @@ export async function readProgress(scope, cursor, reads, resume) {
     if (view.startedAt !== undefined && !terminal.has(view.status)) checkpoint.startedAt = view.startedAt;
     if (view.nativeErrorDetails) checkpoint.nativeErrorDetails = view.nativeErrorDetails;
     if (terminal.has(view.status)) checkpoint.terminal = { status: view.status, durationMs: view.durationMs,
-      durationSource: view.durationSource, error: view.nativeError === true };
+      durationSource: view.durationSource, error: view.nativeError === true, ...(inspect && { inspectHistory: true }) };
     else if (view.nativeError === true && !view.nativeErrorDetails) checkpoint.nativeError = true;
     if (notices.has('conflictingDuration')) checkpoint.durationConflict = true;
     if (view.plan) Object.assign(checkpoint, { plan: view.plan, planPartial: view.planPartial, planUncertain });

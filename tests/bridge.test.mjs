@@ -1384,9 +1384,9 @@ test('collaboration rules are a scoped local SDK read with the full initializati
   // Pin the complete public text to this revision, independently of the response digest.
   assert.equal(instructions.match(/Before ending each reply,/g)?.length, 1);
   assert.equal(reply.structuredContent.result.rules.match(/Before ending each reply,/g)?.length, 1);
-  assert.equal(Buffer.byteLength(instructions, 'utf8'), 39246);
-  assert.equal(digest, 'a418e6284a37895c8a14223d051f733c08d2678f94901d342f1e52c50ed1e72b');
-  const expected = { epoch: before.epoch, state: 'ok', result: { revision: '10', digest, rules: instructions } };
+  assert.equal(Buffer.byteLength(instructions, 'utf8'), 39508);
+  assert.equal(digest, '4a26bf33364932d8a2187e1877ab9e485514de2ea948fe50d1608199a5403bea');
+  const expected = { epoch: before.epoch, state: 'ok', result: { revision: '11', digest, rules: instructions } };
   assert.deepEqual(reply.structuredContent, expected);
   assert.deepEqual(JSON.parse(reply.content[0].text), expected);
   assert.deepEqual((await query({ ...scope, params: {} })).structuredContent, expected);
@@ -2926,6 +2926,149 @@ test('SDK timing reports can separate wall time, execution and complete input us
   assert.equal(partial.truncated, true);
   assert.equal(partial.result, undefined);
   assert.equal(connection.history.some(row => row.method === 'turn/start'), false);
+});
+
+async function historicalCard(t, status = 'completed', epoch = 'new') {
+  const deviceId = 'a'.repeat(64);
+  const { bridge, connection, a, call } = await fixture(t, { deviceId, epoch, nativeProtocol: releaseProtocol() });
+  const threadId = 'saved', turnId = 'earlier';
+  connection.threads.set(threadId, { id: threadId, cwd: a, ephemeral: false, status: { type: 'idle' } });
+  assert.equal((await call('thread/resume', { threadId })).state, 'ok');
+  const scope = { epoch, threadId, turnId, expectedDeviceId: deviceId,
+    expectedAdmissionGeneration: bridge.events.generation(threadId) };
+  const final = { type: 'agentMessage', id: 'final', phase: 'final_answer', text: 'Done' };
+  connection.threads.get(threadId).turns = [{ id: 'later', status: 'completed' }, { id: turnId, status, items: [final] }];
+  const entry = (at, item) => ({ turnId, completedAtMs: at, item: { id: String(at), type: 'agentMessage',
+    phase: 'commentary', ...item } });
+  const old = entry(10, { text: 'CB_STEPS_V1\n[x] Check\n[>] Review' });
+  const latest = entry(20, { text: 'CB_STEPS_V1\n[x] Check\n[x] Review\n[x] Verify' });
+  const page = { data: [entry(30, final), latest, old], nextCursor: null };
+  const reads = [], request = connection.request.bind(connection);
+  connection.request = (method, params, ...rest) => {
+    if (method !== 'thread/items/list') return request(method, params, ...rest);
+    reads.push(params);
+    return { promise: Promise.resolve({ result: structuredClone(page) }) };
+  };
+  return { ...await progressSdk(t, bridge), bridge, connection, scope, page, reads, old, latest, entry, call };
+}
+
+test('historical executor steps use only the latest scoped report on re-admission', async t => {
+  for (const status of ['completed', 'interrupted']) {
+    const { open, read, bridge, call, scope, reads, connection, page } = await historicalCard(t, status);
+    const snapshots = [{ step: 'Check', status: 'completed' }, { step: 'Review', status: 'completed' },
+      { step: 'Verify', status: 'completed' }];
+    const initial = (await open(scope)).structuredContent;
+    for (const result of [initial, (await read({ ...scope, ...progressPosition(initial) })).structuredContent,
+      (await open(scope)).structuredContent, (await open({ ...scope, autoReport: { version: 1 } })).structuredContent]) {
+      assert.deepEqual(result.historicalReportedSteps, snapshots);
+      assert.equal(result.status, status);
+      assert.deepEqual(result.notices, []);
+      for (const key of ['report', 'plan', 'reportedSteps', 'stepsRecovered', 'stepSequence', 'activeTurnVerified'])
+        assert.equal(result[key], undefined);
+    }
+    assert.equal(reads.length, 4);
+    for (const params of reads) assert.deepEqual(params, { threadId: scope.threadId, turnId: scope.turnId,
+      sortDirection: 'desc', limit: 8 });
+    assert.equal((await read({ ...scope, epoch: 'old' })).isError, true);
+    assert.equal((await read({ ...scope, expectedAdmissionGeneration: 'old' })).isError, true);
+    const { expectedAdmissionGeneration, expectedDeviceId, ...unbound } = scope;
+    assert.equal((await read(unbound)).structuredContent.historicalReportedSteps, undefined);
+    const task = { projectId: 'demo', taskKey: 'check', bindingRevision: 1 };
+    assert.equal((await read({ ...scope, task })).structuredContent?.historicalReportedSteps, undefined);
+    const link = { task, expectedDeviceId, read: async () => ({ revision: 1 }) };
+    const bound = { ...unbound, expectedAdmissionGeneration };
+    assert.deepEqual((await bridge.progress(bound, link)).historicalReportedSteps, snapshots);
+    link.read = async () => ({ revision: 2, detached: true });
+    assert.equal((await bridge.progress(bound, link)).historicalReportedSteps, undefined);
+    page.data = [];
+    assert.equal((await read({ ...scope, ...progressPosition(initial) })).structuredContent.historicalReportedSteps, undefined);
+    assert.equal(connection.history.some(h => h.method === 'turn/start'), false);
+    assert.equal((await call(unsubscribeMethod, { threadId: scope.threadId })).state, 'ok');
+    assert.equal((await call('thread/resume', { threadId: scope.threadId })).state, 'ok');
+    assert.equal((await read(scope)).isError, true);
+  }
+});
+
+test('historical executor reads reject earlier Bridge credentials, uncertain order and concurrent changes', async t => {
+  const first = await historicalCard(t, 'completed', 'before-restart');
+  const before = (await first.open(first.scope)).structuredContent;
+  const { scope, page, read, bridge, connection, latest } = await historicalCard(t, 'interrupted');
+  assert.notEqual(first.scope.expectedAdmissionGeneration, scope.expectedAdmissionGeneration);
+  assert.equal((await read(first.scope)).isError, true);
+  assert.equal((await read({ ...scope, ...progressPosition(before) })).isError, true);
+  const facts = async () => (await read(scope)).structuredContent;
+  page.data = [{ ...latest, completedAtMs: null }];
+  assert.equal((await facts()).historicalReportedSteps, undefined);
+  page.data = [latest];
+  page.nextCursor = 'earlier-items';
+  assert.equal((await facts()).historicalReportedSteps.length, 3);
+  const fields = new Map(bridge.protocol.fields);
+  fields.set('thread/items/list', new Set(['threadId', 'turnId', 'limit']));
+  bridge.protocol = { ...bridge.protocol, fields };
+  assert.equal((await facts()).historicalReportedSteps, undefined);
+  fields.get('thread/items/list').add('sortDirection');
+  const request = connection.request.bind(connection);
+  connection.request = (method, ...args) => {
+    const response = request(method, ...args);
+    if (method === 'thread/items/list') {
+      bridge.events.append({ method: 'turn/plan/updated', params: { ...scope, plan: [] } });
+    }
+    return response;
+  };
+  assert.equal((await facts()).historicalReportedSteps, undefined);
+});
+
+test('historical executor reads never upgrade a missing task or a known gap on the next page', async t => {
+  const { read, scope, bridge } = await historicalCard(t);
+  const task = { projectId: 'demo', taskKey: 'absent', bindingRevision: 1 };
+  const unlinked = (await read({ ...scope, task })).structuredContent;
+  assert.equal(unlinked.historicalReportedSteps, undefined);
+  const next = async first => (await read({ ...scope, ...progressPosition(first) })).structuredContent;
+  assert.equal((await next(unlinked)).historicalReportedSteps, undefined);
+  bridge.events.append({ method: 'bridge/eventGap', params: scope }, { gap: true });
+  const partial = (await read(scope)).structuredContent;
+  assert.ok(partial.notices.includes('gap'));
+  assert.equal(partial.historicalReportedSteps, undefined);
+  assert.equal((await next(partial)).historicalReportedSteps, undefined);
+});
+
+test('historical executor reads keep a single command exit separate from the terminal status', async t => {
+  const { read, scope, entry, page } = await historicalCard(t);
+  page.data = [page.data[0], entry(22, { type: 'commandExecution', status: 'completed',
+    aggregatedOutput: 'PRIVATE', exitCode: 7 })];
+  const facts = (await read(scope)).structuredContent;
+  assert.equal(facts.status, 'completed');
+  assert.deepEqual(facts.verification, { exitCode: 7, prior: true });
+  assert.equal(facts.historicalReportedSteps, undefined);
+  assert.doesNotMatch(JSON.stringify(facts), /PRIVATE/);
+});
+
+test('historical executor steps reject ambiguous order, disguised messages and stale scope', async t => {
+  const { scope, page, read, old, latest, entry, bridge, connection } = await historicalCard(t);
+  const text = latest.item.text;
+  for (const data of [
+    [old, latest], [latest, latest], [latest, { ...old, completedAtMs: 20 }],
+    [entry(21, { text: text + '\n' }), old], [entry(21, { text, truncated: true }), old],
+    [entry(21, { text: 'CB_STEPS_V1\n[x] <script>' }), old],
+    [entry(21, { text: 'CB_STEPS_V1\n[x] private-test-secret' }), old],
+    [entry(21, { text, type: 'userMessage' })], [entry(21, { text, phase: 'final_answer' })],
+    [entry(21, { text, type: 'commandExecution', aggregatedOutput: text })],
+    [entry(21, { text, type: 'mcpToolCall' })], [entry(21, { type: 'plan', text })],
+    [{ ...latest, turnId: 'later' }], [{ ...latest, startedAtMs: 21 }],
+    [{ ...latest, item: { ...latest.item, text: text + 'x'.repeat(180) } }]
+  ]) {
+    page.data = data;
+    const result = (await read(scope)).structuredContent;
+    assert.equal(result.status, 'completed');
+    assert.equal(result.historicalReportedSteps, undefined);
+  }
+  page.data = [latest, old];
+  assert.equal((await read({ ...scope, turnId: 'later' })).structuredContent.historicalReportedSteps, undefined);
+  bridge.events.append({ method: 'turn/plan/updated', params: { threadId: scope.threadId, turnId: scope.turnId, plan: [] } });
+  const cleared = (await read(scope)).structuredContent;
+  assert.deepEqual(cleared.plan, []);
+  assert.equal(cleared.historicalReportedSteps, undefined);
+  assert.equal(connection.history.some(h => h.method === 'turn/start'), false);
 });
 
 test('progress can open late from bounded exact Turn history and preserves native terminal facts', async t => {

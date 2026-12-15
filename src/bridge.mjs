@@ -674,7 +674,7 @@ export class Bridge {
     if (this.#threads.has(id)) throw new Error('Thread already admitted');
     const releaseRisk = method === 'thread/resume' ? this.#releasedThreads?.risk(id) : undefined;
     const generation = this.events.admit(id, { retainEarly: !releaseRisk });
-    this.#threads.set(id, { cwd, generation, releaseRisk, lastBridgeActivityAt: Date.now(), activityVersion: 0,
+    this.#threads.set(id, { cwd, generation, releaseRisk, resumed: method === 'thread/resume', lastBridgeActivityAt: Date.now(), activityVersion: 0,
       ...(typeof thread.name === 'string' && { name: this.sanitize(thread.name).slice(0, 256) }),
       active: null, starting: false, completedDuringStart: null, uncertain: false, writeWaits: new Set() });
     return releaseRisk;
@@ -1383,7 +1383,7 @@ export class Bridge {
     const tag = task && this.#progressContinuations.itemKey(admissionScope,
       ['task', task.projectId, task.taskKey, task.bindingRevision]);
     const taskTag = resume ? resume.taskTag : tag;
-    let revision = resume?.handoffRevision ?? 0, overall;
+    let revision = resume?.handoffRevision ?? 0, overall, taskVerified = false;
     const eligible = () => !admission.isolation && !admission.uncertain && this.boundary.isCurrentDirectory(admission.cwd);
     const readOverall = tag && tag === taskTag ? async () => {
       let timer;
@@ -1397,6 +1397,7 @@ export class Bridge {
         // the revision floor only for a previously linked checkpoint.
         if (summary && (!summary.detached || revision > 0) && summary.revision >= revision && eligible()) {
           revision = summary.revision;
+          taskVerified = !summary.detached;
           overall = summary.detached ? { revision } : summary;
         }
       } catch { /* Optional storage failure leaves native progress intact. */ }
@@ -1405,7 +1406,7 @@ export class Bridge {
     } : undefined;
     const progress = { admission, turnId, fromReceipt: resume?.rpcId };
     let eventTail, eventFirst;
-    const { lastObservedActivity, ...view } = await readProgress(scope, args.cursor, {
+    const { lastObservedActivity, historical, ...view } = await readProgress(scope, args.cursor, {
       receive: async options => {
         const page = await this.receive(options);
         eventTail = page.window?.last;
@@ -1422,6 +1423,8 @@ export class Bridge {
         return this.ledger.receiveProgress({ epoch, ...history }, progress);
       },
       isolated: () => { checkBinding(); return !!admission.isolation; },
+      historySteps: admission.resumed && this.deviceId && args.expectedAdmissionGeneration === admission.generation &&
+        eligible() && tag === taskTag && (!link || !!task),
       retainedSteps: () => admission.steps?.turnId === turnId ? admission.steps : undefined,
       nativeBeforeReport: message => this.#nativeBeforeReport.get(message),
       readOverall,
@@ -1463,6 +1466,13 @@ export class Bridge {
     }
     const activeTurnVerified = stillActive && !view.terminalUnconfirmed && !view.nativeError &&
       this.deviceId && args.expectedAdmissionGeneration === admission.generation;
+    // Only this read can attest a historical report. It is never part of the
+    // signed checkpoint, current plan, approval or automatic notice decision.
+    if (historical && eligible() && (!link || taskVerified) && !view.verification &&
+        eventTail === this.events.lastSequence(threadId) && !view.terminalUnconfirmed &&
+        view.state === 'ready' && view.notices.every(code => code === 'historyMore')) {
+      Object.assign(view, historical);
+    }
     const result = { ...view, ...(this.deviceId && { deviceId: this.deviceId, admissionGeneration: admission.generation }),
       ...(overall && view.state === 'ready' && !view.terminalUnconfirmed && view.status !== 'unknown' &&
         !view.notices.includes('conflictingStatus') && !admission.isolation && { task, overall }),

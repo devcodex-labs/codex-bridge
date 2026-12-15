@@ -418,6 +418,7 @@ test('MCP progress resource opens and refreshes only through read-only tools', a
   }
   for (const guidance of [client.getInstructions(), call.description, card.description, refresh.description]) {
     assert.match(guidance, /reportedSteps as an executor report for display only.*empty, stale or partial takes precedence/);
+    assert.match(guidance, /historicalReportedSteps.*display only.*no action or automatic notice/);
   }
   const receive = tools.find(tool => tool.name === 'codex_receive');
   assertAsyncDispatch(call.description);
@@ -2329,6 +2330,108 @@ test('V4-R02 progress UI separates partial plans from stale plans and never infe
   await refresh(partial);
   partialLabels(/Partial list/);
   assert.equal(elements.get('stageSection').hidden, true);
+});
+
+test('historical executor reads reject partial item pages even with a complete-looking list', async () => {
+  for (const flags of [{ state: 'partial' }, { state: 'ok', truncated: true }]) {
+    const view = await readProgress(progressScope, undefined, {
+      active: () => false, pending: () => [], historySteps: true, supports: () => true,
+      receive: () => ({ messages: [] }),
+      query: method => method === 'thread/turns/list'
+        ? { state: 'ok', result: { data: [{ id: progressScope.turnId, status: 'completed' }] } }
+        : { ...flags, result: { data: [{ turnId: progressScope.turnId, item: { id: 'partial',
+          type: 'agentMessage', phase: 'commentary', text: 'CB_STEPS_V1\n[x] Check' } }] } }
+    });
+    assert.equal(view.historical, undefined);
+    assert.ok(view.notices.includes('historyPartial'));
+  }
+});
+
+test('historical executor steps are read-only on every verified terminal mount', async t => {
+  const historicalReportedSteps = ['Check', 'Review', 'Verify'].map(step => ({ step, status: 'completed' }));
+  for (const status of ['completed', 'interrupted']) {
+    const facts = { status, historicalReportedSteps, pendingApprovals: 0 };
+    const initial = progressResult(facts);
+    const host = await mountProgress(t, initial, { message: { text: {} } }, false);
+    const n = id => host.nodes.get(id);
+    assert.equal(n('plan').children.length, 0);
+    host.receive({ id: host.sent[2].message.id, result: initial });
+    await uiTick();
+    assert.match(n('planLabel').textContent, /历史.*执行方上报/);
+    assert.equal(n('planCount').textContent, '已完成 3 / 3');
+    assert.equal(n('noSteps').hidden, true);
+    assert.equal(n('stageSection').hidden, true);
+    assert.equal(n('nextStep').hidden, true);
+    assert.equal(n('acceptance').hidden, false);
+    assert.equal(n('status').textContent, status === 'completed' ? '已完成' : '已中断');
+    host.selectLanguage('en');
+    assert.match(n('planLabel').textContent, /history.*Executor report/);
+    await refreshProgressCard(host, { status });
+    assert.equal(n('plan').children.length, 0);
+    await refreshProgressCard(host, { ...facts, notices: ['gap'] });
+    assert.equal(n('plan').children.length, 0);
+    await refreshProgressCard(host, { ...facts, plan: [] });
+    assert.equal(n('plan').children.length, 0);
+    assert.ok(host.sent.filter(x => x.message.method === 'tools/call').every(x =>
+      x.message.params.name === 'codex_progress_read'));
+    assert.equal(host.sent.some(x => x.message.method === 'ui/message'), false);
+  }
+  for (const fields of [{}, { status: 'completed', planTruncated: true },
+    { status: 'completed', historicalReportedSteps: [{ step: '<bad>', status: 'pending' }] }]) {
+    const host = await openProgress(t, undefined, progressResult({ historicalReportedSteps, ...fields }));
+    assert.equal(host.nodes.get('plan').children.length, 0);
+    host.hide();
+  }
+});
+
+test('turn overview follows verified activity until real steps replace it', async t => {
+  for (const source of ['plan', 'reportedSteps']) {
+    const host = await openProgress(t, undefined, progressResult({ pendingApprovals: 0, activity: null }));
+    const n = id => host.nodes.get(id);
+    const refresh = data => refreshProgressCard(host, { pendingApprovals: 0, ...data });
+    assert.equal(n('noSteps').hidden, false);
+    assert.match(n('noSteps').textContent, /本轮概览.*已受理/);
+    const activity = { kind: 'commandExecution', state: 'current', phase: 'started', sequence: 1, text: 'PRIVATE' };
+    await refresh({ activity });
+    assert.match(n('stage').textContent, /当前活动.*命令执行/);
+    assert.doesNotMatch(n('noSteps').textContent, /PRIVATE|%|1\s*\/\s*1/);
+    assert.equal(n('planCount').hidden, true);
+    await refresh({ activity, waiting: 'approval', pendingApprovals: 1 });
+    assert.match(n('noSteps').textContent, /等待审批/);
+    assert.doesNotMatch(n('stage').textContent, /当前活动/);
+    await refresh({ activity, notices: ['gap'] });
+    assert.match(n('alerts').textContent, /缺口/);
+    assert.doesNotMatch(n('stage').textContent, /当前活动/);
+    await refresh({ [source]: progressIntentPlan, stepSequence: 4 });
+    assert.equal(n('noSteps').hidden, true);
+    assert.equal(n('plan').children.length, 3);
+    await refresh({ [source]: [{ step: 'Older', status: 'completed' }], stepSequence: 2 });
+    assert.equal(n('planCount').hidden, true);
+    assert.doesNotMatch(n('plan').textContent, /Older/);
+    host.hide();
+  }
+});
+
+test('turn overview separates command exit, interruption, tool evidence and acceptance', async t => {
+  for (const [status, exitCode] of [['completed', 7], ['interrupted', 0]]) {
+    const facts = { status, verification: { exitCode }, activity: { kind: 'agentMessage',
+      phase: 'finished', state: 'observed', sequence: 9 }, result: { text: 'PRIVATE' } };
+    const host = await openProgress(t, undefined, progressResult(facts));
+    const n = id => host.nodes.get(id);
+    assert.match(n('noSteps').textContent, status === 'completed' ? /本轮.*已完成/ : /本轮.*已中断/);
+    assert.match(n('noSteps').textContent, new RegExp('命令退出码 ' + exitCode));
+    assert.doesNotMatch(n('noSteps').textContent, /PRIVATE|验收通过/);
+    assert.equal(n('acceptance').hidden, false);
+    assert.equal(n('planProgress').hidden, true);
+    host.selectLanguage('en');
+    assert.match(n('noSteps').textContent, /command exit code/);
+    if (status === 'interrupted') assert.match(n('advice').textContent, /may still be running/);
+    await refreshProgressCard(host, { status, notices: ['gap'], verification: { exitCode, prior: true } });
+    assert.match(n('noSteps').textContent, /Earlier observed/);
+  }
+  const host = await openProgress(t, undefined, progressResult({ status: 'completed',
+    activity: { kind: 'mcpToolCall', state: 'observed', phase: 'finished', sequence: 3 } }));
+  assert.match(host.nodes.get('noSteps').textContent, /最近观察到的结束.*MCP 工具调用/);
 });
 
 test('CUI02 progress UI clears an empty Plan and describes only verified activity as current', async t => {

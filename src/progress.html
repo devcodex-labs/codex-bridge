@@ -351,6 +351,7 @@
     urlHint: ['Complete authorization in the trusted page.', '请在可信授权页面完成授权。'],
     refreshFailed: ['Refresh failed', '刷新失败'], expired: ['Card expired', '卡片已失效'],
     planLabel: ['Turn steps', '本轮步骤'], planned: ['Pending', '待开始'],
+    overview: ['Turn overview', '本轮概览'], turnAccepted: ['Accepted', '已受理'],
     noSteps: ['No step list available for this turn.', '本轮暂无可用步骤清单。'],
     omitted: ['Technical content omitted', '已省略技术内容'],
     reported: ['Executor report', '执行方上报'],
@@ -773,8 +774,9 @@
     elements.autoRefresh.hidden = !automaticRefreshEnabled();
     elements.autoRefresh.textContent = label(document.visibilityState === 'hidden' ? 'autoRefreshPaused' : 'autoRefresh');
     const stalePlan = !current || view?.planStale || shownOutdated || view?.notices.includes('threadFault');
-    const plan = evidence?.plan ?? evidence?.reportedSteps;
-    const source = view?.reportedSteps ? ' · ' + label('reported') : '';
+    const history = current && terminal.has(view.status) ? evidence?.historicalReportedSteps : undefined;
+    const plan = evidence?.plan ?? evidence?.reportedSteps ?? history;
+    const source = view?.reportedSteps || history ? ' · ' + label('reported') : '';
     const partial = view?.planPartial ? ' · ' + label('planPartial') : '';
     const live = activeView && !stalePlan && !view.planPartial;
     const stepsDone = live && !wait && plan?.length && plan.every(step => step.status === 'completed') &&
@@ -784,7 +786,6 @@
       source + (stalePlan ? ' · ' + label('planOutdated') : '') + partial + change +
       (stepsDone && !layout.includes('stage') ? ' · ' + label('stepsDone') : '');
     elements.noSteps.hidden = !view || !current || !layout.includes('plan') || !!plan?.length || !!view?.planPartial;
-    elements.noSteps.textContent = label(view?.planTruncated ? 'planTruncated' : 'noSteps');
     elements.planSection.hidden = !layout.includes('plan') || !plan || (!plan.length && !view.planPartial);
     const shownPlan = elements.planSection.hidden ? [] : plan;
     const showCount = shownPlan.length > 0 && !stalePlan && !view.planPartial;
@@ -829,7 +830,7 @@
     if (stepsDone) stageText = label('stepsDone');
     elements.stage.textContent = elements.stageSection.hidden ? '' : stageText;
     for (const [key, status] of [['completed', 'completed'], ['next', 'pending']]) {
-      const steps = plan && !view.reportedSteps ? plan.filter(step => step.status === status) : [];
+      const steps = view?.plan && plan ? plan.filter(step => step.status === status) : [];
       elements[key + 'Section'].hidden = !layout.includes(key) || shownPlan.length > 0 || !steps.length ||
         (key === 'next' && terminal.has(view?.status));
       elements[key + 'Label'].textContent = label(key + 'Label') +
@@ -847,6 +848,16 @@
     elements.verificationLabel.textContent = label('verificationLabel');
     elements.verification.textContent = proof ? label(!current || shownOutdated || proof.prior ? 'priorExitCode' : 'exitCode') + ' ' + proof.exitCode
       : label('noVerification');
+    // Keep the Turn state separate from the last item, even after a late command exit.
+    elements.noSteps.textContent = '';
+    if (!elements.noSteps.hidden) {
+      const state = shownOutdated ? 'unknown' : wait?.[0] ??
+        (activeView && activity === null && !evidenceWarnings.length ? 'turnAccepted' : view.status);
+      const detail = proof && (terminal.has(view.status) || !activity || activity.kind === 'agentMessage')
+        ? elements.verification.textContent : elements.stageSection.hidden ? activityText : '';
+      const note = view.planTruncated ? label('planTruncated') : !activity && !proof ? label('noSteps') : '';
+      elements.noSteps.textContent = [label('overview'), label(state), detail, note].filter(Boolean).join(' · ');
+    }
     elements.acceptance.hidden = !proof && !terminal.has(evidence?.status);
     elements.acceptance.textContent = label('acceptance');
     const alerts = [...new Set([...issues, ...(historical ? ['notVerified'] : []),
@@ -1036,10 +1047,11 @@
       (terminalSeen && !terminal.has(data.status)) ? 'unknown' : data.status;
     const plan = Array.isArray(data.plan) ? data.plan.slice(0, 8).filter(item => typeof item?.step === 'string' &&
       ['pending', 'inProgress', 'completed'].includes(item.status)).map(item => ({ step: item.step.slice(0, 180), status: item.status })) : view?.plan;
-    const validReport = Array.isArray(data.reportedSteps) && data.reportedSteps.length > 0 && data.reportedSteps.length <= 8 &&
-      data.reportedSteps.every(item => typeof item?.step === 'string' && item.step.length <= 180 &&
+    const validList = list => Array.isArray(list) && list.length > 0 && list.length <= 8 &&
+      list.every(item => typeof item?.step === 'string' && item.step.length <= 180 &&
         /^[\p{L}\p{N}][\p{L}\p{N} ._(),，。、“”（）-]*$/u.test(item.step) && !item.step.endsWith(' ') &&
         ['pending', 'inProgress', 'completed'].includes(item.status));
+    const validReport = validList(data.reportedSteps);
     const planTruncated = data.planTruncated === true;
     const reportedSteps = plan === undefined && !planTruncated ? (validReport ? data.reportedSteps : view?.reportedSteps) : undefined;
     const confirmed = data.state === 'ready' && data.status === status && status !== 'unknown' && !notices.has('threadFault');
@@ -1047,6 +1059,9 @@
     const verified = confirmed && !!readSource && !!binding && (status === 'inProgress'
       ? data.activeTurnVerified === true && !data.nativeError && !notices.has('nativeError')
       : data.activeTurnVerified === undefined || data.activeTurnVerified === false);
+    const historicalReportedSteps = verified && terminal.has(status) && !notices.size && !plan && !reportedSteps &&
+      !planTruncated && !data.planStale && !data.planPartial && data.stepSequence === undefined &&
+      validList(data.historicalReportedSteps) ? data.historicalReportedSteps : undefined;
     const succeeded = verified && status === 'completed';
     if (succeeded) notices.delete('nativeError');
     if (verified) {
@@ -1087,7 +1102,7 @@
     if (!continuous && !overall) withdrawnThrough = latestRevision;
     const terminalChecked = view?.terminalChecked || (verified && terminal.has(status));
     view = { status, verified, observedTerminal, terminalSeen, terminalChecked, verifiedTerminal,
-      plan, reportedSteps, planStale, planPartial, stepChange, activity, verification,
+      plan, reportedSteps, historicalReportedSteps, planStale, planPartial, stepChange, activity, verification,
       overall, stepSequence: data.stepSequence, planTruncated,
       unverified: data.state === 'unverified' || provisional, notices: [...notices],
       durationMs, durationSource,

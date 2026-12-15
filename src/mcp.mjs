@@ -310,7 +310,8 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
         if (method === 'progress') {
           const { task, ...native } = request;
           const link = task && hasHandoffs && expectedDeviceId && native.expectedAdmissionGeneration && taskHandoffs.progress
-            ? { task, expectedDeviceId, read: taskHandoffs.progress } : undefined;
+            ? { task, expectedDeviceId, read: taskHandoffs.progress }
+            : task ? { unavailable: true } : undefined;
           const enabled = reportCheck || (autoReport && upgraded !== progressHtml);
           const prefixOnly = !enabled && !!(expectedDeviceId && native.expectedAdmissionGeneration && native.continuation);
           const result = await bridge.progress(native, link, enabled || prefixOnly
