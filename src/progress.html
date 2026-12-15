@@ -281,6 +281,7 @@
   const strings = {
     noticeManual: ['No automatic candidate in this card. Report manually in chat.', '本卡未收到自动汇报候选，可在对话中手动汇报。'],
     noticeDisabled: ['Automatic notice unavailable. Check manually.', '自动汇报不可用，请手动核对。'],
+    candidateMissing: ['Automatic report requested. No candidate was returned.', '已请求自动汇报，未收到自动汇报候选。'],
     candidateInvalid: ['Invalid candidate.', '候选信息无效。'],
     metadataInvalid: ['Registration metadata missing or invalid.', '登记元数据缺失或无效。'],
     capabilityMissing: ['Required card capability unavailable.', '卡片缺少所需能力。'],
@@ -1197,9 +1198,9 @@
     if (reportVersion !== 1) return;
     noticeStatus = 'noticeManual';
     if (!data.report) {
-      if (data.notices?.includes('gap') && data.reportPrefixVerified !== true) {
+      if (data.autoReportRequested === true) {
         noticeStatus = 'noticeDisabled';
-        noticeDetail = ['armSkipped', registrationBlocker(data)];
+        noticeDetail = ['armSkipped', registrationBlocker(data) ?? 'candidateMissing'];
       }
       return;
     }

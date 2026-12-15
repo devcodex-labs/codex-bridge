@@ -893,6 +893,49 @@ test('progress v2 sends one scoped automatic request only after a correlated gra
   }
 });
 
+for (const status of ['inProgress', 'interrupted']) {
+  test('manual v2 card and remount keep the gap warning separate for ' + status, async t => {
+    const opening = noticeFacts({ status, notices: ['gap'] });
+    for (const result of [opening, { content: [{ type: 'text', text: JSON.stringify(opening.structuredContent) }] }]) {
+      const host = await mountProgress(t, result, noticeCapabilities, false, undefined, true);
+      host.selectLanguage('en');
+      assert.equal(noticeText(host), 'No automatic candidate in this card. Report manually in chat.');
+      const detail = status === 'interrupted' ? { verification: { exitCode: 0 } } : {};
+      await respondToCard(host, noticeFacts({ status, notices: ['gap'], ...detail }));
+      assert.match(host.nodes.get('alerts').textContent, /event window has a gap/i);
+      if (status === 'interrupted') {
+        assert.equal(host.nodes.get('status').textContent, 'Interrupted');
+        assert.match(host.nodes.get('advice').textContent, /may still be running/);
+        assert.equal(host.timerCount(60_000), 0);
+      }
+      assert.doesNotMatch(noticeText(host), /registration|skipped|unavailable/i);
+      host.selectLanguage('zh-CN');
+      assert.match(noticeText(host), /未收到自动汇报候选/);
+      assert.doesNotMatch(noticeText(host), /登记/);
+      assert.equal(host.nodes.get('refresh').disabled, false);
+      assert.equal(noticeCalls(host).length, 0);
+      assert.equal(messagesSent(host).length, 0);
+    }
+  });
+}
+
+test('requested v2 card without a candidate explains missing evidence without attempting registration', async t => {
+  for (const [facts, reason] of [
+    [{ notices: ['gap'] }, /无法核实事件缺口/],
+    [{ notices: ['gap', 'eventTruncated'] }, /截断/],
+    [{ waiting: 'userInput' }, /未决原生交互/],
+    [{}, /未收到自动汇报候选/]
+  ]) {
+    const initial = noticeFacts({ ...facts, autoReportRequested: true });
+    const host = await mountProgress(t, initial, noticeCapabilities, false, undefined, true);
+    await respondToCard(host, noticeFacts());
+    assert.match(noticeText(host), reason);
+    assert.match(noticeText(host), /手动/);
+    assert.equal(noticeCalls(host).length, 0);
+    assert.equal(messagesSent(host).length, 0);
+  }
+});
+
 for (const phase of ['open', 'first read']) {
   test('report prefix proof gates registration at ' + phase, async t => {
     for (const [eligible, extra] of [

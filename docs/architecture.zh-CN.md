@@ -145,7 +145,7 @@ Chrome MCP 工具由原生 Codex 发现和执行。Bridge 为 Dedicated 和 Head
 
 用 `codex_receive` 独立核对待处理请求，再核实最新原生 Turn 及其条目。证据最多六页、128 KiB，部分结果在原位置恢复，遇重复游标停止。用用户语言区分核实状态、最终正文、文件证据、命令退出码、测试、耗时、证据缺口和验收。通知不允许派发、恢复、答复请求、审批、更改绑定、开卡或执行命令。汇报即停。
 
-从首答开始只按证据描述阶段。传入 `autoReport` 表示已请求，返回 `report.version` 和 `report.ref` 表示取得候选。只有 `arm` 的匹配响应为 `armed` 且卡片已核验 lease，才能确认已登记。没有公开的 armed 查询，`unverified` 不能排除已登记。无凭证时保留手动汇报，模型看不到 `_meta` 不能证明凭证缺失。不得披露 offer 或 lease。
+从首答开始只按证据描述阶段。传入 `autoReport` 表示已请求。已请求但开卡未返回候选时，卡片根据 `autoReportRequested: true` 和已有证据说明未发起登记的原因。此标记仅用于显示，不授予权限。既无候选也无标记时，卡片提示手动汇报，另行显示事件缺口。返回 `report.version` 和 `report.ref` 表示取得候选。只有 `arm` 的匹配响应为 `armed` 且卡片已核验 lease，才能确认已登记。没有公开的 armed 查询，`unverified` 不能排除已登记。无凭证时保留手动汇报，模型看不到 `_meta` 不能证明凭证缺失。不得披露 offer 或 lease。
 
 领取返回 `granted` 或同范围 `reportCheck` 为 `claimed` 只证明取得一次尝试许可。实际提交 `ui/message` 才表示尝试发送，匹配且有效的 ACK 只确认宿主接收。只有同一对话出现包含核实结果的新助手正文，才可确认已汇报。
 

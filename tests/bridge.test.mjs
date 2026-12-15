@@ -1635,6 +1635,44 @@ function rollReportWindow({ connection, scope }) {
     params: { threadId, turnId, itemId: 'output', delta: 'a' } });
 }
 
+test('v2 request intent distinguishes identical gaps without exposing an offer or registering', async t => {
+  const f = await reportFixture(t);
+  const { bridge, scope, sdk, open } = f;
+  const manual = async (args = scope) => {
+    const reply = await sdk.open(args);
+    assert.equal(reply.structuredContent.autoReportRequested, undefined);
+    assert.equal(reply.structuredContent.report, undefined);
+    assert.equal(reply._meta?.['codexBridge/reportOffer'], undefined);
+    return reply.structuredContent;
+  };
+  assert.deepEqual((await manual()).notices, []);
+  rollReportWindow(f);
+  const { epoch, threadId, turnId } = scope;
+  assert.deepEqual((await manual({ epoch, threadId, turnId })).notices, ['gap']);
+  const eligible = await open();
+  assert.equal(eligible.structuredContent.autoReportRequested, undefined);
+  assert.equal(eligible.structuredContent.reportPrefixVerified, true);
+  assert.ok(eligible.structuredContent.report?.ref);
+  assert.ok(eligible._meta?.['codexBridge/reportOffer']);
+  bridge.events.append({ method: 'bridge/eventGap', params: scope }, { gap: true });
+  const reference = await manual();
+  const requested = await open();
+  assert.deepEqual(reference.notices, ['gap']);
+  assert.equal(requested.structuredContent.report, undefined);
+  assert.equal(requested._meta?.['codexBridge/reportOffer'], undefined);
+  assert.equal(requested.structuredContent.autoReportRequested, true);
+  // Each read seals its own expiry.
+  const { continuation, ...facts } = reference;
+  const { continuation: renewed, ...actual } = requested.structuredContent;
+  assert.ok(continuation && renewed);
+  assert.deepEqual(actual, { ...facts, autoReportRequested: true });
+  assert.deepEqual(JSON.parse(requested.content[0].text), requested.structuredContent);
+  const read = await sdk.read({ ...scope, ...progressPosition(requested.structuredContent) });
+  assert.equal(read.structuredContent.autoReportRequested, undefined);
+  assert.equal(read.structuredContent.report, undefined);
+  assert.deepEqual(f.connection.sent, []);
+});
+
 test('report prefix eviction has bound proof at open and first read without changing the terminal gate', async t => {
   const f = await reportFixture(t, { projectId: 'demo', taskKey: 'bound', bindingRevision: 1 });
   const { sdk, scope, open, arm, finish, binding, connection } = f;
@@ -2511,6 +2549,59 @@ test('CUI02 progress preserves an explicit empty Plan through missing updates an
   const unchanged = (await read({ ...scope, ...progressPosition(cleared) })).structuredContent;
   assert.deepEqual(unchanged.plan, []);
   assert.equal(unchanged.planPartial, false);
+});
+
+test('interrupt receipt precedes the Turn outcome and an idle Thread can still receive a late command exit', async t => {
+  const { bridge, connection, scope, sdk, open, arm, check } = await reportFixture(t);
+  const { epoch, threadId, turnId, expectedAdmissionGeneration } = scope;
+  const command = { id: 'long-running', type: 'commandExecution', status: 'inProgress' };
+  const emit = (method, item) => connection.emit('notification', { method, params: { threadId, turnId, item } });
+  emit('item/started', command);
+  const armed = await sdk.report(arm);
+  assert.equal(armed.structuredContent.state, 'armed');
+  // Split the fixture's immediate completion from its successful interrupt RPC.
+  t.mock.method(connection, 'complete', () => {});
+  const receipt = await bridge.call({ method: 'turn/interrupt', params: { threadId, turnId },
+    expectedEpoch: epoch, expectedAdmissionGeneration, requestKey: 'stop-once' });
+  assert.equal(receipt.state, 'ok');
+  assert.deepEqual(receipt.result, {});
+  const read = async prior => (await sdk.read({ ...scope, ...(prior && progressPosition(prior)) })).structuredContent;
+  const active = await read();
+  assert.equal(active.status, 'inProgress');
+  assert.equal(active.verification, undefined);
+  const turn = { id: turnId, status: 'interrupted', durationMs: 127060, items: [] };
+  Object.assign(connection.threads.get(threadId), { status: { type: 'idle' }, turns: [turn] });
+  connection.emit('notification', { method: 'turn/completed', params: { threadId, turn } });
+  const stopped = await read(active);
+  assert.equal(stopped.status, 'interrupted');
+  assert.equal(stopped.verification, undefined);
+  const items = async () => (await bridge.query({ method: 'thread/items/list', expectedEpoch: epoch,
+    params: { threadId, turnId } })).result.data;
+  assert.deepEqual(await items(), []);
+  const late = { ...command, status: 'completed', durationMs: 280253, exitCode: 0, aggregatedOutput: 'fixture end' };
+  turn.items.push(late);
+  emit('item/completed', late);
+  assert.deepEqual((await items()).map(entry => entry.item), [late]);
+  const after = await read(stopped);
+  for (const view of [after, (await sdk.open(scope)).structuredContent, (await open()).structuredContent]) {
+    assert.equal(view.status, 'interrupted');
+    assert.equal(view.durationMs, 127060);
+    assert.deepEqual(view.verification, { exitCode: 0 });
+    assert.doesNotMatch(JSON.stringify(view), /fixture end/);
+    assert.equal(view.report, undefined);
+    assert.equal(view.activeTurnVerified, undefined);
+  }
+  const { lease } = armed._meta['codexBridge/reportLease'];
+  const claim = { ...scope, version: 1, ref: arm.ref, mountId: arm.mountId, operation: 'claim',
+    lease, attemptId: randomUUID(), ...progressPosition(after) };
+  assert.equal((await sdk.report(claim)).structuredContent.reason, 'unverifiedTerminal');
+  assert.equal((await check()).state, 'unverified');
+  const original = await bridge.receive({ epoch, rpcId: receipt.rpcId, waitMs: 0 });
+  assert.equal(original.state, 'ok');
+  assert.deepEqual(original.result, {});
+  assert.deepEqual(connection.history.filter(row => !queryMethods.includes(row.method)).map(row => row.method),
+    ['thread/start', 'turn/start', 'turn/interrupt']);
+  assert.deepEqual(connection.sent, []);
 });
 
 for (const exitCode of [0, 7]) test(`late command exit ${exitCode} preserves the interrupted Turn across progress pages`, async t => {

@@ -318,6 +318,8 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
           const info = (enabled && result.reportInfo) || {};
           const { offer } = info;
           return { ...envelope({ ...progressFacts(result), ...(components && { components }),
+            // A gap is not evidence that the caller requested a report. Keep this hint out of reads and offers.
+            ...(autoReport && !offer && { autoReportRequested: true }),
             ...(offer && { report: { version: offer.version, ref: offer.ref }, ...(args.task && { task: args.task }) }),
             ...(info.reportCheck && { reportCheck: info.reportCheck }) }),
             ...(offer && { _meta: { 'codexBridge/reportOffer': offer } }) };
