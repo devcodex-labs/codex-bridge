@@ -65,6 +65,31 @@ function historyScope(message, bytes) {
   if (typeof id === 'string' && id && id.length <= 512 && !id.includes('[REDACTED]') &&
       !id.includes('[TRUNCATED]') && (params.turnId === undefined || params.turnId === id)) return id;
 }
+// A same-Turn eviction can leave the independent executor list intact, but
+// only if we observed the whole lifecycle without any competing step source.
+function observeStepWindow(window, message, bytes) {
+  const id = historyScope(message, bytes);
+  const { method, params: { turn, item } } = message;
+  if (id === null) return true;
+  if (!id || turn?.truncated || turn?.error != null || turn?.items?.length) return false;
+  if (method === 'turn/started') {
+    if (window.turnId || turn.status !== 'inProgress') return false;
+    window.turnId = id;
+    return true;
+  }
+  if (id !== window.turnId) return false;
+  if (historyNeutral.has(method)) return true;
+  if (window.completed) return false;
+  if (method === 'turn/completed') {
+    window.completed = turn.status === 'completed';
+    return window.completed;
+  }
+  if (method === 'item/started' || method === 'item/completed') {
+    if (item?.type === 'agentMessage') return typeof item.text === 'string' && !item.text.includes('CB_STEPS_V1');
+    return ['commandExecution', 'fileChange', 'mcpToolCall', 'dynamicToolCall', 'reasoning', 'userMessage'].includes(item?.type);
+  }
+  return method === 'turn/diff/updated' || method === 'item/mcpToolCall/progress';
+}
 // Only known, scoped progress records may roll out of a reporting window.
 // The receipt and active admission are checked independently of this witness.
 function observeReportEvent(window, message, bytes) {
@@ -445,7 +470,9 @@ export class Bridge {
       }
     }
     const message = this.sanitize(publicNotification(m));
-    if (!this.events.append(message) || !t || t.uncertain || !p.turnId || t.active !== p.turnId ||
+    // Public item projections can omit native truncation flags.
+    const incomplete = p.truncated || p.item?.truncated;
+    if (!this.events.append(message, { incomplete }) || !t || t.uncertain || !p.turnId || t.active !== p.turnId ||
         message.params.threadId !== id || message.params.turnId !== p.turnId) return;
     // One bounded projection per admission. Never retain raw commentary or bypass event truncation.
     const snapshot = stepSnapshot(message);
@@ -866,6 +893,8 @@ export class Bridge {
           t.report = undefined;
           t.reportFault = false;
           this.events.beginReportWindow(prepared.threadId, observeReportEvent);
+          t.stepReceipt = undefined;
+          this.events.beginStepWindow(prepared.threadId, observeStepWindow);
           if (t.releaseRisk && this.#earlyTurns.size < earlyTurnSlots) {
             t.earlyTurn = { messages: [], bytes: 0, discarded: new Map() };
             this.#earlyTurns.add(t.earlyTurn);
@@ -954,6 +983,10 @@ export class Bridge {
       if (start && result.turn?.status === 'inProgress' && t.completedDuringStart !== result.turn.id &&
           this.#activeTurn(prepared.threadId, t, result.turn.id) &&
           this.sanitize(prepared.threadId) === prepared.threadId && this.sanitize(result.turn.id) === result.turn.id) {
+        if (t.resumed && !t.releaseRisk && result.turn.error == null && !result.turn.items?.length &&
+            !result.turn.truncated && !result.truncated) {
+          t.stepReceipt = result.turn.id;
+        }
         response.card = { view: 'progress', tool: 'codex_progress_card',
           scope: { epoch: this.epoch, threadId: prepared.threadId, turnId: result.turn.id,
             ...(this.deviceId && { expectedDeviceId: this.deviceId, expectedAdmissionGeneration: t.generation }) } };
@@ -1428,8 +1461,11 @@ export class Bridge {
       checkBinding();
     } : undefined;
     const progress = { admission, turnId, fromReceipt: resume?.rpcId };
+    const completedSteps = () => admission.stepReceipt === turnId && admission.completedTurn === turnId &&
+      !admission.active && !admission.starting && admission.steps?.turnId !== turnId &&
+      this.events.completedStepWindow(threadId, turnId);
     let eventTail, eventFirst;
-    const { lastObservedActivity, historical, ...view } = await readProgress(scope, args.cursor, {
+    const { lastObservedActivity, historical, stepsOnly, ...view } = await readProgress(scope, args.cursor, {
       receive: async options => {
         const page = await this.receive(options);
         eventTail = page.window?.last;
@@ -1448,6 +1484,7 @@ export class Bridge {
       isolated: () => { checkBinding(); return !!admission.isolation; },
       historySteps: admission.resumed && this.deviceId && args.expectedAdmissionGeneration === admission.generation &&
         eligible() && tag === taskTag && (!link || !!task),
+      completedSteps,
       unrelatedPrefix: () => this.events.unrelatedHistoryPrefix(threadId, turnId),
       retainedSteps: () => admission.steps?.turnId === turnId ? admission.steps : undefined,
       nativeBeforeReport: message => this.#nativeBeforeReport.get(message),
@@ -1492,15 +1529,15 @@ export class Bridge {
       this.deviceId && args.expectedAdmissionGeneration === admission.generation;
     // Only this read can attest a historical report. It is never part of the
     // signed checkpoint, current plan, approval or automatic notice decision.
-    if (historical && !view.verification && !view.terminalUnconfirmed && view.state === 'ready') {
+    if (historical && (stepsOnly || !view.verification) && !view.terminalUnconfirmed && view.state === 'ready') {
       const gap = view.notices.includes('gap');
-      // For an already gapped read the bounded proof covers all evictions and
-      // the entire current suffix, including arrivals during native I/O.
-      const stable = gap ? this.events.unrelatedHistoryPrefix(threadId, turnId)
-        : eventTail === this.events.lastSequence(threadId);
+      // Same-Turn history can only contribute a list, never a command exit.
+      // Unlike an unrelated prefix it also requires an unchanged event tail.
+      const stable = gap && !stepsOnly ? this.events.unrelatedHistoryPrefix(threadId, turnId)
+        : eventTail === this.events.lastSequence(threadId) && (!stepsOnly || completedSteps());
       if (!eligible() || (link && !taskVerified)) view.historyBlocked = 'binding';
       else if (!stable) view.historyBlocked = 'windowChanged';
-      else if (view.notices.every(code => code === 'historyMore' || code === 'gap')) {
+      else if (view.notices.every(code => code === 'gap' || (!stepsOnly && code === 'historyMore'))) {
         Object.assign(view, historical);
         if (historical.historicalReportedSteps && gap) view.historyGapExcluded = true;
       }

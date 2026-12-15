@@ -2372,7 +2372,7 @@ test('historical prefix permits only independently verified history on a manual 
   assert.equal(n('plan').children.length, 0);
   await respondToCard(host, noticeFacts(facts));
   for (let i = 0; i < 2; i++) {
-    assert.match(n('planLabel').textContent, /历史.*执行方上报/);
+    assert.match(n('planLabel').textContent, /历史.*执行方上报.*可能已过时/);
     assert.equal(n('planCount').textContent, '已完成 3 / 3');
     assert.match(n('verification').textContent, /此前观察到的命令退出码 0/);
     assert.match(n('alerts').textContent, /事件窗口存在缺口/);

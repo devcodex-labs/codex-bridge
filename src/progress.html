@@ -784,7 +784,7 @@
       (!view.reportedSteps || layout.includes('plan'));
     const change = live && view.stepChange !== undefined ? ' · ' + changeLabel(view.stepChange) : '';
     elements.planLabel.textContent = label(stalePlan || terminal.has(view?.status) ? 'priorPlan' : 'planLabel') +
-      source + (stalePlan ? ' · ' + label('planOutdated') : '') + partial + change +
+      source + (stalePlan || (history && view.planStale) ? ' · ' + label('planOutdated') : '') + partial + change +
       (stepsDone && !layout.includes('stage') ? ' · ' + label('stepsDone') : '');
     elements.noSteps.hidden = !view || !current || !layout.includes('plan') || !!plan?.length || !!view?.planPartial;
     elements.planSection.hidden = !layout.includes('plan') || !plan || (!plan.length && !view.planPartial);

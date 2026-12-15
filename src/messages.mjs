@@ -334,13 +334,26 @@ export class ThreadEvents {
   // to make room for another one. Unknown loss or overflow disables the proof.
   unrelatedHistoryPrefix(id, turnId) {
     const t = this.#threads.get(id);
-    if (!t?.admitted || !t.lost || t.gapAt || !t.history || t.history.turns.has(turnId)) return false;
+    return !!t?.lost && this.#untouched(t, turnId);
+  }
+  #untouched(t, turnId) {
+    if (!t.admitted || t.gapAt || !t.history || t.history.turns.has(turnId)) return false;
     // A scoped gap or clear may still be in the retained suffix.
     return t.entries.every(({ entry, bytes }) => {
       if (entry.truncated) return false;
       const id = t.history.scope(entry.message, bytes);
       return id !== undefined && id !== turnId;
     });
+  }
+  // One display-only witness for the latest dispatch. Losing the admission's
+  // history proof also discards this witness, even during a native read.
+  beginStepWindow(id, observe) {
+    const t = this.#threads.get(id);
+    if (t?.history) t.history.steps = { observe };
+  }
+  completedStepWindow(id, turnId) {
+    const t = this.#threads.get(id), steps = t?.history?.steps;
+    return !!(t?.admitted && t.lost && !t.gapAt && steps?.completed && steps.turnId === turnId);
   }
   #drop(id, t) {
     const { bytes, entry } = t.entries.shift();
@@ -370,7 +383,7 @@ export class ThreadEvents {
     }
   }
   has(id) { return this.#threads.get(id)?.admitted === true; }
-  append(message, { gap = false } = {}) {
+  append(message, { gap = false, incomplete = false } = {}) {
     if (this.#closed) return false;
     const id = eventThread(message);
     if (!id) return false;
@@ -387,6 +400,12 @@ export class ThreadEvents {
       w.blocked ||= gap || entry.truncated === true || message.method === 'bridge/eventGap' ||
         message.method === 'bridge/threadUncertain';
       w.uncertain ||= !w.observe(w, message, bytes);
+    }
+    const steps = t.history?.steps;
+    if (steps) {
+      const prior = steps.turnId;
+      if (gap || incomplete || entry.truncated || !steps.observe(steps, message, bytes) ||
+          (!prior && steps.turnId && !this.#untouched(t, steps.turnId))) t.history.steps = undefined;
     }
     t.entries.push({ entry, bytes, order: ++this.#order }); t.bytes += bytes;
     this.#bytes += bytes;

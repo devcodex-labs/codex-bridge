@@ -532,6 +532,12 @@ export async function readProgress(scope, cursor, reads, resume) {
     page = await readWindow(page.nextCursor);
   }
   if (page.hasMore) notices.add('eventMore');
+  // A running cursor may already have crossed the loss. Carry only that fact,
+  // and use it solely for a separately witnessed completion.
+  const noSteps = !view.plan && !view.planTruncated && !view.reportedSteps && !time(view.stepSequence);
+  const ownWindow = reads.historySteps && noSteps && !terminalGap && (windowLoss || resume?.runningLoss) &&
+    reads.completedSteps?.();
+  if (ownWindow) windowLoss = true;
   if (windowLoss) notices.add('gap');
   const lostEvents = notices.has('eventTruncated') || notices.has('gap');
   if (page.hasMore || lostEvents || planUncertain || view.planTruncated) {
@@ -552,9 +558,16 @@ export async function readProgress(scope, cursor, reads, resume) {
     return receipt;
   } };
   const reconcile = historyGap && !page.hasMore && !notices.has('threadFault') && !notices.has('conflictingStatus');
-  if (resume?.method === turns || reconcile || (!resume?.method && !terminal.has(view.status) && !notices.has('conflictingStatus') && !reads.active())) {
+  const checkTurn = resume?.method === turns || reconcile ||
+    (!resume?.method && !terminal.has(view.status) && !notices.has('conflictingStatus') && !reads.active());
+  let ownHistory = false;
+  if (checkTurn || (ownWindow && !page.hasMore && !resume?.method)) {
     const turn = await historyTurn(scope, history, notices, resume?.method === turns ? resume : undefined);
-    if (turn) {
+    // Extra confirmation is for display only. Never promote a terminal status from it.
+    ownHistory = ownWindow && turn?.status === 'completed' && turn.error == null &&
+      (turn.items === undefined || (Array.isArray(turn.items) && !turn.items.some(item => item?.type === 'plan' || item?.truncated))) &&
+      !(view.durationSource === 'native' && time(turn.durationMs) && view.durationMs !== turn.durationMs);
+    if (checkTurn && turn) {
       verified = true;
       turnEvidence(turn, view, notices);
       if (reconcile && terminal.has(turn.status)) historyGap = false;
@@ -569,18 +582,26 @@ export async function readProgress(scope, cursor, reads, resume) {
   }
   // An unread suffix delays inspection. Preserve only permission to recheck,
   // never a list or a gap exemption. Re-evaluate both windows on the final page.
-  const candidate = reads.historySteps && verified && terminal.has(view.status) &&
-    !view.plan && !view.planTruncated && !view.reportedSteps && !time(view.stepSequence) &&
-    !terminalGap && !view.events.length;
+  const candidate = reads.historySteps && verified && terminal.has(view.status) && noSteps &&
+    !terminalGap && (!view.events.length || ownWindow);
   const safeLoss = candidate && windowLoss && notices.has('gap') &&
-    [...notices].every(code => code === 'gap' || code === 'eventMore') && reads.unrelatedPrefix?.();
+    [...notices].every(code => code === 'gap' || code === 'eventMore') &&
+    (reads.unrelatedPrefix?.() || (ownWindow && (page.hasMore || (ownHistory && view.status === 'completed'))));
   const inspectHistory = candidate && (!resume?.terminal || resume.terminal.inspectHistory) &&
     (page.hasMore || !historyGap) && (safeLoss || (!notices.size && !planUncertain));
   // A provisional terminal checkpoint must not stand in for a fresh Turn
   // confirmation after the remaining pages have been consumed.
   if (inspectHistory && page.hasMore) historyGap = true;
   const inspect = inspectHistory && !page.hasMore
-    ? entries => { view.historical = historicalEvidence(entries, turnId, view.status); } : undefined;
+    ? entries => {
+      if (ownWindow && entries.some(entry => entry?.item?.type === 'plan')) return;
+      const evidence = historicalEvidence(entries, turnId, view.status);
+      if (!ownWindow) view.historical = evidence;
+      else if (evidence?.historicalReportedSteps) {
+        view.stepsOnly = true;
+        view.historical = { historicalReportedSteps: evidence.historicalReportedSteps };
+      }
+    } : undefined;
   if (!pending && (resume?.method === items || (terminal.has(view.status) && (!view.result || inspect)))) {
     const result = await historyResult(scope, history, notices, resume?.method === items ? resume : undefined, inspect);
     view.result ??= result;
@@ -613,6 +634,9 @@ export async function readProgress(scope, cursor, reads, resume) {
   }
   if (reads.seal && typeof view.cursor === 'string') {
     const checkpoint = { eventCursor: view.cursor, ...pending };
+    if (reads.historySteps && noSteps && !terminal.has(view.status) && (windowLoss || resume?.runningLoss)) {
+      checkpoint.runningLoss = true;
+    }
     if (view.startedAt !== undefined && !terminal.has(view.status)) checkpoint.startedAt = view.startedAt;
     if (view.nativeErrorDetails) checkpoint.nativeErrorDetails = view.nativeErrorDetails;
     if (terminal.has(view.status)) checkpoint.terminal = { status: view.status, durationMs: view.durationMs,

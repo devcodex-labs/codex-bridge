@@ -3012,6 +3012,171 @@ async function historicalCard(t, status = 'completed', epoch = 'new', earlyNotif
   return { ...await progressSdk(t, bridge), bridge, connection, scope, page, reads, old, latest, entry, call, start, a };
 }
 
+async function denseOwnTurn(t, live = false) {
+  const f = await historicalCard(t);
+  const { connection, page, call } = f, { threadId } = f.scope;
+  const { scope } = (await call('turn/start', { threadId, input: turnInput })).card;
+  const { turnId } = scope;
+  const notify = (method, params) => connection.emit('notification', { method, params: { threadId, turnId, ...params } });
+  const positions = [2, 12, 22, 32, 42, 56, 63];
+  const rows = Array.from({ length: 64 }, (_, index) => {
+    const at = index + 1, done = positions.indexOf(at);
+    const item = { id: String(at), type: 'agentMessage', phase: 'commentary', text: 'Working' };
+    if (done >= 0) {
+      const steps = Array.from({ length: 6 }, (_, i) => '[' + (i < done ? 'x' : i === done ? '>' : ' ') + '] Step ' + (i + 1));
+      item.text = ['CB_STEPS_V1', ...steps].join('\n');
+      notify('item/agentMessage/delta', { itemId: item.id, delta: item.text });
+      if (live) notify('item/completed', { item });
+      rollReportWindow({ scope, connection });
+    } else if (at === 64) Object.assign(item, { phase: 'final_answer', text: 'Done' });
+    return { turnId, completedAtMs: at, item };
+  });
+  page.data = rows.slice(-8).reverse();
+  page.nextCursor = 'older';
+  const complete = () => {
+    connection.complete(threadId, turnId);
+    connection.threads.get(threadId).turns.unshift({ id: turnId, status: 'completed', items: [] });
+  };
+  return { ...f, scope, notify, complete };
+}
+
+test('dense own Turn keeps a live executor snapshot after eviction without replacing it from history', async t => {
+  const f = await denseOwnTurn(t, true);
+  f.complete();
+  const facts = (await f.read(f.scope)).structuredContent;
+  assert.deepEqual(facts.notices, ['gap']);
+  assert.equal(facts.reportedSteps.filter(step => step.status === 'completed').length, 6);
+  assert.equal(facts.planStale, true);
+  assert.equal(facts.historicalReportedSteps, undefined);
+});
+
+test('dense own Turn recovers only a historical list from the newest descending page after completion', async t => {
+  for (const evictCompletion of [true, false]) {
+    const f = await denseOwnTurn(t);
+    const { scope, open, read, reads } = f;
+    const active = (await read(scope)).structuredContent;
+    assert.equal(active.status, 'inProgress');
+    assert.equal(active.historicalReportedSteps, undefined);
+    assert.equal(reads.length, 0);
+    f.complete();
+    if (evictCompletion) rollReportWindow(f);
+    const first = (await open(scope)).structuredContent;
+    const refresh = (await read({ ...scope, ...progressPosition(first) })).structuredContent;
+    for (const facts of [first, refresh]) {
+      assert.equal(facts.status, 'completed');
+      assert.deepEqual(facts.notices, ['gap']);
+      assert.equal(facts.planStale, true);
+      assert.equal(facts.historicalReportedSteps?.length, 6, facts.historyBlocked);
+      assert.ok(facts.historicalReportedSteps.every(step => step.status === 'completed'));
+      assert.equal(facts.historyGapExcluded, true);
+      for (const key of ['plan', 'reportedSteps', 'stepsRecovered', 'report', 'activeTurnVerified', 'historyBlocked']) {
+        assert.equal(facts[key], undefined, key);
+      }
+    }
+    assert.equal(reads.length, 2);
+    assert.ok(reads.every(p => p.limit === 8 && p.sortDirection === 'desc' && !p.cursor && p.turnId === scope.turnId));
+  }
+});
+
+test('dense own Turn remembers loss on a running cursor even when completion fits the next page', async t => {
+  const f = await denseOwnTurn(t);
+  const { scope, read } = f;
+  const first = (await read(scope)).structuredContent;
+  assert.deepEqual(first.notices, ['gap']);
+  const running = (await read({ ...scope, ...progressPosition(first) })).structuredContent;
+  assert.equal(running.status, 'inProgress');
+  assert.equal(running.historicalReportedSteps, undefined);
+  f.complete();
+  const facts = (await read({ ...scope, ...progressPosition(running) })).structuredContent;
+  assert.equal(facts.historicalReportedSteps?.length, 6);
+  assert.deepEqual(facts.notices, ['gap']);
+  assert.equal(facts.planStale, true);
+});
+
+test('dense own Turn does not borrow command exits, bindings or report eligibility from a step list', async t => {
+  const f = await denseOwnTurn(t);
+  const { scope, notify, read, open, page } = f;
+  const first = (await read(scope)).structuredContent;
+  rollReportWindow(f);
+  notify('item/completed', { item: { type: 'commandExecution', id: 'cmd', status: 'failed', exitCode: 7 } });
+  page.data[2].item = { type: 'commandExecution', id: 'earlier', status: 'completed', exitCode: 0 };
+  f.complete();
+  const terminal = (await read({ ...scope, ...progressPosition(first) })).structuredContent;
+  assert.deepEqual(terminal.verification, { exitCode: 7, prior: true });
+  assert.equal(terminal.historicalReportedSteps?.length, 6);
+  rollReportWindow(f);
+  const card = (await open({ ...scope, autoReport: { version: 1 } })).structuredContent;
+  assert.equal(card.historicalReportedSteps?.length, 6);
+  assert.equal(card.verification, undefined);
+  assert.equal(card.report, undefined);
+  assert.equal((await read({ ...scope, epoch: 'old' })).isError, true);
+  assert.equal((await read({ ...scope, expectedAdmissionGeneration: 'old' })).isError, true);
+  const { expectedDeviceId, expectedAdmissionGeneration, ...unbound } = scope;
+  assert.equal((await read(unbound)).structuredContent.historicalReportedSteps, undefined);
+  const task = { projectId: 'demo', taskKey: 'check', bindingRevision: 1 };
+  const link = { task, expectedDeviceId, read: async () => ({ revision: 1, detached: true }) };
+  const changed = await f.bridge.progress({ ...unbound, expectedAdmissionGeneration }, link);
+  assert.equal(changed.historyBlocked, 'binding');
+  assert.equal(changed.historicalReportedSteps, undefined);
+});
+
+test('dense own Turn blocks uncertain scope, lost plans and incomplete or conflicting native evidence', async t => {
+  for (const problem of ['clear', 'plan', 'invalid', 'unscoped', 'explicit', 'large', 'late', 'duplicate', 'partial item',
+    'other', 'truncated', 'native plan', 'order', 'malformed', 'older page', 'turn conflict', 'successor']) {
+    const f = await denseOwnTurn(t);
+    const { connection, scope, page, notify, read } = f;
+    const { threadId, turnId } = scope;
+    if (problem === 'clear') notify('turn/plan/updated', { plan: [] });
+    if (problem === 'plan') notify('turn/plan/updated', { plan: [{ step: 'Native', status: 'completed' }] });
+    if (problem === 'invalid') notify('item/completed', { item: { ...page.data[1].item, text: 'CB_STEPS_V1\n[x] /bad' } });
+    if (problem === 'unscoped') notify('item/completed', { turnId: undefined, item: page.data[1].item });
+    if (problem === 'explicit') f.bridge.events.append({ method: 'bridge/eventGap', params: { threadId, turnId } }, { gap: true });
+    if (problem === 'partial item') notify('item/completed', { truncated: true, item: { type: 'agentMessage',
+      phase: 'commentary', id: 'cut', text: 'CB_STEP' } });
+    if (problem === 'large') notify('item/agentMessage/delta', { itemId: 'large', delta: 'a'.repeat(30000) });
+    f.complete();
+    if (problem === 'late') notify('turn/plan/updated', { plan: [] });
+    if (problem === 'duplicate') connection.complete(threadId, turnId, 'interrupted');
+    rollReportWindow(f);
+    if (problem === 'other') page.data[1].turnId = 'other';
+    if (problem === 'truncated') page.data[1].item.truncated = true;
+    if (problem === 'native plan') page.data[2].item.type = 'plan';
+    if (problem === 'order') page.data[2] = { ...page.data[1], completedAtMs: 64, item: { ...page.data[1].item, id: 'other' } };
+    if (problem === 'malformed') page.data[1].item.text = 'CB_STEPS_V1\n[x] /bad';
+    if (problem === 'older page') page.data.splice(1, 1);
+    if (problem === 'turn conflict') connection.threads.get(threadId).turns[0].status = 'inProgress';
+    if (problem === 'successor') await f.call('turn/start', { threadId, input: turnInput });
+    const facts = (await read(scope)).structuredContent;
+    assert.ok(facts.notices.includes('gap'), problem);
+    assert.equal(facts.historicalReportedSteps, undefined, problem);
+    assert.equal(facts.historyGapExcluded, undefined, problem);
+    assert.equal(facts.report, undefined, problem);
+    if (problem === 'clear') assert.deepEqual(facts.plan, []);
+    if (problem === 'plan') assert.equal(facts.plan[0].step, 'Native');
+    if (problem === 'older page') assert.equal(f.reads.length, 1);
+  }
+});
+
+test('dense own Turn waits for event pages and rechecks the window during native reads', async t => {
+  const f = await denseOwnTurn(t);
+  const { scope, notify, read, connection } = f;
+  for (let i = 0; i < 55; i++) notify('turn/diff/updated', {});
+  f.complete();
+  const first = (await read(scope)).structuredContent;
+  assert.ok(first.notices.includes('eventMore'));
+  assert.equal(first.historicalReportedSteps, undefined);
+  const next = (await read({ ...scope, ...progressPosition(first) })).structuredContent;
+  assert.equal(next.historicalReportedSteps?.length, 6);
+  const request = connection.request.bind(connection);
+  connection.request = (method, ...args) => {
+    if (method === 'thread/items/list') notify('turn/plan/updated', { plan: [] });
+    return request(method, ...args);
+  };
+  const changed = (await read({ ...scope, ...progressPosition(next) })).structuredContent;
+  assert.equal(changed.historyBlocked, 'windowChanged');
+  assert.equal(changed.historicalReportedSteps, undefined);
+});
+
 test('dense history survives resume without a preceding thread/started notification', async t => {
   const { bridge, scope, connection, open, read, call } = await historicalCard(t, 'completed', 'new', false);
   assert.equal(bridge.events.lastSequence(scope.threadId), 0);
