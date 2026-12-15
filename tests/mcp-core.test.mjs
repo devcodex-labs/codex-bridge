@@ -2347,6 +2347,50 @@ test('historical executor reads reject partial item pages even with a complete-l
   }
 });
 
+test('historical prefix warning survives the first cursor read and manual refresh without a list', async t => {
+  const facts = { status: 'completed', durationMs: 265620, notices: ['gap'], planStale: true };
+  const host = await mountProgress(t, noticeFacts(facts), noticeCapabilities, false, undefined, true);
+  const n = id => host.nodes.get(id);
+  assert.match(n('alerts').textContent, /事件窗口存在缺口/);
+  await respondToCard(host, noticeFacts({ status: 'completed' }));
+  assert.equal(n('warning').hidden, false);
+  assert.match(n('alerts').textContent, /事件窗口存在缺口/);
+  assert.match(n('noSteps').textContent, /本轮概览.*已完成.*原轮历史/);
+  await refreshProgressCard(host, { status: 'completed', pendingApprovals: 0 });
+  host.selectLanguage('en');
+  assert.match(n('alerts').textContent, /event window has a gap/i);
+  assert.equal(n('planCount').hidden, true);
+  assert.equal(noticeCalls(host).length, 0);
+});
+
+test('historical prefix permits only independently verified history on a manual terminal card', async t => {
+  const historicalReportedSteps = ['Check', 'Review', 'Verify'].map(step => ({ step, status: 'completed' }));
+  const facts = { status: 'completed', historicalReportedSteps, historyGapExcluded: true,
+    pendingApprovals: 0, notices: ['gap'], planStale: true, verification: { exitCode: 0, prior: true } };
+  const host = await mountProgress(t, noticeFacts(facts), noticeCapabilities, false, undefined, true);
+  const n = id => host.nodes.get(id);
+  assert.equal(n('plan').children.length, 0);
+  await respondToCard(host, noticeFacts(facts));
+  for (let i = 0; i < 2; i++) {
+    assert.match(n('planLabel').textContent, /历史.*执行方上报/);
+    assert.equal(n('planCount').textContent, '已完成 3 / 3');
+    assert.match(n('verification').textContent, /此前观察到的命令退出码 0/);
+    assert.match(n('alerts').textContent, /事件窗口存在缺口/);
+    assert.equal(n('warning').hidden, false);
+    assert.equal(n('stageSection').hidden, true);
+    for (const action of ['nextStep', 'continueTask', 'interrupt', 'handlePending']) assert.equal(n(action).hidden, true);
+    await refreshProgressCard(host, facts);
+  }
+  for (const variation of [{ notices: ['gap', 'eventMore'] }, { notices: ['gap', 'eventTruncated'] },
+    { historyGapExcluded: undefined }, { planTruncated: true }, { plan: [] }]) {
+    await refreshProgressCard(host, { ...facts, ...variation });
+    assert.equal(n('plan').children.length, 0);
+  }
+  assert.equal(host.timerCount(60_000), 0);
+  assert.equal(messagesSent(host).length, 0);
+  assert.equal(noticeCalls(host).length, 0);
+});
+
 test('historical executor steps are read-only on every verified terminal mount', async t => {
   const historicalReportedSteps = ['Check', 'Review', 'Verify'].map(step => ({ step, status: 'completed' }));
   for (const status of ['completed', 'interrupted']) {

@@ -2930,7 +2930,9 @@ test('SDK timing reports can separate wall time, execution and complete input us
 
 async function historicalCard(t, status = 'completed', epoch = 'new') {
   const deviceId = 'a'.repeat(64);
-  const { bridge, connection, a, call } = await fixture(t, { deviceId, epoch, nativeProtocol: releaseProtocol() });
+  const nativeProtocol = releaseProtocol();
+  nativeProtocol.events.push('item/agentMessage/delta');
+  const { bridge, connection, a, call, start } = await fixture(t, { deviceId, epoch, nativeProtocol });
   const threadId = 'saved', turnId = 'earlier';
   connection.threads.set(threadId, { id: threadId, cwd: a, ephemeral: false, status: { type: 'idle' } });
   assert.equal((await call('thread/resume', { threadId })).state, 'ok');
@@ -2949,8 +2951,126 @@ async function historicalCard(t, status = 'completed', epoch = 'new') {
     reads.push(params);
     return { promise: Promise.resolve({ result: structuredClone(page) }) };
   };
-  return { ...await progressSdk(t, bridge), bridge, connection, scope, page, reads, old, latest, entry, call };
+  return { ...await progressSdk(t, bridge), bridge, connection, scope, page, reads, old, latest, entry, call, start, a };
 }
+
+test('historical prefix eviction by a successor keeps the original terminal list on open and refresh', async t => {
+  const { bridge, connection, scope, page, entry, old, latest, open, read, call, start, a } = await historicalCard(t);
+  const { threadId, turnId } = scope;
+  const turns = connection.threads.get(threadId).turns;
+  turns[1].durationMs = 265620;
+  const command = entry(16, { type: 'commandExecution', status: 'completed', exitCode: 0, aggregatedOutput: 'PRIVATE' });
+  page.data = [page.data[0], latest, command, old, entry(9, { text: 'Checking' }),
+    entry(8, { type: 'userMessage' }), entry(7, { text: 'Starting' }), entry(6, { text: 'CB_STEPS_V1\n[>] Check' })];
+  const first = (await open(scope)).structuredContent;
+  assert.deepEqual(first.notices, []);
+  assert.equal(first.historicalReportedSteps.length, 3);
+  const other = await start(a);
+  const begin = async id => (await call('turn/start', { threadId: id, input: turnInput })).card.scope;
+  const next = await begin(threadId), parallel = await begin(other);
+  rollReportWindow({ connection, scope: parallel });
+  assert.deepEqual((await read(scope)).structuredContent.notices, []);
+  rollReportWindow({ connection, scope: next });
+  connection.emit('notification', { method: 'item/completed', params: { ...next,
+    item: { id: 'later', type: 'agentMessage', phase: 'commentary', text: 'CB_STEPS_V1\n[x] Later\n[x] Only' } } });
+  const active = (await read(next)).structuredContent;
+  assert.equal(active.historicalReportedSteps, undefined);
+  assert.equal(active.reportedSteps.length, 2);
+  connection.complete(threadId, next.turnId);
+  connection.complete(other, parallel.turnId);
+  turns.unshift({ id: next.turnId, status: 'completed', items: [] });
+  const manual = (await open(scope)).structuredContent;
+  assert.deepEqual(manual.notices, ['gap']);
+  assert.equal(manual.status, 'completed');
+  assert.deepEqual(manual.historicalReportedSteps, first.historicalReportedSteps);
+  for (const result of [first, manual, (await read(scope)).structuredContent,
+    (await read({ ...scope, ...progressPosition(first) })).structuredContent,
+    (await read({ ...scope, ...progressPosition(manual) })).structuredContent,
+    (await open({ ...scope, autoReport: { version: 1 } })).structuredContent]) {
+    assert.equal(result.scope.turnId, turnId);
+    assert.equal(result.durationMs, 265620);
+    assert.deepEqual(result.historicalReportedSteps, first.historicalReportedSteps);
+    assert.deepEqual(result.verification, { exitCode: 0, prior: true });
+    assert.doesNotMatch(JSON.stringify(result), /PRIVATE|Later/);
+    if (result !== first) {
+      assert.deepEqual(result.notices, ['gap']);
+      assert.equal(result.planStale, true);
+      assert.equal(result.historyGapExcluded, true);
+    }
+    for (const key of ['plan', 'reportedSteps', 'stepsRecovered', 'activeTurnVerified', 'report', 'reportPrefixVerified'])
+      assert.equal(result[key], undefined);
+  }
+  page.data.push(entry(1, { text: 'outside budget' }));
+  assert.equal((await read(scope)).structuredContent.historicalReportedSteps, undefined);
+  page.data = [latest, command, entry(4, { type: 'commandExecution', status: 'completed', exitCode: 9 })];
+  const multiple = (await read(scope)).structuredContent;
+  assert.equal(multiple.verification, undefined);
+  assert.equal(multiple.historicalReportedSteps.length, 3);
+  assert.equal(bridge.events.lastSequence(threadId) > 256, true);
+});
+
+test('historical prefix eviction cannot bypass uncertain evidence, native priority or incomplete reads', async t => {
+  for (const problem of ['clear', 'truncated', 'explicit', 'unknown', 'unread', 'order', 'missing', 'partial', 'conflict', 'duplicate', 'active']) {
+    const { bridge, connection, scope, page, old, latest, read } = await historicalCard(t);
+    const { threadId, turnId } = scope;
+    const emit = (method, params) => bridge.events.append({ method, params: { threadId, ...params } });
+    if (problem === 'clear') emit('turn/plan/updated', { turnId, plan: [] });
+    if (problem === 'truncated') emit('item/completed', { turnId, item: { text: 'x'.repeat(150000) } });
+    if (problem === 'explicit') emit('bridge/eventGap', { turnId });
+    if (problem === 'unknown') emit('item/completed', {});
+    rollReportWindow({ connection, scope: { threadId, turnId: 'later' } });
+    if (problem === 'unread') for (let i = 0; i < 55; i++) emit('turn/diff/updated', { turnId: 'later' });
+    if (problem === 'order') page.data = [old, latest];
+    if (problem === 'missing') page.data = [];
+    if (problem === 'partial') page.truncated = true;
+    if (problem === 'conflict') emit('bridge/eventGap', { turnId });
+    if (problem === 'duplicate') connection.threads.get(threadId).turns.push({ id: turnId, status: 'interrupted' });
+    if (problem === 'active') connection.threads.get(threadId).turns[1].status = 'inProgress';
+    const facts = (await read(scope)).structuredContent;
+    assert.ok(facts.notices.includes('gap'), problem);
+    assert.equal(facts.historicalReportedSteps, undefined, problem);
+    assert.equal(facts.historyGapExcluded, undefined, problem);
+    assert.equal(facts.report, undefined, problem);
+    if (problem === 'unread') assert.ok(facts.notices.includes('eventMore'));
+  }
+});
+
+test('historical prefix never infers a command outcome or overrides an interrupted Turn', async t => {
+  for (const [status, exitCode] of [['completed', 7], ['interrupted', 0]]) {
+    const { connection, scope, read, page, entry } = await historicalCard(t, status);
+    rollReportWindow({ connection, scope: { ...scope, turnId: 'later' } });
+    const command = entry(40, { type: 'commandExecution', status: 'completed', exitCode, aggregatedOutput: 'PRIVATE' });
+    const final = page.data[0];
+    page.data = [final];
+    const first = (await read(scope)).structuredContent;
+    assert.deepEqual(first.notices, ['gap']);
+    assert.equal(first.verification, undefined);
+    page.data = [command, final];
+    const after = (await read({ ...scope, ...progressPosition(first) })).structuredContent;
+    assert.equal(after.status, status);
+    assert.deepEqual(after.verification, { exitCode, prior: true });
+    assert.equal(after.historicalReportedSteps, undefined);
+    assert.equal(after.report, undefined);
+    assert.doesNotMatch(JSON.stringify(after), /PRIVATE/);
+    for (const invalid of [{ truncated: true }, { status: 'inProgress' }, { exitCode: null }]) {
+      page.data = [{ ...command, item: { ...command.item, ...invalid } }, final];
+      assert.equal((await read(scope)).structuredContent.verification, undefined);
+    }
+  }
+});
+
+test('historical prefix proof is bounded and never forgets an evicted Turn', async t => {
+  const { bridge, scope, read, connection } = await historicalCard(t);
+  const threadId = scope.threadId;
+  for (let i = 0; i < 16; i++) bridge.events.append({ method: 'turn/diff/updated', params: { threadId, turnId: 'other-' + i } });
+  const later = { threadId, turnId: 'other-0' };
+  rollReportWindow({ connection, scope: later });
+  assert.equal((await read(scope)).structuredContent.historicalReportedSteps.length, 3);
+  rollReportWindow({ connection, scope: { threadId, turnId: 'overflow' } });
+  const missing = (await read(scope)).structuredContent;
+  assert.deepEqual(missing.notices, ['gap']);
+  assert.equal(missing.historicalReportedSteps, undefined);
+});
 
 test('historical executor steps use only the latest scoped report on re-admission', async t => {
   for (const status of ['completed', 'interrupted']) {

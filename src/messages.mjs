@@ -293,11 +293,12 @@ export class ThreadEvents {
     }
     return this.#threads.get(id);
   }
-  admit(id, { retainEarly = true } = {}) {
+  admit(id, { retainEarly = true, historyScope } = {}) {
     if (this.#closed) fail('Native connection closed');
     if (typeof id !== 'string' || !id || id.length > 512) fail('Invalid thread ID');
     if (!retainEarly && !this.has(id)) this.#delete(id);
     const t = this.#get(id, true);
+    if (historyScope && !t.admitted && !t.lost) t.history = { scope: historyScope, turns: new Set() };
     t.admitted = true;
     this.#early.delete(id);
     return t.generation;
@@ -326,8 +327,25 @@ export class ThreadEvents {
     if (!t?.admitted) return;
     this.#delete(id);
   }
+  // Only a display read can use this exclusion. Never forget an affected Turn
+  // to make room for another one. Unknown loss or overflow disables the proof.
+  unrelatedHistoryPrefix(id, turnId) {
+    const t = this.#threads.get(id);
+    if (!t?.admitted || !t.lost || t.gapAt || !t.history || t.history.turns.has(turnId)) return false;
+    // A scoped gap or clear may still be in the retained suffix.
+    return t.entries.every(({ entry, bytes }) => {
+      if (entry.truncated) return false;
+      const id = t.history.scope(entry.message, bytes);
+      return id !== undefined && id !== turnId;
+    });
+  }
   #drop(id, t) {
-    const { bytes } = t.entries.shift();
+    const { bytes, entry } = t.entries.shift();
+    if (t.history) {
+      const turn = entry.truncated ? undefined : t.history.scope(entry.message, bytes);
+      if (turn) t.history.turns.add(turn);
+      if (turn === undefined || t.history.turns.size > 16) t.history = undefined;
+    }
     t.bytes -= bytes;
     this.#bytes -= bytes;
     t.lost = true;

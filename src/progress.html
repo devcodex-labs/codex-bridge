@@ -353,6 +353,7 @@
     planLabel: ['Turn steps', '本轮步骤'], planned: ['Pending', '待开始'],
     overview: ['Turn overview', '本轮概览'], turnAccepted: ['Accepted', '已受理'],
     noSteps: ['No step list available for this turn.', '本轮暂无可用步骤清单。'],
+    checkSteps: ['Steps unverified. Ask in chat to check the original turn history.', '步骤未核实。可在对话中只读核对原轮历史。'],
     omitted: ['Technical content omitted', '已省略技术内容'],
     reported: ['Executor report', '执行方上报'],
     currentTask: ['This turn', '本轮进度'], overallTask: ['Overall task', '总体任务'],
@@ -773,8 +774,8 @@
     renderClock();
     elements.autoRefresh.hidden = !automaticRefreshEnabled();
     elements.autoRefresh.textContent = label(document.visibilityState === 'hidden' ? 'autoRefreshPaused' : 'autoRefresh');
-    const stalePlan = !current || view?.planStale || shownOutdated || view?.notices.includes('threadFault');
     const history = current && terminal.has(view.status) ? evidence?.historicalReportedSteps : undefined;
+    const stalePlan = !current || (!history && view?.planStale) || shownOutdated || view?.notices.includes('threadFault');
     const plan = evidence?.plan ?? evidence?.reportedSteps ?? history;
     const source = view?.reportedSteps || history ? ' · ' + label('reported') : '';
     const partial = view?.planPartial ? ' · ' + label('planPartial') : '';
@@ -855,7 +856,9 @@
         (activeView && activity === null && !evidenceWarnings.length ? 'turnAccepted' : view.status);
       const detail = proof && (terminal.has(view.status) || !activity || activity.kind === 'agentMessage')
         ? elements.verification.textContent : elements.stageSection.hidden ? activityText : '';
-      const note = view.planTruncated ? label('planTruncated') : !activity && !proof ? label('noSteps') : '';
+      const note = view.planTruncated ? label('planTruncated') :
+        terminal.has(view.status) && view.notices.includes('gap') && !proof ? label('checkSteps') :
+        !activity && !proof ? label('noSteps') : '';
       elements.noSteps.textContent = [label('overview'), label(state), detail, note].filter(Boolean).join(' · ');
     }
     elements.acceptance.hidden = !proof && !terminal.has(evidence?.status);
@@ -864,7 +867,8 @@
       ...(view?.notices ?? []).filter(n => caution.has(n)), ...(view?.nativeError ? ['nativeError'] : [])])];
     const warnReplay = display === 'unknown' || alerts.some(k => !['nativeError', 'historyPending', 'conflictingDuration'].includes(k));
     const visibleAlerts = !elements.waitHint.hidden || !evidenceWarnings.length ? alerts :
-      alerts.length ? [...alerts, 'stageIncomplete'] : evidenceWarnings;
+      alerts.length ? [...alerts, terminal.has(view?.status) && evidenceWarnings.includes('gap') ? 'gap' : 'stageIncomplete']
+        : evidenceWarnings;
     elements.warning.hidden = !visibleAlerts.length && !warnReplay;
     elements.warning.setAttribute('data-tone', view?.nativeError ? 'danger' : '');
     elements.alerts.replaceChildren(...visibleAlerts.map(k => row(k === 'nativeError' ? taskErrorLabel(view?.nativeErrorDetails)
@@ -1030,6 +1034,8 @@
       caution.has(n) || activityEvidenceWarnings.has(n)) : [];
     const notices = new Set([...(view?.notices ?? []).filter(n =>
       n === 'conflictingStatus' || n === 'conflictingDuration' || n === 'nativeError'), ...facts]);
+    // An immediate cursor read can be clean even when the terminal opening page lost events.
+    if (terminal.has(view?.status) && data.status === view.status && view.notices.includes('gap')) notices.add('gap');
     const observation = data.activity;
     const activity = record(observation) && Object.hasOwn(activityKinds, observation.kind) && number(observation.sequence) &&
       (observation.state === 'current' && observation.phase === 'started' ||
@@ -1059,8 +1065,11 @@
     const verified = confirmed && !!readSource && !!binding && (status === 'inProgress'
       ? data.activeTurnVerified === true && !data.nativeError && !notices.has('nativeError')
       : data.activeTurnVerified === undefined || data.activeTurnVerified === false);
-    const historicalReportedSteps = verified && terminal.has(status) && !notices.size && !plan && !reportedSteps &&
-      !planTruncated && !data.planStale && !data.planPartial && data.stepSequence === undefined &&
+    const historicalGap = data.historyGapExcluded === true && equalJson(data.notices, ['gap']) &&
+      notices.size === 1 && notices.has('gap');
+    const historicalReportedSteps = verified && terminal.has(status) && !plan && !reportedSteps &&
+      (historicalGap || (!notices.size && !data.planStale)) &&
+      !planTruncated && !data.planPartial && data.stepSequence === undefined &&
       validList(data.historicalReportedSteps) ? data.historicalReportedSteps : undefined;
     const succeeded = verified && status === 'completed';
     if (succeeded) notices.delete('nativeError');

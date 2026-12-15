@@ -48,6 +48,18 @@ const threadLocalNotifications = new Set([
   'item/fileChange/outputDelta', 'item/fileChange/patchUpdated', 'item/mcpToolCall/progress',
   'item/reasoning/summaryTextDelta', 'item/reasoning/summaryPartAdded'
 ]);
+// Thread metadata carries no Turn steps. Any ambiguous evicted payload blocks
+// historical recovery across a gap, independently of the active report window.
+function historyScope(message, bytes) {
+  const { method, params } = message;
+  if (bytes > receiveBytes - 64 || params.truncated || params.item?.truncated) return;
+  if (['thread/started', 'thread/name/updated', 'thread/status/changed'].includes(method) &&
+      params.turnId === undefined) return null;
+  if (!threadLocalNotifications.has(method) && method !== 'turn/started' && method !== 'turn/completed') return;
+  const id = notificationTurnId(message);
+  if (typeof id === 'string' && id && id.length <= 512 && !id.includes('[REDACTED]') &&
+      !id.includes('[TRUNCATED]') && (params.turnId === undefined || params.turnId === id)) return id;
+}
 // Only known, scoped progress records may roll out of a reporting window.
 // The receipt and active admission are checked independently of this witness.
 function observeReportEvent(window, message, bytes) {
@@ -166,9 +178,11 @@ function publicResult(method, result) {
   if (method === 'thread/list') return { ...result, data: result.data.map(publicThread) };
   if (method === 'thread/turns/list' || method === 'thread/items/list') {
     const map = method === 'thread/turns/list' ? publicTurn : entry => ({
-      ...pick(entry, ['turnId', 'startedAtMs', 'completedAtMs']), item: publicItem(entry.item)
+      ...pick(entry, ['turnId', 'startedAtMs', 'completedAtMs']), item: publicItem(entry.item),
+      ...((entry.truncated || entry.item?.truncated) && { truncated: true })
     });
-    return { ...pick(result, ['nextCursor', 'backwardsCursor']), data: result.data.map(map) };
+    return { ...pick(result, ['nextCursor', 'backwardsCursor']), data: result.data.map(map),
+      ...(result.truncated && { truncated: true }) };
   }
   return result;
 }
@@ -673,7 +687,8 @@ export class Bridge {
     if (method === 'thread/resume' && this.#unconfirmedStarts > 0) throw new Error('Unconfirmed native Thread start');
     if (this.#threads.has(id)) throw new Error('Thread already admitted');
     const releaseRisk = method === 'thread/resume' ? this.#releasedThreads?.risk(id) : undefined;
-    const generation = this.events.admit(id, { retainEarly: !releaseRisk });
+    const generation = this.events.admit(id, { retainEarly: !releaseRisk,
+      ...(method === 'thread/resume' && { historyScope }) });
     this.#threads.set(id, { cwd, generation, releaseRisk, resumed: method === 'thread/resume', lastBridgeActivityAt: Date.now(), activityVersion: 0,
       ...(typeof thread.name === 'string' && { name: this.sanitize(thread.name).slice(0, 256) }),
       active: null, starting: false, completedDuringStart: null, uncertain: false, writeWaits: new Set() });
@@ -1425,6 +1440,7 @@ export class Bridge {
       isolated: () => { checkBinding(); return !!admission.isolation; },
       historySteps: admission.resumed && this.deviceId && args.expectedAdmissionGeneration === admission.generation &&
         eligible() && tag === taskTag && (!link || !!task),
+      unrelatedPrefix: () => this.events.unrelatedHistoryPrefix(threadId, turnId),
       retainedSteps: () => admission.steps?.turnId === turnId ? admission.steps : undefined,
       nativeBeforeReport: message => this.#nativeBeforeReport.get(message),
       readOverall,
@@ -1470,8 +1486,10 @@ export class Bridge {
     // signed checkpoint, current plan, approval or automatic notice decision.
     if (historical && eligible() && (!link || taskVerified) && !view.verification &&
         eventTail === this.events.lastSequence(threadId) && !view.terminalUnconfirmed &&
-        view.state === 'ready' && view.notices.every(code => code === 'historyMore')) {
+        view.state === 'ready' && view.notices.every(code => code === 'historyMore' ||
+          (code === 'gap' && this.events.unrelatedHistoryPrefix(threadId, turnId)))) {
       Object.assign(view, historical);
+      if (historical.historicalReportedSteps && view.notices.includes('gap')) view.historyGapExcluded = true;
     }
     const result = { ...view, ...(this.deviceId && { deviceId: this.deviceId, admissionGeneration: admission.generation }),
       ...(overall && view.state === 'ready' && !view.terminalUnconfirmed && view.status !== 'unknown' &&

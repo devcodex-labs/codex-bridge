@@ -62,7 +62,7 @@ function applySteps(view, snapshot, sequence) {
 // Keep internal history and diagnostics out of the model-facing progress payload.
 export function progressFacts(view) {
   const facts = {};
-  for (const key of ['state', 'scope', 'status', 'pendingApprovals', 'waiting', 'plan', 'reportedSteps', 'historicalReportedSteps',
+  for (const key of ['state', 'scope', 'status', 'pendingApprovals', 'waiting', 'plan', 'reportedSteps', 'historicalReportedSteps', 'historyGapExcluded',
     'deviceId', 'admissionGeneration', 'activeTurnVerified', 'reportPrefixVerified', 'task', 'overall',
     'stepSequence', 'stepsRecovered', 'planTruncated', 'planStale', 'planPartial', 'activity', 'verification', 'cursor', 'continuation',
     'nativeError', 'nativeErrorDetails', 'terminalUnconfirmed']) {
@@ -359,7 +359,7 @@ function eventEvidence(page, scope, view, notices, activity, { itemKey, nativeBe
 
 function historyPage(receipt, notices) {
   if (receipt.state === 'pending') notices.add('historyPending');
-  else if (receipt.state === 'partial' || receipt.truncated) notices.add('historyPartial');
+  else if (receipt.state === 'partial' || receipt.truncated || receipt.result?.truncated) notices.add('historyPartial');
   else if (receipt.state !== 'ok' || !Array.isArray(receipt.result?.data)) notices.add('historyUnavailable');
   else return receipt.result;
 }
@@ -382,8 +382,16 @@ async function historyTurn({ threadId, turnId }, { query, supports }, notices, r
       params.limit = 1;
       continue;
     }
-    const match = result.data.find(turn => turn?.id === turnId);
-    if (match) return match;
+    const matches = result.data.filter(turn => turn?.id === turnId);
+    if (matches.length > 1) {
+      notices.add('conflictingStatus');
+      return;
+    }
+    if (matches[0]?.truncated) {
+      notices.add('historyPartial');
+      return;
+    }
+    if (matches.length) return matches[0];
     const cursor = result.nextCursor;
     if (!cursor) return;
     if (remaining === 1 || !supports(method, 'cursor') || typeof cursor !== 'string' || cursor === params.cursor) {
@@ -398,21 +406,26 @@ async function historyTurn({ threadId, turnId }, { query, supports }, notices, r
 // pages cannot replace a missing or malformed latest report. Never synthesize events.
 function historicalEvidence(entries, turnId, status) {
   if (entries.length > 8) return;
-  let latest, newer, command;
+  let latest, newer, command, commandCount = 0;
   const ids = new Set();
   for (const entry of entries) {
     if (entry?.turnId !== turnId || !entry.item || entry.truncated) return;
     const { item, startedAtMs, completedAtMs } = entry;
-    if (item.type === 'commandExecution') command ??= item;
-    if (item.type !== 'agentMessage' || item.phase !== 'commentary') continue;
-    if (item.truncated || typeof item.text !== 'string') return;
-    if (!item.text.includes('CB_STEPS_V1')) continue;
+    const isCommand = item.type === 'commandExecution';
+    if (!isCommand && (item.type !== 'agentMessage' || item.phase !== 'commentary')) continue;
+    if (item.truncated || (!isCommand && typeof item.text !== 'string')) return;
+    if (!isCommand && !item.text.includes('CB_STEPS_V1')) continue;
     if (typeof item.id !== 'string' || !item.id || ids.has(item.id) ||
         (startedAtMs != null && !time(startedAtMs)) ||
         (completedAtMs != null && !time(completedAtMs)) ||
-        (status !== 'completed' && !time(completedAtMs)) ||
         (time(startedAtMs) && time(completedAtMs) && startedAtMs > completedAtMs)) return;
     ids.add(item.id);
+    if (isCommand) {
+      commandCount++;
+      command = item;
+      continue;
+    }
+    if (status !== 'completed' && !time(completedAtMs)) return;
     const stamp = completedAtMs ?? startedAtMs;
     if (time(newer) && time(stamp) && stamp >= newer) return;
     if (time(stamp)) newer = stamp;
@@ -420,10 +433,11 @@ function historicalEvidence(entries, turnId, status) {
     if (!report) return;
     latest ??= report;
   }
-  if (latest) return { historicalReportedSteps: latest };
-  if (!command?.truncated && ['completed', 'failed'].includes(command?.status) && Number.isSafeInteger(command.exitCode)) {
-    return { verification: { exitCode: command.exitCode, prior: true } };
-  }
+  // A complete list and a command result are independent historical facts.
+  const exit = commandCount === 1 && ['completed', 'failed'].includes(command.status) &&
+    Number.isSafeInteger(command.exitCode);
+  if (latest || exit) return { ...(latest && { historicalReportedSteps: latest }),
+    ...(exit && { verification: { exitCode: command.exitCode, prior: true } }) };
 }
 
 async function historyResult({ threadId, turnId }, { query, supports }, notices, resume, inspect) {
@@ -437,7 +451,7 @@ async function historyResult({ threadId, turnId }, { query, supports }, notices,
   const receipt = await query(method, params, 1);
   const page = historyPage(receipt, notices);
   if (!page) return;
-  if (latestFirst && params.sortDirection === 'desc' && !params.cursor && !page.truncated) inspect?.(page.data);
+  if (latestFirst && params.sortDirection === 'desc' && !params.cursor) inspect?.(page.data);
   const entries = latestFirst ? page.data : page.data.slice().reverse();
   for (const entry of entries) {
     if (entry.turnId !== turnId) continue;
@@ -484,6 +498,7 @@ export async function readProgress(scope, cursor, reads, resume) {
   let terminalGap = resume?.terminalGap === true;
   let historyGap = resume?.historyGap === true;
   let planUncertain = resume?.planUncertain === true;
+  let windowLoss = resume?.terminal?.windowLoss === true;
   const cursors = new Set([eventCursor]);
   let checkedLateCompletion = false;
   // A gap is lost or truncated evidence. hasMore is a bounded unread suffix.
@@ -491,6 +506,7 @@ export async function readProgress(scope, cursor, reads, resume) {
     if (page.threadFault) notices.add('threadFault');
     // Restore evicted steps only as history. Never advance the event cursor or verify a Turn from them.
     if (page.windowGap) {
+      windowLoss = true;
       const retained = reads.retainedSteps?.();
       if (retained && retained.sequence < page.window?.first) applySteps(view, retained.snapshot, retained.sequence);
     }
@@ -513,6 +529,7 @@ export async function readProgress(scope, cursor, reads, resume) {
     page = await readWindow(page.nextCursor);
   }
   if (page.hasMore) notices.add('eventMore');
+  if (windowLoss) notices.add('gap');
   const lostEvents = notices.has('eventTruncated') || notices.has('gap');
   if (page.hasMore || lostEvents || planUncertain || view.planTruncated) {
     view.planStale = true;
@@ -547,10 +564,13 @@ export async function readProgress(scope, cursor, reads, resume) {
     // History can verify a Turn without verifying that it is still running.
     view.status = 'unknown';
   }
-  // A clean continuation cannot erase the first read's missing scope or evidence gap.
+  // Exclude only proven unrelated window loss from the historical item read.
+  // Keep the gap and planStale on event evidence and require a fresh list each time.
+  const otherTurns = reads.historySteps && terminal.has(view.status) && windowLoss &&
+    notices.size === 1 && notices.has('gap') && reads.unrelatedPrefix?.();
   const inspect = reads.historySteps && (!resume?.terminal || resume.terminal.inspectHistory) &&
-    verified && terminal.has(view.status) && !notices.size &&
-    !view.plan && !view.planTruncated && !view.reportedSteps && !time(view.stepSequence) && !planUncertain &&
+    verified && terminal.has(view.status) && (otherTurns || (!notices.size && !planUncertain)) &&
+    !view.plan && !view.planTruncated && !view.reportedSteps && !time(view.stepSequence) &&
     !terminalGap && !historyGap && !view.events.length
     ? entries => { view.historical = historicalEvidence(entries, turnId, view.status); } : undefined;
   if (!pending && (resume?.method === items || (terminal.has(view.status) && (!view.result || inspect)))) {
@@ -584,7 +604,8 @@ export async function readProgress(scope, cursor, reads, resume) {
     if (view.startedAt !== undefined && !terminal.has(view.status)) checkpoint.startedAt = view.startedAt;
     if (view.nativeErrorDetails) checkpoint.nativeErrorDetails = view.nativeErrorDetails;
     if (terminal.has(view.status)) checkpoint.terminal = { status: view.status, durationMs: view.durationMs,
-      durationSource: view.durationSource, error: view.nativeError === true, ...(inspect && { inspectHistory: true }) };
+      durationSource: view.durationSource, error: view.nativeError === true, ...(inspect && { inspectHistory: true }),
+      ...(reads.historySteps && windowLoss && { windowLoss: true }) };
     else if (view.nativeError === true && !view.nativeErrorDetails) checkpoint.nativeError = true;
     if (notices.has('conflictingDuration')) checkpoint.durationConflict = true;
     if (view.plan) Object.assign(checkpoint, { plan: view.plan, planPartial: view.planPartial, planUncertain });
