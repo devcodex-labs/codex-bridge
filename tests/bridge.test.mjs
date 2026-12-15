@@ -13,7 +13,7 @@ import { promisify } from 'node:util';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import Ajv from 'ajv';
-import { NativeConnection, NativeWriteSkipped, idKey as nativeIdKey } from '../src/app-server.mjs';
+import { JsonlReader, NativeConnection, NativeWriteSkipped, idKey as nativeIdKey } from '../src/app-server.mjs';
 import { createBoundary, queryMethods } from '../src/boundary.mjs';
 import { PendingRequests, approvalReply } from '../src/approvals.mjs';
 import { Bridge, createSanitizer } from '../src/bridge.mjs';
@@ -1588,11 +1588,11 @@ test('full MCP discovery retains all legacy tools and templates alongside the re
   }
 });
 
-async function reportFixture(t, task) {
+async function reportFixture(t, task, api = protocol) {
   const deviceId = 'a'.repeat(64);
   const extra = ['item/agentMessage/delta', 'turn/plan/updated'];
-  const f = await fixture(t, { deviceId, nativeProtocol: { ...protocol, events: [...protocol.events, ...extra],
-    notification: m => protocol.notification(m) || extra.includes(m) } });
+  const f = await fixture(t, { deviceId, nativeProtocol: { ...api, events: [...api.events, ...extra],
+    notification: m => api.notification(m) || extra.includes(m) } });
   const { connection, a, start, call, bridge } = f;
   connection.makeId = randomUUID;
   const threadId = await start(a);
@@ -1810,6 +1810,59 @@ for (const status of ['idle', 'active']) {
     assert.deepEqual(connection.sent, []);
   });
 }
+
+test('report claim checks native history completeness at page and Turn boundaries', async t => {
+  const method = 'thread/turns/list';
+  // Use the generated validator for this RPC when available, including the summary view.
+  const native = process.env.BRIDGE_R1_SCHEMA_DIR && await loadProtocol(process.env.BRIDGE_R1_SCHEMA_DIR);
+  const api = native ? { ...protocol,
+    fields: new Map(protocol.fields).set(method, native.fields.get(method)),
+    params: (m, p) => (m === method ? native : protocol).params(m, p),
+    result: (m, r) => (m === method ? native : protocol).result(m, r)
+  } : protocol;
+  for (const shape of ['complete', 'page', 'turn', 'nested', 'oversize', 'empty', 'different']) {
+    await t.test(shape, async t => {
+      const { connection, sdk, scope, arm, finish, check } = await reportFixture(t, undefined, api);
+      const claim = await finish(await sdk.report(arm));
+      const row = { id: shape === 'different' ? 'other' : scope.turnId, status: 'completed', items: [] };
+      const page = { data: shape === 'empty' ? [] : [row], nextCursor: null };
+      if (shape === 'page') page.truncated = true;
+      if (shape === 'turn') row.truncated = true;
+      if (shape === 'nested' || shape === 'oversize') {
+        row.items.push({ type: 'agentMessage', id: 'note', phase: 'commentary',
+          text: shape === 'oversize' ? 'a'.repeat(500000) : 'Note', ...(shape === 'nested' && { truncated: true }) });
+      }
+      const request = connection.request.bind(connection);
+      connection.request = (m, params, ...args) => {
+        const rpc = request(m, params, ...args);
+        if (m === method) rpc.promise = rpc.promise.then(() => {
+          let response;
+          const reader = new JsonlReader(message => { response = message; });
+          reader.push(JSON.stringify({ id: rpc.id, result: page }) + '\n');
+          reader.end();
+          return response;
+        });
+        return rpc;
+      };
+      // Check what survives validation, projection and serialization before claiming.
+      const query = await sdk.query({ method, expectedEpoch: scope.epoch, expectedDeviceId: scope.expectedDeviceId,
+        params: { threadId: scope.threadId, limit: 1, sortDirection: 'desc' } });
+      const receipt = query.structuredContent;
+      assert.equal(receipt.state, shape === 'oversize' ? 'partial' : 'ok');
+      if (shape === 'oversize') assert.equal(receipt.truncated, true);
+      else assert.deepEqual(receipt.result, page);
+      const eligible = shape === 'complete' || shape === 'nested';
+      const result = (await sdk.report(claim)).structuredContent;
+      assert.equal(result.state, eligible ? 'granted' : 'suppressed');
+      if (!eligible) assert.equal(result.reason, 'unverifiedTerminal');
+      assert.equal((await sdk.report(claim)).structuredContent.reason, eligible ? 'alreadyClaimed' : 'notEligible');
+      assert.equal((await check()).state, eligible ? 'claimed' : 'unverified');
+      assert.equal((await sdk.read(scope)).structuredContent.status, 'completed');
+      assert.equal(connection.history.filter(r => r.method === 'turn/start').length, 1);
+      assert.deepEqual(connection.sent, []);
+    });
+  }
+});
 
 test('report offers and claims cannot detach or replace the original task or use an unresolved handoff', async t => {
   const task = { projectId: 'demo', taskKey: 'bound', bindingRevision: 1 };

@@ -1311,9 +1311,12 @@ export class Bridge {
     const receipt = await this.query({ method, expectedEpoch: epoch, params },
       { waitMs: Math.min(this.waitMs, 1500), reportPreflight });
     if (reportPreflight.status !== 'idle') return false;
-    const rows = receipt.state === 'ok' && !receipt.truncated && receipt.result?.data;
+    // Match progress history checks at the receipt, page and selected Turn only.
+    if (receipt.state !== 'ok' || receipt.truncated || receipt.result?.truncated) return false;
+    const rows = receipt.result?.data;
     const latest = rows?.[0];
-    if (rows?.length !== 1 || latest?.id !== turnId || latest.status !== 'completed' || latest.error != null) return false;
+    if (rows?.length !== 1 || latest?.id !== turnId || latest.truncated ||
+        latest.status !== 'completed' || latest.error != null) return false;
     const durations = [latest.durationMs, r.duration, end.durationSource === 'native' ? end.durationMs : null]
       .filter(value => value != null);
     return durations.every(ms => Number.isSafeInteger(ms) && ms >= 0 && ms === durations[0]);
