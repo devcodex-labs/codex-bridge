@@ -1,6 +1,6 @@
 // Public, static text only. Keep the first 512 characters printable ASCII.
 // Bump the revision whenever the full text changes.
-export const rulesRevision = '7';
+export const rulesRevision = '8';
 export const rulesMethod = 'bridge/collaboration_rules';
 const preview = [
   'Host alone judges need/owner/specs/architecture/acceptance. Codex runs. Bridge checks scope. Read-only refresh. Authorized writes only. No unknown write replay. One writer.',
@@ -38,7 +38,7 @@ const evidence = 'For formal work link actual requirements, contracts, decisions
   'One writer covers code, docs and examples. Independent readers must not edit or delegate. A read-only role alone supplies no sandbox. For non-Git work verify actual artifacts and conditions without inventing Git identifiers.';
 
 const changes = 'Separate questions and unaccepted suggestions from changed intent. Apply pauses, cancellation and narrower authority immediately. Never resume cancelled work without new authorization. ' +
-  'On changes to intent, ownership, contracts (even independently), candidate or environment, pause affected dispatch and judgments. Reconcile in-flight effects. Never assume instant termination or roll back without authorization. ' +
+  'On changes to intent, ownership, contracts (even independently), candidate or environment, pause affected dispatch and judgments. Check in-flight requests, actual changes and pending approvals against the latest effective requirements before continuing. Never assume instant termination or roll back without authorization. ' +
   'Record the decision, old and new scope, superseded work, affected links, evidence and recovery conditions. Update dependent documents and brief affected participants. Recheck actual input, understanding, authorization, bindings and candidate before resuming. ' +
   'Empty discovery or a stale handoff cannot establish absence. Check original receipts and history. Preserve the fixed candidate and user edits. Never infer user consent or contract validity from a saved version. Bridge does not enforce project contract versions or body matching.';
 
@@ -86,7 +86,7 @@ export const turnAcceptance = 'Only an ok turn/start receipt with a verified Tur
   'For pending, read the original rpcId and epoch on that Connector with waitMs: 0. Report error or unknown as returned, without claiming acceptance or dispatching again. Reconcile unknown or expired writes read-only in the original scope.';
 
 export const turnDisplay = 'Use text for ordinary reads, Thread creation or resume without a Turn, and verified synchronous completion, failure or interruption. ' + turnAcceptance + ' ' +
-  'The host sets a bounded sync wait after acceptance (5 seconds is a suggested budget, not a protocol limit). Use bounded reads of the same Turn. For long, unknown-duration or explicitly asynchronous work, do not wait out a sync budget. If it expires, follow the same Turn without dispatching another.';
+  'The host sets a bounded sync wait after acceptance (5 seconds is a suggested budget, not a protocol limit). Use bounded reads of the same Turn. For long, unknown-duration or explicitly asynchronous work, do not wait out a sync budget. If it expires, follow the same Turn without dispatching another. Report a verified short result immediately. For async work, handle blocking requests first, then give the verified state and end the initial reply promptly after any required card call. Never hold the reply open to poll for completion.';
 
 export const nativePending = 'Before choosing a progress display, read one bounded codex_receive Thread event window on the original Connector (waitMs: 0), separately from the RPC receipt and the current Turn read. ' +
   'Match pendingRequests and available cards by epoch, Thread, Turn and requestHandle. A blocking question, approval or form takes priority. If several live requests are actionable and the user has not specified one, ask them to select the exact request using host choices or text. Proceed directly for one actionable request or a verified explicit selection. ' +
@@ -99,7 +99,7 @@ export const progressDisplay = 'Verify native acceptance first. For new async wo
   'Use the latest verified evidence, including the separate native pending-request check. Open zero automatic cards for a verified terminal result and report it in text. Preserve explicit historical card viewing. ' +
   'Open only when the same Turn still needs async tracking, the user permits cards, no native interaction blocks it and no card already covers that scope. Deduplicate by device, epoch, Thread, Turn, admission generation and card kind, adding requestHandle for native interactions. ' +
   'First give brief user-visible text explaining the goal, verified acceptance/state, limitations and any needed read-only fallback. Make required progress card calls last, once per Turn. Inline cards appear before the generated reply regardless of call order. Do not force placement or add a second or simulated progress display. ' +
-  'If rendering or reuse is unavailable or uncertain, give scoped text and record the host check as BLOCKED or UNVERIFIED. Opening reads a fresh snapshot. If the Turn ends after the last check, show terminal evidence when available on open or on the existing bounded refresh. No host can assume atomic ordering.';
+  'Reuse a working card for the exact Turn. If rendering, reuse or notification is uncertain, give a copyable text request in the user’s language such as "Check only the progress of this Turn. Do not continue." Identify the task when ambiguous and record the host check as BLOCKED or UNVERIFIED. Opening reads a fresh snapshot. If the Turn ends after the last check, show terminal evidence when available on open or on the existing bounded refresh. No host can assume atomic ordering.';
 
 export const interruption = 'An interrupted Turn can leave commands running. Before retrying or continuing, check command results, file changes and other side effects. Get authorization and verify the original Thread is idle. A late command exit cannot complete the Turn.';
 export const progressFollowUp = 'Each codex_progress_read scans up to three event pages. eventMore means unread events and alone implies neither failure nor loss. If you need a terminal result, use bounded read-only follow-ups on the same Connector, device, epoch, Thread, Turn and admission generation. ' +
@@ -128,7 +128,8 @@ export const stepDispatch = '"Start, end this reply with an update, report when 
   'If delegation recurs, check the actual input, execution location, model, mode, tool actions and authority. Report limitations instead of repeating prompts.';
 export const stepEvidence = 'Use the default layout for Turn steps. Label reportedSteps as an executor report for display only, never a native plan, action, authorization, outcome or acceptance. Any native plan including empty, stale or partial takes precedence. Never invent steps or infer totals or a current step from incomplete evidence.';
 const workflow = 'Follow the user’s workflow, complexity, model, order, review count, serial or parallel execution and stopping points. Check the project checklist first. Honor requested steps even without an external workflow, including two reviews for a small edit. ' +
-  'Only for a material open decision, offer host choices or equivalent text covering direct handling, plan and review, implement and verify, or custom. Selection alone authorizes no writes, including commits. Ordinary queries start no work. Plan mode is optional unless requested.';
+  'Only for a material open decision, offer host choices or equivalent text covering direct handling, plan and review, implement and verify, or custom. Selection alone authorizes no writes, including commits. Ordinary queries start no work. Plan mode is optional unless requested. ' +
+  'Honor the user’s roles and effort for each stage. Work in the current conversation without asking the user to distinguish Chat and Work modes. A change to ChatGPT reasoning alone leaves the device model, effort, Plan or Default mode and task binding unchanged. Never resend a request because the host setting changed.';
 export const planReview = 'For Plan review, read the full plan.text or complete proposal message in the original Thread and Turn. Page thread/items/list with nextCursor in the same order. Recover partial reads at the original position. Stop on missing or incomplete evidence. ' +
   'Progress steps and native completion cannot replace the proposal. Independently check requirements, necessity, scope, compatibility, failure recovery and acceptance criteria.';
 const executionReview = 'For review-only requests, do not implement. After Plan, proceed only if review passed and implementation is authorized. Verify the original Thread is idle, then explicitly set mode "default" on the next turn/start. ' +

@@ -74,6 +74,7 @@ function assertCollaborationGuidance(instructions) {
   assert.match(instructions, /omit stages and documents by risk.*permissions change.*contracts before dependent design and implementation/);
   assert.match(instructions, /Preserve all implemented features, including pending candidates.*Never hide or disable/);
   assert.match(instructions, /both ways.*full relevant contracts.*revision and digest conditions to each contract.*Independent readers must not edit or delegate/);
+  assert.match(instructions, /in-flight requests, actual changes and pending approvals against the latest effective requirements/);
   assert.match(instructions, /narrower authority immediately.*Never resume cancelled work without new authorization.*pause affected dispatch.*Update dependent documents/);
   assert.match(instructions, /stale handoff cannot establish absence.*does not enforce project contract versions or body matching/);
   assert.match(instructions, /minimal runnable client and verification evidence.*needed service and start\/stop instructions.*Errors alone cannot prove zero sends/);
@@ -201,6 +202,8 @@ test('official MCP HTTP discovery, auth, four tools and reconnect', async t => {
     assert.match(text, /Rebind affected evidence on scope, baseline or diff changes even at the same HEAD.*only demonstrably unaffected conclusions/);
     assert.match(text, /Only in the same verified Thread with intact context and unchanged revision and text digest.*original Thread, Turn, revision and digest.*exact delta, current candidate and acceptance criteria/);
     assert.match(text, /Verify the actual delta verbatim and recheck understanding.*handoffs cannot replace the initial text, authorization or acceptance/);
+    assert.match(text, /user’s roles and effort.*current conversation.*without asking the user to distinguish Chat and Work/);
+    assert.match(text, /ChatGPT reasoning alone leaves the device model, effort, Plan or Default mode and task binding unchanged.*Never resend/);
     assert.match(text, /material open decision.*direct handling, plan and review, implement and verify, or custom/);
     assert.match(text, /Selection alone authorizes no writes, including commits\. Ordinary queries start no work/);
     assert.match(text, /review-only requests, do not implement.*review passed and implementation is authorized.*original Thread is idle.*mode "default"/);
@@ -435,6 +438,7 @@ test('MCP progress resource opens and refreshes only through read-only tools', a
   }
   for (const guidance of [client.getInstructions(), call.description]) {
     assert.match(guidance, /5 seconds is a suggested budget, not a protocol limit/);
+    assert.match(guidance, /verified short result immediately.*blocking requests first.*end the initial reply promptly.*Never hold the reply open/);
     assert.match(guidance, /long, unknown-duration or explicitly asynchronous work, do not wait out a sync budget/);
     assert.match(guidance, /A blocking question, approval or form takes priority/);
     assert.match(guidance, /repeated delivery or click, retain the original confirmation and requestKey or operation receipt/);
@@ -445,6 +449,7 @@ test('MCP progress resource opens and refreshes only through read-only tools', a
   for (const guidance of [client.getInstructions(), call.description, card.description]) {
     assert.match(guidance, /brief user-visible text.*verified acceptance\/state.*read-only fallback.*progress card calls last, once per Turn.*Inline cards appear before the generated reply regardless of call order.*Do not force placement/);
     assert.doesNotMatch(guidance, /as the final content of that reply|rendering, placement or reuse/);
+    assert.match(guidance, /Reuse a working card for the exact Turn.*copyable text request.*Check only the progress of this Turn.*Do not continue/);
     assert.match(guidance, /zero automatic cards for a verified terminal result.*explicit historical card viewing.*user permits cards.*no native interaction blocks it.*no card already covers that scope/);
     assert.match(guidance, /one bounded codex_progress_read on the original Connector/);
     assert.match(guidance, /Require activeTurnVerified: true with ready inProgress status and an exact scope, device and admission match/);
