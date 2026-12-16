@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Page handoff</title>
+<style>
+  * { box-sizing:border-box }
+  body { margin:0; color-scheme:light dark; color:CanvasText; font:14px/1.5 system-ui,sans-serif }
+  main { padding:14px; max-width:420px; margin:auto; border:1px solid #8886; border-radius:16px; overflow-wrap:anywhere }
+  h1 { font-size:17px; margin:0 }
+  p { margin:8px 0 }
+  img { display:block; width:100%; height:auto; border-radius:12px; touch-action:manipulation }
+  [hidden] { display:none }
+  img[aria-disabled=false] { cursor:pointer }
+  button { font:inherit; color:inherit; min-height:44px; padding:8px 16px; border:1px solid #8888; border-radius:10px; background:transparent }
+</style>
+<main>
+  <h1>Page handoff · 原页交接</h1>
+  <p>Plan snapshot · 本轮计划快照</p>
+  <img hidden id="shot" alt="Public document / 已授权公开文档" aria-disabled="true">
+  <p id="state" role="status">Connecting · 正在连接</p>
+  <button disabled id="read">Read status · 只读查询</button>
+  <button hidden id="release">Return · 交还</button>
+</main>
+<script>
+(() => {
+  'use strict';
+  const shot = document.getElementById('shot'), state = document.getElementById('state');
+  const read = document.getElementById('read'), release = document.getElementById('release');
+  const confirmed = 'Confirmed · 原页已确认';
+  let scope, bounds, done = false;
+  const protocolVersion = '2026-01-26';
+  const unavailable = 'Unavailable or expired · 不可用或已过期';
+  const unknown = 'Outcome unverified. Do not repeat. · 结果未核实，勿重试';
+  let origin, closed, pending, observer, id, frame, expires, submitted = false, seq = 0, expiry;
+  const post = data => parent.postMessage({ jsonrpc: '2.0', ...data }, !origin || origin === 'null' ? '*' : origin);
+  function disable() {
+    release.hidden = true;
+    shot.setAttribute('aria-disabled', 'true');
+    read.disabled = true;
+  }
+  function stop() {
+    closed = true;
+    clearTimeout(expiry);
+    clearTimeout(pending?.timer);
+    observer?.disconnect();
+    pending = frame = id = undefined;
+    disable();
+    shot.hidden = true;
+    shot.removeAttribute('src');
+    state.textContent = done ? confirmed : submitted ? unknown : unavailable;
+    window.removeEventListener('message', receive);
+  }
+  function fail() {
+    disable();
+    shot.hidden = true;
+    shot.removeAttribute('src');
+    state.textContent = done ? confirmed : submitted ? unknown : unavailable;
+    read.disabled = done || closed || !id || Date.now() >= expires;
+  }
+  function ask(method, params) {
+    if (pending || closed) return;
+    disable();
+    pending = { id: ++seq, method, timer: setTimeout(() => { pending = undefined; fail(); }, 25000) };
+    try { post({ id: seq, method, params }); }
+    catch { clearTimeout(pending.timer); pending = undefined; fail(); }
+  }
+  function refresh() {
+    ask('tools/call', { name: 'codex_visual_read', arguments: { ...scope, id } });
+  }
+  function show(result, opening) {
+    const data = result?._meta?.['codexBridge/visual'], status = result?.structuredContent?.state;
+    if (status === 'unknown') submitted = true;
+    if (!opening && !result?.isError && status === 'done' && !data) { done = true; return stop(); }
+    if (result?.isError || !['ready','done'].includes(status) || !data?.scope || !data.id || !data.frame ||
+        (id && id !== data.id) || (expires && expires !== data.expires) ||
+        !Number.isSafeInteger(data.expires) || !Array.isArray(data.bounds) || data.bounds.length !== 4 ||
+        !data.bounds.every(Number.isFinite) || typeof data.data !== 'string' || data.data.length > 65536 ||
+        !/^iVBOR[A-Za-z0-9+/=]+$/.test(data.data)) return fail();
+    if (opening) {
+      id = data.id;
+      scope = data.scope;
+      expires = data.expires;
+      expiry = setTimeout(stop, Math.min(120000, Math.max(0, expires - Date.now())));
+      return refresh(); // Never use a replayed opening frame.
+    }
+    done = status === 'done';
+    if (Date.now() >= expires) return stop();
+    if (!done && submitted) return fail();
+    bounds = data.bounds;
+    frame = data.frame;
+    shot.src = 'data:image/png;base64,' + data.data;
+    shot.hidden = false;
+    shot.setAttribute('aria-disabled', String(done));
+    release.hidden = done;
+    read.disabled = done;
+    state.textContent = done ? confirmed : 'Tap to expand once · 点折叠标题确认展开一次';
+  }
+  function submit(event, action, point) {
+    if (!event.isTrusted || closed || pending || submitted || done || !frame || release.hidden ||
+        document.visibilityState !== 'visible' || Date.now() >= expires) return;
+    const attempt = crypto.randomUUID();
+    submitted = true;
+    state.textContent = 'Checking · 正在核对';
+    ask('tools/call', { name: 'codex_visual_action',
+      arguments: { ...scope, id, frame, attempt, action, ...point } });
+  }
+  release.addEventListener('click', event => submit(event, 'return'));
+  shot.addEventListener('click', event => {
+    if (shot.hidden || !shot.complete || shot.naturalWidth !== 360 || shot.naturalHeight !== 240) return;
+    const box = shot.getBoundingClientRect();
+    const x = Math.floor((event.clientX - box.left) * 360 / box.width);
+    const y = Math.floor((event.clientY - box.top) * 240 / box.height);
+    const [left, top, w, h] = bounds;
+    if (x >= left && x < left + w && y >= top && y < top + h) submit(event, 'expand', { x, y });
+  });
+  read.addEventListener('click', event => { if (event.isTrusted && !read.disabled) refresh(); });
+  function receive(event) {
+    const m = event.data;
+    if (closed || event.source !== parent || parent === window || m?.jsonrpc !== '2.0' ||
+        (origin && event.origin !== origin)) return;
+    if (origin && m.method === 'ui/resource-teardown') {
+      try { post({ id: m.id, result: {} }); } finally { stop(); }
+    } else if (origin && !id && !pending && m.method === 'ui/notifications/tool-result' && m.id === undefined) {
+      show(m.params, true);
+    } else if (!m.method && pending && pending.id === m.id) {
+      clearTimeout(pending.timer);
+      pending = undefined;
+      if (m.error || !m.result) return fail();
+      if (origin && m.result.structuredContent?.state === 'returned') {
+        stop();
+        state.textContent = 'Returned · 已交还';
+        return;
+      }
+      if (origin) return show(m.result, false);
+      if (m.result.protocolVersion !== protocolVersion || typeof m.result.hostInfo?.name !== 'string' ||
+          !m.result.hostCapabilities || !m.result.hostContext ||
+          (event.origin !== 'null' && !/^https?:\/\//.test(event.origin))) return stop();
+      origin = event.origin;
+      post({ method: 'ui/notifications/initialized', params: {} });
+      if (window.ResizeObserver) {
+        observer = new ResizeObserver(() => post({ method: 'ui/notifications/size-changed',
+          params: { height: Math.ceil(document.body.getBoundingClientRect().height) } }));
+        observer.observe(document.body);
+      }
+    }
+  }
+  window.addEventListener('message', receive);
+  window.addEventListener('pagehide', stop, { once: true });
+  if (parent === window) return stop();
+  ask('ui/initialize', { appInfo: { name: 'visual', version: '1' }, appCapabilities: {}, protocolVersion });
+})();
+</script>
+</html>

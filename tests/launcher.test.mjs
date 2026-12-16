@@ -1001,24 +1001,6 @@ test('Windows outer Job evidence follows the same run on start, repeated start a
   }
 });
 
-test('visual trial forwards only an explicit foreground choice and never starts credential setup', async t => {
-  const args = parseCommand(['start', '--foreground', '--visual-trial']);
-  const missing = await commandFixture(t);
-  await assert.rejects(missing.command('start', args), { code: 'credentials-required' });
-  assert.ok(!missing.events.includes('first-run'));
-  const local = await commandFixture(t, { withCredentials: true });
-  const { operations } = local.context;
-  const supervise = operations.supervise;
-  let passed;
-  operations.supervise = (...values) => {
-    passed = values.at(-1).visualTrial;
-    return supervise(...values);
-  };
-  assert.equal(await local.command('start', args), 0);
-  assert.equal(passed, true);
-  assert.deepEqual(local.events, ['prepared', 'unlock', 'foreground-start']);
-});
-
 test('explicit foreground first start bypasses background checks and keeps the terminal open', { timeout: 12000 }, async t => {
   const local = await commandFixture(t);
   const result = local.command('start', { foreground: true });

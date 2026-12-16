@@ -352,7 +352,6 @@ async function dispatch(command, instance, { deployment, adapter, io, operations
       }
     }
     if (!await savedCredentials(instance, adapter, name === 'start')) {
-      if (command.visualTrial) throw new LauncherError('credentials-required', 'The visual trial requires an already configured instance');
       if (!io.stdin.isTTY || !io.stderr.isTTY) throw new LauncherError('credentials-required',
         'Run start in a local terminal or run configure with both Tunnel environment variables');
       await operations.configure(instance, { firstRun: true, input: io.stdin, output: io.stderr });
@@ -372,7 +371,7 @@ async function dispatch(command, instance, { deployment, adapter, io, operations
     if (foreground) {
       io.stderr.write('Starting Codex Bridge in the foreground. ' + foregroundNotice + '\n');
       return await operations.supervise(instance, deployment, 'foreground', randomUUID(), {
-        releaseCommands: unlock, planned: snapshot, visualTrial: command.visualTrial,
+        releaseCommands: unlock, planned: snapshot,
         onReady: state => io.stdout.write('Local Bridge and Tunnel ready. Control plane: ' + state + '. ' + foregroundNotice + '\n')
       });
     }

@@ -107,7 +107,7 @@ export function windowConfirmation(sanitize, shell, helper, execute = execFile) 
   };
 }
 
-export function localConfirmation(sanitize, sharedReader) {
+export function localConfirmation(sanitize) {
   let busy = false;
   return async ({ requestHandle, method, params, result, expiresAt, signal }) => {
     const waitMs = Math.min(20000, expiresAt - Date.now());
@@ -116,22 +116,17 @@ export function localConfirmation(sanitize, sharedReader) {
     const expected = 'approve ' + requestHandle.slice(-8);
     try {
       return await new Promise(resolve => {
-        const reader = sharedReader ?? createInterface({ input: process.stdin, terminal: false });
-        const answer = line => {
-          if (!sharedReader || !line.startsWith('trial ')) finish(line === expected);
-        };
+        const reader = createInterface({ input: process.stdin, terminal: false });
         const finish = allowed => {
           clearTimeout(timer);
           signal.removeEventListener('abort', cancel);
           reader.removeListener('close', cancel);
-          reader.removeListener('error', cancel);
-          reader.removeListener('line', answer);
-          if (!sharedReader) reader.close();
+          reader.close();
           resolve(allowed);
         };
         const cancel = () => finish(false);
         const timer = setTimeout(cancel, waitMs);
-        reader.on('line', answer);
+        reader.once('line', line => finish(line === expected));
         reader.once('close', cancel);
         reader.once('error', cancel);
         signal.addEventListener('abort', cancel, { once: true });
@@ -152,7 +147,7 @@ async function main() {
     return;
   }
   if (args.length || !process.send) throw new Error('Usage: codex-bridge start or codex-bridge start --foreground');
-  const { build, approvalHtml, progressHtml, trialHtml, admissionsHtml, approvalHelper, installed } = await requireDeployment();
+  const { build, approvalHtml, progressHtml, admissionsHtml, approvalHelper, installed } = await requireDeployment();
   const signal = AbortSignal.timeout(10000);
   const input = await new Promise((resolve, reject) => {
     process.once('message', resolve);
@@ -221,11 +216,7 @@ async function main() {
   const nativeIdentity = Object.freeze({ sha256: pinned.sha256, schemaSha256: protocol.schemaSha256 });
   const sanitize = createSanitizer([token, process.env.CONTROL_PLANE_API_KEY, process.env.OPENAI_API_KEY,
     process.env.OPENAI_ADMIN_KEY, ...Object.values(nativeProxy)]);
-  if (input.visualTrial && (process.platform !== 'win32' || !interactive || approvalShell || !deviceId || !trialHtml)) {
-    throw new Error('Invalid local visual trial startup');
-  }
-  const lines = input.visualTrial === true ? createInterface({ input: process.stdin, terminal: false }) : undefined;
-  const confirmLocal = approvalShell ? windowConfirmation(sanitize, approvalShell, approvalHelper) : localConfirmation(sanitize, lines);
+  const confirmLocal = approvalShell ? windowConfirmation(sanitize, approvalShell, approvalHelper) : localConfirmation(sanitize);
   const controller = new NativeController({
     spawnConnection: async signal => {
       const selected = await resolveCodexExecutable(config.codexExecutable).catch(() => {
@@ -247,7 +238,6 @@ async function main() {
     reportDisconnect: diagnostic => process.stderr.write(`Native App Server disconnected (${diagnostic.reason}) ${JSON.stringify(diagnostic)}\n`)
   });
   let http;
-  let trial;
   let shutdown;
   const shutdownFailed = reason => {
     process.stderr.write(`Codex Bridge shutdown failed (${reason})\n`);
@@ -255,8 +245,6 @@ async function main() {
   };
   const stop = () => {
     if (shutdown) return shutdown;
-    void trial?.stop();
-    lines?.close();
     shutdown = controller.stop().then(result => {
       if (result.state === 'stopped') process.stdout.write('Codex Bridge stopped (native shutdown confirmed)\n');
       else shutdownFailed(result.reason);
@@ -279,16 +267,10 @@ async function main() {
     if (shutdown) { await shutdown; return; }
     const verified = await readDeployment(undefined, { installed });
     if (JSON.stringify(verified.build) !== JSON.stringify(build) || verified.approvalHtml !== approvalHtml ||
-        verified.progressHtml !== progressHtml || verified.admissionsHtml !== admissionsHtml || verified.trialHtml !== trialHtml) {
+        verified.progressHtml !== progressHtml || verified.admissionsHtml !== admissionsHtml) {
       throw new Error('Could not verify a stable Bridge deployment during startup. Retry after the checkout or install finishes.');
     }
-    if (lines) {
-      const { openTrial } = await import('./visual-trial.mjs');
-      const current = () => shutdown ? undefined : controller.capture().bridge;
-      trial = await openTrial({ bridge: current(), current, html: trialHtml, lines, output: process.stderr });
-      if (shutdown) { await trial.stop(); return; }
-    }
-    http = await startMcp({ capture: () => controller.capture(), token, port: config.port, trial,
+    http = await startMcp({ capture: () => controller.capture(), token, port: config.port,
       approvalHtml, progressHtml, admissionsHtml, taskRegistry: createTaskRegistry({ dataRoot: root, directory: boundary.directory, sanitize, deviceId }),
       taskHandoffs: deviceId && handoffModule.createTaskHandoffs({ dataRoot: root, isCurrentDirectory: boundary.isCurrentDirectory, sanitize, deviceId }),
       deviceRouting: deviceId && { deviceId, directory: boundary.directory, defaultCwd: boundary.roots[0], sanitize } });

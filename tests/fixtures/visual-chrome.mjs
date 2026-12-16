@@ -1,4 +1,5 @@
 // A private, disposable Windows Chrome. No caller-supplied executable, profile or endpoint.
+import { createHash } from 'node:crypto';
 import { execFile, spawn } from 'node:child_process';
 import { mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -7,10 +8,11 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 
 const exec = promisify(execFile);
-const unavailable = () => new Error('Trial browser unavailable');
+const unavailable = () => new Error('Owned browser unavailable');
+const owned = new WeakSet();
 function requireMatch(ok) { if (!ok) throw unavailable(); }
 
-// Internal transport shared with the opt-in local browser test. Never exposed by MCP.
+// Isolated test transport only. Never exposed by MCP.
 export async function isolatedChrome() {
   requireMatch(process.platform === 'win32' && typeof WebSocket === 'function');
   const exe = path.join(process.env.ProgramFiles, 'Google/Chrome/Application/chrome.exe');
@@ -124,91 +126,98 @@ export async function isolatedChrome() {
     await send('Page.enable');
     await send('Network.enable');
     await send('Network.setBlockedURLs', { urls: ['http://*', 'https://*', 'ws://*', 'wss://*', 'file://*'] });
-    return { send, close, targetId, signal: failure.signal, dir, get exitCode() { return child.exitCode; } };
+    const session = Object.freeze({ send, close, targetId, signal: failure.signal, dir, get exitCode() { return child.exitCode; } });
+    owned.add(session);
+    return session;
   } catch {
     await close();
-    throw new Error('Trial browser unavailable at ' + stage);
+    throw new Error('Owned browser unavailable at ' + stage);
   }
 }
 
-const width = 320, height = 160;
-const page = '<!doctype html><meta charset=utf-8><meta http-equiv="Content-Security-Policy" ' +
-  'content="default-src \'none\'; style-src \'unsafe-inline\'; base-uri \'none\'; form-action \'none\'">' +
-  '<style>body{margin:0;background:#142438;color:white;text-align:center;font:18px/64px Arial}' +
-  'button{position:absolute;left:64px;top:72px;width:192px;height:56px;border:0;border-radius:12px;' +
-  'background:#aef3dc;color:#142438;font:bold 20px Arial}button:disabled{background:#ddd}</style>' +
-  '<body>LOCAL DEMO · <output>0</output><button type="button">+ 1</button>';
-const url = 'data:text/html;base64,' + Buffer.from(page).toString('base64');
-
-// Retain a remote object in this document's isolated world. A successor document
-// cannot inherit it. The only mutation and its final checks run in one JS turn.
-function fixture() {
-  const button = document.querySelector('button'), counter = document.querySelector('output');
-  let count = 0, original = document.documentElement.outerHTML;
-  button.onclick = () => {
-    if (count) return;
-    counter.textContent = String(++count);
-    button.disabled = true;
-    button.textContent = 'DONE';
-    original = document.documentElement.outerHTML;
+// Inspect only the already-open public document entrusted by the local page owner.
+// The card never supplies a URL, target, expression, selector or debugging address.
+function disclosure() {
+  const summary = document.querySelector('details > summary'), section = summary?.parentElement;
+  const safe = new Set(['HTML', 'HEAD', 'TITLE', 'BODY', 'MAIN', 'H1', 'H2', 'P', 'UL', 'LI', 'DETAILS', 'SUMMARY']);
+  if (!section || section.open || document.querySelectorAll('summary,details').length !== 2 ||
+      [...document.querySelectorAll('*')].some(node => !safe.has(node.tagName) || node.attributes.length)) throw Error();
+  const original = document.documentElement.outerHTML;
+  const box = () => {
+    const { x, y, width, height } = summary.getBoundingClientRect();
+    return [x, y, width, height];
   };
-  return { inspect(expected, point, deadline) {
-    const r = button.getBoundingClientRect();
-    if (document.visibilityState !== 'visible' || document.documentElement.outerHTML !== original ||
-        innerWidth !== 320 || innerHeight !== 160 || devicePixelRatio !== 1 || visualViewport.scale !== 1 ||
-        r.x !== 64 || r.y !== 72 || r.width !== 192 || r.height !== 56 ||
-        count !== expected || counter.textContent !== String(expected)) throw Error();
+  const bounds = box();
+  let opened;
+  return { bounds, inspect(done, point, deadline) {
+    if (document.visibilityState !== 'visible' || window !== top || frames.length ||
+        innerWidth !== 360 || innerHeight !== 240 || devicePixelRatio !== 1 || visualViewport.scale !== 1 ||
+        scrollX || scrollY || document.documentElement.outerHTML !== (done ? opened : original) ||
+        !summary.isConnected || section.open !== done || box().some((v,i) => v !== bounds[i])) throw Error();
     if (point) {
-      if (count || document.elementFromPoint(point.x, point.y) !== button || Date.now() >= deadline) throw Error();
-      button.click();
+      if (done || opened || document.elementFromPoint(point.x, point.y) !== summary || Date.now() >= deadline) throw Error();
+      summary.click();
+      if (!section.open) throw Error();
+      opened = document.documentElement.outerHTML;
     }
-    return count;
+    return section.open;
   } };
 }
 
-export async function syntheticPage(browser) {
+export async function bindDisclosure(browser, { loaderId, digest }) {
+  requireMatch(owned.delete(browser) && loaderId && /^[a-f0-9]{64}$/.test(digest));
   const { send, targetId } = browser;
-  await send('Emulation.setDeviceMetricsOverride', { width, height, mobile: false, deviceScaleFactor: 1 });
-  const { frameId, loaderId } = await send('Page.navigate', { url });
-  requireMatch(frameId && loaderId);
-  async function sameDocument() {
+  async function verify() {
     const { frameTree: { frame, childFrames } } = await send('Page.getFrameTree');
-    requireMatch(frame.id === frameId && frame.loaderId === loaderId && frame.url === url && !childFrames?.length);
+    requireMatch(frame.id === targetId && frame.loaderId === loaderId && !childFrames?.length &&
+      frame.url.length < 32768 && frame.url.startsWith('data:text/html;base64,') &&
+      createHash('sha256').update(frame.url).digest('hex') === digest);
     const pages = (await send('Target.getTargets')).targetInfos.filter(t => t.type === 'page');
     requireMatch(pages.length === 1 && pages[0].targetId === targetId);
   }
-  for (let i = 0; i < 40; i++) {
-    if ((await send('Page.getFrameTree')).frameTree.frame.loaderId === loaderId &&
-        (await send('Runtime.evaluate', { expression: 'document.readyState' })).result.value === 'complete') break;
-    await delay(50);
-  }
-  await sameDocument();
-  const { executionContextId } = await send('Page.createIsolatedWorld', { frameId, worldName: 'synthetic' });
-  const { result: { objectId } } = await send('Runtime.evaluate', { contextId: executionContextId, expression: '(' + fixture + ')()' });
-  requireMatch(objectId);
-  async function inspect(expected, point, deadline) {
-    const { result } = await send('Runtime.callFunctionOn', { objectId, functionDeclaration:
-      'function(n,p,d){ return this.inspect(n,p,d) }', arguments: [expected, point, deadline].map(value => ({ value })) });
-    requireMatch(result.value === (point ? 1 : expected));
-  }
+  await verify();
+  const { executionContextId } = await send('Page.createIsolatedWorld', { frameId: targetId, worldName: 'handoff' });
+  const { result: { objectId }, exceptionDetails } = await send('Runtime.evaluate', {
+    contextId: executionContextId, expression: '(' + disclosure + ')()'
+  });
+  // CDP also assigns object IDs to exceptions. Never inspect them as a page handle.
+  if (exceptionDetails || !objectId) throw new Error('Visual handoff unavailable');
+  const call = async (functionDeclaration, ...args) => {
+    const result = await send('Runtime.callFunctionOn', { objectId, functionDeclaration,
+      arguments: args.map(value => ({ value })), returnByValue: true });
+    requireMatch(!result.exceptionDetails);
+    return result.result.value;
+  };
+  const bounds = await call('function(){return this.bounds}');
+  requireMatch(Array.isArray(bounds) && bounds.length === 4);
+  const [x, y, width, height] = bounds;
+  requireMatch(bounds.every(Number.isFinite) && x >= 0 && y >= 0 && width > 0 && height > 0 &&
+    x + width <= 360 && y + height <= 240);
+  const inspect = (done, ...args) => call('function(...a){return this.inspect(...a)}', done, ...args);
   return {
-    async image(count) {
-      await sameDocument();
-      await inspect(count);
+    bounds,
+    async validate() {
+      await verify();
+      requireMatch(await inspect(false) === false);
+    },
+    async image(done, guard) {
+      await verify();
+      requireMatch(await inspect(done) === done);
+      guard();
       const { data } = await send('Page.captureScreenshot', { format: 'png', fromSurface: true,
-        clip: { x: 0, y: 0, width, height, scale: 1 } });
-      await sameDocument();
-      await inspect(count);
-      requireMatch(data.length <= 65536);
+        clip: { x: 0, y: 0, width: 360, height: 240, scale: 1 } });
+      await verify();
+      requireMatch(await inspect(done) === done && data.length <= 65536);
       const png = Buffer.from(data, 'base64');
-      requireMatch(png.readUInt32BE(16) === width && png.readUInt32BE(20) === height);
+      requireMatch(png.readUInt32BE(16) === 360 && png.readUInt32BE(20) === 240);
+      guard();
       return data;
     },
-    async activate(point, deadline, consume) {
-      await sameDocument();
-      await inspect(0);
+    async expand(point, deadline, consume) {
+      await verify();
       consume();
-      await inspect(0, point, deadline);
+      // Never dispatch a coordinate to a possibly replaced document.
+      requireMatch(await inspect(false, point, deadline) === true);
     }
   };
 }

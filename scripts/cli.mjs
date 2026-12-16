@@ -14,7 +14,6 @@ export const usage = 'Usage:\n' +
   '  codex-bridge chrome-dedicated {register|status|unregister|mcp} --config PATH (Windows)\n' +
   '  codex-bridge configure [--config PATH]\n' +
   '  codex-bridge start [--foreground] [--config PATH]\n' +
-  '  codex-bridge start --foreground --visual-trial [--config PATH] (Windows synthetic page only)\n' +
   '  codex-bridge {stop|restart|status|logs|doctor} [--config PATH]\n' +
   '  codex-bridge autostart {enable|disable|status} [--config PATH]\n\n' +
   'Config edit creates {} only for a missing file. Defaults use read-only access and the platform workspace.\n' +
@@ -47,7 +46,6 @@ export function parseCommand([name = '--help', ...args]) {
         : !['configure', 'start', 'stop', 'restart', 'status', 'logs', 'doctor'].includes(name)) invalid();
   let configPath;
   let foreground = false;
-  let visualTrial = false;
   while (args.length) {
     const option = args.shift();
     if (option === '--config' && configPath === undefined) {
@@ -55,13 +53,10 @@ export function parseCommand([name = '--help', ...args]) {
       if (!configPath?.trim() || configPath.startsWith('-') || /[\u0000-\u001f\u007f]/u.test(configPath)) invalid();
     } else if (option === '--foreground' && name === 'start' && !foreground) {
       foreground = true;
-    } else if (option === '--visual-trial' && name === 'start' && !visualTrial) {
-      visualTrial = true;
     } else invalid();
   }
   if (name === 'chrome-dedicated' && !configPath) invalid();
-  if (visualTrial && !foreground) invalid();
-  return { name, action, configPath, foreground, ...(visualTrial && { visualTrial }) };
+  return { name, action, configPath, foreground };
 }
 
 async function callerDirectory(deployment, name) {
@@ -88,9 +83,6 @@ async function main() {
   if (command.name === '--version') { process.stdout.write(pkg.version + '\n'); return 0; }
   if (!launcherPlatforms.includes(process.platform)) throw new Error('platform-unsupported');
   if (!launcherArchitectures.includes(process.arch)) throw new Error('architecture-unsupported');
-  if (command.visualTrial && (process.platform !== 'win32' || !process.stdin.isTTY || !process.stderr.isTTY)) {
-    throw new Error('visual-trial-requires-windows-terminal');
-  }
   if (command.name === 'chrome-dedicated' && process.platform !== 'win32') throw new Error('managed-windows-only');
   if (command.name === 'update') {
     const { runUpdate } = await import('../src/launcher/update.mjs');

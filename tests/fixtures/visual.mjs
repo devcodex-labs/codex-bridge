@@ -1,46 +1,79 @@
-import { EventEmitter } from 'node:events';
-import { createHmac } from 'node:crypto';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { readDeployment } from '../../src/deployment.mjs';
-import { buildMcp } from '../../src/mcp.mjs';
-import { openTrial } from '../../src/visual-trial.mjs';
+// Offline fixture only. No route from a Bridge, native Turn or existing tab.
+import { randomUUID, createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
+import { bindDisclosure } from './visual-chrome.mjs';
 
-export const deployment = await readDeployment();
-export const click = 'codex_visual_trial_click', open = 'codex_visual_trial', key = 'codexBridge/visualTrial';
-const deviceId = 'b'.repeat(64);
-export const makeBridge = () => ({ epoch: 'fixture', deviceId, connection: Object.assign(new EventEmitter(), { state: 'ready' }),
-  browserApprovals: true, protocol: { supportsUserInput: true }, userInputCard() {} });
+export const scope = { epoch: 'fixture', threadId: 'thread', turnId: 'turn',
+  expectedDeviceId: 'b'.repeat(64), expectedAdmissionGeneration: 'generation' };
+export const click = 'codex_visual_action', read = 'codex_visual_read', key = 'codexBridge/visual';
+function deny() { throw new Error('Visual handoff unavailable'); }
 
-export async function clientFor(t, bridge, trial) {
-  const server = buildMcp(bridge, undefined, deployment.approvalHtml, deployment.progressHtml,
-    () => {}, { deviceId }, deployment.admissionsHtml, { discover() {}, read() {}, save() {} }, trial);
-  const client = new Client({ name: 'local-fixture', version: '1' });
-  const [a, b] = InMemoryTransport.createLinkedPair();
-  await server.connect(b);
-  await client.connect(a);
-  t.after(async () => { await client.close(); await server.close(); });
-  return client;
-}
+export async function setup(t, browser, markup = '<title>Build</title><main><h1>Build report</h1><details><summary>Review results</summary><p>Checks passed</p></details></main>') {
+  await browser.send('Emulation.setDeviceMetricsOverride', { width: 360, height: 240, mobile: false, deviceScaleFactor: 1 });
+  const url = 'data:text/html;base64,' + Buffer.from('<!doctype html>' + markup).toString('base64');
+  const digest = createHash('sha256').update(url).digest('hex');
+  const { loaderId } = await browser.send('Page.navigate', { url });
+  const page = await bindDisclosure(browser, { digest, loaderId });
+  const expires = Date.now() + 90000, id = randomUUID(), releases = [];
+  const [left, top, width, height] = page.bounds;
+  const snapshot = data => ({ scope, id, frame: randomUUID(), expires, bounds: page.bounds, data });
+  let state = 'ready', witness, frame;
+  const timer = setTimeout(stop, expires - Date.now());
+  browser.signal.addEventListener('abort', stop, { once: true });
+  t.after(stop);
+  function release() {
+    if (!releases.length) releases.push(state);
+  }
+  function stop() {
+    clearTimeout(timer);
+    browser.signal.removeEventListener('abort', stop);
+    frame = witness = undefined;
+    if (state !== 'done' && state !== 'unknown') state = 'returned';
+    release();
+  }
+  function guard() {
+    if (Date.now() >= expires || browser.signal.aborted) stop();
+    if (state === 'returned' || Date.now() >= expires || browser.signal.aborted) deny();
+  }
+  frame = snapshot(await page.image(false, guard));
+  const args = { ...scope, id, frame: frame.frame, action: 'expand', attempt: randomUUID(),
+    x: Math.floor(left + width / 2), y: Math.floor(top + height / 2) };
 
-export async function setup(t, { before, after, real } = {}) {
-  const bridge = makeBridge(), lines = new EventEmitter();
-  const f = { bridge, lines, clicks: 0, closed: 0, time: Date.now(), current: bridge };
-  const output = { isTTY: true, write(text) {
-    const match = / (\d{12})\n$/.exec(text);
-    if (match) f.secret = match[1];
-    else f.status = text;
-  } };
-  f.trial = await openTrial({ bridge, lines, current: () => f.current, html: deployment.trialHtml, output,
-    ...(real ? { launch: async () => real } : { now: () => f.time,
-      launch: async () => ({ signal: new AbortController().signal, close() { f.closed++; } }),
-      prepare: async () => ({
-        async image(n) { if (n !== f.clicks) throw Error('count'); return 'private-pixels-' + n; },
-        async activate(point, deadline, consume) { await before?.(f); consume(); f.clicks++; await after?.(f); }
-      }) }) });
-  t.after(() => f.trial.stop());
-  const { id, frame, expires } = f.trial.read(bridge).snapshot;
-  f.sign = (action = 'click', x = 160, y = 90) => ({ id, frame, x, y, action,
-    proof: createHmac('sha256', f.secret).update(JSON.stringify(['visual-v1', id, frame, expires, action, x, y])).digest('hex') });
-  return f;
+  async function request(input, signal) {
+    const { action, attempt, frame: version, x, y, ...route } = input;
+    if (!isDeepStrictEqual(route, { ...scope, id })) deny();
+    if (Date.now() >= expires) stop();
+    if (!action) {
+      if (state === 'returned') deny();
+      if (state === 'ready') {
+        try { await page.validate(); } catch { stop(); deny(); }
+        guard();
+      }
+      return { state, ...(frame && (state === 'ready' || state === 'done') && { frame }) };
+    }
+    guard();
+    if (state !== 'ready' || signal?.aborted || version !== frame.frame || !attempt ||
+        !isDeepStrictEqual(input, witness)) deny();
+    if (action === 'expand' ? !Number.isInteger(x) || !Number.isInteger(y) ||
+        x < left || x >= left + width || y < top || y >= top + height :
+        action !== 'return' || x !== undefined || y !== undefined) deny();
+    witness = undefined;
+    if (action === 'return') { stop(); return { state }; }
+    state = 'checking';
+    try {
+      if (await page.image(false, guard) !== frame.data) deny();
+      await page.expand({ x, y }, expires, () => {
+        guard();
+        if (signal?.aborted) deny();
+        state = 'unknown'; // Spend before dispatch. Never retry an uncertain write.
+      });
+      const data = await page.image(true, guard);
+      if (signal?.aborted || data === frame.data) deny();
+      frame = snapshot(data);
+      state = 'done';
+      release();
+      return { state, frame };
+    } catch { stop(); deny(); }
+  }
+  return { request, args, stop, releases, expires, approve(input = args) { witness = structuredClone(input); } };
 }
