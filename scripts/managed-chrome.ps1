@@ -7,17 +7,38 @@ $script:Shell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\power
 
 function Refuse([string]$Code) { throw "managed-$Code" }
 
-function Confirm-Private([string]$Path) {
+function Confirm-Private([string]$Path, [bool]$SandboxRead = $false, [bool]$Program = $false) {
     $item = Get-Item -LiteralPath $Path -Force
     if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { Refuse 'redirected-path' }
     $acl = Get-Acl -LiteralPath $Path
     $ownerSid = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
-    if ($ownerSid -ne $script:Sid) { Refuse 'directory-owner' }
+    if ($ownerSid -ne $script:Sid -and !($Program -and $ownerSid -in $script:SafeSids)) { Refuse 'directory-owner' }
+    if (!$acl.AreAccessRulesCanonical -or !([Security.AccessControl.RawSecurityDescriptor]::new($acl.Sddl)).DiscretionaryAcl) {
+        Refuse 'directory-access'
+    }
     $rules = $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
     foreach ($entry in $rules) {
         if ($entry.AccessControlType -eq 'Allow' -and $entry.IdentityReference.Value -notin $script:SafeSids) {
+            $read = [int][Security.AccessControl.FileSystemRights]::ReadAndExecute -bor [int][Security.AccessControl.FileSystemRights]::Synchronize
+            if (([int]$entry.FileSystemRights -band (-bnot $read)) -eq 0) {
+                if ($Program) { continue }
+                if ($SandboxRead -and $entry.IsInherited -and $entry.IdentityReference.Value -eq
+                    ([Security.Principal.NTAccount]::new([Environment]::MachineName, 'CodexSandboxUsers')).Translate([Security.Principal.SecurityIdentifier]).Value) {
+                    continue
+                }
+            }
             Refuse 'directory-access'
         }
+    }
+}
+
+function Confirm-Program([string]$Root) {
+    if (!$Root -or $Root -match '(?i)[\\/](?:_npx|npm-cache|temp-artifacts|upgrade-upstream)[\\/]' -or
+        $Root.StartsWith([IO.Path]::GetTempPath(),[StringComparison]::OrdinalIgnoreCase)) { Refuse 'stable-mcp-required' }
+    Confirm-Private (Split-Path $Root -Parent) $false $true
+    Confirm-Private $Root $false $true
+    foreach ($item in Get-ChildItem -LiteralPath $Root -Recurse -Force) {
+        Confirm-Private $item.FullName $false $true
     }
 }
 
@@ -118,10 +139,10 @@ function Assert-User($Cim) {
 }
 
 function Inspect-Browser($Definition) {
-    $profilePattern = '(?i)(?:^|\s)--user-data-dir=(?:"' + [regex]::Escape($script:Profile) + '"|' + [regex]::Escape($script:Profile) + ')(?=\s|$)'
+    $profilePattern = '(?i)(?:^|\s)"?--user-data-dir(?:=|\s+)"?' + [regex]::Escape($script:Profile) + '\\?"?(?=\s|$)'
     $listeners = @(Get-Listeners $Definition.port)
     $roots = @(Get-CimInstance Win32_Process -Filter "Name='chrome.exe'" | Where-Object {
-        $_.CommandLine -match $profilePattern -and $_.CommandLine -notmatch '(?i)(?:^|\s)--type='
+        $_.CommandLine -and $_.CommandLine.Replace('/','\') -match $profilePattern -and $_.CommandLine -notmatch '(?i)(?:^|\s)--type='
     })
     if (!$roots.Count) {
         if ($listeners.Count) {
@@ -141,8 +162,13 @@ function Inspect-Browser($Definition) {
         $chrome.ParentProcessId -ne $instance.ownerPid -or ($instance.pid -and $chrome.ProcessId -ne $instance.pid)) { Refuse 'unknown-browser' }
     $taskOwner = Get-CimInstance Win32_Process -Filter ('ProcessId=' + [int]$instance.ownerPid)
     if (!$taskOwner -or $taskOwner.ExecutablePath -ine $script:Shell -or
-        !$taskOwner.CommandLine.EndsWith($script:ActionArgs, [StringComparison]::Ordinal) -or
         (Get-Birth $instance.ownerPid) -cne $instance.ownerBirth) { Refuse 'unknown-owner' }
+    if ($Definition.owner -eq 'bridge') {
+        $pattern = ' -NoLogo -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "?' + [regex]::Escape($PSCommandPath) + '"? bridge-owner$'
+        if ($taskOwner.CommandLine -notmatch $pattern -or $taskOwner.ParentProcessId -ne $instance.parent -or
+            (Get-Birth $instance.parent) -cne $instance.parentBirth -or $taskOwner.SessionId -ne (Get-Process -Id $PID).SessionId -or
+            $chrome.SessionId -ne $taskOwner.SessionId) { Refuse 'unknown-owner' }
+    } elseif (!$taskOwner.CommandLine.EndsWith($script:ActionArgs, [StringComparison]::Ordinal)) { Refuse 'unknown-owner' }
     Assert-User $taskOwner
     Assert-User $chrome
     $birth = Get-Birth $chrome.ProcessId
@@ -166,8 +192,16 @@ function Start-OwnedBrowser($Definition) {
     }
     if ((Inspect-Browser $Definition).state -ne 'idle') { return }
     Confirm-Private $script:Profile
+    Invoke-Browser $Definition
+}
+
+function Invoke-Browser($Definition, $ParentProcess) {
     $token = [guid]::NewGuid().ToString('N')
     $instance = @{token=$token; ownerPid=$PID; ownerBirth=(Get-Birth $PID)}
+    if ($ParentProcess) {
+        $instance.parent = $ParentProcess.Id
+        $instance.parentBirth = [string]$ParentProcess.StartTime.ToUniversalTime().Ticks
+    }
     Write-Record $script:RuntimePath $instance
     $start = [Diagnostics.ProcessStartInfo]::new()
     $start.FileName = $Definition.chrome
@@ -182,8 +216,92 @@ function Start-OwnedBrowser($Definition) {
     try {
         $discardOut = $child.StandardOutput.BaseStream.CopyToAsync([IO.Stream]::Null)
         $discardErr = $child.StandardError.BaseStream.CopyToAsync([IO.Stream]::Null)
-        $child.WaitForExit()
+        if (!$ParentProcess) { $child.WaitForExit(); return }
+        # Retain the actual process handle. Never close a discovered PID/window.
+        $instance.pid = $child.Id
+        $instance.birth = [string]$child.StartTime.ToUniversalTime().Ticks
+        Write-Record $script:RuntimePath $instance
+        $eof = [Console]::OpenStandardInput().ReadAsync([byte[]]::new(1),0,1)
+        while (!$child.WaitForExit(150)) {
+            if ($eof.IsCompleted -or $ParentProcess.HasExited) {
+                # Chrome can have separate ordinary and isolated windows. A
+                # single WM_CLOSE only addresses one. Refresh this same handle.
+                $deadline = [datetime]::UtcNow.AddMilliseconds(2600)
+                while (!$child.HasExited) {
+                    $child.Refresh()
+                    if (!$child.HasExited) { $null = $child.CloseMainWindow() }
+                    if ($child.WaitForExit(250)) { break }
+                    if ([datetime]::UtcNow -ge $deadline) { Refuse 'close-unconfirmed' }
+                }
+                break
+            }
+        }
     } finally { $child.Dispose() }
+}
+
+function Invoke-WorkerRegistration($Request) {
+    $adopt = [bool]$Request.profile
+    if ($adopt) {
+        $script:Profile = Join-Path $env:LOCALAPPDATA 'CodexChromeMCP\profiles\dedicated'
+        if ($Request.profile -ine $script:Profile) { Refuse 'dedicated-profile-required' }
+        Confirm-Private $script:Profile $Request.allowSandboxRead
+        Confirm-Private (Split-Path $script:Profile) $false $true
+    }
+    # One private file lock across Windows sessions. Registration changes and
+    # browser ownership are mutually exclusive, including during cold start.
+    $lease = $null
+    if ($Operation -in 'register','unregister','bridge-owner') {
+        $lockFile = Join-Path $script:Directory '.worker.lock'
+        if (Test-Path -LiteralPath $lockFile) { Confirm-Private $lockFile }
+        try { $lease = [IO.File]::Open($lockFile, 'OpenOrCreate', 'ReadWrite', 'None') }
+        catch { Refuse 'instance-busy' }
+    }
+    try {
+        $saved = Read-Record $script:Registration
+        if ($saved -and ($saved.owner -cne 'bridge' -or $saved.chrome -ine $Request.chrome -or
+            $saved.port -ne $Request.port -or $saved.mcp -ine $Request.mcp -or
+            $saved.profile -ine $Request.profile -or $saved.profileId -cne $Request.profileId -or
+            $saved.allowSandboxRead -ne $Request.allowSandboxRead)) {
+            Refuse 'registration-mismatch'
+        }
+        if ($Operation -eq 'register') {
+            Confirm-Program $Request.packageRoot
+            if (!$saved -and ((!$adopt -and (Test-Path -LiteralPath $script:Profile)) -or
+                (Test-Path -LiteralPath $script:RuntimePath))) { Refuse 'profile-in-use' }
+            if ((Inspect-Browser $Request).state -ne 'idle') { Refuse 'profile-in-use' }
+            if (!$adopt -and !$saved) { $null = New-Item -ItemType Directory -Path $script:Profile -ErrorAction Stop }
+            Confirm-Private $script:Profile $Request.allowSandboxRead
+            Write-Record $script:Registration @{owner='bridge'; profile=$Request.profile; profileId=$Request.profileId; allowSandboxRead=$Request.allowSandboxRead;
+                chrome=$Request.chrome; mcp=$Request.mcp; port=$Request.port; enabled=$true}
+            return @{state='registered';owner='bridge';adopted=$adopt}
+        }
+        if (!$saved.enabled) {
+            if ($Operation -eq 'status') { return @{state='unregistered'} }
+            Refuse 'not-registered'
+        }
+        Confirm-Private $script:Profile $saved.allowSandboxRead
+        if ($Operation -eq 'verify') {
+            Confirm-Program $Request.packageRoot
+            return @{state='verified'}
+        }
+        $seen = Inspect-Browser $saved
+        if ($Operation -eq 'status') { return $seen }
+        if ($seen.state -ne 'idle') { Refuse 'close-browser-first' }
+        if ($Operation -eq 'unregister') {
+            $saved.enabled = $false
+            Write-Record $script:Registration $saved
+            return @{state='unregistered'}
+        }
+        if ($Operation -ne 'bridge-owner') { Refuse 'operation' }
+        $self = Get-CimInstance Win32_Process -Filter "ProcessId=$PID"
+        $parent = Get-CimInstance Win32_Process -Filter ('ProcessId=' + [int]$Request.parent)
+        if (!$parent -or $parent.Name -ine 'node.exe' -or $self.ParentProcessId -ne $parent.ProcessId -or
+            !$self.SessionId -or $parent.SessionId -ne $self.SessionId -or $parent.CreationDate -gt $self.CreationDate) {
+            Refuse 'unknown-owner'
+        }
+        Assert-User $parent
+        Invoke-Browser $saved (Get-Process -Id $parent.ProcessId)
+    } finally { if ($lease) { $lease.Dispose() } }
 }
 
 try {
@@ -195,6 +313,10 @@ try {
     $script:Profile = Join-Path $script:Directory 'profile'
     $script:Registration = Join-Path $script:Directory 'registration.json'
     $script:RuntimePath = Join-Path $script:Directory 'browser.json'
+    if ($inputRecord.owner -ceq 'bridge') {
+        Invoke-WorkerRegistration $inputRecord | ConvertTo-Json -Compress
+        exit 0
+    }
     $hash = [Security.Cryptography.SHA256]::Create()
     try { $key = [BitConverter]::ToString($hash.ComputeHash([Text.Encoding]::UTF8.GetBytes($script:Sid + ':' + $Config.ToLowerInvariant()))).Replace('-','').Substring(0,32) }
     finally { $hash.Dispose() }
@@ -216,6 +338,7 @@ try {
     }
     try {
         $saved = Read-Record $script:Registration
+        if ($saved.owner) { Refuse 'registration-mismatch' }
         $task = Get-Task
         if ($task -and $Operation -eq 'register') { Assert-Task $task; $null = Observe-Task $task }
         if ($Operation -eq 'register') {

@@ -237,6 +237,10 @@ async function main() {
     validateInitialization: protocol.initialization,
     reportDisconnect: diagnostic => process.stderr.write(`Native App Server disconnected (${diagnostic.reason}) ${JSON.stringify(diagnostic)}\n`)
   });
+  // The owner belongs to the Bridge generation, outside NativeController's
+  // replaceable App Server. No registration means no watcher or Chrome process.
+  const dedicated = process.platform === 'win32'
+    ? (await import('../scripts/managed-chrome.mjs')).watchDedicated(root) : undefined;
   let http;
   let shutdown;
   const shutdownFailed = reason => {
@@ -248,7 +252,8 @@ async function main() {
     shutdown = controller.stop().then(result => {
       if (result.state === 'stopped') process.stdout.write('Codex Bridge stopped (native shutdown confirmed)\n');
       else shutdownFailed(result.reason);
-    }, () => shutdownFailed('shutdown-close-unconfirmed')).finally(() => {
+    }, () => shutdownFailed('shutdown-close-unconfirmed')).finally(async () => {
+      await dedicated?.close().catch(() => shutdownFailed('dedicated-close-unconfirmed'));
       process.removeListener('SIGINT', stop);
       process.removeListener('SIGTERM', stop);
       process.removeListener('disconnect', stop);

@@ -336,7 +336,7 @@ Installed start requires the lock-bound bundle and checks installed package name
 
 ### Optional managed Dedicated Chrome on Windows
 
-One Chrome and one persistent profile can serve independent MCP sessions. A demand-only Task Scheduler entry for the current interactive Windows user owns Chrome while its window is open, including across Thread, MCP or App Server exits. The first browser tool starts Chrome. After closing Chrome or reconnecting the upstream MCP, call `list_pages` and use fresh page or element IDs. A sent operation may already have taken effect when cancelled. The adapter never replays it. The stdio limit is 8 MiB per encoded message, including Base64. For a smaller screenshot, capture a smaller area or choose a compressed format. Tabs, cookies and site storage are shared.
+One Chrome and one persistent profile can serve independent MCP sessions. Choose Bridge ownership or the legacy scheduled task to keep Chrome open across Thread, MCP or App Server exits. The first browser tool starts Chrome. After closing Chrome or reconnecting the upstream MCP, call `list_pages` and use fresh page or element IDs. A sent operation may already have taken effect when cancelled. The adapter never replays it. The stdio limit is 8 MiB per encoded message, including Base64. For a smaller screenshot, capture a smaller area or choose a compressed format. Tabs, cookies and site storage are shared.
 
 With managed `chrome_dedicated` already configured, normal `npm run start` supports tab correlation within a Turn. Call `new_page` with a fresh `isolatedContext`, then `take_snapshot` with that page's explicit `pageId`. If native events preserve the adapter metadata, `codex_receive` (`detail: "all"`) can show `created` or `sameTab` in `params.item.pageObservation` on `item/completed`. Only the latest creation in that Turn is tracked. Internal structured responses count toward the 8 MiB limit. Missing evidence means the association is unknown. A tab can change documents. These observations prove neither safety, exclusivity nor user authorization.
 
@@ -355,6 +355,46 @@ For verification use a known public static guide (direct URL without a fragment,
 Stop on missing live events, Windows process proof, document or capability. Authority is limited to this card holder on a trusted single-operator connector. Chat and personal identity are unverified. Frames and single-use tickets travel in component metadata only. Host isolation and retention remain unverified.
 
 The in-process `pauseManagedPage` call covers one newly created tab in its own isolated context, once within 60 seconds of creation. All relays must share a protected registration directory and run the updated code. A `pageId` can differ across connections. The relay checks the Chrome tab, context and document generation and coordinates in-flight calls via short-lived `.managed-tab.*` files. Conflicts fail without queuing or replay. During a pause, `list_pages` shows only verified pages in other contexts. You can explicitly select, read and interact with them, or open a tab with `background: true` in the default or a fresh context. Ambiguous targets, foreground activation and uncertain cross-page effects are blocked. Release, disconnect or expiry ends the pause. A replacement document invalidates the original proof. This internal interface is unavailable to the model, grants no human control and cannot constrain external CDP clients.
+
+#### Bridge ownership without a Chrome scheduled task
+
+Use one interactive Windows Bridge with the default user data root. The Bridge process starts the owner on demand outside the replaceable App Server. Its Windows Job bounds the lifetime. Save work before stopping Bridge. A full stop or restart closes this managed browser and can lose unsaved tabs. Browser data stays on disk. No change to Bridge login startup is required. A direct client or another owner can bypass the relay. Close the old dedicated window and exit its clients first. Do not run the old launcher alongside the owner.
+
+Use an approved, stable, self-contained Chrome DevTools MCP 1.14.0 package. No global install or download is required. If you only have an already approved cached package, manually copy the complete package directory without links to a new private `$dir\node_modules\chrome-devtools-mcp` after protecting the new directory below. Never execute the cache or a test copy directly. Registration checks the manifest, bin, permissions and complete distribution digest. A changed, incomplete or publicly writable copy fails. A matching digest does not establish publisher provenance.
+
+From the source root in PowerShell, choose an unused loopback port. Set `$package` before running the example. Use `profile` only to adopt the exact existing Dedicated directory shown. Omit it for a new private profile. Personal profiles, redirects, conflicting owners and unsafe permissions are refused. Only if you accept that local Codex sandbox users can already read this profile, add `allowSandboxRead = $true` alongside `profile` for inherited read/execute access by the local `CodexSandboxUsers` group. This never grants access or changes existing ACLs. An isolated handoff context does not inherit ordinary sign-in state.
+
+```powershell
+$dir = Join-Path $env:LOCALAPPDATA 'CodexBridge\managed-chrome\worker'
+New-Item -ItemType Directory -Path $dir -ErrorAction Stop | Out-Null
+$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+icacls.exe $dir /inheritance:r /grant:r ('*'+$sid+':(OI)(CI)F') '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F'
+if ($LASTEXITCODE) { throw 'Unable to protect the new worker directory' }
+$config = Join-Path $dir 'managed-chrome.json'
+$dedicated = Join-Path $env:LOCALAPPDATA 'CodexChromeMCP\profiles\dedicated'
+$package = '<approved stable node_modules\chrome-devtools-mcp directory>'
+$bin = Join-Path $package 'out\Default\gen\src\bin\chrome-devtools-mcp.js'
+[IO.File]::WriteAllText($config, (@{
+    owner = 'bridge'
+    chrome = 'C:\Program Files\Google\Chrome\Application\chrome.exe'
+    port = 19222
+    mcp = $bin
+    profile = $dedicated
+} | ConvertTo-Json))
+npm run chrome-dedicated -- register --config $config
+if ($LASTEXITCODE) { throw 'Registration refused' }
+npm run chrome-dedicated -- status --config $config
+$cli = (Resolve-Path .\scripts\cli.mjs).Path
+'args = ' + (ConvertTo-Json -Compress -InputObject @($cli,'chrome-dedicated','mcp','--config',$config))
+```
+
+Save the old registration locally. In the effective Codex configuration, keep the existing absolute Node command and `[mcp_servers.chrome_dedicated]` settings. Replace only its direct attachment `args` with the printed line. Preserve policy and timeouts. For an installed CLI, use the absolute installed `scripts/cli.mjs` and replace `npm run chrome-dedicated --` with `codex-bridge chrome-dedicated`. Nothing edits Codex settings automatically. Start normally with `npm run start` after the old Bridge is stopped. Use new MCP sessions. A running Bridge must reload after initial setup.
+
+After App Server replacement, call `list_pages` and match the prior `tabRef` from `new_page` or `list_pages` to a fresh `pageId`. Recheck the document read-only. Never guess by URL or reuse old elements, tickets or approvals. Missing, ambiguous or filtered evidence, including inventories above 64 pages, cannot establish continuity. A tab reference does not authorize handoff.
+
+To roll back after saving work, stop the owning Bridge at a safe time, run `npm run chrome-dedicated -- unregister --config $config`, restore the saved args and use the original launcher. Registration preserves the profile and records. Re-register the unchanged definition to re-enable it.
+
+#### Legacy scheduled ownership (three-field configuration)
 
 Use a new private directory, a dedicated unused loopback port, and an approved installed Chrome DevTools MCP 1.14.0 outside a transient npm cache. Preserve the original Dedicated entry and profile before deciding to switch. Each new profile starts with empty site data and requires its own sign-in. The directory and task authorize only the current Windows user, SYSTEM and Administrators. The local CDP port assumes a trusted local environment.
 

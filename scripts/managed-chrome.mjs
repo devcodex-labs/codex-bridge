@@ -1,11 +1,13 @@
 import { execFile, spawn } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
-import { lstat, realpath } from 'node:fs/promises';
+import { createHash, randomBytes } from 'node:crypto';
+import { existsSync, watch } from 'node:fs';
+import { lstat, readdir, realpath, unlink } from 'node:fs/promises';
 import { createServer, get } from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as pause } from 'node:timers/promises';
-import { readState, stateDirectory } from '../src/launcher/state.mjs';
+import { userDataRoot } from '../src/launcher/config.mjs';
+import { readState, replaceState, stateDirectory } from '../src/launcher/state.mjs';
 import { managedTabs } from './managed-tabs.mjs';
 import { pageRequests, pageTool } from './page-request.mjs';
 
@@ -36,7 +38,36 @@ function readEnvironment() {
     /^(systemroot|windir|systemdrive|comspec|localappdata|appdata|userprofile|programfiles(?:\(x86\))?|temp|tmp|username|userdomain)$/i.test(key)));
 }
 
-async function verifyMcp(entry) {
+// The reviewed 1.14.0 distribution is self contained. Pin the entire tree,
+// including lazy imports, rather than trusting a version label or a bin shim.
+const distribution = '13e8dc945c6415438f9d47e8148b5949958a0aad3eb3b3da0bf9781490e22ca6';
+const sha = data => createHash('sha256').update(data).digest('hex');
+export async function verifyDistribution(root) {
+  const lines = [];
+  let total = 0;
+  async function visit(relative, depth) {
+    const directory = path.join(root, relative);
+    const children = await readdir(directory, { withFileTypes: true });
+    if (depth > 16 || !children.length || children.length > 392) throw fail('mcp-tree');
+    for (const item of children) {
+      const name = relative + item.name;
+      if (item.isDirectory()) await visit(name + '/', depth + 1);
+      else {
+        if (!item.isFile() || lines.length >= 392) throw fail('mcp-tree');
+        const data = await readState(path.join(root, name), { bytes: true, limit: 12 * 1024 * 1024 });
+        total += data.length;
+        if (total > 11519888) throw fail('mcp-tree');
+        lines.push(name + ' ' + sha(data));
+      }
+    }
+  }
+  await visit('', 0);
+  if (sha(lines.sort().join('\n')) !== distribution) throw fail('mcp-integrity');
+}
+
+const workerFile = root => path.join(root, 'managed-chrome', 'worker', 'managed-chrome.json');
+
+async function verifyMcp(entry, worker) {
   if (path.basename(entry) !== 'chrome-devtools-mcp.js' || /(?:^|[\\/])(?:_npx|npm-cache)(?:[\\/]|$)/i.test(entry)) {
     throw fail('approved-mcp-install-required');
   }
@@ -46,7 +77,13 @@ async function verifyMcp(entry) {
     const manifest = await readState(await exact(path.join(directory, 'package.json')));
     const bin = manifest.bin?.[upstreamName];
     if (manifest.name === upstreamName && manifest.version === '1.14.0' &&
-        typeof bin === 'string' && !path.isAbsolute(bin) && !path.relative(path.resolve(directory, bin), entry)) return;
+        typeof bin === 'string' && !path.isAbsolute(bin) && !path.relative(path.resolve(directory, bin), entry)) {
+      if (worker) {
+        await stateDirectory(directory, directory);
+        await verifyDistribution(directory);
+      }
+      return directory;
+    }
   }
   throw fail('approved-mcp-install-required');
 }
@@ -59,12 +96,28 @@ export async function loadManagedChrome(file, { checkExecutables = true } = {}) 
   // Also validate ancestors. A redirected parent can bypass an exact-file check.
   await stateDirectory(directory, directory);
   const value = await readState(config, { limit: 16384 });
-  if (Object.keys(value).sort().join(',') !== 'chrome,mcp,port' || !localPath(value.chrome) || !localPath(value.mcp) ||
+  const worker = value.owner === 'bridge';
+  const keys = Object.keys(value).sort().join(',');
+  if (worker && (path.relative(workerFile(userDataRoot()), config) ||
+      !['chrome,mcp,owner,port', 'chrome,mcp,owner,port,profile', 'allowSandboxRead,chrome,mcp,owner,port,profile'].includes(keys) ||
+      ('allowSandboxRead' in value && value.allowSandboxRead !== true))) throw fail('worker-config');
+  if ((!worker && keys !== 'chrome,mcp,port') || !localPath(value.chrome) || !localPath(value.mcp) ||
       !Number.isInteger(value.port) || value.port < 1024 || value.port > 65535) throw fail('config-invalid');
+  let profileId;
+  const profile = worker && 'profile' in value ? value.profile : undefined;
+  if (worker && 'profile' in value) {
+    const known = path.join(process.env.LOCALAPPDATA, 'CodexChromeMCP', 'profiles', 'dedicated');
+    if (!localPath(profile) || known.toLowerCase() !== profile.toLowerCase() ||
+        !await stateDirectory(profile, profile)) throw fail('dedicated-profile-required');
+    const info = await lstat(profile, { bigint: true });
+    if (!info.isDirectory() || !info.ino) throw fail('dedicated-profile-required');
+    profileId = info.dev + ':' + info.ino;
+  }
   // Cleanup still compares the canonical configuration with the protected
   // registration. Missing executables do not invalidate that local identity.
   let chrome = path.resolve(value.chrome);
   let mcp = path.resolve(value.mcp);
+  let packageRoot;
   if (checkExecutables) {
     chrome = await exact(chrome);
     const chromeRoots = [process.env.ProgramFiles, process.env['ProgramFiles(x86)'], process.env.LOCALAPPDATA];
@@ -72,10 +125,12 @@ export async function loadManagedChrome(file, { checkExecutables = true } = {}) 
       !path.relative(path.join(base, 'Google', 'Chrome', 'Application', 'chrome.exe'), chrome));
     if (!approved) throw fail('chrome-install-required');
     mcp = await exact(mcp);
-    await verifyMcp(mcp);
+    packageRoot = await verifyMcp(mcp, worker);
   }
   const shell = await exact(path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'), true);
-  return { config, browser: { chrome, mcp, port: value.port }, shell, directory };
+  const browser = { chrome, mcp, port: value.port };
+  if (worker) Object.assign(browser, { owner: 'bridge', profile, profileId, allowSandboxRead: value.allowSandboxRead === true });
+  return { config, browser, shell, directory, worker, packageRoot };
 }
 
 async function windows(instance, action, signal) {
@@ -92,7 +147,7 @@ async function windows(instance, action, signal) {
       }
     });
     child.stdin.on('error', () => {});
-    child.stdin.end(JSON.stringify({ config: instance.config, ...instance.browser }) + '\n');
+    child.stdin.end(JSON.stringify({ config: instance.config, ...instance.browser, packageRoot: instance.packageRoot }) + '\n');
   });
 }
 
@@ -192,7 +247,7 @@ function writeLine(stream, line) {
   return new Promise((resolve, reject) => stream.write(line + '\n', error => error ? reject(error) : resolve()));
 }
 
-export function managedToolGate() {
+export function managedToolGate(requireDiscovery = false) {
   let last;
   let active;
   let needsPages = false;
@@ -223,6 +278,9 @@ export function managedToolGate() {
     admit(id, tool, generation, args) {
       if (active) throw fail('tool-in-progress');
       if (last && last !== generation) { needsPages = true; pages.clear(); }
+      if (!last && requireDiscovery && !['list_pages', 'new_page'].includes(tool)) {
+        throw fail('refresh-pages-after-reconnect');
+      }
       last = generation;
       if (needsPages && tool !== 'list_pages') throw fail('refresh-pages-after-reconnect');
       active = { id, tool, context: args?.isolatedContext, pageId: args?.pageId };
@@ -238,19 +296,91 @@ export function managedToolGate() {
   };
 }
 
+// An opaque browser-generation + CDP tab identity, never a handoff ticket.
+// A reconnect can renumber every page. Do not correlate by URL or selection.
+export async function tabReferences(endpoint, rows, getTab) {
+  if (!Array.isArray(rows) || rows.length > 64) return [];
+  const refs = [];
+  const seen = new Set();
+  for (const { id } of rows) {
+    if (!Number.isSafeInteger(id) || id < 1 || seen.has(id)) return [];
+    const tab = await getTab(id);
+    if (typeof tab !== 'string' || !/^[a-f0-9]{32}$/i.test(tab) || seen.has(tab)) return [];
+    seen.add(id);
+    seen.add(tab);
+    refs.push({ pageId: id, tabRef: sha(endpoint + ':' + tab).slice(0, 32) });
+  }
+  return refs;
+}
+
+// A private, single-purpose wake-up. No executable, paths, URL or arguments
+// come from the requester. Only a live Bridge watches its own registration.
+export function watchDedicated(root) {
+  const file = workerFile(root);
+  if (!existsSync(file)) return;
+  let watcher, pending, child, exited, closing = false;
+  async function launch(name) {
+    const instance = await loadManagedChrome(file);
+    if (!instance.worker || closing) return;
+    const marker = await readState(path.join(instance.directory, name), { optional: true, limit: 64 });
+    if (!Number.isSafeInteger(marker?.until) || marker.until <= Date.now() || marker.until > Date.now() + 26000) return;
+    if (closing) return;
+    child = spawn(instance.shell, ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy',
+      'RemoteSigned', '-File', ownerPath, 'bridge-owner'], {
+      env: readEnvironment(), windowsHide: true, stdio: ['pipe', 'ignore', 'ignore']
+    });
+    exited = new Promise(resolve => child.once('close', code => { child = undefined; resolve(code); }));
+    child.on('error', () => {});
+    child.stdin.on('error', () => {});
+    child.stdin.write(JSON.stringify({ config: file, ...instance.browser, parent: process.pid }) + '\n');
+  }
+  const failed = () => process.stderr.write('Dedicated Chrome owner unavailable\n');
+  try {
+    watcher = watch(path.dirname(file), { persistent: false }, (_, name) => {
+      if (closing || pending || child || !/^\.demand-[a-f0-9]{32}$/.test(name)) return;
+      pending = launch(name).catch(failed).finally(() => { pending = undefined; });
+    });
+    watcher.on('error', failed);
+  } catch { failed(); }
+  return {
+    async close() {
+      closing = true;
+      watcher?.close();
+      await pending;
+      if (!child) return;
+      child.stdin.end();
+      if (await Promise.race([exited, pause(4000, -1, { ref: false })]) !== 0) {
+        child?.unref();
+        throw fail('owner-close');
+      }
+    }
+  };
+}
+
 async function ensure(instance, entitled) {
   let current = await windows(instance, 'status', entitled);
   if (current.state === 'unregistered') throw fail('not-registered');
   const until = Date.now() + 14000;
   let requested = false;
-  while (current.state !== 'ready' && Date.now() < until) {
-    if (!requested && current.state === 'idle') {
-      const launch = await windows(instance, 'demand', entitled);
-      requested = launch.requested === true;
+  let marker;
+  try {
+    while (current.state !== 'ready' && Date.now() < until) {
+      if (!requested && current.state === 'idle') {
+        if (instance.worker) {
+          const name = path.join(instance.directory, '.demand-' + randomBytes(16).toString('hex'));
+          // Publish atomically. A watcher must not see a half-written request.
+          await replaceState(name, { until });
+          marker = name;
+          requested = true;
+        } else {
+          const launch = await windows(instance, 'demand', entitled);
+          requested = launch.requested === true;
+        }
+      }
+      await pause(180, undefined, { signal: entitled });
+      current = await windows(instance, 'status', entitled);
     }
-    await pause(180, undefined, { signal: entitled });
-    current = await windows(instance, 'status', entitled);
-  }
+  } finally { if (marker) await unlink(marker); }
   if (current.state !== 'ready') throw fail('browser-start-timeout');
   return attestChrome(instance.browser.port, current, () => windows(instance, 'status', entitled));
 }
@@ -274,7 +404,7 @@ async function relay(instance, input, output) {
   const tabs = managedTabs(instance.directory);
   controls.set(input, tabs);
   const authorizedPath = '/' + randomBytes(24).toString('hex');
-  const gate = managedToolGate();
+  const gate = managedToolGate(instance.worker);
   const pending = new Map();
   let activeTool, upstream, retiring, handshake, initialized;
   let closing = false;
@@ -370,6 +500,14 @@ async function relay(instance, input, output) {
         pages.offer(result._meta['codexBridge/page']);
       }
       tabs.filter(result, rows, entry.guard.paused);
+      if (instance.worker && !entry.guard.paused.size && !result?.isError && !reconnect &&
+          ['list_pages', 'new_page'].includes(entry.name) && Array.isArray(result?.content)) {
+        const refs = await tabReferences(entry.owner.endpoint, rows, id => {
+          entry.abort.signal.throwIfAborted();
+          return pageTarget(entry.peer, id);
+        }).catch(() => []);
+        if (refs.length) result.content.push({ type: 'text', text: 'Bridge tab references: ' + JSON.stringify(refs) });
+      }
     }
     if (pending.get(entry.id) !== entry) return;
     entry.settled = true;
@@ -475,6 +613,10 @@ async function relay(instance, input, output) {
       }
       if (retiring) await retiring;
       if (entry.abort.signal.aborted) return;
+      if (!upstream && instance.worker && serial) {
+        await verifyDistribution(instance.packageRoot);
+        if (entry.abort.signal.aborted) return;
+      }
       const peer = upstream ?? startUpstream();
       entry.peer = peer;
       await peer.ready;
@@ -544,6 +686,7 @@ async function relay(instance, input, output) {
           continue;
         }
         entry.handoff = entry.tool && !entry.task && message.params?.name === pageTool.name;
+        entry.name = message.params?.name;
         pending.set(id, entry);
         if (entry.tool && !entry.handoff) activeTool = entry;
         void forward(entry, line, message.params);
@@ -583,7 +726,10 @@ export const inspectManagedChrome = instance => windows(instance, 'status');
 
 export async function runManagedChrome(action, { configPath, stdin = process.stdin, stdout = process.stdout } = {}) {
   const instance = await loadManagedChrome(configPath, { checkExecutables: action === 'register' || action === 'mcp' });
-  if (action === 'mcp') return relay(instance, stdin, stdout);
+  if (action === 'mcp') {
+    if (instance.worker) await windows(instance, 'verify');
+    return relay(instance, stdin, stdout);
+  }
   const result = await windows(instance, action);
   stdout.write(JSON.stringify(result) + '\n');
   return 0;

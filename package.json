@@ -23,6 +23,7 @@
   },
   "scripts": {
     "start": "node scripts/cli.mjs start",
+    "chrome-dedicated": "node scripts/cli.mjs chrome-dedicated",
     "stop": "node scripts/cli.mjs stop",
     "restart": "node scripts/cli.mjs restart",
     "status": "node scripts/cli.mjs status",
