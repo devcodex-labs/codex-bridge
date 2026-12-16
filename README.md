@@ -6,7 +6,7 @@ Codex Bridge is an open-source AI task collaboration tool for developers. **Use 
 
 **Start with a read-only task.** [Install](#install) on Windows or Ubuntu, then [connect and check the output](#quick-start). You need Node.js 22.13+, npm, local Codex login, Tunnel access and ChatGPT workspace permission. Windows also needs PowerShell 7.2+.
 
-[Stable 1.1.2](docs/support-matrix.md#stable) includes restart. The [source candidate](docs/support-matrix.md#candidate) still reports 1.1.2. It adds restart checks, global CLI update, a macOS launcher, task handoffs, optional overall progress and the v2 card’s one-time request for a report. Check the running build and tools before relying on these features.
+[Version 1.2.0](docs/support-matrix.md#stable) adds restart checks, global CLI updates, task handoff summaries, optional overall progress and a one-time report request on eligible v2 cards. Check the running build and [platform and host limitations](docs/support-matrix.md#candidate) before use. The macOS launcher is a preview.
 
 [Install](#install) · [First connection](#quick-start) · [Example](#example-from-design-to-review) · [Support](#support-and-documentation) · [npm](https://www.npmjs.com/package/@devcodex/codex-bridge) · [Releases](https://github.com/devcodex-labs/codex-bridge/releases) · [MIT](LICENSE)
 
@@ -154,7 +154,7 @@ Ordinary queries and verified synchronous results use text. For longer work that
 
 For a verified running Turn that needs tracking, the host should reuse a working card or open one under the usual rules. If the card or notification is unverified, the visible reply should include a read-only fallback from the start, such as “If the card is missing, reply ‘Check this Turn only’.” Name the task if several are running. If the card is unavailable, use a refresh button for that Turn where supported, or the same text fallback. Refresh is read-only even when no decision is pending. It never authorizes continuation.
 
-**Automatic result requests (source candidate).** For eligible new asynchronous work, the host requests automatic reporting unless you opt out. Tracked tasks need a verified link to the accepted Turn. A request or candidate reference alone cannot confirm registration. Only after verified registration can the card attempt one request when a scheduled check confirms native completion, even if a command failed. Failed or interrupted Turns stay manual.
+**Automatic result requests (1.2.0).** For eligible new asynchronous work, the host requests automatic reporting unless you opt out. Tracked tasks need a verified link to the accepted Turn. A request or candidate reference alone cannot confirm registration. Only after verified registration can the card attempt one request when a scheduled check confirms native completion, even if a command failed. Failed or interrupted Turns stay manual.
 
 **What has been checked.** In an existing Windows connection, ChatGPT on the web could read earlier history after a restart, resume the original Thread and display a progress card for a new Turn. After reconnecting, check the current device and epoch and retrieve the original history before resuming. An old card does not control a new Turn. This check did not cover a fresh plugin setup, unattended reporting or taking over from a phone.
 
@@ -172,7 +172,7 @@ If the current state becomes unknown, the card labels the last verified terminal
 
 **After an interruption**, a command that already started may still be running. Before retrying or continuing, check the command result, file changes and other side effects. Continuing requires authorization and confirmation that the original Thread is idle.
 
-Describe the task in natural language. The host proceeds within your existing authorization and uses its supported UI or text for real decisions. Verified blocking approvals, questions and forms take priority and retain their native confirmation requirements. A card can send a scoped intent to supplement or interrupt work, or to inspect a request or result. The host checks the current scope and authorization before acting, and reports native receipts separately from clicks. Closing the card leaves the task running. Actual card order, reuse, message delivery and native interaction rendering still need verification for the source candidate. [Support matrix](docs/support-matrix.md)
+Describe the task in natural language. The host proceeds within your existing authorization and uses its supported UI or text for real decisions. Verified blocking approvals, questions and forms take priority and retain their native confirmation requirements. A card can send a scoped intent to supplement or interrupt work, or to inspect a request or result. The host checks the current scope and authorization before acting, and reports native receipts separately from clicks. Closing the card leaves the task running. Actual card order, reuse, message delivery and native interaction rendering still need verification on the target host. [Support matrix](docs/support-matrix.md)
 
 - **Review a change:** “Look at the uncommitted diff in my project. Flag correctness risks and suggest tests. Leave the files unchanged.”
 - **Develop and test:** “Fix the failing test in my authorized project, then run the relevant test suite and summarize the results.” This requires a writable sandbox.
@@ -222,7 +222,7 @@ Without an explicit path the editor opens the platform default `config.json`. Wi
 codex-bridge config edit
 ```
 
-In the source candidate, `config edit` creates `{}` only for a missing file. This keeps `read-only`, the platform workspace and `high` effort for new Threads. It sets no model or approval preferences. Existing files open unchanged, even with invalid JSON. The optional [advanced example](config.example.json) enables `danger-full-access` and automatic review of eligible requests. Check its paths, permissions and model before copying it. If JSON is invalid or an explicit path is missing, repair the file or path and run doctor with that selection before starting.
+In 1.2.0, `config edit` creates `{}` only for a missing file. This keeps `read-only`, the platform workspace and `high` effort for new Threads. It sets no model or approval preferences. Existing files open unchanged, even with invalid JSON. The optional [advanced example](config.example.json) enables `danger-full-access` and automatic review of eligible requests. Check its paths, permissions and model before copying it. If JSON is invalid or an explicit path is missing, repair the file or path and run doctor with that selection before starting.
 
 - To choose other workspaces, set `allowedRoots` to existing absolute directories. A Thread can use a listed root or a directory whose resolved path is inside it. The native sandbox sets filesystem and network permissions.
 - Choose `read-only` for inspection, `workspace-write` for edits under native workspace rules, or `danger-full-access` only when you intend to grant the local user's file and network access.
@@ -277,7 +277,7 @@ For an explicit configuration, append `--config PATH` to the global command or `
 
 For example, check an existing file with `codex-bridge status --config "./bridge-config.json"` or `npm run status -- --config "./bridge-config.json"`. For login settings use `npm run autostart -- status --config "./bridge-config.json"`.
 
-**Restart checks in the source candidate.** On 1.1.2 confirm the original launcher and registration yourself before stopping. If uncertain, leave the instance running.
+**Restart checks in 1.2.0.** On 1.1.2 confirm the original launcher and registration yourself before stopping. If uncertain, leave the instance running.
 
 Compare `runId` before and after restart. The restart result reports `runChanged`. Check the verified running build `runningBuildSha256` against your intended build. A null value means evidence is unavailable. The on-disk version alone cannot identify a running build. When `bridge` is ready, check `config` for a match with the effective startup snapshot, including build and native executable. Check local `bridge` and `tunnel` separately from `controlPlane`. Even a connected Tunnel does not verify host access.
 
@@ -291,9 +291,9 @@ Optional auto-start starts the instance at Windows sign-in or Ubuntu user-manage
 
 <a name="candidate-update"></a>
 
-### Candidate CLI update
+### CLI update in 1.2.0
 
-The v1.2.0 candidate adds `codex-bridge update` (alias `--update`). `codex-bridge update --check` reads the official npm latest version without changing the installation or any running instance. `codex-bridge update --version 1.1.0` selects an exact stable release. A downgrade requires confirmation in a local terminal. Interactive start may report an available version.
+Version 1.2.0 adds `codex-bridge update` (alias `--update`). `codex-bridge update --check` reads the official npm latest version without changing the installation or any running instance. `codex-bridge update --version 1.1.2` selects the previous release on compatible Windows or Linux installations. A downgrade requires confirmation in a local terminal. Interactive start may report an available version.
 
 Self-update verifies the target package's operating system, architecture, and Node.js compatibility before opening the installation for changes. Older audited Windows or Linux packages are eligible where their launchers support the current machine. For example, the official 1.1.0 package is ineligible on macOS.
 
@@ -328,12 +328,14 @@ Use this example only for the versions shown. For other versions, check the [sup
 
 ### Upgrade or remove the installed package
 
+Once 1.2.0 is published, use npm to upgrade from 1.1.2. To roll back on Windows or Ubuntu, repeat the stop and verification steps with `npm install -g @devcodex/codex-bridge@1.1.2` and the compatible configuration.
+
 Record the current version, back up your configuration and reconcile work across chats. For the default background instance, run one line at a time. Disable login startup if enabled. If stopping fails or ownership is uncertain, check status and logs before changing the installation. After an unsuccessful upgrade, verify the installed version and restore the previous verified package and compatible configuration before starting.
 
 ```powershell
 codex-bridge autostart disable
 codex-bridge stop
-npm install -g @devcodex/codex-bridge@latest
+npm install -g @devcodex/codex-bridge@1.2.0
 codex-bridge --version
 codex-bridge start
 codex-bridge doctor

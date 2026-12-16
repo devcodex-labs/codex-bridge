@@ -43,9 +43,9 @@ flowchart TD
 | 源码 | 工具 | 其中仅 App 可用 | MCP Apps 资源 |
 | --- | ---: | ---: | ---: |
 | v1.1.2 标签 | 17 | 4 | 3 |
-| 源码候选 | 20 | 5 | 4 |
+| v1.2.0 | 20 | 5 | 4 |
 
-候选新增 `codex_handoff_read`、`codex_handoff_save`、仅 App 可用的 `codex_progress_report` 及 `progress-v2.html` 资源。实际清单取决于设备路由、登记与交接能力、卡片模板、原生提问支持和本机审批条件。客户端还能限制调用。用 `codex_query` 成功查询 `bridge/status` 可验证读取，启动任务还需 `codex_call` 权限。原生事件为范围内的回查提供数据。Bridge 没有提供 MCP Events 订阅或自动派发后继轮次的能力。
+1.2.0 新增 `codex_handoff_read`、`codex_handoff_save`、仅 App 可用的 `codex_progress_report` 及 `progress-v2.html` 资源。实际清单取决于设备路由、登记与交接能力、卡片模板、原生提问支持和本机审批条件。客户端还能限制调用。用 `codex_query` 成功查询 `bridge/status` 可验证读取，启动任务还需 `codex_call` 权限。原生事件为范围内的回查提供数据。Bridge 没有提供 MCP Events 订阅或自动派发后继轮次的能力。
 
 启动器使用独立令牌连接 Runtime 与 Bridge 的回环监听端口。上游私有 Connector 控制远端访问。部署由单个可信本机操作者管理，同一 Connector 中的 Chat 共享信任边界。Thread ID、Turn ID、游标和审批句柄负责在连接内关联操作，不提供独立的 Chat 身份。
 
@@ -121,7 +121,7 @@ Chrome MCP 工具由原生 Codex 发现和执行。Bridge 为 Dedicated 和 Head
 
 ### 自动请求汇报结果
 
-本源码候选在全部集成启用时注册 20 个工具和 4 个资源。原 `ui://codex-bridge/progress.html` 仍为手动模式。开卡改用 `ui://codex-bridge/progress-v2.html`。两个资源共用包内 HTML，以固定内部标识区分能力，只有 v2 支持通知协议 1。数据或元数据缺失、不匹配、文本消息或权限不可用时保留手动路径。客户端实际表现仍待验证。
+1.2.0 在全部集成启用时注册 20 个工具和 4 个资源。原 `ui://codex-bridge/progress.html` 仍为手动模式。开卡改用 `ui://codex-bridge/progress-v2.html`。两个资源共用包内 HTML，以固定内部标识区分能力，只有 v2 支持通知协议 1。数据或元数据缺失、不匹配、文本消息或权限不可用时保留手动路径。客户端实际表现仍待验证。
 
 仅在用户偏好允许且符合上述开卡条件的新异步任务上，宿主为唯一新卡自动传入 `autoReport: {version: 1}`。历史查看、已有卡、同步任务或用户拒绝时省略。自动模式须绑定原 `epoch`、`threadId`、`turnId`、`expectedDeviceId` 和 `expectedAdmissionGeneration`。适用时原样携带含绑定修订的 `task`，不得删除或替换。Bridge 核对规范目录、设备、主 Thread、有效绑定修订、最近 Turn 或匹配的交接证据及未决操作。纯原生任务无需新增登记。登记读取不能锁定其他进程。
 

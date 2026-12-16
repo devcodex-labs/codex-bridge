@@ -1,8 +1,8 @@
 # macOS 启动器候选
 
-v1.2.0 候选面向 Intel 和 Apple Silicon，要求 Node.js 22.13.0 或以上。隔离模拟已覆盖启动器相关边界，macOS 原生和 ChatGPT 宿主验收仍待完成。当前稳定包为 1.1.2。
+1.2.0 的 macOS 启动器预览版面向 Intel 和 Apple Silicon，要求 Node.js 22.13.0 或以上。隔离模拟已覆盖启动器相关边界，macOS 原生和 ChatGPT 宿主验收仍待完成。
 
-从 Git 仓库根目录先执行 `npm ci`。启动用 `npm run start`，前台用 `npm run start -- --foreground`。已有独立配置时可用 `npm run status -- --config "./bridge-config.json"` 查询。[源码命令](../README.zh-CN.md#commands)下文的 `codex-bridge` 入口仅适用于已安装的候选包。1.1.2 发行包没有 macOS 启动器。
+从 Git 仓库根目录先执行 `npm ci`。启动用 `npm run start`，前台用 `npm run start -- --foreground`。已有独立配置时可用 `npm run status -- --config "./bridge-config.json"` 查询。[源码命令](../README.zh-CN.md#commands)下文的 `codex-bridge` 入口仅适用于已安装的 1.2.0 包。1.1.2 发行包没有 macOS 启动器。
 
 在本机安装官方 Codex CLI 并登录。Bridge 可识别官方 npm 的原生组件、Homebrew 或绝对 `PATH` 目录中的原生二进制。可以用 `codexExecutable` 指定绝对路径。所选二进制须支持当前运行的 Node 架构，建议使用 Mac 对应的原生架构。使用 `codex login` 登录。
 

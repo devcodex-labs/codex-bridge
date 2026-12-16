@@ -12,7 +12,7 @@ In PowerShell, run `npm install -g @devcodex/codex-bridge` and check `codex-brid
 
 For a Git checkout, keep Git on PATH. Run `npm ci` in the repository root, then `npm run start` or `npm run start -- --foreground`. Use `npm run status`, `npm run doctor`, `npm run stop` and `npm run restart` in that same checkout. For an existing custom file use `npm run status -- --config "./bridge-config.json"`. [Source commands](../../README.md#commands)
 
-Start with the default read-only workspace. Check any existing configuration first. Skip `config edit` for this check. The v1.1.2 tag creates a full-access template for a missing file. The source candidate creates `{}`. Both report 1.1.2, so compare the running build and available tools.
+Start with the default read-only workspace. Check any existing configuration first. Skip `config edit` for this check. The v1.1.2 tag creates a full-access template for a missing file. Version 1.2.0 creates `{}`. Compare the running build and available tools.
 
 ### First connection
 
@@ -53,7 +53,7 @@ Before rotating credentials, check active tasks and approvals and stop the selec
 
 ### Manage a running instance
 
-A visible card schedules a read every 60 seconds when supported. Hiding the card pauses checks. A verified terminal state stops them. Only the source candidate’s eligible, registered v2 card may request one read-only report after a scheduled check confirms native completion. Manual refresh cannot trigger that claim. If delivery is uncertain, ask “Check only the progress of this Turn. Do not continue.” There is no guaranteed background reply.
+A visible card schedules a read every 60 seconds when supported. Hiding the card pauses checks. A verified terminal state stops them. In 1.2.0, only an eligible, registered v2 card may request one read-only report after a scheduled check confirms native completion. Manual refresh cannot trigger that claim. If delivery is uncertain, ask “Check only the progress of this Turn. Do not continue.” There is no guaranteed background reply.
 
 In ChatGPT, use the card's top **Refresh Progress** control to read the original Turn in place. When the host supports card messages, the bottom control requests a text report. The host must keep this read-only, with no new card or Turn. Verify message delivery and tool activity on your host. Use the original project and task key when following up. [Host routing and progress](../architecture.md#read-only-chat-progress)
 
@@ -61,13 +61,13 @@ In ChatGPT, use the card's top **Refresh Progress** control to read the original
 
 Manage the instance with `codex-bridge status`, `codex-bridge logs`, `codex-bridge stop` and `codex-bridge restart`. Select the same configuration for every command, for example `codex-bridge status --config .\config.json`. Status is nonzero when the managed instance is missing or local readiness cannot be verified.
 
-**Windows Jobs in the source candidate.** A managed worker requests [breakaway](https://learn.microsoft.com/en-us/windows/win32/procthread/nested-jobs) where Windows permits it. Before joining its own cleanup Job, the worker checks whether it still belongs to any Job. For an active instance, check `windowsOuterJob` in the output of `start` or `status`, or under `checks.background` in `doctor`.
+**Windows Jobs in 1.2.0.** A managed worker requests [breakaway](https://learn.microsoft.com/en-us/windows/win32/procthread/nested-jobs) where Windows permits it. Before joining its own cleanup Job, the worker checks whether it still belongs to any Job. For an active instance, check `windowsOuterJob` in the output of `start` or `status`, or under `checks.background` in `doctor`.
 
 - `none` means no outer Job was detected at launch. You can normally close the terminal. Session disconnect and sign-out are separate events. External cleanup and sign-out can still end the process.
 - `present` means an outer Job remains, possibly higher up a nested chain. `unknown` includes older runs without this check. Both report `backgroundWarning`. A zero exit code confirms local readiness only. Keep the original host open. A tool or CI runner can reclaim the tree when it exits, even with no visible console.
 - Repeating `start` leaves an active instance in place. Before changing hosts, reconcile tasks, approvals and pending writes. Once safe, stop the verified instance and confirm it has stopped. From an independent local terminal, use the same launcher and configuration to run `start`, or use `start --foreground` and keep the terminal open. Never replay an uncertain write.
 
-**Status diagnostics in the source candidate.** If `status` or the status shown after a failed `restart` reports `state: unknown` and `config: unchecked`, the launcher could not confirm the instance state or provide a configuration comparison. A reason of `worker-identity-unavailable` or `identity-unavailable` means process identity could not be verified. This can happen when switching between a source checkout and a global installation. Check status with the original launcher and configuration before taking any action.
+**Status diagnostics in 1.2.0.** If `status` or the status shown after a failed `restart` reports `state: unknown` and `config: unchecked`, the launcher could not confirm the instance state or provide a configuration comparison. A reason of `worker-identity-unavailable` or `identity-unavailable` means process identity could not be verified. This can happen when switching between a source checkout and a global installation. Check status with the original launcher and configuration before taking any action.
 
 `config: unreadable` means the launcher could not build the startup snapshot, which also depends on the workspace and Codex executable. `config: mismatch` means the snapshot differs from the running instance's snapshot.
 
@@ -134,7 +134,7 @@ Without a configuration, Bridge prepares `%LOCALAPPDATA%\CodexBridge\workspace` 
 
 `config.example.json` is an advanced template for `danger-full-access`, automatic review of eligible requests, and model and reasoning preferences for new Threads. Replace `C:/path/to/your/workspace` in `allowedRoots` with an existing absolute working directory before use. Replace `tempArtifactsDir` with an absolute local path or remove the field. Omit `codexExecutable` to let the launcher find it automatically. Copy the edited template to `%LOCALAPPDATA%\CodexBridge\config.json` or select the file explicitly. [Configuration template](../../config.example.json)
 
-Run `codex-bridge config edit` to open `%LOCALAPPDATA%\CodexBridge\config.json` in Notepad. To edit another file, use `codex-bridge config edit --config <path>`. Relative paths are resolved from the caller’s working directory. For missing files, 1.1.2 writes the advanced template even before editing. Review permissions before use. The source candidate starts with `{}`, retaining the read-only workspace and `high` reasoning effort. Existing files open unchanged, including invalid JSON for repair. Use `codex-bridge configure` for Tunnel credentials.
+Run `codex-bridge config edit` to open `%LOCALAPPDATA%\CodexBridge\config.json` in Notepad. To edit another file, use `codex-bridge config edit --config <path>`. Relative paths are resolved from the caller’s working directory. For missing files, 1.1.2 writes the advanced template even before editing. Review permissions before use. Version 1.2.0 starts with `{}`, retaining the read-only workspace and `high` reasoning effort. Existing files open unchanged, including invalid JSON for repair. Use `codex-bridge configure` for Tunnel credentials.
 
 To use a personal `config.json` in the current directory, run `codex-bridge start --config .\config.json` and `codex-bridge doctor --config .\config.json`. With the option omitted, both commands look only for `%LOCALAPPDATA%\CodexBridge\config.json`. When that file is absent, the built-in read-only defaults apply. A missing explicit file or an invalid selected file fails. Relative configuration paths use the caller's working directory. Project and artifact paths stay absolute.
 
@@ -307,7 +307,7 @@ The harmless H05 command produced no human approval request. Positive local TTY 
 
 ## Upgrade and remove
 
-See [npm upgrades](../../README.md#npm-upgrade), [candidate update](../../README.md#candidate-update) or the [historical 1.1.0 rollback](../../README.md#110-upgrade-and-rollback). Back up the configuration and keep the same user, data directory and Tunnel credentials. For 1.0.6 restore a compatible configuration without `threadReleaseThreshold`. [Windows host verification limits](../support-matrix.md#stable)
+See [npm upgrades](../../README.md#npm-upgrade), [CLI update in 1.2.0](../../README.md#candidate-update) or the [historical 1.1.0 rollback](../../README.md#110-upgrade-and-rollback). Back up the configuration and keep the same user, data directory and Tunnel credentials. For 1.0.6 restore a compatible configuration without `threadReleaseThreshold`. [Windows host verification limits](../support-matrix.md#stable)
 
 Before changing versions, record the working Bridge and Codex CLI versions. Finish or reconcile pending native operations and run `codex-bridge stop` with the current configuration. For foreground mode, press Ctrl+C in the original terminal. Upgrade with `npm install -g @devcodex/codex-bridge@latest`, then run `codex-bridge start` and `codex-bridge doctor` with the same configuration. Maintainers running from source can return to the recorded checkout and matching CLI. See the [deployment identity guidance](../architecture.md#build-identity-and-upgrades). A new Bridge epoch invalidates old cursors and approvals. Read native history before resuming work or deciding how to handle an unknown write.
 

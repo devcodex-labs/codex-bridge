@@ -12,7 +12,7 @@ Windows 11 上使用 PowerShell 7.2+、带 npm 的 Node.js 22.13+ 和已登录�
 
 从源码运行时，先确保 PATH 中有 Git。在仓库根目录执行 `npm ci`，随后用 `npm run start` 或 `npm run start -- --foreground`。在同一仓库使用 `npm run status`、`npm run doctor`、`npm run stop` 和 `npm run restart`。已有独立配置时可用 `npm run status -- --config "./bridge-config.json"` 查询。[源码命令](../README.zh-CN.md#commands)
 
-先用默认只读工作区验证。若有配置，请先核对原设置。首次检查跳过 `config edit`。文件缺失时，v1.1.2 标签版会创建完全访问模板，源码候选会创建 `{}`。两者都显示 1.1.2，请对照运行构建和可用工具。
+先用默认只读工作区验证。若有配置，请先核对原设置。首次检查跳过 `config edit`。文件缺失时，v1.1.2 标签版会创建完全访问模板，1.2.0 会创建 `{}`。请对照运行构建和可用工具。
 
 ### 首次连接
 
@@ -53,7 +53,7 @@ Runtime Key 只在本机 Bridge 的 `start` 或 `configure` 流程中输入。�
 
 ### 管理运行实例
 
-宿主支持时，可见卡片每 60 秒计划一次读取，隐藏暂停，核实终态后停止。仅源码候选中符合条件且已登记的 v2 卡片可在定时检查核实原生完成后请求一次只读汇报。手动刷新不会触发领取。送达不明时可回复“只读核对本轮进度，不继续执行”。后台答复没有必达保证。
+宿主支持时，可见卡片每 60 秒计划一次读取，隐藏暂停，核实终态后停止。1.2.0 中仅符合条件且已登记的 v2 卡片可在定时检查核实原生完成后请求一次只读汇报。手动刷新不会触发领取。送达不明时可回复“只读核对本轮进度，不继续执行”。后台答复没有必达保证。
 
 在 ChatGPT 中通过卡片顶部 **刷新进度** 原地读取原 Turn。宿主支持卡片消息时，底部按钮请求正文汇报。宿主须只读处理，禁止新增卡片或 Turn。实际送达及工具轨迹需在所用宿主核实。跟进时沿用原项目和任务键。 [宿主路由与进度](architecture.zh-CN.md#chat-只读进度)
 
@@ -61,13 +61,13 @@ Runtime Key 只在本机 Bridge 的 `start` 或 `configure` 流程中输入。�
 
 用 `codex-bridge status`、`codex-bridge logs`、`codex-bridge stop` 和 `codex-bridge restart` 管理运行实例。每条命令使用同一配置，例如 `codex-bridge status --config .\config.json`。找不到托管实例或无法确认本机就绪时，status 返回非零。
 
-**源码候选的 Windows Job 诊断。** 托管 worker 按 Windows 许可请求[脱离外层 Job](https://learn.microsoft.com/en-us/windows/win32/procthread/nested-jobs)，在加入自有清理 Job 前检查是否仍属于任何 Job。实例运行时，可查看 `start` 或 `status` 输出的 `windowsOuterJob`，也可查看 `doctor` 的 `checks.background`。
+**1.2.0 的 Windows Job 诊断。** 托管 worker 按 Windows 许可请求[脱离外层 Job](https://learn.microsoft.com/en-us/windows/win32/procthread/nested-jobs)，在加入自有清理 Job 前检查是否仍属于任何 Job。实例运行时，可查看 `start` 或 `status` 输出的 `windowsOuterJob`，也可查看 `doctor` 的 `checks.background`。
 
 - `none` 表示启动时未检测到外层 Job，通常可关闭终端。断开会话和注销是不同事件，外部清理策略或注销仍可能终止进程。
 - `present` 表示仍有外层 Job，可能来自更高层的嵌套限制。`unknown` 包括未做此检查的旧实例。两者均会给出 `backgroundWarning`。启动返回零只说明本机就绪。请保持原宿主运行。即使没有可见控制台，工具或 CI 宿主退出时也可能回收进程树。
 - 重复执行 `start` 会保留运行中的实例。更换宿主前请先核对任务、审批和未决写入。确认安全后，停止已核实的实例并确认停机。在独立本机终端使用同一入口和配置执行 `start`，或执行 `start --foreground` 并保持终端打开。不要重放结果未知的写入。
 
-**以下状态诊断适用于源码候选。** 如果 `status` 或 `restart` 失败后的状态输出显示 `state: unknown`、`config: unchecked`，说明启动器无法确认实例状态，也没有可用的配置比对结果。`reason` 为 `worker-identity-unavailable` 或 `identity-unavailable` 时，表示进程身份未能核实。切换源码入口和全局安装入口可能导致这种情况。请先用原启动入口和原配置查询状态，再决定后续操作。
+**以下状态诊断适用于 1.2.0。** 如果 `status` 或 `restart` 失败后的状态输出显示 `state: unknown`、`config: unchecked`，说明启动器无法确认实例状态，也没有可用的配置比对结果。`reason` 为 `worker-identity-unavailable` 或 `identity-unavailable` 时，表示进程身份未能核实。切换源码入口和全局安装入口可能导致这种情况。请先用原启动入口和原配置查询状态，再决定后续操作。
 
 `config: unreadable` 表示无法生成启动快照，工作目录或 Codex 可执行文件异常也可能导致此结果。`config: mismatch` 表示当前快照与运行实例的启动快照不同。
 
@@ -149,7 +149,7 @@ codex mcp add --env CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS=1 chrome_headless -- $n
 
 `config.example.json` 是高级模板，启用 `danger-full-access`，配置符合条件的请求自动审查，以及新会话的模型和推理等级。使用前，必须把 `allowedRoots` 中的 `C:/path/to/your/workspace` 替换为已存在的绝对工作目录。将 `tempArtifactsDir` 改成本机绝对路径，或删除该字段。省略 `codexExecutable` 时，启动器会自动查找。将填写后的模板复制到 `%LOCALAPPDATA%\CodexBridge\config.json`，或显式选择该文件。
 
-运行 `codex-bridge config edit`，即可用记事本打开 `%LOCALAPPDATA%\CodexBridge\config.json`。用 `codex-bridge config edit --config <path>` 编辑其他文件，相对路径以调用目录解析。文件缺失时，1.1.2 在打开编辑器前写入高级模板，使用前请核对权限。源码候选创建 `{}`，保留默认只读工作区和 `high` 推理强度。已有文件原样打开，JSON 无效时也可直接修复。用 `codex-bridge configure` 设置 Tunnel 凭据。
+运行 `codex-bridge config edit`，即可用记事本打开 `%LOCALAPPDATA%\CodexBridge\config.json`。用 `codex-bridge config edit --config <path>` 编辑其他文件，相对路径以调用目录解析。文件缺失时，1.1.2 在打开编辑器前写入高级模板，使用前请核对权限。1.2.0 创建 `{}`，保留默认只读工作区和 `high` 推理强度。已有文件原样打开，JSON 无效时也可直接修复。用 `codex-bridge configure` 设置 Tunnel 凭据。
 
 用 `codex-bridge start --config .\config.json` 和 `codex-bridge doctor --config .\config.json`，显式选用当前目录的个人配置。省略该参数时只查 `%LOCALAPPDATA%\CodexBridge\config.json`，该文件不存在时使用内建只读默认值。显式路径缺失或选中的文件无效时启动失败。相对配置路径以调用目录解析，项目目录和自定义产物路径仍须为绝对路径。
 
@@ -327,7 +327,7 @@ H05 无副作用命令未产生人工审批，H07 本机 TTY 正向验收并入 
 
 ## 升级和移除
 
-请按版本选择 [npm 升级](../README.zh-CN.md#npm-upgrade)、[候选版更新](../README.zh-CN.md#candidate-update)或[历史 1.1.0 回退示例](../README.zh-CN.md#110-升级与回退)。备份配置，沿用原用户、数据目录和 Tunnel 凭据。回退至 1.0.6 时恢复不含 `threadReleaseThreshold` 的兼容配置。[Windows 宿主验收范围](support-matrix.zh-CN.md#stable)
+请按版本选择 [npm 升级](../README.zh-CN.md#npm-upgrade)、[1.2.0 的 CLI 更新](../README.zh-CN.md#candidate-update)或[历史 1.1.0 回退示例](../README.zh-CN.md#110-升级与回退)。备份配置，沿用原用户、数据目录和 Tunnel 凭据。回退至 1.0.6 时恢复不含 `threadReleaseThreshold` 的兼容配置。[Windows 宿主验收范围](support-matrix.zh-CN.md#stable)
 
 更换版本前，记录当前可用的 Bridge 和 Codex CLI 版本，完成或核对待处理的原生操作，按原配置运行 `codex-bridge stop`。前台模式在原终端按 Ctrl+C。执行 `npm install -g @devcodex/codex-bridge@latest` 升级，再使用原配置运行 `codex-bridge start` 和 `codex-bridge doctor`。源码维护者可回到记录的 checkout 和匹配的 CLI。详见[构建身份说明](architecture.zh-CN.md#构建身份和升级)。新的 Bridge epoch 会使旧游标和审批失效。恢复任务或处理结果未知的写入前，先读取原生历史。
 

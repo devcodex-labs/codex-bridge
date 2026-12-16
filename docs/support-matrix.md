@@ -4,24 +4,24 @@
 
 <a name="stable"></a>
 
-## Stable release 1.1.2
+## Stable release 1.2.0
 
-[Release notes](../CHANGELOG.md#112) · [Source candidate](#candidate) · [Historical evidence](#history)
+[Release notes](../CHANGELOG.md#120) · [Verification scope](#candidate) · [Historical evidence](#history)
 
-The published launcher targets Windows and Ubuntu. It includes `restart`, scoped progress and read-only refresh. Check the installed version and running build separately. New ChatGPT connections, Android refresh, human approvals and end-to-end Ubuntu operation still need verification.
+The launcher targets Windows and Ubuntu. It includes `restart`, scoped progress and read-only refresh. Check the installed version and running build separately. New ChatGPT connections, Android refresh, human approvals and end-to-end Ubuntu operation still need verification.
 
 <a name="candidate"></a>
 
-## v1.2.0 launcher candidate
+## Platform and host verification
 
 | Build | Scope | Evidence | Acceptance |
 | --- | --- | --- | --- |
-| v1.2.0 candidate | macOS Intel and Apple Silicon launcher | Ubuntu simulation and upstream artifact verification | Native macOS and host acceptance UNVERIFIED |
-| v1.2.0 candidate | npm global CLI update | Ubuntu fixtures and isolated official rollback-package staging | Windows and macOS native update UNVERIFIED |
-| Source candidate | First edit with read-only defaults and restart ownership checks | Isolated launcher tests | Verify on the target installation |
-| Source candidate | Task handoffs, turn steps and optional overall progress | Local storage, SDK and simulated card tests | Live delivery, interaction order and native step events pending. Only one session advances a task. |
+| v1.2.0 | macOS Intel and Apple Silicon launcher | Ubuntu simulation and upstream artifact verification | Native macOS and host acceptance UNVERIFIED |
+| v1.2.0 | npm global CLI update | Ubuntu fixtures and isolated official rollback-package staging | Windows and macOS native update UNVERIFIED |
+| v1.2.0 | First edit with read-only defaults and restart ownership checks | Isolated launcher tests | Verify on the target installation |
+| v1.2.0 | Task handoffs, turn steps and optional overall progress and v2 report requests | Local storage, SDK and simulated card tests | Live delivery, interaction order and native step events pending. Only one session advances a task. |
 
-The version field still reads 1.1.2. The four regression targets are Ubuntu, Windows and both macOS architectures. Workflow coverage alone cannot establish native support.
+The four regression targets are Ubuntu, Windows and both macOS architectures. Workflow coverage alone cannot establish native support.
 
 <a name="history"></a>
 

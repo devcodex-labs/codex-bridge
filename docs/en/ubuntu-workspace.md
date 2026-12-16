@@ -45,7 +45,7 @@ After `ready: true`, ask ChatGPT to run only `printf '%s\n' BRIDGE-HELLO` in the
 
 In ChatGPT, use the card's top **Refresh Progress** control to read the original Turn in place. When the host supports card messages, the bottom control requests a text report. The host must keep this read-only, with no new card or Turn. Verify message delivery and tool activity on your host. Use the original project and task key when following up. [Host routing and progress](../architecture.md#read-only-chat-progress)
 
-The default configuration is `~/.local/share/CodexBridge/config.json`. When absent, Bridge uses a dedicated `workspace/` with read-only policy. `codex-bridge config edit` opens a single local `VISUAL` or `EDITOR` executable or probes available terminal editors. If the file is missing, the source candidate creates `{}` and 1.1.2 writes an advanced full-access template. Review it before starting. Neither overwrites an existing file. If you opt into the advanced example, set `allowedRoots` and any artifact directory to local absolute paths and check the model and approval settings. A Thread can use a listed root or a directory whose resolved path is inside it. `danger-full-access` grants the local user’s file and network access.
+The default configuration is `~/.local/share/CodexBridge/config.json`. When absent, Bridge uses a dedicated `workspace/` with read-only policy. `codex-bridge config edit` opens a single local `VISUAL` or `EDITOR` executable or probes available terminal editors. If the file is missing, 1.2.0 creates `{}` and 1.1.2 writes an advanced full-access template. Review it before starting. Neither overwrites an existing file. If you opt into the advanced example, set `allowedRoots` and any artifact directory to local absolute paths and check the model and approval settings. A Thread can use a listed root or a directory whose resolved path is inside it. `danger-full-access` grants the local user’s file and network access.
 
 Use the same configuration with each instance command, for example `codex-bridge status --config ./bridge-config.json`. Relative paths start at the calling directory. `codex-bridge status` compares the active snapshot with the selected configuration. Use `codex-bridge restart` to apply valid changes, after checking active tasks and approvals. Use `codex-bridge stop` to end the owned background instance and `codex-bridge logs` for recent lifecycle events.
 
@@ -61,7 +61,7 @@ If the App Server needs an authenticated proxy or task networking is disabled, s
 
 ## Upgrade and rollback
 
-See [npm upgrades](../../README.md#npm-upgrade), [candidate update](../../README.md#candidate-update) or the [historical 1.1.0 rollback](../../README.md#110-upgrade-and-rollback). Back up the configuration and keep the same user, data directory and Tunnel credentials. For 1.0.6 restore a compatible configuration without `threadReleaseThreshold`. Stop foreground runs with Ctrl+C in the original terminal. [Ubuntu acceptance limits](../support-matrix.md#stable)
+See [npm upgrades](../../README.md#npm-upgrade), [CLI update in 1.2.0](../../README.md#candidate-update) or the [historical 1.1.0 rollback](../../README.md#110-upgrade-and-rollback). Back up the configuration and keep the same user, data directory and Tunnel credentials. For 1.0.6 restore a compatible configuration without `threadReleaseThreshold`. Stop foreground runs with Ctrl+C in the original terminal. [Ubuntu acceptance limits](../support-matrix.md#stable)
 
 ## Troubleshooting
 

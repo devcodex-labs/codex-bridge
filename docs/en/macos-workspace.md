@@ -1,8 +1,8 @@
 # macOS launcher candidate
 
-The v1.2.0 candidate targets Intel and Apple Silicon with Node.js 22.13.0 or later. Local simulations cover launcher boundaries. Native macOS and ChatGPT host acceptance are pending. The current stable package is 1.1.2.
+The macOS launcher preview in 1.2.0 targets Intel and Apple Silicon with Node.js 22.13.0 or later. Local simulations cover launcher boundaries. Native macOS and ChatGPT host acceptance are pending.
 
-From a Git checkout run `npm ci` in the repository root. Use `npm run start` or `npm run start -- --foreground`. For an existing custom file use `npm run status -- --config "./bridge-config.json"`. [Source commands](../../README.md#commands) The commands below require an installed candidate if you use the `codex-bridge` entry. The 1.1.2 release lacks the macOS launcher.
+From a Git checkout run `npm ci` in the repository root. Use `npm run start` or `npm run start -- --foreground`. For an existing custom file use `npm run status -- --config "./bridge-config.json"`. [Source commands](../../README.md#commands) The commands below require an installed 1.2.0 package if you use the `codex-bridge` entry. The 1.1.2 release lacks the macOS launcher.
 
 Install and sign in to the official Codex CLI on this Mac. Bridge accepts the official npm native payload or a native executable from Homebrew or an absolute `PATH` entry. Set `codexExecutable` to an absolute native path to select a specific installation. The selected executable must support the architecture of the running Node process. Use the architecture of the Mac for native execution. Use `codex login` to sign in.
 

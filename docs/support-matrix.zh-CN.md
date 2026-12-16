@@ -4,24 +4,24 @@
 
 <a name="stable"></a>
 
-## 稳定版 1.1.2
+## 稳定版 1.2.0
 
-[版本说明](../CHANGELOG.md#112) · [源码候选](#candidate) · [历史证据](#history)
+[版本说明](../CHANGELOG.md#120) · [验证范围](#candidate) · [历史证据](#history)
 
-已发布的启动器面向 Windows 和 Ubuntu，支持 `restart`、限定轮次的进度和只读刷新。请分别核对安装版本和运行构建。全新 ChatGPT 连接、Android 刷新、人工审批和 Ubuntu 端到端运行仍待验证。
+启动器面向 Windows 和 Ubuntu，支持 `restart`、限定轮次的进度和只读刷新。请分别核对安装版本和运行构建。全新 ChatGPT 连接、Android 刷新、人工审批和 Ubuntu 端到端运行仍待验证。
 
 <a name="candidate"></a>
 
-## v1.2.0 启动器候选
+## 平台和宿主验证
 
 | 构建 | 范围 | 证据 | 验收 |
 | --- | --- | --- | --- |
-| v1.2.0 候选 | macOS Intel 与 Apple Silicon 启动器 | Ubuntu 模拟和上游归档校验 | macOS 原生与宿主验收 UNVERIFIED |
-| v1.2.0 候选 | npm 全局 CLI 更新 | Ubuntu 隔离 fixture 与官方回退包暂存 | Windows 和 macOS 原生更新 UNVERIFIED |
-| 源码候选 | 首次编辑保留只读默认值，重启前核对归属 | 启动器隔离测试 | 需核验目标安装 |
-| 源码候选 | 任务交接、本轮步骤和可选整体进度 | 本机存储、SDK 与卡片模拟测试 | 真实送达、交互顺序与原生步骤事件待验。每个任务只由一个会话推进。 |
+| v1.2.0 | macOS Intel 与 Apple Silicon 启动器 | Ubuntu 模拟和上游归档校验 | macOS 原生与宿主验收 UNVERIFIED |
+| v1.2.0 | npm 全局 CLI 更新 | Ubuntu 隔离 fixture 与官方回退包暂存 | Windows 和 macOS 原生更新 UNVERIFIED |
+| v1.2.0 | 首次编辑保留只读默认值，重启前核对归属 | 启动器隔离测试 | 需核验目标安装 |
+| v1.2.0 | 任务交接、本轮步骤和可选整体进度及 v2 汇报请求 | 本机存储、SDK 与卡片模拟测试 | 真实送达、交互顺序与原生步骤事件待验。每个任务只由一个会话推进。 |
 
-版本字段仍为 1.1.2。回归目标包括 Ubuntu、Windows 和两种 macOS 架构。工作流覆盖本身不能证明原生支持。
+回归目标包括 Ubuntu、Windows 和两种 macOS 架构。工作流覆盖本身不能证明原生支持。
 
 <a name="history"></a>
 

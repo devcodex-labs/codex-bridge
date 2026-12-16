@@ -6,7 +6,7 @@ Codex Bridge 是面向开发者的开源 AI 任务协作工具。**在 ChatGPT �
 
 **先跑一个只读任务。** 在 Windows 或 Ubuntu [安装](#安装)后，按[快速开始](#快速开始)连接并核对输出。需要 Node.js 22.13+、npm、本机 Codex 登录、Tunnel 访问权和 ChatGPT 工作区权限。Windows 还需要 PowerShell 7.2+。
 
-[稳定版 1.1.2](docs/support-matrix.zh-CN.md#stable) 已有重启命令。[源码候选](docs/support-matrix.zh-CN.md#candidate) 仍显示 1.1.2，新增重启预检、全局 CLI 更新、macOS 启动器、任务交接、可选整体进度和 v2 卡片的一次汇报请求。使用前先核对运行构建与可用工具。
+[1.2.0 版](docs/support-matrix.zh-CN.md#stable) 新增重启预检、全局 CLI 更新、任务交接摘要、可选整体进度和符合条件的 v2 卡片一次性汇报请求。使用前请核对运行构建及[平台与宿主限制](docs/support-matrix.zh-CN.md#candidate)。macOS 启动器为预览功能。
 
 [安装](#安装) · [首次获取 ID 和密钥](#快速开始) · [协作示例](#示例从设计到审查) · [支持范围](#支持范围与文档) · [npm](https://www.npmjs.com/package/@devcodex/codex-bridge) · [发行版本](https://github.com/devcodex-labs/codex-bridge/releases) · [MIT](LICENSE)
 
@@ -154,7 +154,7 @@ Runtime Key 只在本机 Bridge 的 `start` 或 `configure` 流程中输入，�
 
 已核实仍在运行且需要异步跟踪的原轮次，宿主应复用可用的进度卡，或按原有条件开一张卡。卡片可用性或通知送达情况未核实时，从首答起在可见正文中保留只读回查方式，例如“若进度卡未显示，可回复‘只读核对本轮进度’”。同时跟踪多个任务时要指明任务。已知卡片不可用时，宿主支持按钮就提供针对原轮次的刷新按钮，否则沿用文字回查。即使没有待决事项，也应保留只读入口。刷新不授权继续执行。
 
-**自动请求汇报结果（源码候选）**　符合条件的新异步任务，宿主会按你的偏好请求自动汇报。你可以要求只手动汇报。已登记的跟踪任务须核实与本次已接受轮次的关联。提出请求或取得候选引用都不能证明卡片已登记。只有核实登记成功后，卡片才可在定时检查确认原生轮次正常完成时尝试发送一次汇报请求，即使命令执行失败。原生失败或中断仍手动核对。
+**自动请求汇报结果（1.2.0）**　符合条件的新异步任务，宿主会按你的偏好请求自动汇报。你可以要求只手动汇报。已登记的跟踪任务须核实与本次已接受轮次的关联。提出请求或取得候选引用都不能证明卡片已登记。只有核实登记成功后，卡片才可在定时检查确认原生轮次正常完成时尝试发送一次汇报请求，即使命令执行失败。原生失败或中断仍手动核对。
 
 **已核实的范围。** 在已有的 Windows 连接上，ChatGPT 网页端已验证重启后读取原生历史、恢复原 Thread 和显示新轮次进度卡。重连后先核对当前设备和 epoch，查回原历史再续接。旧卡不能控制新轮次。这次检查未覆盖全新插件接入、无人干预的汇报或手机接管。
 
@@ -172,7 +172,7 @@ Runtime Key 只在本机 Bridge 的 `start` 或 `configure` 流程中输入，�
 
 **中断后，已启动的命令可能仍在运行。** 重试或续接前，请核对命令结果、文件改动和其他副作用。继续执行需要授权，并须确认原 Thread 已空闲。
 
-用自然语言描述任务即可。宿主在既有授权范围内推进，确需用户决策时使用宿主支持的控件或文字。已核实的原生阻塞审批、问答及表单优先处理，并遵循原有确认要求。卡片可以发送补充、中断、查看待处理请求或核对结果的意图。宿主先核对当前作用域和授权，再按原生回执报告实际执行状态。关闭卡片后任务继续运行。此源码候选的卡片位置、复用、消息送达及原生交互呈现仍待真实宿主验证。 [支持矩阵](docs/support-matrix.zh-CN.md)
+用自然语言描述任务即可。宿主在既有授权范围内推进，确需用户决策时使用宿主支持的控件或文字。已核实的原生阻塞审批、问答及表单优先处理，并遵循原有确认要求。卡片可以发送补充、中断、查看待处理请求或核对结果的意图。宿主先核对当前作用域和授权，再按原生回执报告实际执行状态。关闭卡片后任务继续运行。1.2.0 的卡片位置、复用、消息送达及原生交互呈现仍待真实宿主验证。 [支持矩阵](docs/support-matrix.zh-CN.md)
 
 - **审查改动：**「查看我项目中未提交的差异，指出正确性风险并建议测试。保持文件不变。」
 - **开发和测试：**「修复已授权项目中失败的测试，运行相关测试套件并总结结果。」此操作需要可写沙箱。
@@ -222,7 +222,7 @@ Runtime Key 只在本机 Bridge 的 `start` 或 `configure` 流程中输入，�
 codex-bridge config edit
 ```
 
-源码候选仅在文件缺失时，`config edit` 创建 `{}`，沿用 `read-only`、平台默认工作区和新会话的 `high` 推理强度，不指定模型或审批偏好。即使 JSON 无效，已有文件也原样打开。可选的[高级示例](config.example.json) 启用 `danger-full-access` 和符合条件的请求自动审查，复制前请核对路径、权限和模型。JSON 无效或显式路径缺失时，先修复文件或路径，再按相同配置运行 doctor 检查。
+在 1.2.0 中，`config edit` 仅在文件缺失时创建 `{}`，沿用 `read-only`、平台默认工作区和新会话的 `high` 推理强度，不指定模型或审批偏好。即使 JSON 无效，已有文件也原样打开。可选的[高级示例](config.example.json) 启用 `danger-full-access` 和符合条件的请求自动审查，复制前请核对路径、权限和模型。JSON 无效或显式路径缺失时，先修复文件或路径，再按相同配置运行 doctor 检查。
 
 - 如需其他工作区，将 `allowedRoots` 设为已存在的绝对目录。Thread 可以使用列表中的根目录，或实际路径位于其中的子目录。文件和网络权限由原生沙箱决定。
 - 仅检查代码时用 `read-only`。按原生工作区规则修改时用 `workspace-write`。只有明确需要授予当前用户的文件和网络访问能力时才用 `danger-full-access`。
@@ -277,7 +277,7 @@ codex-bridge configure --config .\bridge-config.json
 
 例如，已有配置可用 `codex-bridge status --config "./bridge-config.json"` 或 `npm run status -- --config "./bridge-config.json"` 查询。查询自启用 `npm run autostart -- status --config "./bridge-config.json"`。
 
-**以下重启检查适用于源码候选。** 1.1.2 用户请在停机前自行核对原入口和登记，无法核实时保留运行实例。
+**以下重启检查适用于1.2.0。** 1.1.2 用户请在停机前自行核对原入口和登记，无法核实时保留运行实例。
 
 比较重启前后的 `runId`，重启结果中的 `runChanged` 表示运行标识是否变化。将核实的运行构建摘要 `runningBuildSha256` 与目标构建对照。值为 `null` 表示证据不足。仅凭磁盘版本无法判断运行构建。在 `bridge` 就绪时，用 `config` 核对当前有效配置、构建及原生可执行文件是否与启动快照一致。分别查看本机 `bridge`、`tunnel` 和上游 `controlPlane`。Tunnel 已连接也不能证明宿主可用。
 
@@ -291,9 +291,9 @@ Linux 和 macOS 即使当前是登录自启，也需要能核实手动启动登�
 
 <a name="candidate-update"></a>
 
-### 候选版 CLI 更新
+### 1.2.0 的 CLI 更新
 
-v1.2.0 候选新增 `codex-bridge update`（快捷别名 `--update`）。`codex-bridge update --check` 只读查询 npm 官方 latest。`codex-bridge update --version 1.1.0` 选择精确稳定版。回退需在本机终端确认。交互启动时可能提示有新版本。
+1.2.0 新增 `codex-bridge update`（快捷别名 `--update`）。`codex-bridge update --check` 只读查询 npm 官方 latest。`codex-bridge update --version 1.1.2` 可在兼容的 Windows 或 Linux 安装中选择上一版。回退需在本机终端确认。交互启动时可能提示有新版本。
 
 自动更新会在修改安装前验证目标发行包对当前操作系统、架构和 Node.js 的支持。已核验的历史包只能用于其启动器支持的平台。例如官方 1.1.0 不能作为 macOS 的回退目标。
 
@@ -328,12 +328,14 @@ npm install --global --prefix "YOUR_PREFIX" --ignore-scripts --registry https://
 
 ### 升级或移除已安装的包
 
+1.2.0 发布后，可通过 npm 从 1.1.2 升级。Windows 或 Ubuntu 回退时，按相同步骤停机和复核，将安装命令换成 `npm install -g @devcodex/codex-bridge@1.1.2` 并使用兼容配置。
+
 记录当前版本，备份配置，核对各对话中的在途操作。以下默认后台实例命令请逐行执行，已启用自启时才关闭自启。停机失败或归属不明时，先查状态和日志，暂停更换或移除安装包。升级失败时核对实际版本，恢复已验证的旧包和兼容配置后再启动。
 
 ```powershell
 codex-bridge autostart disable
 codex-bridge stop
-npm install -g @devcodex/codex-bridge@latest
+npm install -g @devcodex/codex-bridge@1.2.0
 codex-bridge --version
 codex-bridge start
 codex-bridge doctor

@@ -43,9 +43,9 @@ The conversation carries the user’s choices. The client controls which tools i
 | Source | Tools | App only | MCP Apps resources |
 | --- | ---: | ---: | ---: |
 | v1.1.2 tag | 17 | 4 | 3 |
-| Source candidate | 20 | 5 | 4 |
+| v1.2.0 | 20 | 5 | 4 |
 
-The candidate adds `codex_handoff_read`, `codex_handoff_save`, the app-only `codex_progress_report` and the `progress-v2.html` resource. Device routing, registry and handoff availability, card templates, native question support and local approval capabilities determine the actual list. The client can further restrict calls. A successful `codex_query` for `bridge/status` verifies a read. Starting work requires permission for `codex_call`. Native events feed scoped reads. Bridge advertises no MCP Events subscription or automatic dispatch of a successor Turn.
+Version 1.2.0 adds `codex_handoff_read`, `codex_handoff_save`, the app-only `codex_progress_report` and the `progress-v2.html` resource. Device routing, registry and handoff availability, card templates, native question support and local approval capabilities determine the actual list. The client can further restrict calls. A successful `codex_query` for `bridge/status` verifies a read. Starting work requires permission for `codex_call`. Native events feed scoped reads. Bridge advertises no MCP Events subscription or automatic dispatch of a successor Turn.
 
 The Windows launcher sets up an independent token between the Runtime and the Bridge loopback listener. The upstream private connector controls remote access. One trusted local operator owns the deployment. Chats on that connector share the same trust boundary. Thread IDs, Turn IDs, cursors and approval handles associate operations within the connection. They convey no independent Chat identity.
 
@@ -121,7 +121,7 @@ Progress reads issue a cursor and signed continuation together, bound to the Tur
 
 ### Automatic result requests
 
-This source candidate registers 20 tools and four resources with all integrations enabled. The original `ui://codex-bridge/progress.html` stays manual. The card now references `ui://codex-bridge/progress-v2.html`. Both use the same packaged HTML with a fixed internal capability flag. Only v2 understands notice protocol 1. Missing or inconsistent data, metadata, text support or permissions leave the manual path available. Actual client behavior still needs verification.
+Version 1.2.0 registers 20 tools and four resources with all integrations enabled. The original `ui://codex-bridge/progress.html` stays manual. The card now references `ui://codex-bridge/progress-v2.html`. Both use the same packaged HTML with a fixed internal capability flag. Only v2 understands notice protocol 1. Missing or inconsistent data, metadata, text support or permissions leave the manual path available. Actual client behavior still needs verification.
 
 The host automatically passes `autoReport: {version: 1}` on the one eligible new asynchronous card when the user's preferences allow it. Preserve all opening checks above. Omit it for historical views, existing cards, synchronous work and opt-outs. Automatic mode requires the original `epoch`, `threadId`, `turnId`, `expectedDeviceId` and `expectedAdmissionGeneration`. Carry the exact optional `task` including binding revision. Never drop or switch it. Bridge checks the canonical directory, device, primary Thread, live revision, last Turn or matching handoff evidence, and unresolved operations. A native task needs no new registration. Registry reads cannot lock other processes.
 

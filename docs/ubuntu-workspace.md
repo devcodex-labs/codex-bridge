@@ -45,7 +45,7 @@ Business 由管理员或所有者创建和发布。Enterprise/Edu 的管理员�
 
 在 ChatGPT 中通过卡片顶部 **刷新进度** 原地读取原 Turn。宿主支持卡片消息时，底部按钮请求正文汇报。宿主须只读处理，禁止新增卡片或 Turn。实际送达及工具轨迹需在所用宿主核实。跟进时沿用原项目和任务键。 [宿主路由与进度](architecture.zh-CN.md#chat-只读进度)
 
-默认配置为 `~/.local/share/CodexBridge/config.json`。文件缺失时使用专用 `workspace/` 和只读策略。`codex-bridge config edit` 支持单个本机 `VISUAL` 或 `EDITOR` 可执行文件，也会查找可用终端编辑器。文件缺失时源码候选创建 `{}`，1.1.2 写入完全访问的高级模板，启动前务必检查。两者均不覆盖已有文件。若自行使用高级示例，请将 `allowedRoots` 和指定的产物目录改为本机绝对路径，并核对模型与审批设置。Thread 可以使用列表中的根目录，或实际路径位于其中的子目录。`danger-full-access` 授予当前用户的文件及网络访问能力。
+默认配置为 `~/.local/share/CodexBridge/config.json`。文件缺失时使用专用 `workspace/` 和只读策略。`codex-bridge config edit` 支持单个本机 `VISUAL` 或 `EDITOR` 可执行文件，也会查找可用终端编辑器。文件缺失时，1.2.0 创建 `{}`，1.1.2 写入完全访问的高级模板，启动前务必检查。两者均不覆盖已有文件。若自行使用高级示例，请将 `allowedRoots` 和指定的产物目录改为本机绝对路径，并核对模型与审批设置。Thread 可以使用列表中的根目录，或实际路径位于其中的子目录。`danger-full-access` 授予当前用户的文件及网络访问能力。
 
 实例相关命令始终使用同一配置，例如 `codex-bridge status --config ./bridge-config.json`。相对路径从调用目录解析。`codex-bridge status` 对比当前配置和运行快照。核对进行中的任务和审批后，用 `codex-bridge restart` 应用有效的配置变更。用 `codex-bridge stop` 结束所属后台实例，用 `codex-bridge logs` 查看近期生命周期事件。
 
@@ -61,7 +61,7 @@ systemd 用户服务可用且已启用 linger 时，`codex-bridge start` 和 `co
 
 ## 升级与回退
 
-请按版本选择 [npm 升级](../README.zh-CN.md#npm-upgrade)、[候选版更新](../README.zh-CN.md#candidate-update)或[历史 1.1.0 回退示例](../README.zh-CN.md#110-升级与回退)。备份配置，沿用原用户、数据目录和 Tunnel 凭据。回退至 1.0.6 时恢复不含 `threadReleaseThreshold` 的兼容配置。前台模式在原终端按 Ctrl+C 停止。[Ubuntu 验收范围](support-matrix.zh-CN.md#stable)
+请按版本选择 [npm 升级](../README.zh-CN.md#npm-upgrade)、[1.2.0 的 CLI 更新](../README.zh-CN.md#candidate-update)或[历史 1.1.0 回退示例](../README.zh-CN.md#110-升级与回退)。备份配置，沿用原用户、数据目录和 Tunnel 凭据。回退至 1.0.6 时恢复不含 `threadReleaseThreshold` 的兼容配置。前台模式在原终端按 Ctrl+C 停止。[Ubuntu 验收范围](support-matrix.zh-CN.md#stable)
 
 ## 排错
 
