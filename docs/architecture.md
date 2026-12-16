@@ -65,6 +65,16 @@ R20-B1 covers Bridge's contract. It passes and pins supported local sandbox, app
 
 Native Codex owns Chrome MCP tool discovery and execution. Bridge supplies advisory selection guidance for Dedicated and Headless and a local inventory check through the Windows doctor. Native MCP status and tool RPCs stay outside the public allowlist. The doctor checks fixed local entry metadata using `codex mcp list --json`, without starting a browser or inspecting a profile. Check the browser location, configuration, entry availability, native discovery and running instance separately. Verify the requested action from the page result. Report site restrictions separately, including sign-in requirements. User-owned entries take precedence. [Local configuration preview](en/windows-workspace.md#optional-chrome-mcp)
 
+### Windows synthetic visual trial (off by default)
+
+Only on an already configured, stopped instance, use an independent private Windows terminal and machine-wide Chrome. Check tasks, approvals and `npm run status` first. Run `npm run start -- --foreground --visual-trial` to authorize one fixed **+1** for at most five minutes from local setup. Keep the terminal open. Do not record it. Keep the twelve demo digits private and separate from chat. This launches a fresh sandboxed headless Chrome and temporary profile for one built-in offline page. It cannot select a destination, existing tab or account.
+
+- In the foreground terminal, `trial status` checks the trial and `trial revoke` ends it without stopping Bridge. Ctrl+C stops the whole foreground instance. Check tasks before stopping it. A normal start does not enable the trial.
+- During the window, refresh discovery on the correct connector if necessary. Ask ChatGPT to open `codex_visual_trial` with `{}`. On the trusted card only, use its fixed keypad for the demo digits and tap **+1** once or **Revoke**. Never enter a real code. There is no remote enable. An invalid proof spends the attempt. The read button checks the receipt without repeating the action. On timeout or missing evidence, do not repeat.
+- This option adds two tools (one App-only) and one resource to the standard full 20/5/4 counts. The scoped proof grants no task rights and does not identify a person or Chat. The single click activates a fixed button inside the original document. Only the synthetic image and scoped frame data use result `_meta`. The host must support that channel, Apps calls and secure Web Crypto. Host visibility and retention are unverified. Use public synthetic content only. Do not infer control of other browsers or exclusive access.
+
+`npm run test:visual` runs the isolated Windows Chrome and SDK checks without a live connector.
+
 ## Threads, events and approval
 
 The admitted Thread binds a directory and native state. Turns and items carry their own native identities. The Bridge exposes scoped events and history after projecting private approval payloads, patches, MCP arguments and results, and selected command metadata out of public output. Logged command output and model text may still expose sensitive content. Treat redaction as best effort.

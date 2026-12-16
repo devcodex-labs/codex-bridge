@@ -56,6 +56,7 @@ const files = [
   'src/device-routing.mjs', 'src/diagnostics.mjs', 'src/elicitation.mjs', 'src/index.mjs', 'src/mcp.mjs',
   'src/messages.mjs', 'src/native-controller.mjs', 'src/progress.html', 'src/progress.mjs', 'src/protocol.mjs',
   'src/thread-admissions.html', 'src/thread-resources.mjs',
+  'src/trial-chrome.mjs', 'src/visual-trial.mjs', 'src/visual-trial.html',
   'src/task-handoff.mjs', 'src/task-registry.mjs', 'src/user-input.mjs'
 ];
 const sha256 = data => createHash('sha256').update(data).digest('hex');
@@ -289,6 +290,7 @@ async function readPackage(directory) {
     packageFiles: !shape ? 'unknown' : filesMatch ? 'match' : 'mismatch' }),
   approvalHtml: snapshot.get('src/approval.html')?.toString('utf8'),
   progressHtml: snapshot.get('src/progress.html')?.toString('utf8'),
+  trialHtml: snapshot.get('src/visual-trial.html')?.toString('utf8'),
   admissionsHtml: snapshot.get('src/thread-admissions.html')?.toString('utf8'),
   approvalHelper: state === 'package-match' ? snapshot.get(approvalHelperFile)?.toString('base64') : undefined };
 }
@@ -310,6 +312,7 @@ export async function readDeployment(directory = root, { installed = false } = {
   return { build: Object.freeze({ state, commit: git?.commit ?? null, sha256: sha, dependencies: deps.state }),
     approvalHtml: snapshot.get('src/approval.html')?.toString('utf8'),
     progressHtml: snapshot.get('src/progress.html')?.toString('utf8'),
+    trialHtml: snapshot.get('src/visual-trial.html')?.toString('utf8'),
     admissionsHtml: snapshot.get('src/thread-admissions.html')?.toString('utf8'),
     approvalHelper: git?.approvalHelper };
 }

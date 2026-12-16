@@ -85,7 +85,7 @@ const tools = [
     'Never request or disclose credentials in native questions or text fallback. For an approval, acceptance requires independent local human confirmation. No persistent or elevated permission grants.',
     z.object({ epoch: id, threadId: id, requestHandle: id, result: params.optional(), error: params.optional() }).strict()]
 ];
-export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRegistry, deviceRouting, admissionsHtml, taskHandoffs) {
+export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRegistry, deviceRouting, admissionsHtml, taskHandoffs, trial, requestSignal) {
   const mcp = new McpServer({ name: 'codex-bridge', version: bridgeVersion }, {
     instructions: collaborationInstructions({ deviceRouting, taskRegistry, progressHtml })
   });
@@ -344,6 +344,36 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
       } catch (e) { return rejected(e); }
     });
   }
+  if (trial?.active(bridge) && bridge.deviceId === deviceRouting?.deviceId) {
+    const resourceUri = 'ui://codex-bridge/visual-trial.html';
+    const annotations = { destructiveHint: false, openWorldHint: false };
+    const respond = async run => {
+      try {
+        const { state, snapshot } = await run();
+        if (state === 'revoked') return envelope({ state });
+        if (!trial.active(bridge)) throw new Error();
+        if (!snapshot) return envelope({ state });
+        return { ...envelope({ state }), _meta: { 'codexBridge/visualTrial': snapshot } };
+      } catch { return rejected(); }
+    };
+    mcp.registerResource('codex-visual-trial', resourceUri, { mimeType: appMimeType }, async () => ({
+      contents: trial.active(bridge) ? [{ uri: resourceUri, mimeType: appMimeType, text: trial.html }] : []
+    }));
+    mcp.registerTool('codex_visual_trial', {
+      description: 'On explicit request show the local synthetic +1 card or read its receipt. No task or real site access. Open with {}.',
+      inputSchema: z.strictObject({ id: z.uuidv4().optional() }),
+      annotations: { ...annotations, readOnlyHint: true, idempotentHint: true },
+      _meta: { ui: { resourceUri, visibility: ['model', 'app'] } }
+    }, args => respond(() => trial.read(bridge, args.id)));
+    mcp.registerTool('codex_visual_trial_click', {
+      description: 'Use or revoke the one synthetic +1 grant. Requires proof of the local grant. Never replay.',
+      inputSchema: z.strictObject({ id: z.uuidv4(), frame: z.uuidv4(), x: z.int().min(0).max(319),
+        y: z.int().min(0).max(159), action: z.enum(['click', 'revoke']), proof: digest }),
+      annotations: { ...annotations, readOnlyHint: false, idempotentHint: false },
+      _meta: { ui: { visibility: ['app'] } }
+    }, (args, extra) => respond(() => trial.click(bridge, args,
+      requestSignal ? AbortSignal.any([requestSignal, extra.signal]) : extra.signal)));
+  }
   return mcp;
 }
 function authorized(value, token) {
@@ -361,7 +391,7 @@ async function body(req) {
   return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks, size)));
 }
 // MCP exchanges own only their SDK transport, never the native connection or Thread.
-export async function startMcp({ bridge, capture = () => ({ bridge }), token, port = 8765, approvalHtml, progressHtml, admissionsHtml, taskRegistry, deviceRouting, makeServer, taskHandoffs }) {
+export async function startMcp({ bridge, capture = () => ({ bridge }), token, port = 8765, approvalHtml, progressHtml, admissionsHtml, taskRegistry, deviceRouting, makeServer, taskHandoffs, trial }) {
   if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{32,128}$/.test(token)) throw new Error('Independent random loopback token required');
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('Invalid port');
   let active = 0;
@@ -379,12 +409,14 @@ export async function startMcp({ bridge, capture = () => ({ bridge }), token, po
     if (active >= 32) return void res.writeHead(503).end();
     active++;
     let mcp;
-    res.once('close', () => { active--; if (mcp) void mcp.close().catch(() => {}); });
+    const client = trial && new AbortController();
+    res.once('close', () => { client?.abort(); active--; if (mcp) void mcp.close().catch(() => {}); });
     try {
       const generation = makeServer ? null : capture();
       const parsed = await body(req);
       if (res.destroyed) return;
-      mcp = makeServer ? makeServer() : buildMcp(generation.bridge, generation.queryStatus, approvalHtml, progressHtml, taskRegistry, deviceRouting, admissionsHtml, taskHandoffs);
+      mcp = makeServer ? makeServer() : buildMcp(generation.bridge, generation.queryStatus, approvalHtml, progressHtml,
+        taskRegistry, deviceRouting, admissionsHtml, taskHandoffs, trial, client?.signal);
       const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
       await mcp.connect(transport);
       if (res.destroyed) { await mcp.close(); return; }

@@ -338,7 +338,7 @@ async function validateCredentials(instance, readCandidate, signals = stopSignal
   }
 }
 
-export async function supervise(instance, deployment, mode, runId, { releaseCommands, input, planned, onReady } = {}) {
+export async function supervise(instance, deployment, mode, runId, { releaseCommands, input, planned, onReady, visualTrial } = {}) {
   const releaseRun = await platform.lock(runLock(instance));
   const signals = stopSignals();
   let record, run, core, runtime, failed;
@@ -391,6 +391,7 @@ export async function supervise(instance, deployment, mode, runId, { releaseComm
     const nativeProxy = snapshot.config.nativeAppServerProxy === false ? undefined : proxyEnvironment();
     const deviceId = digest(['codex-bridge-device-v1', credentials.id]);
     child.send({ file: snapshotFile, root: instance.dataRoot, token, instanceId: instance.instanceId, runId, nativeProxy, deviceId,
+      ...(mode === 'foreground' && visualTrial === true && { visualTrial: true }),
       snapshotHash: record.snapshotHash, approvalShell: managed ? await platform.approvalShell?.() : undefined }, () => {});
     await waitFor(async () => {
       if (core.exited) throw new LauncherError('bridge-exited');
