@@ -48,7 +48,9 @@ export async function checkPage(t, { connection, sdk, scope }, { A, one, two, b2
       target = read.structuredContent.pageRequest;
     }
     assert.equal(target?.tool, 'codex_page_card');
-    assert.ok((await card({ ...target.scope, turnId: 'other' })).isError);
+    for (const key of ['epoch', 'turnId', 'requestId']) {
+      assert.ok((await card({ ...target.scope, [key]: randomUUID() })).isError);
+    }
     const opening = context === 'a' ? await sdk.open(scope) : await card(target.scope);
     if (context === 'a') assert.equal(opening.structuredContent.pageRequest, target.scope.requestId);
     else {
@@ -93,6 +95,7 @@ export async function checkPage(t, { connection, sdk, scope }, { A, one, two, b2
       const [left, top, w, h] = frame?.controls[index] ?? [0,0,1,1];
       const pos = { x: rect.left + rect.width * (left + w/2) / (frame?.width ?? 1),
         y: rect.top + rect.height * (top + h/2) / (frame?.height ?? 1) };
+      await run('window.hit=null;' + d + '.addEventListener("click", e => {window.hit=[e.isTrusted,e.pointerType,e.target.id]}, {capture:true,once:true})');
       if (mobile) {
         await ui.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [pos] });
         await ui.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
@@ -106,6 +109,10 @@ export async function checkPage(t, { connection, sdk, scope }, { A, one, two, b2
       assert.equal(message.params.name, 'codex_page_action');
       const args = message.params.arguments;
       assert.equal(args.action, action);
+      assert.deepEqual(await run('window.hit'), [true, mobile ? 'touch' : 'mouse', id]);
+      if (frame) {
+        assert.ok(Math.abs(args.x - left - w/2) < 3 && Math.abs(args.y - top - h/2) < 3);
+      }
       assert.ok((await act({ ...args, ticket: 'a'.repeat(43) })).isError);
       assert.ok((await act({ ...args, expectedAdmissionGeneration: 'wrong' })).isError);
       const reply = await act(args);
@@ -133,6 +140,7 @@ export async function checkPage(t, { connection, sdk, scope }, { A, one, two, b2
       previous = changed;
     }
     await press('release', 'return');
+    await until('!' + d + '.getElementById("shot")?.hasAttribute("src")');
     const result = await finish();
     assert.equal(result.outcome, 'changed');
     assert.equal(result.confirmed, 4);

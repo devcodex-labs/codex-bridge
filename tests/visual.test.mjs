@@ -1,12 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import childProcess from 'node:child_process';
-import { EventEmitter } from 'node:events';
-import http from 'node:http';
-import { syncBuiltinESMExports } from 'node:module';
-import { duplexPair } from 'node:stream';
-import { pageRequests } from '../scripts/page-request.mjs';
-import { pageSession } from '../src/page-channel.mjs';
+import { exchange } from './fixtures/page-session.mjs';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { parseCommand } from '../scripts/cli.mjs';
@@ -68,31 +62,7 @@ for (const [name, approval, reservation, discovery, control] of [
 ]) test('page handoff deadline: ' + name, { skip: process.platform !== 'win32', timeout: 5000 }, async t => {
   let now = Date.now(), held = false;
   t.mock.method(Date, 'now', () => now);
-  const service = Object.assign(new EventEmitter(), { address: () => ({ port: 5555 }) });
-  const [client, relay] = duplexPair();
-  for (const socket of [client, relay]) Object.assign(socket, {
-    localPort: 5555, remotePort: 5556, remoteAddress: '127.0.0.1', setTimeout() {}
-  });
-  // Deliver the upgrade before handing the mock transport to the real handlers.
-  const mock = t.mock.method(http, 'request', ({ path, headers }) => {
-    const req = new EventEmitter();
-    req.end = () => {
-      client.once('data', () => req.emit('upgrade', { headers: { upgrade: headers.Upgrade } }, client, Buffer.alloc(0)));
-      service.emit('upgrade', { method: 'GET', url: path, headers: { upgrade: headers.Upgrade } }, relay, Buffer.alloc(0));
-    };
-    return req;
-  });
-  const { execFile } = childProcess;
-  childProcess.execFile = (...args) => args.at(-1)(null);
-  syncBuiltinESMExports();
-  t.after(() => {
-    childProcess.execFile = execFile;
-    mock.mock.restore();
-    syncBuiltinESMExports();
-    client.destroy();
-    relay.destroy();
-  });
-  const pages = pageRequests(service, { async pause() {
+  const { page, result, open } = exchange(t, async () => {
     now += reservation;
     held = true;
     return {
@@ -100,15 +70,7 @@ for (const [name, approval, reservation, discovery, control] of [
       current: () => held,
       use: fn => fn({ controls: [[0, 0, 10, 10]], image: () => 'fixture' }, () => assert.ok(held))
     };
-  } });
-  const ref = { tag: 'fixture', pageId: 1 };
-  pages.offer(ref);
-  const args = { pageId: 1, requestKey: 'clock-fixture', publicDocument: true };
-  const page = pageSession(ref, { arguments: args }, { expectedDeviceId: 'fixture' }, () => {});
-  t.after(() => { page.close(); pages.reset(); });
-  now += approval;
-  const result = pages.wait(args, new AbortController().signal);
-  const open = () => page.perform({}, () => {});
+  }, () => { now += approval; });
   if (discovery !== undefined) {
     await new Promise(resolve => setImmediate(resolve));
     now += discovery;

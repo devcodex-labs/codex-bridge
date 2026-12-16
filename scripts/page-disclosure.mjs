@@ -93,11 +93,7 @@ export async function bindDisclosure(browser, { loaderId, digest }) {
   const w = Math.min(720, vw), h = Math.min(540, vh);
   const inspect = (done, ...args) => call('function(...a){return this.inspect(...a)}', done, ...args);
   return {
-    get bounds() { return this.controls[0]; }, controls: await inspect(false), width: w, height: h,
-    async validate() {
-      await verify();
-      await inspect(false);
-    },
+    controls: await inspect(false), width: w, height: h,
     async image(done, guard) {
       await verify();
       this.controls = await inspect(done);

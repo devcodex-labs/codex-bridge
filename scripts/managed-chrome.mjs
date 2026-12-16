@@ -392,17 +392,8 @@ async function stopUpstream(peer) {
   if (!await Promise.race([peer.exited, pause(1200, false, { ref: false })])) throw fail('upstream-stop-timeout');
 }
 
-// Only the local owner of the actual stdio stream can request a pause. No MCP method.
-const controls = new WeakMap();
-export async function pauseManagedPage(input, reference) {
-  const tabs = controls.get(input);
-  if (!tabs) throw fail('tab-unavailable');
-  return tabs.pause(reference);
-}
-
 async function relay(instance, input, output) {
   const tabs = managedTabs(instance.directory);
-  controls.set(input, tabs);
   const authorizedPath = '/' + randomBytes(24).toString('hex');
   const gate = managedToolGate(instance.worker);
   const pending = new Map();
@@ -708,7 +699,6 @@ async function relay(instance, input, output) {
     return ended.signal.aborted ? 1 : 0;
   } finally {
     closing = true;
-    controls.delete(input);
     pages.reset();
     tabs.reset();
     input.destroy();

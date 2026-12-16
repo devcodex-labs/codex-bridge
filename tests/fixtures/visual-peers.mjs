@@ -12,7 +12,7 @@ function peer(dir) {
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) =>
     /^(SystemRoot|windir|ProgramFiles|SystemDrive|CHROME_DEVTOOLS_MCP_TEST_BIN)$/i.test(k)));
   const child = fork(new URL('./managed-peer.mjs', import.meta.url), [], {
-    cwd: dir, execArgv: [], silent: true, windowsHide: true,
+    cwd: dir, execArgv: ['--experimental-test-module-mocks'], silent: true, windowsHide: true,
     env: { ...env, USERPROFILE: dir, LOCALAPPDATA: dir, APPDATA: dir, TEMP: dir, TMP: dir, NODE_DISABLE_COMPILE_CACHE: '1' }
   });
   child.stderr.resume();

@@ -4,7 +4,19 @@ import childProcess from 'node:child_process';
 import { PassThrough } from 'node:stream';
 import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
-import { runManagedChrome, pauseManagedPage } from '../../scripts/managed-chrome.mjs';
+import { mock } from 'node:test';
+import { managedTabs } from '../../scripts/managed-tabs.mjs';
+
+// Only the forked two-peer fixture needs a handle on the real lease manager.
+let tabs;
+if (process.send) {
+  const factory = { managedTabs(directory) {
+    if (directory !== process.cwd() || tabs) throw new Error('Unexpected tab owner');
+    return tabs = managedTabs(directory);
+  } };
+  mock.module('../../scripts/managed-tabs.mjs', { namedExports: factory });
+}
+const { runManagedChrome } = await import('../../scripts/managed-chrome.mjs');
 
 const spawn = childProcess.spawn;
 const bin = join(process.cwd(), 'node_modules', 'chrome-devtools-mcp', 'chrome-devtools-mcp.js');
@@ -26,7 +38,7 @@ process.on('message', async ({ action, ref, id }) => {
   let ok = false;
   try {
     if (action === 'pause') {
-      held.set(id, await pauseManagedPage(process.stdin, ref));
+      held.set(id, await tabs.pause(ref));
       ok = true;
     }
     if (action === 'release') ok = held.get(id).release();

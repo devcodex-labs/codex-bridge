@@ -2,9 +2,7 @@ import { managedToolGate } from '../../scripts/managed-chrome.mjs';
 import assert from 'node:assert/strict';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { owned } from './visual-browser.mjs';
-import { checkCard } from './visual-card.mjs';
-import { setup } from './visual.mjs';
+import { owned, disclosureFor } from './visual-browser.mjs';
 
 export async function checkInstalled(t, { sdk, scope, connection }) {
   const browser = await owned(t);
@@ -59,8 +57,9 @@ export async function checkInstalled(t, { sdk, scope, connection }) {
       return result.content.some(part => part.text?.includes('Checked content'));
     };
     assert.equal(await snapshot(task), false);
-    const session = await setup(t, task.tab, markup);
-    await checkCard(t, 'touch', session, task.tab);
+    const view = await disclosureFor(task.tab, markup);
+    const [x, y, w, h] = view.controls[0];
+    await view.select({ x: Math.floor(x+w/2), y: Math.floor(y+h/2) }, Date.now()+5000, () => {});
     assert.equal(await snapshot(task), true);
     assert.equal(await snapshot(other), false);
     const inbox = (await sdk.receive({ threadId, epoch, detail: 'all', waitMs: 0 })).structuredContent;
@@ -72,7 +71,7 @@ export async function checkInstalled(t, { sdk, scope, connection }) {
     await tool('navigate_page', { pageId: task.pageId, type: 'reload' });
     const next = (await task.tab.send('Page.getFrameTree')).frameTree.frame;
     assert.ok(next.id === prior.id && next.url === prior.url && next.loaderId !== prior.loaderId);
-    await assert.rejects(session.request(session.args));
+    await assert.rejects(view.image(true, () => {}));
     assert.equal(await snapshot(task), false);
     console.log('installed MCP', client.getServerVersion()?.version, 'same tab readback and sibling isolation verified');
   } finally { await client.close(); }
