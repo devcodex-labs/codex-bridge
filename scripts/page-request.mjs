@@ -43,9 +43,12 @@ export function pageRequests(service, tabs) {
       if (waiting !== w || Date.now() >= w.until) throw new Error('Expired page request');
     };
     try {
+      if (Date.now() >= w.until) return finish(w, 'expired');
       const lease = await tabs.pause(w, true);
       if (waiting !== w) return lease.release();
       w.lease = lease;
+      // A delayed timer must not convert an expired reservation into a fresh wait.
+      if (Date.now() >= w.until) return finish(w, 'expired');
       limit(w, 150000);
       peer.send({ state: 'waiting', expires: w.until });
       const first = await peer.read();

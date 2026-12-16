@@ -127,9 +127,10 @@ export function pageSession({ tag, pageId, port }, item, scope, dispose) {
   async function bind() {
     peer = await connectPage(port, abort.signal);
     peer.onClose(close);
+    if (abort.signal.aborted || Date.now() >= expires) throw unavailable();
     peer.send({ pageId, tag, requestKey: args.requestKey });
     const initial = await peer.read();
-    if (initial.state !== 'waiting' || abort.signal.aborted) throw unavailable();
+    if (initial.state !== 'waiting' || abort.signal.aborted || Date.now() >= expires) throw unavailable();
     limit(initial);
   }
   const ready = bind().catch(close);
