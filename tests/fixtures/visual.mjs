@@ -12,7 +12,9 @@ export async function setup(t, browser, markup = '<title>Build</title><main><h1>
   await browser.send('Emulation.setDeviceMetricsOverride', { width: 360, height: 240, mobile: false, deviceScaleFactor: 1 });
   const url = 'data:text/html;base64,' + Buffer.from('<!doctype html>' + markup).toString('base64');
   const digest = createHash('sha256').update(url).digest('hex');
-  const { loaderId } = await browser.send('Page.navigate', { url });
+  const { loaderId } = browser.context
+    ? (await browser.send('Page.getFrameTree')).frameTree.frame
+    : await browser.send('Page.navigate', { url });
   const page = await bindDisclosure(browser, { digest, loaderId });
   const expires = Date.now() + 90000, id = randomUUID(), releases = [];
   const [left, top, width, height] = page.bounds;

@@ -70,6 +70,38 @@ test('new browser generations require successful page discovery before mutation'
   assert.equal(gate.busy, true);
 });
 
+test('managed page evidence follows a unique isolated creation, never selection or a recycled ID', () => {
+  const gate = managedToolGate();
+  let id = 0;
+  const run = (tool, args, result, generation = 'one') => {
+    gate.admit(++id, tool, generation, args);
+    const response = { id, result: { content: [], ...result } };
+    gate.settle(response);
+    assert.equal(response.result.structuredContent, undefined);
+    return response.result._meta?.['codexBridge/page'];
+  };
+  const first = { id: 2, isolatedContext: 'fixture', url: 'same', selected: true };
+  const other = { ...first, id: 3, isolatedContext: 'other', selected: false };
+  const create = (...pages) => run('new_page', { isolatedContext: 'fixture' }, { structuredContent: { pages } });
+  const result = { structuredContent: { snapshot: {} } };
+  const snapshot = (pageId, extra) => run('take_snapshot', { pageId }, { ...result, ...extra });
+  assert.equal(create(first, { ...other, isolatedContext: 'fixture' }), undefined);
+  assert.equal(create({ ...first, selected: false }, { ...other, selected: true }), undefined);
+  const tag = create(first, other);
+  assert.match(tag.tag, /^[a-f0-9]{32}$/);
+  assert.equal(tag.pageId, 2);
+  assert.equal(snapshot(3), undefined);
+  assert.equal(snapshot(undefined), undefined);
+  assert.equal(snapshot(2, { isError: true }), undefined);
+  assert.equal(snapshot(2, { structuredContent: {} }), undefined);
+  assert.deepEqual(snapshot(2), tag);
+  run('list_pages', {}, { structuredContent: { reconnected: true } });
+  assert.equal(snapshot(2), undefined);
+  assert.notEqual(create(first, other).tag, tag.tag);
+  run('list_pages', {}, {}, 'two');
+  assert.equal(run('take_snapshot', { pageId: 2 }, result, 'two'), undefined);
+});
+
 test('non-Windows managed entry fails before reading a config', { skip: process.platform === 'win32' }, async () => {
   await assert.rejects(loadManagedChrome('nonexistent.json'), /managed-windows-only/);
 });
@@ -110,6 +142,8 @@ test('managed MCP cancels preflight and sent calls, restores the upstream, and b
     '  if (method !== "tools/call") return;',
     '  if (params.name === "disconnect") return process.exit(7);',
     '  if (params.name === "hold") return;',
+    '  if (params.name === "new_page" && process.argv.includes("--experimentalStructuredContent"))',
+    '    return output({id,result:{content:[],structuredContent:{pages:[{id:9,isolatedContext:"private",selected:true}]}}});',
     '  if (params.name === "invalid") return process.stdout.write("{bad}\\n");',
     '  if (params.name === "large") return output({id,result:{content:[{type:"text",text:"界".repeat(2900000)}]}});',
     '  if (params.name === "screenshot") return output({id,result:{content:[{type:"image",mimeType:"image/png",data:"A".repeat(5300000)}]}});',
@@ -228,6 +262,11 @@ test('managed MCP cancels preflight and sent calls, restores the upstream, and b
     call(14, 'list_pages');
     assert.ok((await reply(14)).result);
     assert.ok(!messages.some(row => row.id === 13));
+
+    send({ id: 15, method: 'tools/call', params: { name: 'new_page', arguments: { isolatedContext: 'private' } } });
+    const created = (await reply(15)).result;
+    assert.equal(created._meta['codexBridge/page'].pageId, 9);
+    assert.equal(created.structuredContent, undefined);
 
     const eof = { entered: Promise.withResolvers(), aborted: Promise.withResolvers() };
     deferStatus = eof;

@@ -470,6 +470,25 @@ export class Bridge {
       }
     }
     const message = this.sanitize(publicNotification(m));
+    // Correlation only. An MCP response never proves the current document or authorizes control.
+    if (m.method === 'item/completed' && p.item?.type === 'mcpToolCall' && p.item.server === 'chrome_dedicated' &&
+        this.deviceId && p.turnId && this.#activeTurn(id, t, p.turnId) && !t.starting && !t.releaseRisk &&
+        this.events.generation(id) === t.generation &&
+        message.params.threadId === id && message.params.turnId === p.turnId && message.params.item?.type === 'mcpToolCall') {
+      if (p.item.tool === 'new_page') t.pageObservation = undefined;
+      const { tag, pageId } = p.item.result?._meta?.['codexBridge/page'] ?? {};
+      if (p.item.status === 'completed' && !p.item.error && !p.item.result?.isError &&
+          !p.truncated && !p.item.truncated && !p.item.result?.truncated &&
+          typeof tag === 'string' && /^[a-f0-9]{32}$/.test(tag) && Number.isSafeInteger(pageId) && pageId > 0) {
+        if (p.item.tool === 'new_page' && typeof p.item.arguments?.isolatedContext === 'string' && p.item.arguments.isolatedContext) {
+          t.pageObservation = { tag, pageId };
+          message.params.item.pageObservation = 'created';
+        } else if (p.item.tool === 'take_snapshot' && p.item.arguments?.pageId === pageId &&
+            t.pageObservation?.tag === tag && t.pageObservation.pageId === pageId) {
+          message.params.item.pageObservation = 'sameTab';
+        }
+      }
+    }
     // Public item projections can omit native truncation flags.
     const incomplete = p.truncated || p.item?.truncated;
     if (!this.events.append(message, { incomplete }) || !t || t.uncertain || !p.turnId || t.active !== p.turnId ||
@@ -891,6 +910,7 @@ export class Bridge {
           t.starting = true; t.completedDuringStart = null; start = true;
           // Invalidate even an in-flight claim before dispatching a successor.
           t.report = undefined;
+          t.pageObservation = undefined;
           t.reportFault = false;
           this.events.beginReportWindow(prepared.threadId, observeReportEvent);
           t.stepReceipt = undefined;

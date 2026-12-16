@@ -44,7 +44,7 @@ export async function isolatedChrome() {
       };
       const timer = setTimeout(finish, 3500);
       pending.set(id, finish);
-      try { socket.send(JSON.stringify({ id, method, params, sessionId: session })); }
+      try { socket.send(JSON.stringify({ id, method, params, sessionId: session ?? undefined })); }
       catch { finish(); }
     });
   }
@@ -126,7 +126,26 @@ export async function isolatedChrome() {
     await send('Page.enable');
     await send('Network.enable');
     await send('Network.setBlockedURLs', { urls: ['http://*', 'https://*', 'ws://*', 'wss://*', 'file://*'] });
-    const session = Object.freeze({ send, close, targetId, signal: failure.signal, dir, get exitCode() { return child.exitCode; } });
+    // Only for a private test process with one producer. Do not infer ownership
+    // from a target delta in a shared browser.
+    async function newContextPage(create) {
+      const contexts = async () => (await send('Target.getBrowserContexts', {}, null)).browserContextIds;
+      const before = await contexts();
+      await create();
+      const added = (await contexts()).filter(id => !before.includes(id));
+      requireMatch(added.length === 1);
+      const pages = (await send('Target.getTargets')).targetInfos.filter(t =>
+        t.type === 'page' && t.browserContextId === added[0]);
+      requireMatch(pages.length === 1);
+      const id = pages[0].targetId;
+      const { sessionId: tab } = await send('Target.attachToTarget', { targetId: id, flatten: true });
+      const page = Object.freeze({ targetId: id, context: added[0], signal: failure.signal,
+        send: (method, params) => send(method, params, tab) });
+      owned.add(page);
+      return page;
+    }
+    const session = Object.freeze({ send, close, targetId, port, newContextPage, signal: failure.signal, dir,
+      get exitCode() { return child.exitCode; } });
     owned.add(session);
     return session;
   } catch {
@@ -172,7 +191,8 @@ export async function bindDisclosure(browser, { loaderId, digest }) {
     requireMatch(frame.id === targetId && frame.loaderId === loaderId && !childFrames?.length &&
       frame.url.length < 32768 && frame.url.startsWith('data:text/html;base64,') &&
       createHash('sha256').update(frame.url).digest('hex') === digest);
-    const pages = (await send('Target.getTargets')).targetInfos.filter(t => t.type === 'page');
+    const pages = (await send('Target.getTargets')).targetInfos.filter(t => t.type === 'page' &&
+      (!browser.context || t.browserContextId === browser.context));
     requireMatch(pages.length === 1 && pages[0].targetId === targetId);
   }
   await verify();

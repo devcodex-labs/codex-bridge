@@ -194,16 +194,40 @@ export function managedToolGate() {
   let last;
   let active;
   let needsPages = false;
+  // Page IDs are local to one upstream. Never infer them from URLs, text or focus.
+  const pages = new Map();
+  const field = 'codexBridge/page';
+  function observe({ tool, pageId, context }, result) {
+    const { pages: rows, snapshot, reconnected } = result.structuredContent ?? {};
+    // Structured output is private to this adapter. Preserve the existing text contract.
+    delete result.structuredContent;
+    if (result._meta) delete result._meta[field];
+    if (reconnected) { pages.clear(); return; }
+    if (result.isError || result.truncated || !Array.isArray(result.content)) return;
+    if (tool === 'close_page') pages.delete(pageId);
+    if (tool === 'new_page' && typeof context === 'string' && context.length && Array.isArray(rows)) {
+      const matches = rows.filter(row => row?.isolatedContext === context);
+      const page = matches[0];
+      if (matches.length !== 1 || page.selected !== true || rows.filter(row => row?.selected).length !== 1 ||
+          !Number.isSafeInteger(page.id) || page.id <= 0 || rows.filter(row => row?.id === page.id).length !== 1) return;
+      pageId = page.id;
+      if (pages.size >= 64) pages.delete(pages.keys().next().value);
+      pages.set(pageId, randomBytes(16).toString('hex'));
+    } else if (tool !== 'take_snapshot' || !snapshot || typeof snapshot !== 'object') return;
+    const tag = pages.get(pageId);
+    if (tag) result._meta = { ...result._meta, [field]: { tag, pageId } };
+  }
   return {
-    admit(id, tool, generation) {
+    admit(id, tool, generation, args) {
       if (active) throw fail('tool-in-progress');
-      if (last && last !== generation) needsPages = true;
+      if (last && last !== generation) { needsPages = true; pages.clear(); }
       last = generation;
       if (needsPages && tool !== 'list_pages') throw fail('refresh-pages-after-reconnect');
-      active = { id, tool };
+      active = { id, tool, context: args?.isolatedContext, pageId: args?.pageId };
     },
     settle(message) {
       if (active && active.id === message.id && isResponse(message)) {
+        if (message.result && !message.error) observe(active, message.result);
         if (active.tool === 'list_pages' && message.result && !message.result.isError) needsPages = false;
         active = undefined;
       }
@@ -359,7 +383,7 @@ async function relay(instance, input, output) {
   function startUpstream() {
     const child = spawn(process.execPath, [instance.browser.mcp,
       '--browserUrl=http://127.0.0.1:' + service.address().port + authorizedPath,
-      '--no-usage-statistics', '--no-performance-crux'], { windowsHide: true, cwd: instance.directory,
+      '--experimentalStructuredContent', '--no-usage-statistics', '--no-performance-crux'], { windowsHide: true, cwd: instance.directory,
       env: environmentForUpstream(), stdio: ['pipe', 'pipe', 'pipe'] });
     child.stderr.resume();
     child.stdin.on('error', () => {});
@@ -377,7 +401,7 @@ async function relay(instance, input, output) {
     return peer;
   }
 
-  async function forward(entry, line, name) {
+  async function forward(entry, line, params) {
     try {
       if (retiring) await retiring;
       if (entry.abort.signal.aborted) return;
@@ -389,7 +413,7 @@ async function relay(instance, input, output) {
         const signal = AbortSignal.any([AbortSignal.timeout(26000), entry.abort.signal]);
         entry.owner = await ensure(instance, signal);
         if (entry.abort.signal.aborted) return;
-        gate.admit(entry.id, name, peer.serial + ':' + entry.owner.key + ':' + entry.owner.endpoint);
+        gate.admit(entry.id, params?.name, peer.serial + ':' + entry.owner.key + ':' + entry.owner.endpoint, params?.arguments);
       }
       entry.forwarded = true;
       await writeLine(peer.child.stdin, line);
@@ -448,7 +472,7 @@ async function relay(instance, input, output) {
         }
         pending.set(id, entry);
         if (entry.tool) activeTool = entry;
-        void forward(entry, line, message.params?.name);
+        void forward(entry, line, message.params);
       } else if (upstream && !upstream.restore) {
         if (method === 'notifications/initialized' && handshake) initialized = line;
         const peer = upstream;

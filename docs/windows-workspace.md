@@ -358,6 +358,8 @@ Chrome 检查沿用 N03。临时 npm `_npx` 缓存可能被清理。入口丢失
 
 多个独立 MCP 会话可共享同一个 Chrome 和持久 Profile。当前 Windows 交互用户的按需计划任务持有 Chrome，窗口可以跨 Thread、MCP 或 App Server 退出继续运行。首次浏览器工具调用才启动 Chrome。浏览器关窗或上游 MCP 重建后，先调用 `list_pages`，再使用重新获取的页面或元素标识。取消只停止本次请求链路，已发出的操作可能已生效。适配器不会重放操作。单条 MCP stdio 消息最多 8 MiB（含 Base64 等编码），超限时返回错误。如需减小截图，可截取较小范围或使用压缩格式。标签页、Cookie 和站点存储会共享。
 
+已配置托管 `chrome_dedicated` 时，正常 `npm run start` 即可观察同轮标签关联。任务用新的 `isolatedContext` 调用 `new_page`，再对该页的明确 `pageId` 调用 `take_snapshot`。若原生事件保留适配器元数据，`codex_receive`（`detail: "all"`）的 `item/completed` 可在 `params.item.pageObservation` 显示 `created` 或 `sameTab`，仅关联本轮最近一次创建。适配器内部的结构化响应计入 8 MiB 限制。缺少标记时关联未知。同一标签可以换文档，标记无法证明页面安全、独占或本人授权。Bridge 不开放远程接管。
+
 使用新建的私有目录、未占用的回环端口，以及临时 npm 缓存之外已批准安装的 Chrome DevTools MCP 1.14.0。明确选择迁移前先保留原条目与 Profile。新 Profile 从空白开始，既有登录状态不会自动导入。目录及计划任务仅授权当前 Windows 用户、SYSTEM 和管理员。使用此模式需要信任本机的 CDP 访问边界。
 
 ```powershell

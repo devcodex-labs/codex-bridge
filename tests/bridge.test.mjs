@@ -1632,6 +1632,36 @@ async function reportFixture(t, task, api = protocol) {
   return { ...f, sdk, scope, arm, finish, open, check, startTurn, binding, handoffs };
 }
 
+if (process.env.npm_lifecycle_event === 'test:visual') {
+  test('managed page evidence with installed MCP, same URL and same-document return',
+    { skip: !process.env.CHROME_DEVTOOLS_MCP_TEST_BIN }, async t => {
+      const { checkInstalled } = await import('./fixtures/visual-mcp.mjs');
+      await checkInstalled(t, await reportFixture(t));
+    });
+}
+
+test('managed page evidence is scoped to one live Turn and never discloses the upstream reference', async t => {
+  const { scope, connection, bridge } = await reportFixture(t);
+  const { threadId, turnId, epoch } = scope;
+  const tag = 'f'.repeat(32);
+  function send(id, tool, ref, args = { pageId: 7 }) {
+    const item = { id, type: 'mcpToolCall', server: 'chrome_dedicated', tool, arguments: args, status: 'completed',
+      result: { content: [], _meta: { 'codexBridge/page': { tag: ref, pageId: 7 } } } };
+    connection.emit('notification', { method: 'item/completed', params: { threadId, turnId, item } });
+  }
+  send('early', 'take_snapshot', tag);
+  send('created', 'new_page', tag, { isolatedContext: 'private-fixture' });
+  send('other', 'take_snapshot', '0'.repeat(32));
+  send('wrong-page', 'take_snapshot', tag, { pageId: 8 });
+  send('same', 'take_snapshot', tag);
+  connection.complete(threadId, turnId);
+  send('late', 'take_snapshot', tag);
+  const events = await bridge.receive({ threadId, epoch, detail: 'all', waitMs: 0 });
+  const items = events.messages.map(r => r.message.params.item).filter(i => i?.type === 'mcpToolCall');
+  assert.deepEqual(items.map(i => i.pageObservation), [undefined, 'created', undefined, undefined, 'sameTab', undefined]);
+  assert.ok(!JSON.stringify(events).includes(tag) && !JSON.stringify(events).includes('private-fixture'));
+});
+
 function rollReportWindow({ connection, scope }) {
   const { threadId, turnId } = scope;
   for (let i = 0; i < 270; i++) connection.emit('notification', { method: 'item/agentMessage/delta',

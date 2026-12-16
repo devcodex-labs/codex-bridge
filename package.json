@@ -31,7 +31,7 @@
     "doctor": "node scripts/cli.mjs doctor",
     "poc:g01": "node poc/g01/server.mjs",
     "test": "node --test poc/g01/markers.test.mjs tests/app-server.test.mjs tests/boundary-messages.test.mjs tests/bridge.test.mjs tests/card-first-probe.test.mjs poc/g01/mcp.test.mjs tests/mcp-core.test.mjs tests/native-controller.test.mjs tests/startup.test.mjs tests/release-package.test.mjs tests/windows-lifecycle.test.mjs tests/managed-chrome.test.mjs tests/launcher.test.mjs tests/darwin-launcher.test.mjs tests/launcher-update.test.mjs tests/task-registry.test.mjs tests/task-handoff.test.mjs tests/visual.test.mjs",
-    "test:visual": "node --test tests/visual.test.mjs tests/visual-chrome.test.mjs",
+    "test:visual": "node --test --test-name-pattern=\"managed page evidence\" tests/managed-chrome.test.mjs tests/bridge.test.mjs && node --test tests/visual.test.mjs tests/visual-chrome.test.mjs",
     "test:visual:unit": "node --test tests/visual.test.mjs",
     "test:mcp": "node --test poc/g01/mcp.test.mjs",
     "test:core": "node --test tests/app-server.test.mjs tests/boundary-messages.test.mjs tests/bridge.test.mjs",
