@@ -4,11 +4,17 @@
 
 <a name="stable"></a>
 
-## Stable release 1.2.0
+## What do I have installed?
 
-[Release notes](../CHANGELOG.md#120) · [Verification scope](#candidate) · [Historical evidence](#history)
+The core requires Node.js 22.13.0 or later, npm and a native Codex CLI signed in on the device. Windows also requires PowerShell 7.2 or later. Check the [Windows](en/windows-workspace.md), [Ubuntu](en/ubuntu-workspace.md) and [macOS preview](en/macos-workspace.md) guides for platform requirements.
 
-The launcher targets Windows and Ubuntu. It includes `restart`, scoped progress and read-only refresh. Check the installed version and running build separately. New ChatGPT connections, Android refresh, human approvals and end-to-end Ubuntu operation still need verification.
+| Check | What it tells you |
+| --- | --- |
+| [npm package](https://www.npmjs.com/package/@devcodex/codex-bridge) | Check the registry with `npm view @devcodex/codex-bridge dist-tags.latest`. The published 1.1.2 package targets Windows and Ubuntu. If the selected file is missing, `config edit` writes an advanced template with `danger-full-access` before the editor opens. Even quitting without saving leaves that file in place. Skip editing for the first check or create a new file containing only `{}` first. Preserve existing files. |
+| [Source manifest](../package.json) and [change notes](../CHANGELOG.md#120) | The 1.2.0 source creates `{}` for a missing file on first edit. It includes restart ownership checks, a global CLI updater and a macOS preview. Confirm publication separately in npm, [tags](https://github.com/devcodex-labs/codex-bridge/tags) and [GitHub Releases](https://github.com/devcodex-labs/codex-bridge/releases). |
+| Installed CLI and running service | `codex-bridge --version` identifies the installed package. Check `status` and `doctor` through the original launcher. Compare the device, epoch and build reported by `bridge/status` with your intended target. A running service may still use an earlier build. Verify tool availability and the [read-only task](../README.md#first-task) separately. |
+
+[Platform and host verification](#candidate) · [Browser tasks](#browser) · [Upgrade and recovery](#maintenance) · [Historical evidence](#history)
 
 <a name="candidate"></a>
 
@@ -16,12 +22,129 @@ The launcher targets Windows and Ubuntu. It includes `restart`, scoped progress 
 
 | Build | Scope | Evidence | Acceptance |
 | --- | --- | --- | --- |
-| v1.2.0 | macOS Intel and Apple Silicon launcher | Ubuntu simulation and upstream artifact verification | Native macOS and host acceptance UNVERIFIED |
-| v1.2.0 | npm global CLI update | Ubuntu fixtures and isolated official rollback-package staging | Windows and macOS native update UNVERIFIED |
-| v1.2.0 | First edit with read-only defaults and restart ownership checks | Isolated launcher tests | Verify on the target installation |
-| v1.2.0 | Task handoffs, turn steps and optional overall progress and v2 report requests | Local storage, SDK and simulated card tests | Live delivery, interaction order and native step events pending. Only one session advances a task. |
+| 1.2.0 source | macOS Intel and Apple Silicon launcher | Ubuntu simulation and upstream artifact verification | Native macOS and host acceptance UNVERIFIED |
+| 1.2.0 source | npm global CLI update | Ubuntu fixtures and isolated official rollback-package staging | Windows and macOS native update UNVERIFIED |
+| 1.2.0 source | First edit with read-only defaults and restart ownership checks | Isolated launcher tests | Verify on the target installation |
+| 1.2.0 source | Task handoffs, turn steps and optional overall progress and v2 report requests | Local storage, SDK and simulated card tests | Live delivery, interaction order and native step events pending. Only one session advances a task. |
 
 The four regression targets are Ubuntu, Windows and both macOS architectures. Workflow coverage alone cannot establish native support.
+
+### What to expect in ChatGPT
+
+| Capability | Limits |
+| --- | --- |
+| Multiple sessions and devices | Each device uses a separate Tunnel, native history and working tree. The host supplies authorized text to each session and checks the same changes on both devices. Optional handoff records bind requirements and evidence to a specific revision. No automatic transfer of memory, files or Threads. |
+| Progress and recovery | Check the original Turn and pending requests. When steps are absent, use verified activity. Overall progress is a host report. Releasing idle sessions is optional. The threshold is advisory. |
+| Cards and reports | A visible card can check progress every 60 seconds on supported clients. Eligible cards can request a single read-only report after verified completion. Delivery, Android refresh and fresh ChatGPT binding need host verification. A report cannot start another Turn. |
+| Approvals and deployment | Some requests require a local human confirmation. A remote card alone cannot grant it. Confirm live approvals and end-to-end Ubuntu operation in the intended environment. |
+| Managed page handoff on Windows | The source restricts handoff to one isolated public static document in the original Turn with specific controls. Verify actual client support. This does not cover private content, sign-in, form submission or mobile takeover. |
+
+<a name="browser"></a>
+
+## Browser tasks
+
+**Managed Dedicated Chrome on Windows.** Start with a fresh dedicated profile or explicitly adopt a verified existing dedicated profile. Ordinary sessions can share its tabs and site data. After closing Chrome or reconnecting, list the pages again and verify the tab and document. Matching URLs alone cannot establish continuity.
+
+**Public page handoff (1.2.0 source).** Only managed `chrome_dedicated` on Windows supports this feature. With your explicit permission, the original task can offer one public static page opened in a fresh isolated context during that Turn. Use the card to expand a disclosure or select a standalone checkbox or radio button outside a form, then return control. Codex should check the receipt and a fresh snapshot of the same page before proceeding.
+
+The isolated page does not inherit the ordinary session’s sign-in state. The card cannot sign in, accept credentials or submit forms. Never use it for private content. Direct connections and headless browsers do not offer this handoff. Verify page eligibility and client support separately. [Windows setup and page restrictions](en/windows-workspace.md#optional-managed-dedicated-chrome-on-windows)
+
+For a browser task on your device, register Chrome DevTools MCP on the same machine or container, under the same OS account and `CODEX_HOME` as the Codex CLI that Bridge uses. Codex selects and calls the browser tools. Choose `chrome_dedicated` for a visible, separate profile and `chrome_headless` for an explicitly requested isolated session without human interaction. Pause for the user to sign in on an authorized visible surface. Never paste credentials into chat.
+
+1. Run `codex mcp list --json` in that environment. If the browser entry is already present, review and reuse it. `codex mcp add` replaces an entry with the same name.
+2. On Ubuntu, register `chrome_headless` for an isolated task with no manual interaction. Run this from a terminal with the browser, Node.js and the same `codex` executable on `PATH`. For Windows and a visible browser with a dedicated profile, see the [Chrome MCP setup guide](en/windows-workspace.md#optional-chrome-mcp).
+
+   ```bash
+   chrome=$(command -v google-chrome || command -v chromium || command -v chrome-headless-shell)
+   node_bin=$(command -v node)
+   mcp_dir="$HOME/.local/share/CodexBridge/chrome-mcp"
+   npm install --prefix "$mcp_dir" --ignore-scripts chrome-devtools-mcp@1.14.0
+   mcp_entry=$(realpath "$mcp_dir/node_modules/.bin/chrome-devtools-mcp")
+   codex mcp add --env CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS=1 chrome_headless -- \
+     "$node_bin" "$mcp_entry" "--executablePath=$chrome" \
+     --headless --isolated --no-usage-statistics --no-performance-crux
+   codex mcp list --json
+   ```
+
+3. Restart your existing Bridge instance with the same configuration. For a foreground instance, stop it in its original terminal and start it again. In a new ChatGPT task, ask “Use `chrome_headless` to open `https://example.com/`, take a snapshot, and report the page title.” The target must be reachable from the browser's environment. Use `chrome_dedicated` for ordinary browser work when you have a graphical session and a dedicated profile configured.
+
+`codex mcp list` confirms registration. To verify operation, check that the dispatched Codex task called the Chrome MCP tools and returned information from the page. In an isolated Ubuntu test through Bridge 1.0.4's local MCP endpoint, Codex CLI 0.172.0-alpha.2 used Chrome DevTools MCP 1.14.0 and Chrome for Testing Headless Shell 158.0.8127.91 to launch the browser, navigate to a local test page, click a button and read the updated result. The root container test started Chrome with a temporary profile and its browser sandbox disabled. For regular use, run Chrome under a user that can start it with its sandbox enabled. Visible desktop interaction and real-site sign-in require separate verification.
+
+<a name="maintenance"></a>
+
+## Upgrades, recovery and removal
+
+**Restart checks in 1.2.0.** On 1.1.2 confirm the original launcher and registration yourself before stopping. If uncertain, leave the instance running.
+
+Compare `runId` before and after restart. The restart result reports `runChanged`. Check the verified running build `runningBuildSha256` against your intended build. A null value means evidence is unavailable. The on-disk version alone cannot identify a running build. When `bridge` is ready, check `config` for a match with the effective startup snapshot, including build and native executable. Check local `bridge` and `tunnel` separately from `controlPlane`. Even a connected Tunnel does not verify host access.
+
+Keep the same Node executable and data directory. Before stopping a running service, `restart` verifies its ownership and the manual launch target. On Windows it checks the current worker and, for a login start, the scheduled task. A failed preflight leaves the old service alone. If stopping is uncertain or startup fails after shutdown, check `status` and `logs`. Resolve the cause and verify the instance is stopped before starting it again. Never assume rollback or replay interrupted tasks.
+
+Linux and macOS require a verifiable manual registration even for a login start. If only the login service was ever registered, use the original launcher and configuration to check `status` and `autostart status`. Only after confirming ownership, resolving pending work and allowing for downtime, use that launcher to `stop`, confirm the instance has stopped, then `start` to create the manual registration. If ownership is unclear, leave the service running and investigate the registration.
+
+<a name="candidate-update"></a>
+
+### CLI update in 1.2.0
+
+Version 1.2.0 adds `codex-bridge update` (alias `--update`). `codex-bridge update --check` reads the official npm latest version without changing the installation or any running instance. `codex-bridge update --version 1.1.2` selects the previous release on compatible Windows or Linux installations. A downgrade requires confirmation in a local terminal. Interactive start may report an available version.
+
+Self-update verifies the target package's operating system, architecture, and Node.js compatibility before opening the installation for changes. Older audited Windows or Linux packages are eligible where their launchers support the current machine. For example, the official 1.1.0 package is ineligible on macOS.
+
+Use the verified global npm shim in a private, writable prefix. Finish pending tasks and approvals, stop the affected instances, and temporarily disable login startup for that installation. A verified idle login registration for a separate npm installation can stay enabled. A login registration for the target installation binds to its old build. Enable it again after the update if you want to keep login startup. A Linux instance that has only run in the foreground can update without a user service manager when its process state and lack of managed registration can be verified.
+
+On Windows, the updater reads the npm `.cmd`, PowerShell and shell shims without running them. All three must point to this installation’s `@devcodex/codex-bridge` CLI relative to their own directory. An unrecognized launcher, a target in another prefix or a mismatch with the staged shims blocks the update. Check which npm installation owns the command before retrying.
+
+When a verified global installation requires manual maintenance, `update` can print a command for a compatible official target. The command uses absolute Node and npm paths, the actual prefix and an exact version. Copy it into a POSIX shell or Windows PowerShell as indicated. Coordinate with all affected accounts, finish their pending tasks and approvals, stop the instances normally, and temporarily disable login startup for the target installation if enabled. Keep competing operations out of the maintenance window. Afterward, verify the installed CLI through its usual shim and restore login startup and running instances as intended. If evidence is incomplete, the message identifies the check that blocked the command. Source checkouts use Git.
+
+The updater stages the verified official archive with npm lifecycle scripts disabled. When it reports `update-rolled-back`, it has verified the previous CLI and shims. After an interrupted run, keep any reported staging and journal paths together until recovery is verified. If it reports `update-recovery-required`, keep the reported journal and backup. With all affected instances stopped, inspect `PREFIX/.codex-bridge-update/transaction.json`. Use the journal to check whether the current package or backup contains the previous version. If necessary, move an incomplete package aside and restore the recorded backup to `packageRoot`. Move any saved shims to their recorded locations if those locations are empty, then run the prefix CLI with `--version`. If a verified previous package or its shims cannot be restored, reinstall the recorded stable version using the command below.
+
+Replace `YOUR_PREFIX` and `PREVIOUS_VERSION` with the recorded prefix and version.
+
+```sh
+npm install --global --prefix "YOUR_PREFIX" --ignore-scripts --registry https://registry.npmjs.org/ @devcodex/codex-bridge@PREVIOUS_VERSION
+```
+
+Remove the journal after you verify the correct prefix, stable version and CLI. Keep the Bridge data directory.
+
+<a name="npm-upgrade"></a>
+
+### Upgrade or remove the installed package
+
+Once 1.2.0 is published, use npm to upgrade from 1.1.2. To roll back on Windows or Ubuntu, repeat the stop and verification steps with `npm install -g @devcodex/codex-bridge@1.1.2` and the compatible configuration.
+
+Record the current version, back up your configuration and reconcile work across chats. For the default background instance, run one line at a time. Disable login startup if enabled. If stopping fails or ownership is uncertain, check status and logs before changing the installation. After an unsuccessful upgrade, verify the installed version and restore the previous verified package and compatible configuration before starting.
+
+```powershell
+codex-bridge autostart disable
+codex-bridge stop
+npm install -g @devcodex/codex-bridge@1.2.0
+codex-bridge --version
+codex-bridge start
+codex-bridge doctor
+```
+
+After starting, check status and repeat the host readiness and read-only output checks. If you use an explicit configuration, append its `--config` path to instance commands only, never to `--version`. Re-enable auto-start with `codex-bridge autostart enable` if desired. When switching from a source checkout, disable and stop the old instance using `npm run autostart -- disable` and `npm run stop` from that checkout, with its original configuration, before starting the installed CLI.
+
+To uninstall an npm installation:
+
+```powershell
+codex-bridge autostart disable
+codex-bridge stop
+npm uninstall -g @devcodex/codex-bridge
+```
+
+Preserve the Bridge data directory (`%LOCALAPPDATA%\CodexBridge` on Windows or `~/.local/share/CodexBridge` on Ubuntu) and any separately selected config, project or artifact directories you want to retain. Codex CLI, Codex history and the private Connector have their own lifecycle. [Windows upgrade and removal guide](en/windows-workspace.md#upgrade-and-remove) If removal fails, check the npm prefix and remaining login registrations. Keep the data directory intact.
+
+<a name="rollback"></a>
+
+### Historical 1.1.0 upgrade and rollback example
+
+Use this example only for the versions shown. For other versions, check the [support matrix](#stable) and [current upgrade instructions](#npm-upgrade).
+
+1. Record the working installation, config path and device identity, and back up the configuration. Across all Chats sharing that Bridge, confirm that no RPC is in flight or approval is pending. Reconcile unknown writes against native receipts or history before stopping. Disable auto-start if enabled. Stop the instance with `codex-bridge stop` and its original `--config` if applicable, or use Ctrl+C in its original foreground terminal.
+2. Install the verified package for the intended version. The historical npm command for 1.1.0 is `npm install -g @devcodex/codex-bridge@1.1.0`. Keep the existing configuration and saved Tunnel credentials. If `threadReleaseThreshold` is omitted, the release suggestion defaults to 32 and Bridge leaves the config file untouched.
+3. Start with the existing configuration. Check `codex-bridge --version` and `codex-bridge status`. Use `codex_query` with `bridge/status` to verify `bridgeVersion`, the package build and manifest `sourceBase` against the intended artifact, the same `deviceId`, and the new `epoch`. Refresh the host's tool list and reopen cards for the new epoch.
+4. To roll back, repeat the same checks and stop procedure. Reinstall the verified 1.0.6 package, for example with `npm install -g @devcodex/codex-bridge@1.0.6` from the trusted registry. Restore the backed-up configuration or remove `threadReleaseThreshold` if it was added, since 1.0.6 rejects unknown config fields. Preserve the Task Registry, native Codex history, saved Tunnel credentials and user data. Start with the compatible config and repeat the identity checks. Keep the existing Connector and credentials.
 
 <a name="history"></a>
 

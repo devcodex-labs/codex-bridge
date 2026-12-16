@@ -4,11 +4,17 @@
 
 <a name="stable"></a>
 
-## 稳定版 1.2.0
+## 如何判断正在使用的版本？
 
-[版本说明](../CHANGELOG.md#120) · [验证范围](#candidate) · [历史证据](#history)
+核心要求 Node.js 22.13.0 或以上、npm 和已在设备上登录的原生 Codex CLI。Windows 还需要 PowerShell 7.2 或以上。各平台要求见 [Windows](windows-workspace.md)、[Ubuntu](ubuntu-workspace.md) 和 [macOS 预览](macos-workspace.md)指南。
 
-启动器面向 Windows 和 Ubuntu，支持 `restart`、限定轮次的进度和只读刷新。请分别核对安装版本和运行构建。全新 ChatGPT 连接、Android 刷新、人工审批和 Ubuntu 端到端运行仍待验证。
+| 核对位置 | 能确认什么 |
+| --- | --- |
+| [npm 发行包](https://www.npmjs.com/package/@devcodex/codex-bridge) | 用 `npm view @devcodex/codex-bridge dist-tags.latest` 核对发布渠道。已发布的 1.1.2 面向 Windows 和 Ubuntu。若选定的文件不存在，`config edit` 会在打开编辑器前写入启用 `danger-full-access` 的高级模板。即使退出时不保存，文件也会保留。首次只读检查先跳过编辑，或先新建只包含 `{}` 的文件。保留已有配置。 |
+| [源码清单](../package.json)和[变更说明](../CHANGELOG.md#120) | 1.2.0 源码首次编辑缺失的配置时创建 `{}`，包含重启归属检查、全局 CLI 更新和 macOS 预览。是否已发布需要分别核对 npm、[标签](https://github.com/devcodex-labs/codex-bridge/tags)和 [GitHub Releases](https://github.com/devcodex-labs/codex-bridge/releases)。 |
+| 已安装的 CLI 和运行实例 | `codex-bridge --version` 显示安装包版本。用原启动入口检查 `status` 和 `doctor`，再核对 `bridge/status` 返回的设备、连接代次和构建。运行实例可能仍使用此前的构建。另行核对工具权限和[只读任务](../README.zh-CN.md#first-task)。 |
+
+[平台和宿主验证](#candidate) · [浏览器任务](#browser) · [升级与恢复](#maintenance) · [历史证据](#history)
 
 <a name="candidate"></a>
 
@@ -16,12 +22,129 @@
 
 | 构建 | 范围 | 证据 | 验收 |
 | --- | --- | --- | --- |
-| v1.2.0 | macOS Intel 与 Apple Silicon 启动器 | Ubuntu 模拟和上游归档校验 | macOS 原生与宿主验收 UNVERIFIED |
-| v1.2.0 | npm 全局 CLI 更新 | Ubuntu 隔离 fixture 与官方回退包暂存 | Windows 和 macOS 原生更新 UNVERIFIED |
-| v1.2.0 | 首次编辑保留只读默认值，重启前核对归属 | 启动器隔离测试 | 需核验目标安装 |
-| v1.2.0 | 任务交接、本轮步骤和可选整体进度及 v2 汇报请求 | 本机存储、SDK 与卡片模拟测试 | 真实送达、交互顺序与原生步骤事件待验。每个任务只由一个会话推进。 |
+| 1.2.0 源码 | macOS Intel 与 Apple Silicon 启动器 | Ubuntu 模拟和上游归档校验 | macOS 原生与宿主验收 UNVERIFIED |
+| 1.2.0 源码 | npm 全局 CLI 更新 | Ubuntu 隔离 fixture 与官方回退包暂存 | Windows 和 macOS 原生更新 UNVERIFIED |
+| 1.2.0 源码 | 首次编辑保留只读默认值，重启前核对归属 | 启动器隔离测试 | 需核验目标安装 |
+| 1.2.0 源码 | 任务交接、本轮步骤和可选整体进度及 v2 汇报请求 | 本机存储、SDK 与卡片模拟测试 | 真实送达、交互顺序与原生步骤事件待验。每个任务只由一个会话推进。 |
 
 回归目标包括 Ubuntu、Windows 和两种 macOS 架构。工作流覆盖本身不能证明原生支持。
+
+### 在 ChatGPT 中使用时的限制
+
+| 能力 | 适用条件 |
+| --- | --- |
+| 多会话和多设备 | 每台设备分别使用独立 Tunnel、原生历史和工作区。宿主给每个会话提供授权的文本输入，核对两台设备上的改动。可选交接记录将需求和证据关联到特定修订。记忆、文件和原生会话不会自动迁移。 |
+| 进度与恢复 | 按原轮次读取状态及待处理请求。没有步骤清单时看已核实的活动，整体进度来自宿主报告。达到阈值时仅建议释放空闲会话。 |
+| 卡片与汇报 | 支持的客户端可在卡片可见时每 60 秒检查一次。符合条件的卡片可在核实正常完成后请求一次只读汇报。消息送达、Android 刷新和全新 ChatGPT 绑定需在相应宿主核实。汇报不会触发下一轮。 |
+| 审批与部署 | 部分请求仍需本机人工确认，远程卡片不能单独批准。在实际环境中另行验证人工审批和 Ubuntu 端到端运行。 |
+| Windows 托管页面交接 | 源码限定在原轮次内交接一个隔离的公开静态文档，仅开放指定控件。实际客户端支持待核实。范围不含私密内容、登录、表单提交和手机接管。 |
+
+<a name="browser"></a>
+
+## 浏览器任务
+
+**Windows 托管专用 Chrome**　可以新建专用配置，也可以经本人确认后沿用核验通过的已有专用配置。多个普通会话可以共享其中的标签页和站点数据。关闭浏览器或重连后，先重新列出页面并核对原标签和文档，仅凭网址相同无法确认是原页。
+
+**公开页面交接（1.2.0 源码）**　仅限 Windows 托管的 `chrome_dedicated`。经你明确授权后，原任务可将本轮在全新隔离环境中打开的一个公开静态网页交给你。你可以在卡片里展开折叠区、操作表单外的单选框或复选框，然后交还。Codex 需要核对交还结果和同页快照后才能继续原任务。
+
+交接页面不会继承普通会话的登录状态。交接卡不支持登录、输入凭据或提交表单，也不能用于处理私密数据。普通直连和无头浏览器不提供这项交接。页面条件与实际客户端支持需单独核实。[Windows 配置与页面限制](windows-workspace.md#windows-可选的托管-dedicated-chrome)
+
+如需在设备上操作浏览器，请在运行 Bridge 所用 Codex CLI 的同一台机器或容器、同一操作系统账号和同一 `CODEX_HOME` 下注册 Chrome DevTools MCP。由 Codex 选择并调用浏览器工具。需要可见的独立浏览器配置时选 `chrome_dedicated`，明确要求隔离且无需人工交互时选 `chrome_headless`。需要登录时，暂停并由用户在已授权的可见界面完成。不要把凭据粘贴到对话中。
+
+1. 在该环境运行 `codex mcp list --json`。如果已有同名条目，先核对并复用。`codex mcp add` 会替换同名条目。
+2. Ubuntu 上可注册 `chrome_headless`，用于无需人工交互的隔离任务。以下命令要求浏览器、Node.js 和 Bridge 使用的同一个 `codex` 已在 `PATH` 中。Windows 和有界面专用浏览器的接入方式见 [Chrome MCP 配置指南](windows-workspace.md#可选-chrome-mcp)。
+
+   ```bash
+   chrome=$(command -v google-chrome || command -v chromium || command -v chrome-headless-shell)
+   node_bin=$(command -v node)
+   mcp_dir="$HOME/.local/share/CodexBridge/chrome-mcp"
+   npm install --prefix "$mcp_dir" --ignore-scripts chrome-devtools-mcp@1.14.0
+   mcp_entry=$(realpath "$mcp_dir/node_modules/.bin/chrome-devtools-mcp")
+   codex mcp add --env CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS=1 chrome_headless -- \
+     "$node_bin" "$mcp_entry" "--executablePath=$chrome" \
+     --headless --isolated --no-usage-statistics --no-performance-crux
+   codex mcp list --json
+   ```
+
+3. 用原配置重启 Bridge。前台运行时，在原终端停止后重新启动。然后在 ChatGPT 发起新任务，例如「用 `chrome_headless` 打开 `https://example.com/`，读取页面快照并告诉我标题」。目标地址需要从浏览器所在环境访问。已配置图形桌面和专用 profile 时，普通浏览器任务可用 `chrome_dedicated`。
+
+`codex mcp list` 用来确认注册。验收时检查派发的 Codex 任务是否实际调用 Chrome MCP，并返回页面中的结果。在隔离 Ubuntu 中，通过 Bridge 1.0.4 的本地 MCP 接口派发任务，Codex CLI 0.172.0-alpha.2 使用 Chrome DevTools MCP 1.14.0 和 Chrome for Testing Headless Shell 158.0.8127.91，成功启动浏览器、打开本地测试页、点击按钮并读取更新后的结果。此次 root 容器测试启动 Chrome 时使用了临时 profile，并关闭了浏览器沙箱。日常使用请用能正常启用 Chrome 沙箱的账号运行浏览器。图形桌面操作和真实站点登录需另行验证。
+
+<a name="maintenance"></a>
+
+## 升级、恢复与卸载
+
+**以下重启检查适用于 1.2.0。** 1.1.2 用户请在停机前自行核对原入口和登记，无法核实时保留运行实例。
+
+比较重启前后的 `runId`，重启结果中的 `runChanged` 表示运行标识是否变化。将核实的运行构建摘要 `runningBuildSha256` 与目标构建对照。值为 `null` 表示证据不足。仅凭磁盘版本无法判断运行构建。在 `bridge` 就绪时，用 `config` 核对当前有效配置、构建及原生可执行文件是否与启动快照一致。分别查看本机 `bridge`、`tunnel` 和上游 `controlPlane`。Tunnel 已连接也不能证明宿主可用。
+
+沿用同一 Node 可执行文件和数据目录。停止运行中的服务前，`restart` 会核实当前服务归属和手动启动目标。Windows 会核对当前工作进程，登录自启时还会核对计划任务。预检失败会保留原服务。停止结果不明或停机后启动失败时，请查看 `status` 和 `logs`。先解决问题，确认实例已停止后再启动。不能假定已回滚，也不要重放被中断的任务。
+
+Linux 和 macOS 即使当前是登录自启，也需要能核实手动启动登记。如果此前只登记过登录自启，请先用原启动入口和原配置核对 `status` 和 `autostart status`。仅在已确认归属、处理完待办并允许停机后，才用原入口执行 `stop`，确认已停止后再用 `start` 建立手动启动登记。归属不明时请保留原服务，排查登记问题。
+
+<a name="candidate-update"></a>
+
+### 1.2.0 的 CLI 更新
+
+1.2.0 新增 `codex-bridge update`（快捷别名 `--update`）。`codex-bridge update --check` 只读查询 npm 官方 latest。`codex-bridge update --version 1.1.2` 可在兼容的 Windows 或 Linux 安装中选择上一版。回退需在本机终端确认。交互启动时可能提示有新版本。
+
+自动更新会在修改安装前验证目标发行包对当前操作系统、架构和 Node.js 的支持。已核验的历史包只能用于其启动器支持的平台。例如官方 1.1.0 不能作为 macOS 的回退目标。
+
+通过私有、可写 prefix 中已核实的全局 npm shim 更新。先处理待审批和任务，正常停止受影响实例，并临时禁用该安装的登录自启。已核实属于其他 npm 安装且空闲的登录注册可以继续启用。目标安装的登录注册绑定旧构建，更新后可按原意重新启用。Linux 仅前台运行的实例如能核实进程已退出、从未有托管注册，可在没有用户服务管理器时更新。
+
+在 Windows 上，更新器只读取 npm 的 `.cmd`、PowerShell 和 shell 入口文件，不执行它们。三者都须从自身所在目录相对定位本次安装的 `@devcodex/codex-bridge` CLI。入口格式无法识别、指向其他 prefix 或与暂存入口不一致时，更新会停止。请先核对命令所属的 npm 安装。
+
+经核实的全局安装需要手工维护时，`update` 可为兼容的正式目标输出命令。命令使用 Node 和 npm 的绝对路径、实际 prefix 和精确版本。根据提示将命令复制到 POSIX shell 或 Windows PowerShell。维护前协调所有受影响账号，完成任务与审批，正常停止实例，并暂时禁用目标安装已启用的登录自启。维护期间避免其他操作同时修改该安装。完成后通过平时使用的 shim 核对版本，按原意恢复登录自启和运行状态。证据不足时会提示无法核实的条件。源码工作区通过 Git 更新。
+
+更新器使用已校验的 npm 官方归档，暂存时禁用生命周期脚本。出现 `update-rolled-back` 表示旧版 CLI 和 shim 已复验。进程中断后保留报告的暂存路径和日志，直到验证恢复。出现 `update-recovery-required` 时保留报告的日志和备份，确认受影响实例全部停止，然后检查 `PREFIX/.codex-bridge-update/transaction.json`。按日志检查现有包或备份是否为原版本。必要时移开不完整的包，将备份恢复到 `packageRoot`。将暂存的 shim 移回日志记录的空缺位置，再通过该 prefix 的 CLI 检查 `--version`。旧包或 shim 无法恢复时，用日志记录的原稳定版本重新安装。
+
+执行前用记录中的安装前缀和版本替换 `YOUR_PREFIX` 和 `PREVIOUS_VERSION`。
+
+```sh
+npm install --global --prefix "YOUR_PREFIX" --ignore-scripts --registry https://registry.npmjs.org/ @devcodex/codex-bridge@PREVIOUS_VERSION
+```
+
+核对 prefix、稳定版和 CLI 后移除升级日志，保留 Bridge 数据目录。
+
+<a name="npm-upgrade"></a>
+
+### 升级或移除已安装的包
+
+1.2.0 发布后，可通过 npm 从 1.1.2 升级。Windows 或 Ubuntu 回退时，按相同步骤停机和复核，将安装命令换成 `npm install -g @devcodex/codex-bridge@1.1.2` 并使用兼容配置。
+
+记录当前版本，备份配置，核对各对话中的在途操作。以下默认后台实例命令请逐行执行，已启用自启时才关闭自启。停机失败或归属不明时，先查状态和日志，暂停更换或移除安装包。升级失败时核对实际版本，恢复已验证的旧包和兼容配置后再启动。
+
+```powershell
+codex-bridge autostart disable
+codex-bridge stop
+npm install -g @devcodex/codex-bridge@1.2.0
+codex-bridge --version
+codex-bridge start
+codex-bridge doctor
+```
+
+启动后核对状态，复查宿主就绪和只读命令输出。使用独立配置文件时，仅实例命令附上原有 `--config` 路径，`--version` 不带路径。需要自启时，可再次运行 `codex-bridge autostart enable`。从源码版切换到 npm 安装版时，先在原仓库目录用 `npm run autostart -- disable` 和 `npm run stop`（使用原配置）取消自启并停止旧实例，再启动安装版。
+
+卸载 npm 安装版：
+
+```powershell
+codex-bridge autostart disable
+codex-bridge stop
+npm uninstall -g @devcodex/codex-bridge
+```
+
+保留 Bridge 数据目录（Windows 为 `%LOCALAPPDATA%\CodexBridge`，Ubuntu 为 `~/.local/share/CodexBridge`），以及要继续使用的独立配置、项目或产物目录。Codex CLI、Codex 历史和私有 Connector 独立管理。详见 [Windows 升级与移除指南](windows-workspace.md#升级和移除)。卸载失败时核对 npm 安装前缀与残留自启登记，保留数据目录。
+
+<a name="rollback"></a>
+
+### 历史 1.1.0 升级与回退示例
+
+以下示例只适用于标明的版本。其他版本请先看[支持矩阵](#stable)和[当前升级步骤](#npm-upgrade)。
+
+1. 记录当前可用安装版本、配置路径和设备身份，备份配置。停止前检查共用该 Bridge 的所有 Chat，确认没有在途 RPC 或待审批请求。结果未知的写入先按原生回执或历史核对。已启用自启时先取消登记，再用原有 `--config`（如适用）执行 `codex-bridge stop`；前台模式在原终端按 Ctrl+C。
+2. 安装已经核验的目标版本包。历史 1.1.0 的 npm 命令为 `npm install -g @devcodex/codex-bridge@1.1.0`。继续使用原配置和已保存的 Tunnel 凭据。省略 `threadReleaseThreshold` 时默认在 32 个接入时给出释放建议，Bridge 不会自动修改配置文件。
+3. 按原配置启动，用 `codex-bridge --version` 和 `codex-bridge status` 核对本机。通过 `codex_query` 调用 `bridge/status`，核对 `bridgeVersion`、包构建与清单 `sourceBase` 是否对应目标包、`deviceId` 是否一致、`epoch` 是否为新代次。刷新宿主工具清单，并为新 epoch 重新开卡。
+4. 回退前做同样的核对并停止实例。从可信 registry 或已验证的旧包恢复 1.0.6，例如 `npm install -g @devcodex/codex-bridge@1.0.6`。恢复配置备份；若只新增了 `threadReleaseThreshold`，也可移除该字段，因为 1.0.6 会拒绝未知配置字段。保留 Task Registry、原生 Codex 历史、已保存的 Tunnel 凭据和用户数据。使用兼容配置启动并重复身份检查，继续使用原 Connector 和凭据。
 
 <a name="history"></a>
 
