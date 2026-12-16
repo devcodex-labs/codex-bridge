@@ -6,6 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as pause } from 'node:timers/promises';
 import { readState, stateDirectory } from '../src/launcher/state.mjs';
+import { managedTabs } from './managed-tabs.mjs';
 
 const ownerPath = fileURLToPath(new URL('./managed-chrome.ps1', import.meta.url));
 const upstreamName = 'chrome-devtools-mcp';
@@ -260,7 +261,17 @@ async function stopUpstream(peer) {
   if (!await Promise.race([peer.exited, pause(1200, false, { ref: false })])) throw fail('upstream-stop-timeout');
 }
 
+// Only the local owner of the actual stdio stream can request a pause. No MCP method.
+const controls = new WeakMap();
+export async function pauseManagedPage(input, reference) {
+  const tabs = controls.get(input);
+  if (!tabs) throw fail('tab-unavailable');
+  return tabs.pause(reference);
+}
+
 async function relay(instance, input, output) {
+  const tabs = managedTabs(instance.directory);
+  controls.set(input, tabs);
   const authorizedPath = '/' + randomBytes(24).toString('hex');
   const gate = managedToolGate();
   const pending = new Map();
@@ -280,6 +291,10 @@ async function relay(instance, input, output) {
       if (entry.forwarded) gate.settle({ id: entry.id, error: {} });
     }
     entry.abort.abort();
+    if (entry.guard) {
+      if (entry.forwarded && !entry.settled) void entry.peer.exited.then(entry.guard.leave).catch(outputFailed);
+      else entry.guard.leave();
+    }
   }
   function failRequest(entry, error) {
     if (pending.get(entry.id) !== entry) return;
@@ -289,6 +304,8 @@ async function relay(instance, input, output) {
   function retire(peer, error) {
     if (upstream !== peer) return;
     upstream = undefined;
+    tabs.reset();
+    peer.probe?.resolve();
     peer.restore?.reject(error);
     for (const entry of pending.values()) {
       if (entry.peer === peer) failRequest(entry, error);
@@ -322,6 +339,38 @@ async function relay(instance, input, output) {
     service.listen(0, '127.0.0.1', resolve);
   });
 
+  async function pageTarget(peer, pageId) {
+    const probe = peer.probe = { id: randomBytes(24).toString('hex'), ...Promise.withResolvers() };
+    const timer = setTimeout(() => probe.resolve(), 3000);
+    try {
+      await writeLine(peer.child.stdin, JSON.stringify({ jsonrpc: '2.0', id: probe.id,
+        method: 'tools/call', params: { name: 'get_tab_id', arguments: { pageId } } }));
+      return await probe.promise;
+    } finally {
+      clearTimeout(timer);
+      peer.probe = undefined;
+    }
+  }
+
+  async function complete(entry, message) {
+    const result = message.result;
+    if (entry.method === 'tools/list' && Array.isArray(result?.tools)) {
+      result.tools = result.tools.filter(t => t.name !== 'get_tab_id');
+    }
+    if (entry.tool) {
+      const reconnect = result?.structuredContent?.reconnected;
+      const rows = result?.structuredContent?.pages;
+      gate.settle(message);
+      if (reconnect) tabs.reset();
+      else await entry.observe(result, id => pageTarget(entry.peer, id), rows).catch(() => {});
+      tabs.filter(result, rows, entry.guard.paused);
+    }
+    if (pending.get(entry.id) !== entry) return;
+    entry.settled = true;
+    release(entry);
+    await send(message);
+  }
+
   async function receive(peer) {
     try {
       for await (const frame of jsonLines(peer.child.stdout)) {
@@ -343,6 +392,10 @@ async function relay(instance, input, output) {
           return;
         }
         if (isResponse(message)) {
+          if (peer.probe?.id === message.id) {
+            peer.probe.resolve(!message.result?.isError && message.result?.structuredContent?.tabId);
+            continue;
+          }
           if (peer.restore?.id === message.id) {
             peer.restore.resolve(message);
             continue;
@@ -352,8 +405,8 @@ async function relay(instance, input, output) {
           if (entry.method === 'initialize' && typeof message.result?.protocolVersion === 'string') {
             handshake = { line: entry.initialize, id: entry.id, version: message.result.protocolVersion };
           }
-          if (entry.tool) gate.settle(message);
-          release(entry);
+          void complete(entry, message).catch(outputFailed);
+          continue;
         } else if (peer.restore) continue;
         await send(message).catch(outputFailed);
       }
@@ -383,7 +436,7 @@ async function relay(instance, input, output) {
   function startUpstream() {
     const child = spawn(process.execPath, [instance.browser.mcp,
       '--browserUrl=http://127.0.0.1:' + service.address().port + authorizedPath,
-      '--experimentalStructuredContent', '--no-usage-statistics', '--no-performance-crux'], { windowsHide: true, cwd: instance.directory,
+      '--experimentalStructuredContent', '--experimentalInteropTools', '--no-usage-statistics', '--no-performance-crux'], { windowsHide: true, cwd: instance.directory,
       env: environmentForUpstream(), stdio: ['pipe', 'pipe', 'pipe'] });
     child.stderr.resume();
     child.stdin.on('error', () => {});
@@ -403,6 +456,11 @@ async function relay(instance, input, output) {
 
   async function forward(entry, line, params) {
     try {
+      // Reserve before Windows ownership checks. A denied call is never queued for return.
+      if (entry.tool) {
+        if (params?.name === 'get_tab_id' || entry.task) throw fail('unsupported-tool');
+        entry.guard = tabs.reserve(upstream, params?.name, params?.arguments);
+      }
       if (retiring) await retiring;
       if (entry.abort.signal.aborted) return;
       const peer = upstream ?? startUpstream();
@@ -412,6 +470,8 @@ async function relay(instance, input, output) {
       if (entry.tool) {
         const signal = AbortSignal.any([AbortSignal.timeout(26000), entry.abort.signal]);
         entry.owner = await ensure(instance, signal);
+        if (entry.abort.signal.aborted) return;
+        entry.observe = await tabs.begin(entry.owner, peer, params?.name, params?.arguments);
         if (entry.abort.signal.aborted) return;
         gate.admit(entry.id, params?.name, peer.serial + ':' + entry.owner.key + ':' + entry.owner.endpoint, params?.arguments);
       }
@@ -455,6 +515,7 @@ async function relay(instance, input, output) {
         continue;
       }
       const { id, method } = message;
+      if (method === 'tools/call' && !rpcId(id)) continue;
       if (method === 'notifications/cancelled') {
         cancel(message, line);
         continue;
@@ -491,6 +552,8 @@ async function relay(instance, input, output) {
     return ended.signal.aborted ? 1 : 0;
   } finally {
     closing = true;
+    controls.delete(input);
+    tabs.reset();
     input.destroy();
     for (const entry of pending.values()) release(entry);
     if (upstream) retire(upstream, fail('upstream-closed'));

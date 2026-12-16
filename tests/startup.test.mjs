@@ -127,7 +127,7 @@ test('source deployment snapshot releases only approval helper bytes matching th
   assert.equal((await readDeployment(root)).approvalHelper, undefined);
 });
 
-test('source deployment identity includes both managed Chrome scripts', async t => {
+test('source deployment identity includes all managed Chrome scripts', async t => {
   const fixture = await realpath(await mkdtemp(join(tmpdir(), 'codex-bridge-managed-source-')));
   t.after(() => rm(fixture, { recursive: true, force: true }));
   const git = (...args) => {
@@ -155,7 +155,7 @@ test('source deployment identity includes both managed Chrome scripts', async t 
   git('commit', '-qm', 'Isolated managed source fixture');
   const clean = (await readDeployment(fixture)).build;
   assert.equal(clean.state, 'clean');
-  for (const name of ['managed-chrome.mjs', 'managed-chrome.ps1']) {
+  for (const name of ['managed-chrome.mjs', 'managed-chrome.ps1', 'managed-tabs.mjs']) {
     const file = join(fixture, 'scripts', name);
     const bytes = await readFile(file);
     await writeFile(file, Buffer.concat([bytes, Buffer.from('\n# isolated alteration\n')]));
@@ -288,7 +288,7 @@ test('N01 staged package identity checks files and resolved dependency versions 
       await writeFile(identity, manifestBytes);
     }
   });
-  for (const name of ['managed-chrome.mjs', 'managed-chrome.ps1']) {
+  for (const name of ['managed-chrome.mjs', 'managed-chrome.ps1', 'managed-tabs.mjs']) {
     const script = join(stage, 'scripts', name);
     assert.ok(JSON.parse(manifestBytes).files['scripts/' + name]);
     await rename(script, script + '.absent');

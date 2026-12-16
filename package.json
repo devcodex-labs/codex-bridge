@@ -75,6 +75,7 @@
     "scripts/local-approval.ps1",
     "scripts/managed-chrome.mjs",
     "scripts/managed-chrome.ps1",
+    "scripts/managed-tabs.mjs",
     "src/app-server.mjs",
     "src/approval.html",
     "src/approvals.mjs",

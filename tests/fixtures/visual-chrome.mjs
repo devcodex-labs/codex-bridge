@@ -51,11 +51,11 @@ export async function isolatedChrome() {
   function close() {
     return shutting ??= (async () => {
       if (socket?.readyState === 1) {
-        try { socket.send(JSON.stringify({ id: ++sequence, method: 'Browser.close' })); } catch {}
+        try { await send('Browser.close', {}, null); } catch {}
         socket.close();
       }
       fail();
-      if (child?.pid && !await Promise.race([exited, delay(2500, false, { ref: false })])) {
+      if (child?.pid && !await Promise.race([exited, delay(8000, false, { ref: false })])) {
         child.kill(); // Only the still-owned child handle, never a discovered PID.
         requireMatch(await Promise.race([exited, delay(2000, false, { ref: false })]));
       }

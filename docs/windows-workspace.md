@@ -360,6 +360,8 @@ Chrome 检查沿用 N03。临时 npm `_npx` 缓存可能被清理。入口丢失
 
 已配置托管 `chrome_dedicated` 时，正常 `npm run start` 即可观察同轮标签关联。任务用新的 `isolatedContext` 调用 `new_page`，再对该页的明确 `pageId` 调用 `take_snapshot`。若原生事件保留适配器元数据，`codex_receive`（`detail: "all"`）的 `item/completed` 可在 `params.item.pageObservation` 显示 `created` 或 `sameTab`，仅关联本轮最近一次创建。适配器内部的结构化响应计入 8 MiB 限制。缺少标记时关联未知。同一标签可以换文档，标记无法证明页面安全、独占或本人授权。Bridge 不开放远程接管。
 
+托管转发器提供进程内的 `pauseManagedPage`，仅限本连接新建的独立单页，创建后 60 秒内可交出一次。所有转发器需使用同一受保护注册目录和新版代码。各连接的 `pageId` 可以不同。转发器核对 Chrome 标签、上下文和文档代次，用短期 `.managed-tab.*` 文件协调在途调用。有冲突即拒绝，不排队重放。暂停期间，`list_pages` 仅列出已核实的其他上下文页面。可显式选择和读写这些页面，也可用 `background: true` 在默认或全新上下文开页。目标不明、抢前台、跨页影响不明的调用会被拒绝。交还、断开或到期释放，换文档使原凭据失效。此内部接口没有开放给模型，不授予人工操作权限，不约束外部 CDP 客户端。
+
 使用新建的私有目录、未占用的回环端口，以及临时 npm 缓存之外已批准安装的 Chrome DevTools MCP 1.14.0。明确选择迁移前先保留原条目与 Profile。新 Profile 从空白开始，既有登录状态不会自动导入。目录及计划任务仅授权当前 Windows 用户、SYSTEM 和管理员。使用此模式需要信任本机的 CDP 访问边界。
 
 ```powershell

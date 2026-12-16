@@ -1633,6 +1633,11 @@ async function reportFixture(t, task, api = protocol) {
 }
 
 if (process.env.npm_lifecycle_event === 'test:visual') {
+  test('managed page evidence across two independent Chrome MCP peers',
+    { skip: !process.env.CHROME_DEVTOOLS_MCP_TEST_BIN }, async t => {
+      const { checkPeers } = await import('./fixtures/visual-peers.mjs');
+      await checkPeers(t);
+    });
   test('managed page evidence with installed MCP, same URL and same-document return',
     { skip: !process.env.CHROME_DEVTOOLS_MCP_TEST_BIN }, async t => {
       const { checkInstalled } = await import('./fixtures/visual-mcp.mjs');
