@@ -1346,7 +1346,10 @@ test('progress requires the exact verified Turn and projects native events witho
 
 async function progressSdk(t, bridge, approvalHtml, registry, handoffs) {
   const deviceRouting = bridge.deviceId && { deviceId: bridge.deviceId };
-  const server = buildMcp(bridge, undefined, approvalHtml, '<script>const reportVersion = 0;</script>', registry, deviceRouting, undefined, handoffs);
+  const pages = ['test:visual', 'test:page:native'].includes(process.env.npm_lifecycle_event);
+  const server = buildMcp(bridge, undefined, approvalHtml, pages ? await readFile(new URL('../src/progress.html', import.meta.url), 'utf8') :
+    '<script>const reportVersion = 0;</script>', registry, deviceRouting, undefined, handoffs,
+    pages ? await readFile(new URL('../src/page.html', import.meta.url), 'utf8') : undefined);
   const client = new Client({ name: 'progress-review', version: '1.0.0' });
   const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
   await server.connect(serverSide);
@@ -1354,6 +1357,7 @@ async function progressSdk(t, bridge, approvalHtml, registry, handoffs) {
   t.after(async () => { await client.close(); await server.close(); });
   return {
     version: client.getServerVersion().version,
+    client,
     instructions: client.getInstructions(),
     registry: args => client.callTool({ name: 'codex_task_registry', arguments: args }),
     handoffRead: args => client.callTool({ name: 'codex_handoff_read', arguments: args }),
@@ -1632,7 +1636,17 @@ async function reportFixture(t, task, api = protocol) {
   return { ...f, sdk, scope, arm, finish, open, check, startTurn, binding, handoffs };
 }
 
-if (process.env.npm_lifecycle_event === 'test:visual') {
+if (['test:visual', 'test:page:native'].includes(process.env.npm_lifecycle_event)) {
+  test('managed page evidence from isolated native App Server with local model transcript',
+    { skip: !process.env.CHROME_DEVTOOLS_MCP_TEST_BIN || !process.env.PAGE_TEST_CODEX }, async t => {
+      const { checkPeers } = await import('./fixtures/visual-peers.mjs');
+      await checkPeers(t, { native: progressSdk });
+    });
+  test('managed page evidence through the waiting tool, live card and original page',
+    { skip: !process.env.CHROME_DEVTOOLS_MCP_TEST_BIN }, async t => {
+      const { checkPeers } = await import('./fixtures/visual-peers.mjs');
+      await checkPeers(t, await reportFixture(t));
+    });
   test('managed page evidence across two independent Chrome MCP peers',
     { skip: !process.env.CHROME_DEVTOOLS_MCP_TEST_BIN }, async t => {
       const { checkPeers } = await import('./fixtures/visual-peers.mjs');

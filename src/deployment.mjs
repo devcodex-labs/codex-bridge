@@ -31,6 +31,7 @@ const approvalHelperFile = 'scripts/local-approval.ps1';
 const files = [
   'package.json', 'package-lock.json', 'config.example.json', 'scripts/cli.mjs', 'scripts/chrome-doctor.mjs', approvalHelperFile,
   'scripts/managed-chrome.mjs', 'scripts/managed-chrome.ps1', 'scripts/managed-tabs.mjs',
+  'scripts/page-disclosure.mjs', 'scripts/page-request.mjs', 'src/page-channel.mjs', 'src/page.html',
   'src/launcher/commands.mjs',
   'src/launcher/config-schema.mjs',
   'src/launcher/config.mjs',
@@ -288,6 +289,7 @@ async function readPackage(directory) {
     sourceBase: shape ? manifest.sourceBase : null, sha256: sha, dependencies: deps.state,
     packageFiles: !shape ? 'unknown' : filesMatch ? 'match' : 'mismatch' }),
   approvalHtml: snapshot.get('src/approval.html')?.toString('utf8'),
+  pageHtml: snapshot.get('src/page.html')?.toString('utf8'),
   progressHtml: snapshot.get('src/progress.html')?.toString('utf8'),
   admissionsHtml: snapshot.get('src/thread-admissions.html')?.toString('utf8'),
   approvalHelper: state === 'package-match' ? snapshot.get(approvalHelperFile)?.toString('base64') : undefined };
@@ -309,6 +311,7 @@ export async function readDeployment(directory = root, { installed = false } = {
     : !complete || !git ? 'unknown' : git.dirty ? 'dirty' : 'clean';
   return { build: Object.freeze({ state, commit: git?.commit ?? null, sha256: sha, dependencies: deps.state }),
     approvalHtml: snapshot.get('src/approval.html')?.toString('utf8'),
+    pageHtml: snapshot.get('src/page.html')?.toString('utf8'),
     progressHtml: snapshot.get('src/progress.html')?.toString('utf8'),
     admissionsHtml: snapshot.get('src/thread-admissions.html')?.toString('utf8'),
     approvalHelper: git?.approvalHelper };

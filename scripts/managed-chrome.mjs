@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { setTimeout as pause } from 'node:timers/promises';
 import { readState, stateDirectory } from '../src/launcher/state.mjs';
 import { managedTabs } from './managed-tabs.mjs';
+import { pageRequests, pageTool } from './page-request.mjs';
 
 const ownerPath = fileURLToPath(new URL('./managed-chrome.ps1', import.meta.url));
 const upstreamName = 'chrome-devtools-mcp';
@@ -304,6 +305,7 @@ async function relay(instance, input, output) {
   function retire(peer, error) {
     if (upstream !== peer) return;
     upstream = undefined;
+    pages.reset();
     tabs.reset();
     peer.probe?.resolve();
     peer.restore?.reject(error);
@@ -334,6 +336,7 @@ async function relay(instance, input, output) {
       } catch { response.writeHead(503).end(); }
     });
   service.maxConnections = 4;
+  const pages = pageRequests(service, tabs);
   await new Promise((resolve, reject) => {
     service.once('error', reject);
     service.listen(0, '127.0.0.1', resolve);
@@ -355,14 +358,17 @@ async function relay(instance, input, output) {
   async function complete(entry, message) {
     const result = message.result;
     if (entry.method === 'tools/list' && Array.isArray(result?.tools)) {
-      result.tools = result.tools.filter(t => t.name !== 'get_tab_id');
+      result.tools = result.tools.filter(t => t.name !== 'get_tab_id' && t.name !== pageTool.name);
+      result.tools.push(pageTool);
     }
     if (entry.tool) {
       const reconnect = result?.structuredContent?.reconnected;
       const rows = result?.structuredContent?.pages;
       gate.settle(message);
-      if (reconnect) tabs.reset();
-      else await entry.observe(result, id => pageTarget(entry.peer, id), rows).catch(() => {});
+      if (reconnect) { pages.reset(); tabs.reset(); }
+      else if (await entry.observe(result, id => pageTarget(entry.peer, id), rows).catch(() => false)) {
+        pages.offer(result._meta['codexBridge/page']);
+      }
       tabs.filter(result, rows, entry.guard.paused);
     }
     if (pending.get(entry.id) !== entry) return;
@@ -456,6 +462,12 @@ async function relay(instance, input, output) {
 
   async function forward(entry, line, params) {
     try {
+      if (entry.handoff) {
+        const result = await pages.wait(params.arguments, entry.abort.signal);
+        if (pending.get(entry.id) !== entry) return;
+        release(entry);
+        return send({ jsonrpc: '2.0', id: entry.id, result });
+      }
       // Reserve before Windows ownership checks. A denied call is never queued for return.
       if (entry.tool) {
         if (params?.name === 'get_tab_id' || entry.task) throw fail('unsupported-tool');
@@ -531,8 +543,9 @@ async function relay(instance, input, output) {
           await send(rejection(entry, fail(entry.tool && activeTool ? 'tool-in-progress' : 'too-many-requests')));
           continue;
         }
+        entry.handoff = entry.tool && !entry.task && message.params?.name === pageTool.name;
         pending.set(id, entry);
-        if (entry.tool) activeTool = entry;
+        if (entry.tool && !entry.handoff) activeTool = entry;
         void forward(entry, line, message.params);
       } else if (upstream && !upstream.restore) {
         if (method === 'notifications/initialized' && handshake) initialized = line;
@@ -553,6 +566,7 @@ async function relay(instance, input, output) {
   } finally {
     closing = true;
     controls.delete(input);
+    pages.reset();
     tabs.reset();
     input.destroy();
     for (const entry of pending.values()) release(entry);

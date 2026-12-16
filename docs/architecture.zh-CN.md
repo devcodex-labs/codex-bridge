@@ -44,6 +44,7 @@ flowchart TD
 | --- | ---: | ---: | ---: |
 | v1.1.2 标签 | 17 | 4 | 3 |
 | 源码候选 | 20 | 5 | 4 |
+| 含 Windows 原页交接 | 22 | 6 | 5 |
 
 候选新增 `codex_handoff_read`、`codex_handoff_save`、仅 App 可用的 `codex_progress_report` 及 `progress-v2.html` 资源。实际清单取决于设备路由、登记与交接能力、卡片模板、原生提问支持和本机审批条件。客户端还能限制调用。用 `codex_query` 成功查询 `bridge/status` 可验证读取，启动任务还需 `codex_call` 权限。原生事件为范围内的回查提供数据。Bridge 没有提供 MCP Events 订阅或自动派发后继轮次的能力。
 
@@ -65,7 +66,7 @@ R20-B1 是 Bridge 自身契约。Bridge 传递并固定本机支持的沙箱、�
 
 Chrome MCP 工具由原生 Codex 发现和执行。Bridge 为 Dedicated 和 Headless 提供选择建议，并复用 Windows doctor 核对本机清单。原生 MCP 状态与工具 RPC 未加入公开允许列表。doctor 用 `codex mcp list --json` 核对固定入口的本地元数据，不启动浏览器或检查 profile。分别核实浏览器所在环境、配置、入口是否存在、原生工具发现及实例运行情况。用页面结果核对指定操作是否成功，单列登录要求等站点限制。用户已有条目优先。[本机配置预览](windows-workspace.md#可选-chrome-mcp)
 
-`npm run test:visual` 仅在隔离的 Windows Chrome 中检查临时离线文档。卡片和操作只用于测试，正常启动不提供可视化控制。托管进程的身份无法证明某个标签页属于原任务，或该任务有权分享页面。
+Windows 托管 Dedicated 可在原轮明确交出公开 HTTP(S) 单页时打开 `codex_page_card`，由 `page.html` 调用仅供组件的 `codex_page_action`。`npm run test:visual` 使用隔离 Chrome 和模拟宿主。参见 [Windows 使用条件](windows-workspace.md)。
 
 ## Thread、事件和审批
 
@@ -123,7 +124,7 @@ Chrome MCP 工具由原生 Codex 发现和执行。Bridge 为 Dedicated 和 Head
 
 ### 自动请求汇报结果
 
-本源码候选在全部集成启用时注册 20 个工具和 4 个资源。原 `ui://codex-bridge/progress.html` 仍为手动模式。开卡改用 `ui://codex-bridge/progress-v2.html`。两个资源共用包内 HTML，以固定内部标识区分能力，只有 v2 支持通知协议 1。数据或元数据缺失、不匹配、文本消息或权限不可用时保留手动路径。客户端实际表现仍待验证。
+本源码候选在全部集成启用时注册 22 个工具和 5 个资源。原 `ui://codex-bridge/progress.html` 仍为手动模式。开卡改用 `ui://codex-bridge/progress-v2.html`。两个资源共用包内 HTML，以固定内部标识区分能力，只有 v2 支持通知协议 1。数据或元数据缺失、不匹配、文本消息或权限不可用时保留手动路径。客户端实际表现仍待验证。
 
 仅在用户偏好允许且符合上述开卡条件的新异步任务上，宿主为唯一新卡自动传入 `autoReport: {version: 1}`。历史查看、已有卡、同步任务或用户拒绝时省略。自动模式须绑定原 `epoch`、`threadId`、`turnId`、`expectedDeviceId` 和 `expectedAdmissionGeneration`。适用时原样携带含绑定修订的 `task`，不得删除或替换。Bridge 核对规范目录、设备、主 Thread、有效绑定修订、最近 Turn 或匹配的交接证据及未决操作。纯原生任务无需新增登记。登记读取不能锁定其他进程。
 

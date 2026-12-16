@@ -147,7 +147,7 @@ async function main() {
     return;
   }
   if (args.length || !process.send) throw new Error('Usage: codex-bridge start or codex-bridge start --foreground');
-  const { build, approvalHtml, progressHtml, admissionsHtml, approvalHelper, installed } = await requireDeployment();
+  const { build, approvalHtml, progressHtml, pageHtml, admissionsHtml, approvalHelper, installed } = await requireDeployment();
   const signal = AbortSignal.timeout(10000);
   const input = await new Promise((resolve, reject) => {
     process.once('message', resolve);
@@ -267,11 +267,12 @@ async function main() {
     if (shutdown) { await shutdown; return; }
     const verified = await readDeployment(undefined, { installed });
     if (JSON.stringify(verified.build) !== JSON.stringify(build) || verified.approvalHtml !== approvalHtml ||
-        verified.progressHtml !== progressHtml || verified.admissionsHtml !== admissionsHtml) {
+        verified.pageHtml !== pageHtml || verified.progressHtml !== progressHtml || verified.admissionsHtml !== admissionsHtml) {
       throw new Error('Could not verify a stable Bridge deployment during startup. Retry after the checkout or install finishes.');
     }
     http = await startMcp({ capture: () => controller.capture(), token, port: config.port,
-      approvalHtml, progressHtml, admissionsHtml, taskRegistry: createTaskRegistry({ dataRoot: root, directory: boundary.directory, sanitize, deviceId }),
+      approvalHtml, progressHtml, pageHtml: process.platform === 'win32' ? pageHtml : undefined,
+      admissionsHtml, taskRegistry: createTaskRegistry({ dataRoot: root, directory: boundary.directory, sanitize, deviceId }),
       taskHandoffs: deviceId && handoffModule.createTaskHandoffs({ dataRoot: root, isCurrentDirectory: boundary.isCurrentDirectory, sanitize, deviceId }),
       deviceRouting: deviceId && { deviceId, directory: boundary.directory, defaultCwd: boundary.roots[0], sanitize } });
     if (shutdown) { http.close(); http.closeAllConnections(); await shutdown; return; }

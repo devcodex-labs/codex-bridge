@@ -64,7 +64,7 @@ export async function setup(t, browser, markup = '<title>Build</title><main><h1>
     state = 'checking';
     try {
       if (await page.image(false, guard) !== frame.data) deny();
-      await page.expand({ x, y }, expires, () => {
+      await page.select({ x, y }, expires, () => {
         guard();
         if (signal?.aborted) deny();
         state = 'unknown'; // Spend before dispatch. Never retry an uncertain write.

@@ -1,6 +1,8 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { bindDisclosure } from './page-disclosure.mjs';
+import { pageCallMs } from '../src/page-channel.mjs';
 
 const fail = () => { throw new Error('managed-tab-unavailable'); };
 const hash = value => createHash('sha256').update(value).digest('hex').slice(0, 32);
@@ -42,9 +44,11 @@ function alive(pid) {
   catch (error) { return error.code !== 'ESRCH'; }
 }
 
-// Only use an already attested browser socket. No script execution or page content.
-async function inspect(endpoint, tabId, before) {
+// Only use an already attested browser socket. A disclosure session is opened
+// only after takeover, on the original isolated document.
+async function inspect(endpoint, tabId, before, use, signal) {
   const socket = new WebSocket(endpoint);
+  signal?.addEventListener('abort', () => socket.close(), { once: true });
   let sequence = 0;
   try {
     return await new Promise((resolve, reject) => {
@@ -83,7 +87,11 @@ async function inspect(endpoint, tabId, before) {
           const { frameTree } = await read('Page.getFrameTree', {}, sessionId);
           const { id, loaderId } = frameTree.frame;
           if (id !== targetId || !loaderId) fail();
-          resolve({ context, document: hash(JSON.stringify([tabId, targetId, loaderId])) });
+          const proof = { context, document: hash(JSON.stringify([tabId, targetId, loaderId])) };
+          if (!use) return resolve(proof);
+          clearTimeout(timeout);
+          resolve(await use(proof, { targetId, loaderId, context,
+            send: (method, params) => read(method, params, sessionId) }));
         } catch (error) { reject(error); }
         finally { clearTimeout(timeout); }
       };
@@ -146,7 +154,19 @@ export function managedTabs(directory) {
         const scope = hash(endpoint + ':' + context);
         if (known.size >= 64) known.delete(known.keys().next().value);
         known.set(pageId, { scope });
-        if (created) offer = { ...created, endpoint, scope, document, tabId, peer, expires: Date.now() + 60000 };
+        if (created) {
+          // A fresh browser context and an exact initial URL are both necessary.
+          // Neither a redirect nor a pre-existing tab may be substituted.
+          const url = URL.parse(args.url);
+          let digest;
+          if (url && ['https:', 'http:'].includes(url.protocol) && url.href.length <= 2048 &&
+              !url.username && !url.password && !url.search && !url.hash &&
+              !/login|signin|password|oauth|account|auth|checkout|payment|token/i.test(decodeURIComponent(url.pathname))) {
+            digest = createHash('sha256').update(url.href).digest('hex');
+          }
+          offer = { ...created, endpoint, scope, document, tabId, peer, digest, expires: Date.now() + 60000 };
+          return Boolean(digest);
+        }
       };
     },
     filter(result, rows, paused) {
@@ -159,16 +179,20 @@ export function managedTabs(directory) {
       }
       result.content = [{ type: 'text', text: text.join('\n') }];
     },
-    // Process-private, pause only. Neither the tag nor the lease authorizes a click.
-    async pause({ pageId, tag }) {
+    // The legacy process-private pause does not expose the disclosure session.
+    async pause({ pageId, tag }, handoff = false) {
       const page = offer;
       if (!page || page.pageId !== pageId || page.tag !== tag || held || Date.now() >= page.expires ||
           known.get(pageId)?.scope !== page.scope) fail();
+      if (handoff && !page.digest) fail();
+      if (handoff) page.expires = Date.now() + pageCallMs;
+      const stop = new AbortController();
       const marker = enter(directory, page.scope, page.expires, page.peer.child.pid);
       offer = undefined;
       const release = () => {
         if (held !== lease) return false;
         held = undefined;
+        stop.abort();
         clearTimeout(timer);
         marker.leave();
         return true;
@@ -181,7 +205,17 @@ export function managedTabs(directory) {
         release();
         return false;
       };
-      const lease = held = Object.freeze({ release, current });
+      const guard = () => {
+        if (held !== lease || !marker.present() || Date.now() >= page.expires) fail();
+      };
+      const use = fn => inspect(page.endpoint, page.tabId, [], async (proof, browser) => {
+        guard();
+        if (proof.document !== page.document || hash(page.endpoint + ':' + proof.context) !== page.scope) fail();
+        const view = await bindDisclosure(browser, { loaderId: browser.loaderId, digest: page.digest });
+        guard();
+        await fn(view, guard);
+      }, stop.signal);
+      const lease = held = Object.freeze({ release, current, ...(handoff && { use }) });
       const timer = setTimeout(release, Math.max(0, page.expires - Date.now())).unref();
       if (!await current()) fail();
       return lease;

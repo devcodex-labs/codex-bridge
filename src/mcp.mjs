@@ -85,7 +85,7 @@ const tools = [
     'Never request or disclose credentials in native questions or text fallback. For an approval, acceptance requires independent local human confirmation. No persistent or elevated permission grants.',
     z.object({ epoch: id, threadId: id, requestHandle: id, result: params.optional(), error: params.optional() }).strict()]
 ];
-export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRegistry, deviceRouting, admissionsHtml, taskHandoffs) {
+export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRegistry, deviceRouting, admissionsHtml, taskHandoffs, pageHtml) {
   const mcp = new McpServer({ name: 'codex-bridge', version: bridgeVersion }, {
     instructions: collaborationInstructions({ deviceRouting, taskRegistry, progressHtml })
   });
@@ -199,7 +199,43 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
     }, wrap((epoch, { action, ...request }) => action === 'list' ? list(epoch, request) : bridge.releaseResource({ epoch, action, ...request })));
   }
   const reportStores = hasHandoffs ? { registry: taskRegistry, handoffs: taskHandoffs } : undefined;
-  const upgraded = progressHtml?.replace('const reportVersion = 0;', 'const reportVersion = 1;');
+  if (pageHtml && deviceRouting && bridge.pageCard) {
+    const uri = 'ui://codex-bridge/page.html';
+    mcp.registerResource('codex-page', uri, { mimeType: appMimeType }, async () => ({
+      contents: [{ uri, mimeType: appMimeType, text: pageHtml }]
+    }));
+    const scope = { ...progressScope, expectedDeviceId: deviceIdentifier, expectedAdmissionGeneration: id, requestId: z.uuidv4() };
+    const controls = { ticket: z.string().regex(/^[A-Za-z0-9_-]{43}$/), action: z.enum(['take','select','return','cancel']),
+      x: z.number().int().nonnegative().optional(), y: z.number().int().nonnegative().optional() };
+    for (const app of [false, true]) {
+      mcp.registerTool(app ? 'codex_page_action' : 'codex_page_card', {
+        description: app ? 'Page card only. Consume one step of this handoff. Never retry.' :
+          'Open once for the original authorized public document using pageRequest.scope from codex_receive. Windows managed chrome_dedicated only. Have the original Turn call handoff_page after new_page with a fresh isolatedContext. No private data or login. Only the person should operate the card.',
+        inputSchema: z.strictObject(app ? { ...scope, ...controls } : scope),
+        _meta: { ui: app ? { visibility: ['app'] } : { resourceUri: uri } },
+        annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }
+      }, async args => {
+        try {
+          checkDevice(args.expectedDeviceId);
+          if (args.action === 'select' ? args.x === undefined || args.y === undefined :
+            args.x !== undefined || args.y !== undefined) throw new Error();
+          const { state, token, ...context } = await bridge.pageCard(args);
+          return { ...envelope({ state }), ...(token && { _meta: { 'codexBridge/pageCard': { ...context, ticket: token } } }) };
+        } catch { return rejected(); }
+      });
+    }
+  }
+  let upgraded = progressHtml?.replace('const reportVersion = 0;', 'const reportVersion = 1;');
+  // Both resources run the same local panel. Share the progress card's
+  // authenticated host channel rather than embedding another iframe.
+  if (upgraded && pageHtml && deviceRouting && bridge.pageCard) {
+    const panel = pageHtml.match(/<section id="pagePanel"[\s\S]+?<\/section>/)?.[0];
+    const script = pageHtml.match(/function mountPage\(call\)[\s\S]+?(?=\/\/ End shared panel)/)?.[0];
+    if (!panel || !script) throw new Error('Invalid page component');
+    upgraded = upgraded.replace("default-src 'none';", "default-src 'none'; img-src data:;")
+      .replace('<!-- page-panel -->', () => panel)
+      .replace('// Shared page controls', () => script);
+  }
   if (progressHtml) {
     mcp.registerResource('codex-progress-card', progressUi, { mimeType: appMimeType }, async () => ({
       contents: [{ uri: progressUi, mimeType: appMimeType, text: progressHtml }]
@@ -312,7 +348,7 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
           const link = task && hasHandoffs && expectedDeviceId && native.expectedAdmissionGeneration && taskHandoffs.progress
             ? { task, expectedDeviceId, read: taskHandoffs.progress }
             : task ? { unavailable: true } : undefined;
-          const enabled = reportCheck || (autoReport && upgraded !== progressHtml);
+          const enabled = reportCheck || (autoReport && progressHtml?.includes('const reportVersion = 0;'));
           const prefixOnly = !enabled && !!(expectedDeviceId && native.expectedAdmissionGeneration && native.continuation);
           const result = await bridge.progress(native, link, enabled || prefixOnly
             ? { args, stores: reportStores, prefixOnly } : undefined);
@@ -338,6 +374,8 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
               tool: kind === 'question' ? 'codex_interaction_card' : 'codex_approval_card',
               turnId, scope: { epoch: args.epoch, threadId, requestHandle, ...(kind === 'question' && { turnId }) } }];
           });
+          if (pageHtml && result.pageRequest) cards.push({ ...result.pageRequest, kind: 'page', view: 'page',
+            turnId: result.pageRequest.scope.turnId });
           if (cards.length) result = { ...result, cards };
         }
         return envelope(result);
@@ -361,7 +399,7 @@ async function body(req) {
   return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks, size)));
 }
 // MCP exchanges own only their SDK transport, never the native connection or Thread.
-export async function startMcp({ bridge, capture = () => ({ bridge }), token, port = 8765, approvalHtml, progressHtml, admissionsHtml, taskRegistry, deviceRouting, makeServer, taskHandoffs }) {
+export async function startMcp({ bridge, capture = () => ({ bridge }), token, port = 8765, approvalHtml, progressHtml, admissionsHtml, taskRegistry, deviceRouting, makeServer, taskHandoffs, pageHtml }) {
   if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{32,128}$/.test(token)) throw new Error('Independent random loopback token required');
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('Invalid port');
   let active = 0;
@@ -384,7 +422,7 @@ export async function startMcp({ bridge, capture = () => ({ bridge }), token, po
       const generation = makeServer ? null : capture();
       const parsed = await body(req);
       if (res.destroyed) return;
-      mcp = makeServer ? makeServer() : buildMcp(generation.bridge, generation.queryStatus, approvalHtml, progressHtml, taskRegistry, deviceRouting, admissionsHtml, taskHandoffs);
+      mcp = makeServer ? makeServer() : buildMcp(generation.bridge, generation.queryStatus, approvalHtml, progressHtml, taskRegistry, deviceRouting, admissionsHtml, taskHandoffs, pageHtml);
       const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
       await mcp.connect(transport);
       if (res.destroyed) { await mcp.close(); return; }

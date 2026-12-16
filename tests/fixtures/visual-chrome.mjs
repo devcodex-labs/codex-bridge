@@ -1,5 +1,5 @@
 // A private, disposable Windows Chrome. No caller-supplied executable, profile or endpoint.
-import { createHash } from 'node:crypto';
+import { bindDisclosure as bind } from '../../scripts/page-disclosure.mjs';
 import { execFile, spawn } from 'node:child_process';
 import { mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -13,7 +13,7 @@ const owned = new WeakSet();
 function requireMatch(ok) { if (!ok) throw unavailable(); }
 
 // Isolated test transport only. Never exposed by MCP.
-export async function isolatedChrome() {
+export async function isolatedChrome(highDpi = false) {
   requireMatch(process.platform === 'win32' && typeof WebSocket === 'function');
   const exe = path.join(process.env.ProgramFiles, 'Google/Chrome/Application/chrome.exe');
   const shell = path.join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe');
@@ -66,6 +66,7 @@ export async function isolatedChrome() {
   let stage = 'launch';
   try {
     child = spawn(exe, ['--headless=new', '--user-data-dir=' + profile, '--remote-debugging-address=127.0.0.1',
+      ...(highDpi ? ['--force-device-scale-factor=1.5', '--window-size=1440,900'] : []),
       '--remote-debugging-port=0', '--no-first-run', '--no-default-browser-check', '--disable-background-networking',
       '--disable-component-update', '--disable-default-apps', '--disable-sync', '--disable-extensions',
       '--disable-crash-reporter', '--disable-domain-reliability', '--no-proxy-server', '--metrics-recording-only',
@@ -154,90 +155,7 @@ export async function isolatedChrome() {
   }
 }
 
-// Inspect only the already-open public document entrusted by the local page owner.
-// The card never supplies a URL, target, expression, selector or debugging address.
-function disclosure() {
-  const summary = document.querySelector('details > summary'), section = summary?.parentElement;
-  const safe = new Set(['HTML', 'HEAD', 'TITLE', 'BODY', 'MAIN', 'H1', 'H2', 'P', 'UL', 'LI', 'DETAILS', 'SUMMARY']);
-  if (!section || section.open || document.querySelectorAll('summary,details').length !== 2 ||
-      [...document.querySelectorAll('*')].some(node => !safe.has(node.tagName) || node.attributes.length)) throw Error();
-  const original = document.documentElement.outerHTML;
-  const box = () => {
-    const { x, y, width, height } = summary.getBoundingClientRect();
-    return [x, y, width, height];
-  };
-  const bounds = box();
-  let opened;
-  return { bounds, inspect(done, point, deadline) {
-    if (document.visibilityState !== 'visible' || window !== top || frames.length ||
-        innerWidth !== 360 || innerHeight !== 240 || devicePixelRatio !== 1 || visualViewport.scale !== 1 ||
-        scrollX || scrollY || document.documentElement.outerHTML !== (done ? opened : original) ||
-        !summary.isConnected || section.open !== done || box().some((v,i) => v !== bounds[i])) throw Error();
-    if (point) {
-      if (done || opened || document.elementFromPoint(point.x, point.y) !== summary || Date.now() >= deadline) throw Error();
-      summary.click();
-      if (!section.open) throw Error();
-      opened = document.documentElement.outerHTML;
-    }
-    return section.open;
-  } };
-}
-
-export async function bindDisclosure(browser, { loaderId, digest }) {
-  requireMatch(owned.delete(browser) && loaderId && /^[a-f0-9]{64}$/.test(digest));
-  const { send, targetId } = browser;
-  async function verify() {
-    const { frameTree: { frame, childFrames } } = await send('Page.getFrameTree');
-    requireMatch(frame.id === targetId && frame.loaderId === loaderId && !childFrames?.length &&
-      frame.url.length < 32768 && frame.url.startsWith('data:text/html;base64,') &&
-      createHash('sha256').update(frame.url).digest('hex') === digest);
-    const pages = (await send('Target.getTargets')).targetInfos.filter(t => t.type === 'page' &&
-      (!browser.context || t.browserContextId === browser.context));
-    requireMatch(pages.length === 1 && pages[0].targetId === targetId);
-  }
-  await verify();
-  const { executionContextId } = await send('Page.createIsolatedWorld', { frameId: targetId, worldName: 'handoff' });
-  const { result: { objectId }, exceptionDetails } = await send('Runtime.evaluate', {
-    contextId: executionContextId, expression: '(' + disclosure + ')()'
-  });
-  // CDP also assigns object IDs to exceptions. Never inspect them as a page handle.
-  if (exceptionDetails || !objectId) throw new Error('Visual handoff unavailable');
-  const call = async (functionDeclaration, ...args) => {
-    const result = await send('Runtime.callFunctionOn', { objectId, functionDeclaration,
-      arguments: args.map(value => ({ value })), returnByValue: true });
-    requireMatch(!result.exceptionDetails);
-    return result.result.value;
-  };
-  const bounds = await call('function(){return this.bounds}');
-  requireMatch(Array.isArray(bounds) && bounds.length === 4);
-  const [x, y, width, height] = bounds;
-  requireMatch(bounds.every(Number.isFinite) && x >= 0 && y >= 0 && width > 0 && height > 0 &&
-    x + width <= 360 && y + height <= 240);
-  const inspect = (done, ...args) => call('function(...a){return this.inspect(...a)}', done, ...args);
-  return {
-    bounds,
-    async validate() {
-      await verify();
-      requireMatch(await inspect(false) === false);
-    },
-    async image(done, guard) {
-      await verify();
-      requireMatch(await inspect(done) === done);
-      guard();
-      const { data } = await send('Page.captureScreenshot', { format: 'png', fromSurface: true,
-        clip: { x: 0, y: 0, width: 360, height: 240, scale: 1 } });
-      await verify();
-      requireMatch(await inspect(done) === done && data.length <= 65536);
-      const png = Buffer.from(data, 'base64');
-      requireMatch(png.readUInt32BE(16) === 360 && png.readUInt32BE(20) === 240);
-      guard();
-      return data;
-    },
-    async expand(point, deadline, consume) {
-      await verify();
-      consume();
-      // Never dispatch a coordinate to a possibly replaced document.
-      requireMatch(await inspect(false, point, deadline) === true);
-    }
-  };
+export async function bindDisclosure(browser, proof) {
+  requireMatch(owned.delete(browser));
+  return bind(browser, proof);
 }

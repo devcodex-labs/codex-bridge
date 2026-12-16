@@ -6,7 +6,7 @@ import { readFile } from 'node:fs/promises';
 import { scope, click, key, read } from './visual.mjs';
 import { owned, evaluate } from './visual-browser.mjs';
 
-function host(html, opening) {
+export function host(html, opening) {
   const box = document.createElement('iframe');
   box.style.cssText = 'width:100%;height:100vh;border:0;display:block';
   const send = m => box.contentWindow.postMessage({ jsonrpc: '2.0', ...m }, location.origin);
@@ -23,7 +23,7 @@ function host(html, opening) {
   box.srcdoc = html;
   document.body.append(box);
 }
-async function loadHost(ui, width, mobile) {
+export async function loadHost(ui, width, mobile) {
   // A blank loopback origin allows Web Crypto. Stop serving before delivering the card.
   const server = createServer((req, res) => res.end('<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><body style="margin:0">'));
   await new Promise((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve));

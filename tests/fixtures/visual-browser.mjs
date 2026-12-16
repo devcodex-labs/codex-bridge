@@ -2,8 +2,8 @@ import { access } from 'node:fs/promises';
 import assert from 'node:assert/strict';
 import { isolatedChrome } from './visual-chrome.mjs';
 
-export async function owned(t) {
-  const b = await isolatedChrome();
+export async function owned(t, highDpi = false) {
+  const b = await isolatedChrome(highDpi);
   t.after(async () => {
     await b.close();
     assert.equal(b.exitCode, 0);

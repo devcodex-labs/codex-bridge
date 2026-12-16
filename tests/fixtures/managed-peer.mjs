@@ -12,7 +12,9 @@ childProcess.spawn = (command, args, options) => {
   if (command !== process.execPath || args[0] !== bin) throw new Error('Unexpected child');
   return spawn(command, [process.env.CHROME_DEVTOOLS_MCP_TEST_BIN, ...args.slice(1)], options);
 };
+const execFile = childProcess.execFile;
 childProcess.execFile = (_, args, options, complete) => {
+  if (args.includes('-Command')) return execFile(_, args, options, complete);
   if (args.at(-1) !== 'status') throw new Error('Unexpected Windows action');
   setImmediate(() => complete(null, JSON.stringify({ state: 'ready', pid: 81, birth: '11', ownerPid: 71 }), ''));
   return { stdin: new PassThrough() };
@@ -39,4 +41,4 @@ process.on('message', async ({ action, ref, id }) => {
 });
 process.on('disconnect', () => process.stdin.destroy());
 process.exitCode = await runManagedChrome('mcp', { configPath: join(process.cwd(), 'managed-chrome.json') });
-process.disconnect();
+process.disconnect?.();
