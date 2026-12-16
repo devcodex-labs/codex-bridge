@@ -10,7 +10,7 @@ const test = process.env.npm_lifecycle_event === 'test:visual' ? runTest : runTe
 async function take(t, target) {
   const view = await disclosureFor(target);
   let held = true;
-  const { page, open, result, request } = exchange(t, async () => ({
+  const { page, open, result, request } = await exchange(t, async () => ({
     current: () => held,
     release() { held = false; },
     use: fn => fn(view, () => assert.ok(held))
@@ -18,9 +18,6 @@ async function take(t, target) {
   const perform = args => page.perform(args, () => {});
   const card = await open();
   const taken = await perform({ action: 'take', ticket: card.token });
-  // A duplexPair can deliver the frame synchronously, before show() resumes
-  // and arms the next read. Real card input arrives in a later I/O turn.
-  await new Promise(resolve => setImmediate(resolve));
   const [l, top, w, h] = taken.frame.controls[0];
   return {
     expires: taken.expires, request,

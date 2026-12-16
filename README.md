@@ -10,11 +10,16 @@ Your requirements, screenshots and design decisions may be in ChatGPT while your
 
 Follow progress, answer questions, handle supported approvals and adjust the task as it runs. Ask ChatGPT to check the actual changes and test results against your original requirements. Resume the same Codex session for follow-up work or use a separate session for an independent review.
 
+<a name="why-codex-bridge"></a>
+<a name="when-to-use-it"></a>
+
 ## Already using Codex?
 
 1. **Reuse earlier decisions.** Give development and review sessions the same requirements, including the exceptions you agreed on in ChatGPT.
 2. **Work in the right environment.** Choose the device and workspace that have the repository, dependencies and tools you need. Start with a read-only check if that is all you need.
 3. **Check the result against the goal.** See what changed, which tests failed and what remains unverified. Bring the findings back to the original session for follow-up work.
+
+<a name="example-from-design-to-review"></a>
 
 ## Example · Check a change against the original requirements
 
@@ -26,6 +31,9 @@ After the scope is confirmed, continue in the same conversation.
 
 > Have the original session fix empty results and run the relevant tests. Ask a separate session to review the same changes against all three criteria. Tell me what passed, what failed and what remains unverified. Stop before committing.
 
+<a name="how-it-fits-with-other-codex-tools"></a>
+<a name="how-it-works"></a>
+
 ## Where do project context and execution records live?
 
 | Location | What's available | How to keep the work consistent |
@@ -35,6 +43,9 @@ After the scope is confirmed, continue in the same conversation.
 | Codex on your device | Native sessions, repository, dependencies, tools and command output | Compare the actual changes and test results with the requirements. Identify anything still unverified. |
 
 Bridge passes authorized task text and results over a private MCP connection. It does not fetch ChatGPT memory, sync conversations or copy attachments. If Codex needs an original file, provide an authorized path on the device. If only a filename or an old summary is available, check the source first.
+
+<a name="before-you-connect"></a>
+<a name="requirements"></a>
 
 ## Before you install
 
@@ -87,12 +98,15 @@ In ChatGPT on the web, switch to the target workspace and open [Plugins](https:/
 Use only the Tunnel ID in the Tunnel field. Keep Bridge listening on loopback. You do not need a public port or a localhost URL in ChatGPT.
 
 <a name="first-task"></a>
+<a name="use-it-from-chatgpt"></a>
 
 ### First read-only task
 
 Once connected, send this to ChatGPT.
 
 > Use `codex_query` to confirm that `bridge/status` returns `ready: true` for the intended device. If `codex_call` is permitted, run just one command in the read-only workspace. Use `Write-Output 'BRIDGE-HELLO'` on Windows or `printf '%s\n' BRIDGE-HELLO` on Ubuntu. Check for actual output `BRIDGE-HELLO`, command exit code 0 and native status `completed` on the same Turn. If anything is missing, check that Turn and its pending requests without resending the command.
+
+<a name="what-you-can-do"></a>
 
 ## Follow the work in ChatGPT
 
@@ -105,18 +119,22 @@ Name the device, project directory, permitted actions and stopping point. Reques
 | Check changes | “Review git diff, staged changes and new files. List test commands, exit codes and uncovered scenarios.” |
 | Pick up work in a new chat | “List unfinished tasks for the demo project on the original device. Let me choose one, then check its original session and results. Stop before editing.” |
 
-- **Progress and results.** Supported clients check visible cards every 60 seconds until a terminal state is verified. Closing a card leaves the task running. When no checklist exists, look for verified activity. Overall progress comes from the host. A `completed` Turn can include failed commands. Cards omit full patches.
+Task handoffs, host-reported overall progress and automatic read-only reports are source candidate capabilities. Check your installed build and client coverage. [Support matrix](docs/support-matrix.md#candidate)
+
+- **Progress and results.** Supported clients check visible cards every 60 seconds until a terminal state is verified. Closing a card leaves the task running. When no checklist exists, look for verified activity. A `completed` Turn can include failed commands. Cards omit full patches.
 - **Questions and approvals.** Answer native questions, supply further instructions or request an interruption. When personal approval is required, follow the local window or foreground terminal prompt. Check the native receipt after using a card.
-- **Reports and recovery.** Eligible cards can request one [read-only report](docs/architecture.md#automatic-result-requests). Delivery depends on the client. A report never starts the next Turn. After a failure, interruption or uncertain result, check receipts, file changes and pending requests on the original device before retrying.
-- **Session management.** Optional [task handoffs](docs/architecture.md#task-handoffs) record requirements and changes. A summary grants no permission to continue. When prompted, preview and [release idle sessions](docs/architecture.md#release-and-resume-a-thread). The threshold is advisory. Files and history remain available. Other chats on that connection are affected.
+- **Recovery.** After a failure, interruption or uncertain result, check receipts, file changes and pending requests on the original device before retrying.
+- **Session management.** When prompted, preview and release idle sessions. The threshold is advisory. Files and history remain available. Other chats on that connection are affected. [Session release](docs/architecture.md#release-and-resume-a-thread)
 
 ### Use multiple devices
 
 Name each private plugin clearly, for example **Windows Bridge** and **Ubuntu Bridge**. In a chat with access to both, ask Codex on Ubuntu to implement a change and a separate session on Windows to verify it. Check both copies of the code, including uncommitted changes. Bridge does not sync workspaces or migrate sessions. Resume the original task when its device is back online. [Multi-device dispatch](docs/architecture.md#multi-device-dispatch)
 
+<a name="use-chrome-devtools-mcp-for-browser-tasks"></a>
+
 ### Optional browser tasks
 
-Configure [Chrome DevTools MCP](docs/support-matrix.md#browser) in the device's Codex environment to use a visible dedicated profile or an isolated headless browser. Check actual page results. [Managed Chrome page handoff on Windows](docs/en/windows-workspace.md#optional-managed-dedicated-chrome-on-windows) covers specific controls on a single authorized public static page. It excludes sign-in, private content and form submission.
+Configure Chrome DevTools MCP in the device's Codex environment to use a visible dedicated profile or an isolated headless browser. Check actual page results. Page takeover, sign-in handoff and mobile takeover are deferred. [Browser setup and support](docs/support-matrix.md#browser)
 
 ## Configure a project
 
@@ -134,6 +152,7 @@ This example allows selection of an existing project and its subdirectories. On 
 `allowedRoots` limits working directory selection. The native sandbox and operating system enforce file and network access. Choose `workspace-write` for edits when appropriate. Verify the saved file, resolve active tasks and approvals, then restart the same instance. Configuration changes do not reload automatically.
 
 <a name="commands"></a>
+<a name="stop-upgrade-or-uninstall"></a>
 
 ## Common commands
 
@@ -164,12 +183,17 @@ See the platform guides for background operation and optional login startup. For
 <a name="candidate-update"></a>
 <a name="npm-upgrade"></a>
 <a name="110-upgrade-and-rollback"></a>
+<a name="cli-update-in-120"></a>
+<a name="historical-110-upgrade-and-rollback-example"></a>
+<a name="upgrade-or-remove-the-installed-package"></a>
 
 ### How do I upgrade, roll back or uninstall?
 
 Record the installation and configuration, check tasks and approvals, then stop the instance using its original launcher. Global installations with self-update support can check availability with `codex-bridge update --check`. Source users update through Git. Preserve the data directory and use a compatible configuration for rollback. After starting again, verify the running build and repeat the [first read-only task](#first-task).
 
 [CLI update and recovery](docs/support-matrix.md#candidate-update) · [npm upgrade and removal](docs/support-matrix.md#npm-upgrade) · [Historical rollback example](docs/support-matrix.md#rollback)
+
+<a name="support-and-documentation"></a>
 
 ## More documentation
 

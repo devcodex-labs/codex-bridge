@@ -6,6 +6,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import { mock } from 'node:test';
 import { managedTabs } from '../../scripts/managed-tabs.mjs';
+import { pageRequests } from '../../scripts/page-request.mjs';
 
 // Only the forked two-peer fixture needs a handle on the real lease manager.
 let tabs;
@@ -52,5 +53,5 @@ process.on('message', async ({ action, ref, id }) => {
   process.send(ok);
 });
 process.on('disconnect', () => process.stdin.destroy());
-process.exitCode = await runManagedChrome('mcp', { configPath: join(process.cwd(), 'managed-chrome.json') });
+process.exitCode = await runManagedChrome('mcp', { configPath: join(process.cwd(), 'managed-chrome.json') }, pageRequests);
 process.disconnect?.();

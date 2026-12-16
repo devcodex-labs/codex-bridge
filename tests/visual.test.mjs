@@ -1,13 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import { exchange } from './fixtures/page-session.mjs';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { parseCommand } from '../scripts/cli.mjs';
 import { packageFiles, readDeployment } from '../src/deployment.mjs';
-import { buildMcp } from '../src/mcp.mjs';
+import { buildMcp, startMcp } from '../src/mcp.mjs';
 
-test('ordinary start packages the scoped page card without a trial switch', async () => {
+test('the package retains deferred page code without a CLI switch', () => {
   assert.ok(parseCommand(['start']));
   for (const args of [['start'], ['restart'], ['start', '--foreground']]) {
     assert.throws(() => parseCommand([...args, '--visual-trial']));
@@ -16,11 +19,45 @@ test('ordinary start packages the scoped page card without a trial switch', asyn
   for (const file of ['src/page.html', 'src/page-channel.mjs', 'scripts/page-request.mjs', 'scripts/page-disclosure.mjs']) {
     assert.ok(packageFiles.includes(file));
   }
-  const { build } = await readDeployment();
-  console.log('source candidate', build.state, build.sha256);
 });
 
-test('normal Windows SDK offers scoped handoff but no trial tools or unbound actions', async t => {
+const pageUri = 'ui://codex-bridge/page.html';
+const progressV2 = 'ui://codex-bridge/progress-v2.html';
+
+test('normal Bridge HTTP excludes page handoff tools, resource and progress panel', async t => {
+  const deployment = await readDeployment();
+  assert.ok(deployment.pageHtml);
+  const pageCard = t.mock.fn();
+  const bridge = { browserApprovals: true, protocol: { supportsUserInput: true }, userInputCard() {}, pageCard };
+  const deviceId = 'b'.repeat(64), token = randomUUID();
+  const http = await startMcp({ ...deployment, bridge, token, port: 0, deviceRouting: { deviceId },
+    taskRegistry: () => {}, taskHandoffs: { discover() {}, read() {}, save() {} } });
+  const client = new Client({ name: 'local-fixture', version: '1' });
+  t.after(async () => { await client.close(); http.close(); http.closeAllConnections(); });
+  await client.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${http.address().port}/mcp`), {
+    requestInit: { headers: { 'x-codex-bridge-token': token } }
+  }));
+  const { tools } = await client.listTools(), { resources } = await client.listResources();
+  assert.deepEqual([tools.length, tools.filter(v => v._meta?.ui?.visibility?.join() === 'app').length, resources.length], [20, 5, 4]);
+  assert.ok(!tools.some(tool => /^codex_page_/.test(tool.name)));
+  assert.ok(!resources.some(resource => resource.uri === pageUri));
+  const scope = { epoch: 'e', threadId: 't', turnId: 'u', expectedDeviceId: deviceId,
+    expectedAdmissionGeneration: 'g', requestId: randomUUID() };
+  for (const [name, args] of [['codex_page_card', scope], ['codex_page_action', { ...scope, action: 'take', ticket: 'a'.repeat(43) }]]) {
+    const reply = await client.callTool({ name, arguments: args });
+    assert.equal(reply.isError, true);
+    assert.match(reply.content[0].text, /not found/i);
+  }
+  assert.equal(pageCard.mock.callCount(), 0);
+  await assert.rejects(client.readResource({ uri: pageUri }), /not found/i);
+  for (const uri of ['ui://codex-bridge/progress.html', progressV2]) {
+    const { contents } = await client.readResource({ uri });
+    assert.doesNotMatch(contents[0].text, /id="pagePanel"|function mountPage\(|img-src data:/);
+    assert.match(contents[0].text, new RegExp(`const reportVersion = ${uri === progressV2 ? 1 : 0};`));
+  }
+});
+
+test('explicit SDK assembly offers scoped handoff but no trial tools or unbound actions', async t => {
   const { approvalHtml, progressHtml, admissionsHtml, pageHtml } = await readDeployment();
   const bridge = { browserApprovals: true, protocol: { supportsUserInput: true }, userInputCard() {},
     pageCard() { throw new Error('No native request'); } };
@@ -34,8 +71,11 @@ test('normal Windows SDK offers scoped handoff but no trial tools or unbound act
   const { tools } = await client.listTools(), { resources } = await client.listResources();
   assert.deepEqual([tools.length, tools.filter(v => v._meta?.ui?.visibility?.join() === 'app').length, resources.length], [22,6,5]);
   const card = tools.find(v => v.name === 'codex_page_card');
-  assert.equal(card._meta.ui.resourceUri, 'ui://codex-bridge/page.html');
+  assert.equal(card._meta.ui.resourceUri, pageUri);
   assert.equal((await client.readResource({ uri: card._meta.ui.resourceUri })).contents[0].text, pageHtml);
+  const { contents } = await client.readResource({ uri: progressV2 });
+  assert.match(contents[0].text, /id="pagePanel"/);
+  assert.match(contents[0].text, /function mountPage\(/);
   const action = tools.find(v => v.name === 'codex_page_action');
   assert.deepEqual(action._meta.ui.visibility, ['app']);
   for (const tool of [card, action]) {
@@ -52,17 +92,17 @@ test('normal Windows SDK offers scoped handoff but no trial tools or unbound act
   }
 });
 
-// Drive both production clocks without opening a port, running PowerShell or
-// starting Chrome. Advance wall time before the queued timers get their turn.
+// Drive both production clocks over loopback with synthetic peer ownership.
+// Advance wall time before the queued timers get their turn.
 for (const [name, approval, reservation, discovery, control] of [
   ['delayed approval then timely binding', 44000, 5000, 62000, 90000],
   ['late takeover respects total budget', 0, 5000, 148000, 67000],
   ['late relay reservation', 0, 18000],
   ['late native binding', 44000, 11000]
-]) test('page handoff deadline: ' + name, { skip: process.platform !== 'win32', timeout: 5000 }, async t => {
+]) test('page handoff deadline: ' + name, { timeout: 5000 }, async t => {
   let now = Date.now(), held = false;
   t.mock.method(Date, 'now', () => now);
-  const { page, result, open } = exchange(t, async () => {
+  const { page, result, open } = await exchange(t, async () => {
     now += reservation;
     held = true;
     return {
@@ -72,7 +112,8 @@ for (const [name, approval, reservation, discovery, control] of [
     };
   }, () => { now += approval; });
   if (discovery !== undefined) {
-    await new Promise(resolve => setImmediate(resolve));
+    const signal = AbortSignal.timeout(2000);
+    while (!page.available()) await delay(1, undefined, { signal });
     now += discovery;
     assert.equal(page.available(), true);
     const card = await open();
@@ -85,7 +126,9 @@ for (const [name, approval, reservation, discovery, control] of [
   } else {
     await assert.rejects(open(), /unavailable/);
     assert.equal(page.available(), false);
-    assert.equal(JSON.parse((await result).content[0].text).confirmed, 0);
+    const receipt = JSON.parse((await result).content[0].text);
+    assert.equal(receipt.confirmed, 0);
+    assert.equal(receipt.reason, approval ? 'disconnected' : 'expired');
   }
   assert.equal(held, false);
 });

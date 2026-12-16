@@ -221,8 +221,8 @@ test('official MCP HTTP discovery, auth, four tools and reconnect', async t => {
     assert.match(text, /Respect refusals and cancellations.*timeout.*original scope.*old card cannot control a later Turn/);
     assert.match(text, /latest explicit instruction.*confirmed stage settings.*existing Thread values.*new Thread device defaults.*unspecified new Thread model to Codex/);
     assert.match(text, /Never switch by inferred complexity.*unresolved choice.*deep review.*implementation confirmation.*device and catalog defaults.*selection, scope, confirm and cancel/);
-    assert.match(text, /Where supported, recommend high by default for all bug fixes, routine development and focused rechecks, and xhigh for high-risk or architectural deep reviews/);
-    assert.match(text, /Never auto-downgrade to medium for simplicity, quota or time.*model then supported effort.*by text.*Clear incompatible effort/);
+    assert.match(text, /Recommend a supported option when needed and wait for confirmation/);
+    assert.match(text, /Never change model or effort automatically for simplicity, quota or time.*model then supported effort.*by text.*Clear incompatible effort/);
     assert.match(text, /preselection are not confirmation.*Do not prompt again.*next Codex stage.*no implementation permission.*neither ChatGPT nor device configuration/);
     assert.match(text, /Cancellation, no submission, timeout or expiry means no dispatch.*recheck device, epoch, Thread scope and current catalog pair per Thread.*Pause only affected new dispatches/);
     assert.match(text, /selection, request, timestamped thread\/read values.*unknown.*actual outcome.*record prior values.*restore explicitly on the next authorized turn\/start unless superseded/);

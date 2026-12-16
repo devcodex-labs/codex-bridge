@@ -10,11 +10,16 @@ Codex Bridge 是连接 ChatGPT 与设备端 Codex 的开源 AI 任务协作工�
 
 你可以在对话中跟进进度、回答问题或补充要求。改完后，让另一个 Codex 会话独立复核，或直接请 ChatGPT 对照原始需求检查实际差异和测试结果。需要整改时，再沿用原会话继续。
 
+<a name="为什么选择-codex-bridge"></a>
+<a name="适用场景与选择建议"></a>
+
 ## 已经有 Codex，为什么还要用 Bridge？
 
 1. **沿用讨论过的决定。** 让 ChatGPT 从当前能访问的最新资料中提取适用的要求和例外，把同一版要求交给开发和复审会话。
 2. **在真实环境里验证。** 选择存放仓库、依赖和工具的设备，让 Codex 按授权范围查代码、改文件或运行测试。也可以只做检查。
 3. **让结果回到原问题。** 对照需求逐项说明哪些已实现、哪些测试失败、哪些还缺证据。需要整改时，沿用原会话处理。
+
+<a name="示例从设计到审查"></a>
 
 ## 示例 · 对照原始需求验收一次改动
 
@@ -26,6 +31,9 @@ Codex Bridge 是连接 ChatGPT 与设备端 Codex 的开源 AI 任务协作工�
 
 > 沿用原会话补上空结果处理，运行相关测试。让另一个会话按刚才的三条标准独立复核同一份改动。把实际结果和未验证项列给我，提交前停下。
 
+<a name="与其他-codex-使用方式的区别"></a>
+<a name="工作流程"></a>
+
 ## 资料和执行记录在哪里？
 
 | 位置 | 可以利用的内容 | 如何保持一致 |
@@ -35,6 +43,9 @@ Codex Bridge 是连接 ChatGPT 与设备端 Codex 的开源 AI 任务协作工�
 | 设备端 Codex | 原生会话、仓库、依赖、工具和命令输出 | 对照实际改动和测试结果，列出仍缺少的证据。 |
 
 Bridge 通过私有 MCP 连接传递你授权的任务文本和执行结果，不会自行读取 ChatGPT 记忆、同步历史对话或复制附件。Codex 需要原文件时，请提供设备上可访问的授权路径。只有文件名或旧摘要时，请先补齐原始资料。
+
+<a name="使用前确认"></a>
+<a name="环境要求"></a>
 
 ## 安装前确认
 
@@ -87,12 +98,15 @@ npm run start
 在 ChatGPT 的 Tunnel 字段只填 Tunnel ID。保持本机 Bridge 回环监听，无需开放公网端口或填写 localhost 地址。
 
 <a name="first-task"></a>
+<a name="在-chatgpt-中使用"></a>
 
 ### 首次只读任务
 
 连接就绪后，把这段话发给 ChatGPT。
 
 > 先用 `codex_query` 确认目标设备的 `bridge/status` 返回 `ready: true`。确认允许使用 `codex_call` 后，在只读工作区按目标系统只运行一条命令。Windows 用 `Write-Output 'BRIDGE-HELLO'`，Ubuntu 用 `printf '%s\n' BRIDGE-HELLO`。核对同一轮的实际输出 `BRIDGE-HELLO`、命令退出码 0 和原生终态 `completed`。如果证据不全，只查询原轮次和待处理请求，不要重复派发。
+
+<a name="可以做什么"></a>
 
 ## 在 ChatGPT 中跟进工作
 
@@ -105,18 +119,24 @@ npm run start
 | 核对改动 | “按文件检查 git diff、暂存区和新增文件，列出测试命令、退出码和未覆盖的场景。” |
 | 换对话继续 | “列出原设备上 demo 项目未完成的任务。等我选定后，查回原会话和执行结果，修改前停下。” |
 
-- **进度与结果**　支持的客户端在卡片可见时每 60 秒只读检查一次，核实终态后停止。关闭卡片不会取消任务。没有步骤清单时看已核实的活动。整体进度来自宿主报告。`completed` 只表示本轮结束，命令仍可能失败。卡片不含完整补丁。
+任务交接、宿主上报的整体进度和自动只读汇报属于源码候选能力。请核对已安装的构建和客户端支持范围。[支持矩阵](docs/support-matrix.zh-CN.md#candidate)
+
+- **进度与结果**　支持的客户端在卡片可见时每 60 秒只读检查一次，核实终态后停止。关闭卡片不会取消任务。没有步骤清单时看已核实的活动。`completed` 只表示本轮结束，命令仍可能失败。卡片不含完整补丁。
 - **问答与审批**　可以回答原生提问、补充说明或请求中断。需要本人批准时，按本机窗口或前台终端提示确认。点击卡片后以原生回执为准。
-- **汇报与恢复**　符合条件的卡片可尝试请求一次[只读汇报](docs/architecture.zh-CN.md#自动请求汇报结果)，送达取决于客户端，不会自动派发下一轮。失败、中断或结果不明时，先在原设备查回执、文件变化和待处理请求，避免重复执行。
-- **管理会话**　可选的[任务交接](docs/architecture.zh-CN.md#任务交接)用于记录需求和改动。交接摘要不授权继续执行。达到释放建议阈值后可预览并[释放空闲会话](docs/architecture.zh-CN.md#释放和恢复-thread)，保留历史和文件。共用连接的其他对话也会受影响。
+- **恢复**　失败、中断或结果不明时，先在原设备查回执、文件变化和待处理请求，避免重复执行。
+- **管理会话**　达到释放建议阈值后可预览并释放空闲会话，保留历史和文件。共用连接的其他对话也会受影响。[会话释放](docs/architecture.zh-CN.md#释放和恢复-thread)
 
 ### 使用多台设备
 
 给各设备的私有插件起易辨认的名字，例如 **Windows Bridge** 和 **Ubuntu Bridge**。在能调用这两个插件的对话中，可以请 Ubuntu 上的 Codex 实施，再由 Windows 上的独立会话验证。先核对两边的代码和未提交改动。Bridge 不同步工作区，也不跨设备迁移会话。原任务需等原设备上线后续接。[多设备派发](docs/architecture.zh-CN.md#多设备派发)
 
+<a name="接入-chrome-devtools-mcp"></a>
+
 ### 可选的浏览器任务
 
-在设备的 Codex 环境配置 [Chrome DevTools MCP](docs/support-matrix.zh-CN.md#browser) 后，可选择可见的专用 Chrome 或隔离的无头浏览器。请用实际页面结果确认操作成功。Windows 托管专用 Chrome 的[页面交接](docs/windows-workspace.md#windows-可选的托管-dedicated-chrome)仅限经授权的单个公开静态页面及指定控件，不支持登录、私密内容或提交表单。
+在设备的 Codex 环境配置 Chrome DevTools MCP 后，可选择可见的专用 Chrome 或隔离的无头浏览器。请用实际页面结果确认操作成功。页面接管、本人登录交接和手机接管延期。[浏览器配置与支持范围](docs/support-matrix.zh-CN.md#browser)
+
+<a name="配置自己的项目"></a>
 
 ## 配置项目和权限
 
@@ -134,6 +154,7 @@ npm run start
 `allowedRoots` 限定可选工作目录。文件与网络权限由原生沙箱和操作系统执行。需要修改项目时，按需改为 `workspace-write`。保存后核对文件，确认在途任务和审批已处理，再重启原实例。配置不会自动重载。
 
 <a name="commands"></a>
+<a name="停止升级或卸载"></a>
 
 ## 常用命令
 
@@ -164,12 +185,17 @@ npm run start
 <a name="candidate-update"></a>
 <a name="npm-upgrade"></a>
 <a name="110-升级与回退"></a>
+<a name="120-的-cli-更新"></a>
+<a name="历史-110-升级与回退示例"></a>
+<a name="升级或移除已安装的包"></a>
 
 ### 如何升级、回退或卸载？
 
 先记录安装来源和配置，核对任务及审批，按原入口停止实例。支持自更新的全局安装可先用 `codex-bridge update --check` 查询。源码用户通过 Git 更新。保留数据目录，回退时使用兼容配置。重新启动后核对运行构建，再做[首次只读任务](#first-task)。
 
 [CLI 更新与恢复](docs/support-matrix.zh-CN.md#candidate-update) · [npm 升级与卸载](docs/support-matrix.zh-CN.md#npm-upgrade) · [历史回退示例](docs/support-matrix.zh-CN.md#rollback)
+
+<a name="支持范围与文档"></a>
 
 ## 更多文档
 

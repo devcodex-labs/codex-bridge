@@ -62,14 +62,14 @@ function channel(socket, limit) {
   };
 }
 
-export function acceptPage(service, available, handle) {
+export function acceptPage(service, available, handle, verifyPeer = verify) {
   service.on('upgrade', async (req, socket, head) => {
     socket.on('error', () => socket.destroy());
     socket.setTimeout(165000, () => socket.destroy());
     try {
       if (req.url !== path || req.method !== 'GET' || req.headers.upgrade !== protocol ||
           req.headers.origin || head.length || !available()) throw unavailable();
-      await verify(socket, true);
+      await verifyPeer(socket, true);
       const peer = channel(socket, 512);
       socket.write('HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: ' + protocol + '\r\n\r\n');
       await handle(peer, await peer.read());
@@ -77,7 +77,7 @@ export function acceptPage(service, available, handle) {
   });
 }
 
-function connectPage(port, signal) {
+function connectPage(port, signal, verifyPeer = verify) {
   if (!Number.isSafeInteger(port) || port < 1024 || port > 65535) throw unavailable();
   return new Promise((resolve, reject) => {
     const req = request({ hostname: '127.0.0.1', port, path, agent: false, signal,
@@ -89,7 +89,7 @@ function connectPage(port, signal) {
       signal.addEventListener('abort', () => socket.destroy(), { once: true });
       try {
         if (res.headers.upgrade !== protocol || head.length) throw unavailable();
-        await verify(socket, false);
+        await verifyPeer(socket, false);
         signal.throwIfAborted();
         resolve(channel(socket, 150000));
       } catch { socket.destroy(); reject(unavailable()); }
@@ -99,9 +99,9 @@ function connectPage(port, signal) {
 }
 
 // Created only by a verified live native item, never by an SDK argument.
-export function pageSession({ tag, pageId, port }, item, scope, dispose) {
+export function pageSession({ tag, pageId, port }, item, scope, dispose, verifyPeer) {
   const args = item.arguments;
-  if (process.platform !== 'win32' || !scope.expectedDeviceId || !Number.isSafeInteger(port) ||
+  if ((!verifyPeer && process.platform !== 'win32') || !scope.expectedDeviceId || !Number.isSafeInteger(port) ||
       args?.pageId !== pageId || args.publicDocument !== true || Object.keys(args).length !== 3 ||
       typeof args.requestKey !== 'string' || !/^[a-zA-Z0-9_-]{12,64}$/.test(args.requestKey)) return;
   const abort = new AbortController();
@@ -125,7 +125,7 @@ export function pageSession({ tag, pageId, port }, item, scope, dispose) {
     state = result.state;
   }
   async function bind() {
-    peer = await connectPage(port, abort.signal);
+    peer = await connectPage(port, abort.signal, verifyPeer);
     peer.onClose(close);
     if (abort.signal.aborted || Date.now() >= expires) throw unavailable();
     peer.send({ pageId, tag, requestKey: args.requestKey });

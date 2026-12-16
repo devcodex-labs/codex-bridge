@@ -10,7 +10,7 @@ export const pageTool = {
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }
 };
 
-export function pageRequests(service, tabs) {
+export function pageRequests(service, tabs, verifyPeer) {
   let offered, waiting;
   function finish(w, reason) {
     if (waiting !== w) return;
@@ -104,7 +104,7 @@ export function pageRequests(service, tabs) {
         finish(w, action);
       }
     } catch { finish(w, 'unavailable'); }
-  });
+  }, verifyPeer);
 
   return {
     offer(ref) {

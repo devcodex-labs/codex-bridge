@@ -43,8 +43,8 @@ The conversation carries the user’s choices. The client controls which tools i
 | Source | Tools | App only | MCP Apps resources |
 | --- | ---: | ---: | ---: |
 | v1.1.2 tag | 17 | 4 | 3 |
-| v1.2.0 without Windows page handoff | 20 | 5 | 4 |
-| With Windows page handoff | 22 | 6 | 5 |
+| 1.2.0 release candidate | 20 | 5 | 4 |
+| Explicit page handoff test assembly | 22 | 6 | 5 |
 
 Version 1.2.0 adds `codex_handoff_read`, `codex_handoff_save`, the app-only `codex_progress_report` and the `progress-v2.html` resource. Device routing, registry and handoff availability, card templates, native question support and local approval capabilities determine the actual list. The client can further restrict calls. A successful `codex_query` for `bridge/status` verifies a read. Starting work requires permission for `codex_call`. Native events feed scoped reads. Bridge advertises no MCP Events subscription or automatic dispatch of a successor Turn.
 
@@ -66,7 +66,7 @@ R20-B1 covers Bridge's contract. It passes and pins supported local sandbox, app
 
 Native Codex owns Chrome MCP tool discovery and execution. Bridge supplies advisory selection guidance for Dedicated and Headless and a local inventory check through the Windows doctor. Native MCP status and tool RPCs stay outside the public allowlist. The doctor checks fixed local entry metadata using `codex mcp list --json`, without starting a browser or inspecting a profile. Check the browser location, configuration, entry availability, native discovery and running instance separately. Verify the requested action from the page result. Report site restrictions separately, including sign-in requirements. User-owned entries take precedence. [Local configuration preview](en/windows-workspace.md#optional-chrome-mcp)
 
-Windows managed Dedicated supports `codex_page_card` for an explicitly offered public HTTP(S) document. `page.html` uses the app-only `codex_page_action`. `npm run test:visual` uses isolated Chrome and a simulated host. See [Windows requirements](en/windows-workspace.md).
+Page takeover is deferred for 1.2.0. The implementation is assembled explicitly only in isolated tests. `npm run test:visual` uses isolated Chrome and a simulated host. Production does not expose `codex_page_card` or `codex_page_action`. Ordinary Dedicated Chrome DevTools MCP capabilities remain available. See [Windows requirements](en/windows-workspace.md).
 
 ## Threads, events and approval
 
@@ -124,7 +124,7 @@ Progress reads issue a cursor and signed continuation together, bound to the Tur
 
 ### Automatic result requests
 
-Version 1.2.0 registers 22 tools and five resources with all integrations enabled, including Windows page handoff. The original `ui://codex-bridge/progress.html` stays manual. The card now references `ui://codex-bridge/progress-v2.html`. Both use the same packaged HTML with a fixed internal capability flag. Only v2 understands notice protocol 1. Missing or inconsistent data, metadata, text support or permissions leave the manual path available. Actual client behavior still needs verification.
+The 1.2.0 candidate registers up to 20 tools and four resources. Page handoff is deferred and assembled only in isolated tests. The original `ui://codex-bridge/progress.html` stays manual. The card now references `ui://codex-bridge/progress-v2.html`. Both use the same packaged HTML with a fixed internal capability flag. Only v2 understands notice protocol 1. Missing or inconsistent data, metadata, text support or permissions leave the manual path available. Actual client behavior still needs verification.
 
 The host automatically passes `autoReport: {version: 1}` on the one eligible new asynchronous card when the user's preferences allow it. Preserve all opening checks above. Omit it for historical views, existing cards, synchronous work and opt-outs. Automatic mode requires the original `epoch`, `threadId`, `turnId`, `expectedDeviceId` and `expectedAdmissionGeneration`. Carry the exact optional `task` including binding revision. Never drop or switch it. Bridge checks the canonical directory, device, primary Thread, live revision, last Turn or matching handoff evidence, and unresolved operations. A native task needs no new registration. Registry reads cannot lock other processes.
 
@@ -285,7 +285,7 @@ Report rejected or failed saves as unsaved. For `unknown` or a lost reply, repor
 
 The host follows the latest explicit instruction, then the confirmed stage choice. Otherwise keep the existing Thread settings or, for a new Thread, the device defaults in `bridge/status`. With no `defaultModel`, leave model selection to Codex. Only new Threads get the device defaults. Resuming a Thread does not reset it.
 
-If a decision is still open before a deep review or when confirming implementation, show the target device, its defaults, the native catalog default, recommendation, current selection, scope and **Confirm** or **Cancel**. Offer linked host controls where available, or ask for the model first and then its supported effort, including by text. Clear incompatible selections when switching models. Where supported, recommend `high` by default for every bug fix, routine development and focused rechecks, and `xhigh` for high-risk or architectural deep reviews. Never switch automatically based on difficulty or lower the effort to `medium` to save time or quota. A suggestion or preselection needs confirmation. Do not ask again for an unchanged confirmed stage. Cancellation, no submission, timeout or expiry starts no work. Choosing a model grants no permission to implement.
+If a decision is still open before a deep review or when confirming implementation, show the target device, its defaults, the native catalog default, recommendation, current selection, scope and **Confirm** or **Cancel**. Offer linked host controls where available, or ask for the model first and then its supported effort, including by text. Clear incompatible selections when switching models. Recommend a supported option when needed. Difficulty, time and quota never change the model or effort automatically. A suggestion or preselection needs confirmation. Do not ask again for an unchanged confirmed stage. Cancellation, no submission, timeout or expiry starts no work. Choosing a model grants no permission to implement.
 
 For each Thread, even in parallel, read all `model/list` pages on the target device and epoch. Pass `nextCursor` as `cursor` until exhausted. `includeHidden` defaults to `false`. Recheck scope and the model’s `supportedReasoningEfforts[].reasoningEffort` before sending. Pause only affected new requests on gaps, stale evidence or incompatibility. Bridge checks request fields, native schema and scope. It rejects the typo `hight` and suggests checking `high`. The host verifies the live combination. Bridge does not maintain a list of available models or efforts.
 

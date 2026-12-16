@@ -43,8 +43,8 @@ flowchart TD
 | 源码 | 工具 | 其中仅 App 可用 | MCP Apps 资源 |
 | --- | ---: | ---: | ---: |
 | v1.1.2 标签 | 17 | 4 | 3 |
-| v1.2.0（不含 Windows 原页交接） | 20 | 5 | 4 |
-| 含 Windows 原页交接 | 22 | 6 | 5 |
+| 1.2.0 发行候选 | 20 | 5 | 4 |
+| 显式组装页面接管的测试 | 22 | 6 | 5 |
 
 1.2.0 新增 `codex_handoff_read`、`codex_handoff_save`、仅 App 可用的 `codex_progress_report` 及 `progress-v2.html` 资源。实际清单取决于设备路由、登记与交接能力、卡片模板、原生提问支持和本机审批条件。客户端还能限制调用。用 `codex_query` 成功查询 `bridge/status` 可验证读取，启动任务还需 `codex_call` 权限。原生事件为范围内的回查提供数据。Bridge 没有提供 MCP Events 订阅或自动派发后继轮次的能力。
 
@@ -66,7 +66,7 @@ R20-B1 是 Bridge 自身契约。Bridge 传递并固定本机支持的沙箱、�
 
 Chrome MCP 工具由原生 Codex 发现和执行。Bridge 为 Dedicated 和 Headless 提供选择建议，并复用 Windows doctor 核对本机清单。原生 MCP 状态与工具 RPC 未加入公开允许列表。doctor 用 `codex mcp list --json` 核对固定入口的本地元数据，不启动浏览器或检查 profile。分别核实浏览器所在环境、配置、入口是否存在、原生工具发现及实例运行情况。用页面结果核对指定操作是否成功，单列登录要求等站点限制。用户已有条目优先。[本机配置预览](windows-workspace.md#可选-chrome-mcp)
 
-Windows 托管 Dedicated 可在原轮明确交出公开 HTTP(S) 单页时打开 `codex_page_card`，由 `page.html` 调用仅供组件的 `codex_page_action`。`npm run test:visual` 使用隔离 Chrome 和模拟宿主。参见 [Windows 使用条件](windows-workspace.md)。
+1.2.0 延期页面接管。该实现仅在隔离测试中显式组装验证。`npm run test:visual` 使用隔离 Chrome 和模拟宿主。生产环境不提供 `codex_page_card` 或 `codex_page_action`。普通 Dedicated Chrome DevTools MCP 能力照常可用。参见 [Windows 使用条件](windows-workspace.md)。
 
 ## Thread、事件和审批
 
@@ -124,7 +124,7 @@ Windows 托管 Dedicated 可在原轮明确交出公开 HTTP(S) 单页时打开 
 
 ### 自动请求汇报结果
 
-1.2.0 在启用包括 Windows 原页交接在内的全部集成时注册 22 个工具和 5 个资源。原 `ui://codex-bridge/progress.html` 仍为手动模式。开卡改用 `ui://codex-bridge/progress-v2.html`。两个资源共用包内 HTML，以固定内部标识区分能力，只有 v2 支持通知协议 1。数据或元数据缺失、不匹配、文本消息或权限不可用时保留手动路径。客户端实际表现仍待验证。
+1.2.0 候选最多注册 20 个工具和 4 个资源。页面接管延期，仅在隔离测试中组装。原 `ui://codex-bridge/progress.html` 仍为手动模式。开卡改用 `ui://codex-bridge/progress-v2.html`。两个资源共用包内 HTML，以固定内部标识区分能力，只有 v2 支持通知协议 1。数据或元数据缺失、不匹配、文本消息或权限不可用时保留手动路径。客户端实际表现仍待验证。
 
 仅在用户偏好允许且符合上述开卡条件的新异步任务上，宿主为唯一新卡自动传入 `autoReport: {version: 1}`。历史查看、已有卡、同步任务或用户拒绝时省略。自动模式须绑定原 `epoch`、`threadId`、`turnId`、`expectedDeviceId` 和 `expectedAdmissionGeneration`。适用时原样携带含绑定修订的 `task`，不得删除或替换。Bridge 核对规范目录、设备、主 Thread、有效绑定修订、最近 Turn 或匹配的交接证据及未决操作。纯原生任务无需新增登记。登记读取不能锁定其他进程。
 
@@ -285,7 +285,7 @@ Bridge 在用户数据根目录的 `task-registry/bindings.json` 保存最多 1,
 
 宿主优先遵循本次明确指令，其次采用已确认的阶段设置。否则已有 Thread 沿用原值，新建 Thread 使用 `bridge/status` 中的设备默认值。未指定 `defaultModel` 时由原生 Codex 选择。设备默认值仅用于新建 Thread，恢复旧 Thread 不会重置设置。
 
-正式深度复审前或确认实施时，只有选模仍待决策才展示目标设备、设备默认值、原生目录默认值、阶段建议、当前选择、适用范围及**确认**和**取消**。宿主支持时优先使用联动控件，否则先选模型再选支持的档位，也可用等义文字。换模型时清除不兼容的档位。在模型支持时，所有 Bug 修复、常规开发和局部复证默认建议 `high`，高风险或架构深审建议 `xhigh`。不得按推测的难度自动切换，也不得为节省时间或额度自动降为 `medium`。推荐和预选都需确认。已确认且未变化的阶段不重复询问。取消、未提交、超时或过期均不派发。选模不授权实施。
+正式深度复审前或确认实施时，只有选模仍待决策才展示目标设备、设备默认值、原生目录默认值、阶段建议、当前选择、适用范围及**确认**和**取消**。宿主支持时优先使用联动控件，否则先选模型再选支持的档位，也可用等义文字。换模型时清除不兼容的档位。需要建议时，给出受支持的选项。不得因推测的难度、时间或额度自动更改模型或推理强度。推荐和预选都需确认。已确认且未变化的阶段不重复询问。取消、未提交、超时或过期均不派发。选模不授权实施。
 
 每个 Thread 分别核对，并行时也一样。在目标设备和当前 epoch 下读取 `model/list`，将 `nextCursor` 作为 `cursor` 读完全部页面。`includeHidden` 默认为 `false`。发送前复核作用域与所选模型的 `supportedReasoningEfforts[].reasoningEffort`。证据缺失、过期或不兼容时，只暂停受影响的新派发。Bridge 校验请求字段、原生协议和作用域，拒绝拼写错误 `hight` 并提示核对 `high`。宿主负责核实实时组合，Bridge 不维护固定模型或档位清单。
 

@@ -19,6 +19,7 @@ import { PendingRequests, approvalReply } from '../src/approvals.mjs';
 import { Bridge, createSanitizer } from '../src/bridge.mjs';
 import { loadProtocol } from '../src/protocol.mjs';
 import { buildMcp, startMcp } from '../src/mcp.mjs';
+import { pageSession } from '../src/page-channel.mjs';
 
 const command = 'item/commandExecution/requestApproval';
 const file = 'item/fileChange/requestApproval';
@@ -1391,9 +1392,9 @@ test('collaboration rules are a scoped local SDK read with the full initializati
   // Pin the complete public text to this revision, independently of the response digest.
   assert.equal(instructions.match(/Before ending each reply,/g)?.length, 1);
   assert.equal(reply.structuredContent.result.rules.match(/Before ending each reply,/g)?.length, 1);
-  assert.equal(Buffer.byteLength(instructions, 'utf8'), 39707);
-  assert.equal(digest, '5754944581b9600cb3238a68593dfa06165c6f1aebb2d788283a5d7f3897788b');
-  const expected = { epoch: before.epoch, state: 'ok', result: { revision: '12', digest, rules: instructions } };
+  assert.equal(Buffer.byteLength(instructions, 'utf8'), 39624);
+  assert.equal(digest, '1c6496cadce927454a6c26767281b35aef3e40ed7fa52a6dc7f42ace5ffe7ae7');
+  const expected = { epoch: before.epoch, state: 'ok', result: { revision: '13', digest, rules: instructions } };
   assert.deepEqual(reply.structuredContent, expected);
   assert.deepEqual(JSON.parse(reply.content[0].text), expected);
   assert.deepEqual((await query({ ...scope, params: {} })).structuredContent, expected);
@@ -1592,10 +1593,10 @@ test('full MCP discovery retains all legacy tools and templates alongside the re
   }
 });
 
-async function reportFixture(t, task, api = protocol) {
+async function reportFixture(t, task, api = protocol, createPageSession) {
   const deviceId = 'a'.repeat(64);
   const extra = ['item/agentMessage/delta', 'turn/plan/updated'];
-  const f = await fixture(t, { deviceId, nativeProtocol: { ...api, events: [...api.events, ...extra],
+  const f = await fixture(t, { deviceId, createPageSession, nativeProtocol: { ...api, events: [...api.events, ...extra],
     notification: m => api.notification(m) || extra.includes(m) } });
   const { connection, a, start, call, bridge } = f;
   connection.makeId = randomUUID;
@@ -1645,7 +1646,7 @@ if (['test:visual', 'test:page:native'].includes(process.env.npm_lifecycle_event
   test('managed page evidence through the waiting tool, live card and original page',
     { skip: !process.env.CHROME_DEVTOOLS_MCP_TEST_BIN }, async t => {
       const { checkPeers } = await import('./fixtures/visual-peers.mjs');
-      await checkPeers(t, await reportFixture(t));
+      await checkPeers(t, await reportFixture(t, undefined, protocol, pageSession));
     });
   test('managed page evidence across two independent Chrome MCP peers',
     { skip: !process.env.CHROME_DEVTOOLS_MCP_TEST_BIN }, async t => {
@@ -1655,17 +1656,18 @@ if (['test:visual', 'test:page:native'].includes(process.env.npm_lifecycle_event
   test('managed page evidence with installed MCP, same URL and same-document return',
     { skip: !process.env.CHROME_DEVTOOLS_MCP_TEST_BIN }, async t => {
       const { checkInstalled } = await import('./fixtures/visual-mcp.mjs');
-      await checkInstalled(t, await reportFixture(t));
+      await checkInstalled(t, await reportFixture(t, undefined, protocol, pageSession));
     });
 }
 
-test('managed page evidence is scoped to one live Turn and never discloses the upstream reference', async t => {
-  const { scope, connection, bridge } = await reportFixture(t);
+for (const enabled of [false, true]) test('managed page evidence on a live Turn with explicit assembly ' + (enabled ? 'enabled' : 'absent'), async t => {
+  const createPageSession = t.mock.fn();
+  const { scope, connection, bridge, sdk } = await reportFixture(t, undefined, protocol, enabled ? createPageSession : undefined);
   const { threadId, turnId, epoch } = scope;
   const tag = 'f'.repeat(32);
   function send(id, tool, ref, args = { pageId: 7 }) {
     const item = { id, type: 'mcpToolCall', server: 'chrome_dedicated', tool, arguments: args, status: 'completed',
-      result: { content: [], _meta: { 'codexBridge/page': { tag: ref, pageId: 7 } } } };
+      result: { content: [], _meta: { 'codexBridge/page': { tag: ref, pageId: 7, port: 5555 } } } };
     connection.emit('notification', { method: 'item/completed', params: { threadId, turnId, item } });
   }
   send('early', 'take_snapshot', tag);
@@ -1673,11 +1675,18 @@ test('managed page evidence is scoped to one live Turn and never discloses the u
   send('other', 'take_snapshot', '0'.repeat(32));
   send('wrong-page', 'take_snapshot', tag, { pageId: 8 });
   send('same', 'take_snapshot', tag);
+  const item = { type: 'mcpToolCall', server: 'chrome_dedicated', tool: 'handoff_page', id: 'handoff', status: 'inProgress',
+    arguments: { pageId: 7, requestKey: 'fixture-handoff', publicDocument: true } };
+  connection.emit('notification', { method: 'item/started', params: { threadId, turnId, item } });
+  assert.equal(createPageSession.mock.callCount(), enabled ? 1 : 0);
+  assert.equal((await bridge.receive({ threadId, epoch, waitMs: 0 })).pageRequest, undefined);
+  assert.equal((await sdk.read(scope)).structuredContent.pageRequest, undefined);
   connection.complete(threadId, turnId);
   send('late', 'take_snapshot', tag);
   const events = await bridge.receive({ threadId, epoch, detail: 'all', waitMs: 0 });
   const items = events.messages.map(r => r.message.params.item).filter(i => i?.type === 'mcpToolCall');
-  assert.deepEqual(items.map(i => i.pageObservation), [undefined, 'created', undefined, undefined, 'sameTab', undefined]);
+  assert.deepEqual(items.map(i => i.pageObservation),
+    [undefined, enabled ? 'created' : undefined, undefined, undefined, enabled ? 'sameTab' : undefined, undefined, undefined]);
   assert.ok(!JSON.stringify(events).includes(tag) && !JSON.stringify(events).includes('private-fixture'));
 });
 

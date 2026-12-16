@@ -9,6 +9,7 @@ import { promisify } from 'node:util';
 import { setTimeout as wait } from 'node:timers/promises';
 import { NativeConnection, idKey } from '../../src/app-server.mjs';
 import { Bridge } from '../../src/bridge.mjs';
+import { pageSession } from '../../src/page-channel.mjs';
 import { createBoundary } from '../../src/boundary.mjs';
 import { loadProtocol } from '../../src/protocol.mjs';
 
@@ -77,7 +78,7 @@ export async function checkNative(t, dir, url, sdk) {
     connection.on('request', ({ method }) => console.log('native confirmation required', method));
     connection.on('disconnected', reason => console.log('native closed', reason));
     const boundary = await createBoundary({ allowedRoots: [cwd], nativeFields: protocol.fields });
-    const bridge = new Bridge({ connection, boundary, protocol, idKey, deviceId: 'a'.repeat(64) });
+    const bridge = new Bridge({ connection, boundary, protocol, idKey, deviceId: 'a'.repeat(64), createPageSession: pageSession });
     const { client, receive } = await sdk(t, bridge);
     const epoch = connection.epoch;
     const call = async (method, params) => (await client.callTool({ name: 'codex_call', arguments: {

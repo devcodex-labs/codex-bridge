@@ -358,23 +358,7 @@ Chrome 检查沿用 N03。临时 npm `_npx` 缓存可能被清理。入口丢失
 
 多个独立 MCP 会话可共享同一个 Chrome 和持久 Profile。可选 Bridge 持有或兼容旧版计划任务，窗口可以跨 Thread、MCP 或 App Server 退出继续运行。首次浏览器工具调用才启动 Chrome。浏览器关窗或上游 MCP 重建后，先调用 `list_pages`，再使用重新获取的页面或元素标识。取消只停止本次请求链路，已发出的操作可能已生效。适配器不会重放操作。单条 MCP stdio 消息最多 8 MiB（含 Base64 等编码），超限时返回错误。如需减小截图，可截取较小范围或使用压缩格式。标签页、Cookie 和站点存储会共享。
 
-已配置托管 `chrome_dedicated` 时，正常 `npm run start` 即可观察同轮标签关联。任务用新的 `isolatedContext` 调用 `new_page`，再对该页的明确 `pageId` 调用 `take_snapshot`。若原生事件保留适配器元数据，`codex_receive`（`detail: "all"`）的 `item/completed` 可在 `params.item.pageObservation` 显示 `created` 或 `sameTab`，仅关联本轮最近一次创建。适配器内部的结构化响应计入 8 MiB 限制。缺少标记时关联未知。同一标签可以换文档，标记无法证明页面安全、独占或本人授权。
-
-仅在本人授权分享公开文档时，原任务可在创建后 60 秒内调用 `handoff_page`，带原 `pageId`、新的 `requestKey`（UUID）和 `publicDocument: true`，等待工具返回。限新建独立上下文中的公开静态 HTTP(S) 网页，不能用登录页、凭据、私密数据、带查询参数的链接、跳转、脚本、嵌入页面、图片或表单。页面必须保持可见且未滚动。仅允许页面内原生折叠区、表单外的复选框和单选框。服务端只改变展开或选择状态，不派发通用输入、提交或跳转。无法从网页结构判断任意文字的保密性，分享前须独立确认内容可公开。
-
-原生确认仍由本人处理。原轮 v2 进度卡首读、手动刷新或 60 秒可见刷新可发现请求。也可用原线程 `codex_receive` 返回的 `pageRequest.scope` 打开 `codex_page_card`。任选一个入口，接管前可取消，接管后才显示左上方最多 720 × 540 CSS 像素的真实画面。可逐次选择可见控件、核对回图并交还。绑定后等待接管最多 150 秒，控制最多 90 秒、12 次操作，自工具到达转发器起总计最多 220 秒（先到为准）。上游超时可能更短，关卡后最迟到期释放。原任务核对回执和同页快照后再继续，未知不重试。
-
-普通直连保留原用途，不提供 `handoff_page`。`--browserUrl` 即使指向回环，也不能证明浏览器由本项目启动、使用指定专用 Profile 或受同一标签锁保护。仅为 Bridge 子进程替换 MCP 命令无法补齐这些证明，也不能约束其他直连客户端。托管入口拒绝 `_npx`、`npm-cache` 中的程序。
-
-迁移需本人确认保留原配置，再按下方托管说明注册并让 Codex 使用本版转发器。同路径升级已托管的条目无需重新注册计划任务。所有相关旧会话退出后，从独立终端用原配置 `npm run restart`，刷新网页连接并在新任务核对 `handoff_page`。普通启动不修改 Codex 配置。若限定工具清单，须允许 `new_page`、`handoff_page` 和 `take_snapshot`。若原生工具超时过短，可由本人在现有 `[mcp_servers.chrome_dedicated]` 中设置 `tool_timeout_sec = 300`，保留原审批策略。
-
-交接前须在页面创建资格有效时取得标签锁。Bridge 从原生 `item/started` 起等绑定最多 55 秒（可能含审批），转发器从收到 `tools/call` 起等通道和标签占用最多 18 秒。两者分别计时，不能相加。绑定成功后即改用上述接管等待期限，55 秒与 18 秒不会继续倒计时。超过任一前置期限就停止，刷新卡片不会重新授权。
-
-验证时用事先确认的公开静态说明页（直达、无片段、无外链样式或动画），让两个折叠标题和表单外选框位于左上角。依次展开第二项、勾选、交还，让原任务对原 `pageId` 调用 `take_snapshot` 核对内容及勾选状态。最多 32 个候选控件，单帧 PNG 编码上限 128 KiB。缺少条件时停止，不换页重试。
-
-实时事件、Windows 进程归属、原文档或短期凭据缺失时停止。授权限单人可信连接上的本次持卡者，无法验证聊天或个人身份。图片和一次性凭据只经组件元数据传递，宿主隔离与留存仍需核实。
-
-托管转发器为获授权的 `handoff_page` 请求预留本连接新建的独立单页，在建页后 60 秒内核验一次性交接资格。所有转发器需使用同一受保护注册目录和新版代码。各连接的 `pageId` 可以不同。转发器核对 Chrome 标签、上下文和文档代次，用短期 `.managed-tab.*` 文件协调在途调用。有冲突即拒绝，不排队重放。暂停期间，`list_pages` 仅列出已核实的其他上下文页面。可显式选择和读写这些页面，也可用 `background: true` 在默认或全新上下文开页。目标不明、抢前台、跨页影响不明的调用会被拒绝。交还、断开或到期释放，换文档使原凭据失效。预留本身不授予人工操作权限，不约束外部 CDP 客户端。
+1.2.0 延期页面接管、本人登录交接和手机接管。普通浏览可沿用已有 Chrome DevTools MCP 条目，也可按下方说明配置托管模式。迁移前保留原设置，同路径升级可复用已有登记。托管转发器拒绝 `_npx` 和 `npm-cache` 中的程序。
 
 #### 由 Bridge 持有，无须 Chrome 计划任务
 
@@ -382,7 +366,7 @@ Chrome 检查沿用 N03。临时 npm `_npx` 缓存可能被清理。入口丢失
 
 可直接复用经批准、路径稳定、依赖自包含的 Chrome DevTools MCP 1.14.0，无须全局安装或重新下载。如果只有已核实来源的缓存包，先按下例保护新目录，再由本人将完整包目录无链接地复制到新建的私有 `$dir\node_modules\chrome-devtools-mcp`。不直接执行缓存或临时测试副本。注册核对清单、入口、权限和整包摘要，拒绝内容不符、缺文件或公共可写的副本。摘要一致不能证明发布者身份。
 
-在源码根目录用 PowerShell 选择空闲的回环端口，填写 `$package`。仅在明确采用下列已有专用目录时保留 `profile`，省略则创建新私有 Profile。拒绝个人目录、路径重定向、占用冲突和不安全权限。仅当本人接受本机 Codex 沙箱用户已能读取该专用目录时，才在 `profile` 旁增加 `allowSandboxRead = $true`，仅容许本机 `CodexSandboxUsers` 组继承的只读和执行权限。不授予新权限，不改原 ACL。独立接管上下文不会继承普通任务登录态。
+在源码根目录用 PowerShell 选择空闲的回环端口，填写 `$package`。仅在明确采用下列已有专用目录时保留 `profile`，省略则创建新私有 Profile。拒绝个人目录、路径重定向、占用冲突和不安全权限。仅当本人接受本机 Codex 沙箱用户已能读取该专用目录时，才在 `profile` 旁增加 `allowSandboxRead = $true`，仅容许本机 `CodexSandboxUsers` 组继承的只读和执行权限。不授予新权限，不改原 ACL。
 
 ```powershell
 $dir = Join-Path $env:LOCALAPPDATA 'CodexBridge\managed-chrome\worker'
@@ -410,7 +394,7 @@ $cli = (Resolve-Path .\scripts\cli.mjs).Path
 
 本人在本机保留原注册。进入实际生效的 Codex 配置，保留 `[mcp_servers.chrome_dedicated]` 的 Node 绝对路径和其他设置，仅将原直连 `args` 换成上面打印的一行，保留审批和超时策略。安装版使用已安装的 `scripts/cli.mjs` 绝对路径，把 `npm run chrome-dedicated --` 换成 `codex-bridge chrome-dedicated`。程序不会自动改 Codex 配置。原 Bridge 安全停止后，正常 `npm run start`，使用新的 MCP 会话。首次配置后已运行的 Bridge 需要重新加载。
 
-替换 App Server 后先调用 `list_pages`，用原 `new_page` 或 `list_pages` 的 `tabRef` 对应新 `pageId`，只读复核文档。不能按 URL 猜测或复用旧元素、凭据和授权。缺失、歧义、暂停时过滤或超过 64 页时不能据此确认连续性。标签标识不提供接管授权。
+替换 App Server 后先调用 `list_pages`，用原 `new_page` 或 `list_pages` 的 `tabRef` 对应新 `pageId`，只读复核文档。不能按 URL 猜测或复用旧元素和授权。证据缺失、有歧义或超过 64 页时，无法据此确认连续性。
 
 回退时先保存工作并在安全时段停止持有方 Bridge，运行 `npm run chrome-dedicated -- unregister --config $config`，恢复原 `args` 并使用原启动入口。保留 Profile 和登记记录，重新注册同一份定义可恢复托管。
 

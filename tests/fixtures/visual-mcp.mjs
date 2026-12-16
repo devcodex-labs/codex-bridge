@@ -20,7 +20,7 @@ export async function checkInstalled(t, { sdk, scope, connection }) {
     assert.ok(tools.find(t => t.name === 'take_snapshot').inputSchema.required.includes('pageId'));
     const markup = '<title>Notes</title><main><h1>Notes</h1><details><summary>Review</summary><p>Checked content</p></details></main>';
     const url = 'data:text/html;base64,' + Buffer.from('<!doctype html>' + markup).toString('base64');
-    const gate = managedToolGate();
+    const gate = managedToolGate(false, true);
     const { threadId, turnId, epoch } = scope;
     let serial = 0;
     async function tool(name, args) {

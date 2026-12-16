@@ -1,5 +1,4 @@
 import { bridgeVersion } from './deployment.mjs';
-import { pageSession } from './page-channel.mjs';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { collaborationInstructions, rulesMethod, rulesRevision } from './collaboration-rules.mjs';
 import { join } from 'node:path';
@@ -243,6 +242,7 @@ export class Bridge {
   #progressContinuations = progressContinuations();
   #offers = reportOffers();
   #nativeBeforeReport = new WeakMap();
+  #createPageSession;
   #releaseEnabled;
   #releasedThreads;
   #threadResources;
@@ -252,9 +252,10 @@ export class Bridge {
   #startupAccountRouting;
   constructor({ connection, protocol, boundary, idKey, confirmLocal, browserApprovals = false, sanitize = createSanitizer(),
     codexVersion = 'unknown', build = { state: 'unknown' }, nativeIdentity = null, nativeProxyVariables = [],
-    waitMs = 15000, rpcLedgerOptions, threadReleaseThreshold = 32, deviceId }) {
+    waitMs = 15000, rpcLedgerOptions, threadReleaseThreshold = 32, deviceId, createPageSession }) {
     Object.assign(this, { connection, protocol, boundary, sanitize, codexVersion, build, nativeIdentity,
       nativeProxyVariables, waitMs, epoch: connection.epoch, browserApprovals, threadReleaseThreshold, deviceId });
+    this.#createPageSession = createPageSession;
     this.ledger = new RpcLedger(this.epoch, rpcLedgerOptions);
     this.events = new ThreadEvents(this.epoch, { contentBudget: cacheBudget - earlyCacheBudget,
       active: id => { const t = this.#threads.get(id); return !!(t?.active || t?.starting); } });
@@ -477,7 +478,7 @@ export class Bridge {
     }
     const message = this.sanitize(publicNotification(m));
     // Correlation only. An MCP response never proves the current document or authorizes control.
-    if (m.method === 'item/completed' && p.item?.type === 'mcpToolCall' && p.item.server === 'chrome_dedicated' &&
+    if (this.#createPageSession && m.method === 'item/completed' && p.item?.type === 'mcpToolCall' && p.item.server === 'chrome_dedicated' &&
         this.deviceId && p.turnId && this.#activeTurn(id, t, p.turnId) && !t.starting && !t.releaseRisk &&
         this.events.generation(id) === t.generation &&
         message.params.threadId === id && message.params.turnId === p.turnId && message.params.item?.type === 'mcpToolCall') {
@@ -499,13 +500,13 @@ export class Bridge {
     const incomplete = p.truncated || p.item?.truncated;
     if (!this.events.append(message, { incomplete }) || !t || t.uncertain || !p.turnId || t.active !== p.turnId ||
         message.params.threadId !== id || message.params.turnId !== p.turnId) return;
-    if (m.method === 'item/started' && p.item?.type === 'mcpToolCall' && p.item.server === 'chrome_dedicated' &&
+    if (this.#createPageSession && m.method === 'item/started' && p.item?.type === 'mcpToolCall' && p.item.server === 'chrome_dedicated' &&
         p.item.tool === 'handoff_page' && p.item.status === 'inProgress' && p.item.id && !incomplete &&
         !t.pageSession && t.pageObservation?.turnId === p.turnId && !t.releaseRisk && !t.starting &&
         this.#activeTurn(id, t, p.turnId) && this.events.generation(id) === t.generation) {
       const scope = { threadId: id, turnId: p.turnId, epoch: this.epoch, expectedDeviceId: this.deviceId,
         expectedAdmissionGeneration: t.generation, requestId: randomUUID() };
-      t.pageSession = pageSession(t.pageObservation, p.item, scope, () => { t.pageSession = undefined; });
+      t.pageSession = this.#createPageSession(t.pageObservation, p.item, scope, () => { t.pageSession = undefined; });
       // Consume the channel only. The ordinary sameTab readback still needs the tag.
       delete t.pageObservation.port;
     }

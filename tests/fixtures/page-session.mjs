@@ -1,45 +1,47 @@
+import assert from 'node:assert/strict';
 import childProcess from 'node:child_process';
-import { EventEmitter } from 'node:events';
-import http from 'node:http';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
 import { syncBuiltinESMExports } from 'node:module';
-import { duplexPair } from 'node:stream';
 import { pageRequests } from '../../scripts/page-request.mjs';
 import { pageSession } from '../../src/page-channel.mjs';
 
-// Substitute only local transport and Windows peer attestation. Use the actual
-// reservation, session, deadline, ticket and receipt handlers on both ends.
-export function exchange(t, pause, beforeWait = () => {}) {
-  const service = Object.assign(new EventEmitter(), { address: () => ({ port: 5555 }) });
-  const [client, relay] = duplexPair();
-  for (const socket of [client, relay]) Object.assign(socket, {
-    localPort: 5555, remotePort: 5556, remoteAddress: '127.0.0.1', setTimeout() {}
+// Run the real HTTP upgrade and TCP channel on a disposable loopback port.
+// Substitute Windows process ownership evidence in this fixture only.
+export async function exchange(t, pause, beforeWait = () => {}) {
+  const service = createServer();
+  const sockets = new Set();
+  service.on('connection', socket => {
+    sockets.add(socket);
+    socket.once('close', () => sockets.delete(socket));
   });
-  // Deliver the upgrade before handing the mock transport to the real handlers.
-  const mock = t.mock.method(http, 'request', ({ path, headers }) => {
-    const req = new EventEmitter();
-    req.end = () => {
-      client.once('data', () => req.emit('upgrade', { headers: { upgrade: headers.Upgrade } }, client, Buffer.alloc(0)));
-      service.emit('upgrade', { method: 'GET', url: path, headers: { upgrade: headers.Upgrade } }, relay, Buffer.alloc(0));
-    };
-    return req;
-  });
-  const { execFile } = childProcess;
-  childProcess.execFile = (...args) => args[1].at(-1)?.includes('Get-NetTCPConnection -LocalAddress 127.0.0.1')
-    ? args.at(-1)(null) : execFile(...args);
-  syncBuiltinESMExports();
-  t.after(() => {
-    childProcess.execFile = execFile;
-    mock.mock.restore();
+  service.listen(0, '127.0.0.1');
+  await once(service, 'listening');
+  let verifyPeer;
+  if (process.platform === 'win32') {
+    const { execFile } = childProcess;
+    const mock = t.mock.method(childProcess, 'execFile', (...args) =>
+      args[1].at(-1)?.includes('Get-NetTCPConnection -LocalAddress 127.0.0.1')
+        ? args.at(-1)(null) : execFile(...args));
     syncBuiltinESMExports();
-    client.destroy();
-    relay.destroy();
-  });
-  const pages = pageRequests(service, { pause });
+    t.after(() => { mock.mock.restore(); syncBuiltinESMExports(); });
+  } else {
+    verifyPeer = socket => {
+      assert.equal(socket.remoteAddress, '127.0.0.1');
+      assert.ok(socket.localPort && socket.remotePort);
+    };
+  }
+  const pages = pageRequests(service, { pause }, verifyPeer);
   const ref = { tag: 'fixture', pageId: 1 };
   pages.offer(ref);
   const args = { pageId: 1, requestKey: 'clock-fixture', publicDocument: true };
-  const page = pageSession(ref, { arguments: args }, { expectedDeviceId: 'fixture' }, () => {});
-  t.after(() => { page.close(); pages.reset(); });
+  const page = pageSession(ref, { arguments: args }, { expectedDeviceId: 'fixture' }, () => {}, verifyPeer);
+  t.after(async () => {
+    page.close();
+    pages.reset();
+    for (const socket of sockets) socket.destroy();
+    await new Promise(resolve => service.close(resolve));
+  });
   beforeWait();
   const request = new AbortController();
   const result = pages.wait(args, request.signal);

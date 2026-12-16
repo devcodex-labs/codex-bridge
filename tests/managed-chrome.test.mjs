@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import childProcess from 'node:child_process';
-import { mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { parseCommand } from '../scripts/cli.mjs';
 import {
-  attestChrome, discoveryEndpoint, loadManagedChrome, managedFrameLimit, managedToolGate,
+  attestChrome, discoveryEndpoint, loadManagedChrome, managedChromeRelay, managedFrameLimit, managedToolGate,
   runManagedChrome, tabReferences, verifyDistribution, watchDedicated
 } from '../scripts/managed-chrome.mjs';
 
@@ -40,8 +40,8 @@ test('worker mode is opt-in and rejects a plausible manifest with a substitute e
   assert.equal(watchDedicated(root), undefined);
   await writeFile(join(root, 'package.json'), JSON.stringify({
     name: 'chrome-devtools-mcp', version: '1.14.0', bin: { 'chrome-devtools-mcp': 'chrome-devtools-mcp.js' }
-  }));
-  await writeFile(join(root, 'chrome-devtools-mcp.js'), 'throw new Error("never run")');
+  }), { mode: 0o600 });
+  await writeFile(join(root, 'chrome-devtools-mcp.js'), 'throw new Error("never run")', { mode: 0o600 });
   await assert.rejects(verifyDistribution(root), /managed-mcp-integrity/);
 });
 
@@ -126,7 +126,7 @@ test('new browser generations require successful page discovery before mutation'
 });
 
 test('managed page evidence follows a unique isolated creation, never selection or a recycled ID', () => {
-  const gate = managedToolGate();
+  const gate = managedToolGate(false, true);
   let id = 0;
   const run = (tool, args, result, generation = 'one') => {
     gate.admit(++id, tool, generation, args);
@@ -171,9 +171,7 @@ test('Windows demand checks Ready and a coherent instance state', { skip: proces
   assert.equal(JSON.parse(checked.stdout).length, 15);
 });
 
-test('managed MCP cancels preflight and sent calls, restores the upstream, and bounds frames', {
-  skip: process.platform !== 'win32', timeout: 30000
-}, async t => {
+test('ordinary managed MCP excludes handoff, cancels calls, restores the upstream, and bounds frames', { timeout: 30000 }, async t => {
   const directory = await realpath(await mkdtemp(join(tmpdir(), 'bridge-managed-transport-')));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const chrome = join(directory, 'programs', 'Google', 'Chrome', 'Application', 'chrome.exe');
@@ -193,10 +191,13 @@ test('managed MCP cancels preflight and sent calls, restores the upstream, and b
     '  const {id,method,params} = JSON.parse(line);',
     '  appendFileSync("upstream.jsonl",JSON.stringify({id,method,requestId:params?.requestId,pid:process.pid})+"\\n");',
     '  if (method === "initialize") output({id,result:{protocolVersion:"2025-11-25"}});',
+    '  if (method === "tools/list") output({id,result:{tools:["list_pages","new_page","get_tab_id","handoff_page"].map(name => ({name}))}});',
     '  if (method === "notifications/cancelled" && params.requestId === 13) output({id:13,result:{content:[]}});',
     '  if (method !== "tools/call") return;',
     '  if (params.name === "disconnect") return process.exit(7);',
     '  if (params.name === "hold") return;',
+    '  if (params.name === "list_pages") return output({id,result:{content:[],structuredContent:{pages:[{id:9}]}}});',
+    '  if (params.name === "get_tab_id") return output({id,result:{content:[],structuredContent:{tabId:"1".repeat(32)}}});',
     '  if (params.name === "new_page" && process.argv.includes("--experimentalStructuredContent"))',
     '    return output({id,result:{content:[],structuredContent:{pages:[{id:9,isolatedContext:"private",selected:true}]}}});',
     '  if (params.name === "invalid") return process.stdout.write("{bad}\\n");',
@@ -210,9 +211,18 @@ test('managed MCP cancels preflight and sent calls, restores the upstream, and b
   })));
   await new Promise(resolve => discovery.listen(0, '127.0.0.1', resolve));
   t.after(() => { discovery.closeAllConnections(); return new Promise(resolve => discovery.close(resolve)); });
-  await writeFile(config, JSON.stringify({ chrome, mcp: bin, port: discovery.address().port }));
+  const browser = { chrome, mcp: bin, port: discovery.address().port };
+  await writeFile(config, JSON.stringify(browser));
   const previousPrograms = process.env.ProgramFiles;
   process.env.ProgramFiles = join(directory, 'programs');
+  if (process.platform !== 'win32') {
+    const systemRoot = process.env.SystemRoot;
+    process.env.SystemRoot = directory;
+    t.after(() => {
+      if (systemRoot === undefined) delete process.env.SystemRoot;
+      else process.env.SystemRoot = systemRoot;
+    });
+  }
   const matched = { state: 'ready', pid: 810, birth: '100', ownerPid: 820 };
   let deferStatus;
   const invocations = [];
@@ -238,7 +248,9 @@ test('managed MCP cancels preflight and sent calls, restores the upstream, and b
     messages.push(JSON.parse(chunk));
     complete();
   } });
-  const done = runManagedChrome('mcp', { configPath: config, stdin: input, stdout });
+  // Use the same relay on Ubuntu below the Windows-only registration boundary.
+  const done = process.platform === 'win32' ? runManagedChrome('mcp', { configPath: config, stdin: input, stdout }) :
+    managedChromeRelay({ browser, directory, config, shell: 'mocked-powershell', worker: false }, input, stdout);
   void done.catch(() => {});
   const send = value => input.write(JSON.stringify({ jsonrpc: '2.0', ...value }) + '\n');
   const call = (id, name) => send({ id, method: 'tools/call', params: { name, arguments: {} } });
@@ -257,14 +269,28 @@ test('managed MCP cancels preflight and sent calls, restores the upstream, and b
   const seen = id => until(async () => (await records()).find(row => row.method === 'tools/call' && row.id === id));
   try {
     send({ id: 'initialize', method: 'initialize', params: { protocolVersion: '2025-11-25' } });
-    await reply('initialize');
+    assert.equal((await reply('initialize')).result.protocolVersion, '2025-11-25');
     send({ method: 'notifications/initialized' });
+    send({ id: 'inventory', method: 'tools/list' });
+    const inventory = await reply('inventory');
+    assert.equal(inventory.error, undefined);
+    assert.deepEqual(inventory.result.tools.map(tool => tool.name), ['list_pages', 'new_page']);
+    send({ id: 'handoff', method: 'tools/call', params: { name: 'handoff_page',
+      arguments: { pageId: 9, requestKey: 'fixture-handoff', publicDocument: true } } });
+    call('private-tab-id', 'get_tab_id');
+    for (const id of ['handoff', 'private-tab-id']) {
+      const { result } = await reply(id);
+      assert.equal(result.isError, true);
+      assert.equal(result.content[0].text, 'managed-unsupported-tool');
+    }
+    assert.ok(!(await records()).some(row => row.id === 'handoff' || row.id === 'private-tab-id'));
     assert.deepEqual(invocations, []);
 
     const slow = { entered: Promise.withResolvers(), aborted: Promise.withResolvers() };
     deferStatus = slow;
     call(0, 'hold');
     await slow.entered.promise;
+    assert.ok(!(await readdir(directory)).some(file => file.startsWith('.managed-tab.')));
     cancel(0);
     await slow.aborted.promise;
     call(1, 'list_pages');
@@ -320,8 +346,10 @@ test('managed MCP cancels preflight and sent calls, restores the upstream, and b
 
     send({ id: 15, method: 'tools/call', params: { name: 'new_page', arguments: { isolatedContext: 'private' } } });
     const created = (await reply(15)).result;
-    assert.equal(created._meta['codexBridge/page'].pageId, 9);
+    assert.deepEqual(created.content, []);
+    assert.equal(created._meta?.['codexBridge/page'], undefined);
     assert.equal(created.structuredContent, undefined);
+    assert.ok(!(await records()).some(row => row.method === 'tools/call' && typeof row.id === 'string'));
 
     const eof = { entered: Promise.withResolvers(), aborted: Promise.withResolvers() };
     deferStatus = eof;
@@ -331,11 +359,28 @@ test('managed MCP cancels preflight and sent calls, restores the upstream, and b
     assert.equal(await done, 0);
     await eof.aborted.promise;
     assert.ok(!(await records()).some(row => row.id === 12));
-    await rename(chrome, chrome + '.absent');
-    await rename(bin, bin + '.absent');
-    assert.equal(await runManagedChrome('unregister', { configPath: config, stdout }), 0);
-    assert.equal(invocations.at(-1), 'unregister');
-    await assert.rejects(runManagedChrome('register', { configPath: config, stdout }), { code: 'ENOENT' });
+
+    const workerInput = new PassThrough();
+    const worker = managedChromeRelay({ browser, directory, config, shell: 'mocked-powershell', worker: true }, workerInput, stdout);
+    void worker.catch(() => {});
+    try {
+      workerInput.write(JSON.stringify({ jsonrpc: '2.0', id: 'worker-list', method: 'tools/call',
+        params: { name: 'list_pages', arguments: {} } }) + '\n');
+      const { result } = await reply('worker-list');
+      assert.match(result.content[0].text, /^Bridge tab references: \[\{"pageId":9,"tabRef":"[a-f0-9]{32}"\}\]$/);
+      assert.equal(result.structuredContent, undefined);
+      assert.equal(result._meta?.['codexBridge/page'], undefined);
+    } finally {
+      workerInput.end();
+      assert.equal(await worker, 0);
+    }
+    if (process.platform === 'win32') {
+      await rename(chrome, chrome + '.absent');
+      await rename(bin, bin + '.absent');
+      assert.equal(await runManagedChrome('unregister', { configPath: config, stdout }), 0);
+      assert.equal(invocations.at(-1), 'unregister');
+      await assert.rejects(runManagedChrome('register', { configPath: config, stdout }), { code: 'ENOENT' });
+    }
   } finally {
     input.end();
     await done.catch(() => {});

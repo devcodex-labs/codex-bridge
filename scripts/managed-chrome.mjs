@@ -9,7 +9,7 @@ import { setTimeout as pause } from 'node:timers/promises';
 import { userDataRoot } from '../src/launcher/config.mjs';
 import { readState, replaceState, stateDirectory } from '../src/launcher/state.mjs';
 import { managedTabs } from './managed-tabs.mjs';
-import { pageRequests, pageTool } from './page-request.mjs';
+import { pageTool } from './page-request.mjs';
 
 const ownerPath = fileURLToPath(new URL('./managed-chrome.ps1', import.meta.url));
 const upstreamName = 'chrome-devtools-mcp';
@@ -247,18 +247,14 @@ function writeLine(stream, line) {
   return new Promise((resolve, reject) => stream.write(line + '\n', error => error ? reject(error) : resolve()));
 }
 
-export function managedToolGate(requireDiscovery = false) {
+export function managedToolGate(requireDiscovery = false, observePages = false) {
   let last;
   let active;
   let needsPages = false;
   // Page IDs are local to one upstream. Never infer them from URLs, text or focus.
   const pages = new Map();
   const field = 'codexBridge/page';
-  function observe({ tool, pageId, context }, result) {
-    const { pages: rows, snapshot, reconnected } = result.structuredContent ?? {};
-    // Structured output is private to this adapter. Preserve the existing text contract.
-    delete result.structuredContent;
-    if (result._meta) delete result._meta[field];
+  function observe({ tool, pageId, context }, result, { pages: rows, snapshot, reconnected }) {
     if (reconnected) { pages.clear(); return; }
     if (result.isError || result.truncated || !Array.isArray(result.content)) return;
     if (tool === 'close_page') pages.delete(pageId);
@@ -287,7 +283,14 @@ export function managedToolGate(requireDiscovery = false) {
     },
     settle(message) {
       if (active && active.id === message.id && isResponse(message)) {
-        if (message.result && !message.error) observe(active, message.result);
+        if (message.result && !message.error) {
+          const { result } = message;
+          const structured = result.structuredContent;
+          // Structured output is private to this adapter. Preserve the existing text contract.
+          delete result.structuredContent;
+          if (result._meta) delete result._meta[field];
+          if (observePages) observe(active, result, structured ?? {});
+        }
         if (active.tool === 'list_pages' && message.result && !message.result.isError) needsPages = false;
         active = undefined;
       }
@@ -392,10 +395,11 @@ async function stopUpstream(peer) {
   if (!await Promise.race([peer.exited, pause(1200, false, { ref: false })])) throw fail('upstream-stop-timeout');
 }
 
-async function relay(instance, input, output) {
-  const tabs = managedTabs(instance.directory);
+// Only isolated fixtures supply the deferred handoff assembly.
+export async function managedChromeRelay(instance, input, output, createPageRequests) {
+  const tabs = createPageRequests && managedTabs(instance.directory);
   const authorizedPath = '/' + randomBytes(24).toString('hex');
-  const gate = managedToolGate(instance.worker);
+  const gate = managedToolGate(instance.worker, Boolean(tabs));
   const pending = new Map();
   let activeTool, upstream, retiring, handshake, initialized;
   let closing = false;
@@ -426,8 +430,8 @@ async function relay(instance, input, output) {
   function retire(peer, error) {
     if (upstream !== peer) return;
     upstream = undefined;
-    pages.reset();
-    tabs.reset();
+    pages?.reset();
+    tabs?.reset();
     peer.probe?.resolve();
     peer.restore?.reject(error);
     for (const entry of pending.values()) {
@@ -457,7 +461,7 @@ async function relay(instance, input, output) {
       } catch { response.writeHead(503).end(); }
     });
   service.maxConnections = 4;
-  const pages = pageRequests(service, tabs);
+  const pages = createPageRequests?.(service, tabs);
   await new Promise((resolve, reject) => {
     service.once('error', reject);
     service.listen(0, '127.0.0.1', resolve);
@@ -480,18 +484,20 @@ async function relay(instance, input, output) {
     const result = message.result;
     if (entry.method === 'tools/list' && Array.isArray(result?.tools)) {
       result.tools = result.tools.filter(t => t.name !== 'get_tab_id' && t.name !== pageTool.name);
-      result.tools.push(pageTool);
+      if (pages) result.tools.push(pageTool);
     }
     if (entry.tool) {
       const reconnect = result?.structuredContent?.reconnected;
       const rows = result?.structuredContent?.pages;
       gate.settle(message);
-      if (reconnect) { pages.reset(); tabs.reset(); }
-      else if (await entry.observe(result, id => pageTarget(entry.peer, id), rows).catch(() => false)) {
-        pages.offer(result._meta['codexBridge/page']);
+      if (pages) {
+        if (reconnect) { pages.reset(); tabs.reset(); }
+        else if (await entry.observe(result, id => pageTarget(entry.peer, id), rows).catch(() => false)) {
+          pages.offer(result._meta['codexBridge/page']);
+        }
+        tabs.filter(result, rows, entry.guard.paused);
       }
-      tabs.filter(result, rows, entry.guard.paused);
-      if (instance.worker && !entry.guard.paused.size && !result?.isError && !reconnect &&
+      if (instance.worker && !entry.guard?.paused.size && !result?.isError && !reconnect &&
           ['list_pages', 'new_page'].includes(entry.name) && Array.isArray(result?.content)) {
         const refs = await tabReferences(entry.owner.endpoint, rows, id => {
           entry.abort.signal.throwIfAborted();
@@ -597,10 +603,10 @@ async function relay(instance, input, output) {
         release(entry);
         return send({ jsonrpc: '2.0', id: entry.id, result });
       }
-      // Reserve before Windows ownership checks. A denied call is never queued for return.
       if (entry.tool) {
-        if (params?.name === 'get_tab_id' || entry.task) throw fail('unsupported-tool');
-        entry.guard = tabs.reserve(upstream, params?.name, params?.arguments);
+        if (params?.name === 'get_tab_id' || params?.name === pageTool.name || entry.task) throw fail('unsupported-tool');
+        // Reserve before Windows ownership checks when the fixture enables handoff.
+        entry.guard = tabs?.reserve(upstream, params?.name, params?.arguments);
       }
       if (retiring) await retiring;
       if (entry.abort.signal.aborted) return;
@@ -616,7 +622,7 @@ async function relay(instance, input, output) {
         const signal = AbortSignal.any([AbortSignal.timeout(26000), entry.abort.signal]);
         entry.owner = await ensure(instance, signal);
         if (entry.abort.signal.aborted) return;
-        entry.observe = await tabs.begin(entry.owner, peer, params?.name, params?.arguments);
+        if (tabs) entry.observe = await tabs.begin(entry.owner, peer, params?.name, params?.arguments);
         if (entry.abort.signal.aborted) return;
         gate.admit(entry.id, params?.name, peer.serial + ':' + entry.owner.key + ':' + entry.owner.endpoint, params?.arguments);
       }
@@ -676,7 +682,7 @@ async function relay(instance, input, output) {
           await send(rejection(entry, fail(entry.tool && activeTool ? 'tool-in-progress' : 'too-many-requests')));
           continue;
         }
-        entry.handoff = entry.tool && !entry.task && message.params?.name === pageTool.name;
+        entry.handoff = pages && entry.tool && !entry.task && message.params?.name === pageTool.name;
         entry.name = message.params?.name;
         pending.set(id, entry);
         if (entry.tool && !entry.handoff) activeTool = entry;
@@ -699,8 +705,8 @@ async function relay(instance, input, output) {
     return ended.signal.aborted ? 1 : 0;
   } finally {
     closing = true;
-    pages.reset();
-    tabs.reset();
+    pages?.reset();
+    tabs?.reset();
     input.destroy();
     for (const entry of pending.values()) release(entry);
     if (upstream) retire(upstream, fail('upstream-closed'));
@@ -714,11 +720,11 @@ async function relay(instance, input, output) {
 
 export const inspectManagedChrome = instance => windows(instance, 'status');
 
-export async function runManagedChrome(action, { configPath, stdin = process.stdin, stdout = process.stdout } = {}) {
+export async function runManagedChrome(action, { configPath, stdin = process.stdin, stdout = process.stdout } = {}, createPageRequests) {
   const instance = await loadManagedChrome(configPath, { checkExecutables: action === 'register' || action === 'mcp' });
   if (action === 'mcp') {
     if (instance.worker) await windows(instance, 'verify');
-    return relay(instance, stdin, stdout);
+    return managedChromeRelay(instance, stdin, stdout, createPageRequests);
   }
   const result = await windows(instance, action);
   stdout.write(JSON.stringify(result) + '\n');

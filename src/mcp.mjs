@@ -199,7 +199,8 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
     }, wrap((epoch, { action, ...request }) => action === 'list' ? list(epoch, request) : bridge.releaseResource({ epoch, action, ...request })));
   }
   const reportStores = hasHandoffs ? { registry: taskRegistry, handoffs: taskHandoffs } : undefined;
-  if (pageHtml && deviceRouting && bridge.pageCard) {
+  const pageCardEnabled = pageHtml && deviceRouting && bridge.pageCard;
+  if (pageCardEnabled) {
     const uri = 'ui://codex-bridge/page.html';
     mcp.registerResource('codex-page', uri, { mimeType: appMimeType }, async () => ({
       contents: [{ uri, mimeType: appMimeType, text: pageHtml }]
@@ -228,7 +229,7 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
   let upgraded = progressHtml?.replace('const reportVersion = 0;', 'const reportVersion = 1;');
   // Both resources run the same local panel. Share the progress card's
   // authenticated host channel rather than embedding another iframe.
-  if (upgraded && pageHtml && deviceRouting && bridge.pageCard) {
+  if (upgraded && pageCardEnabled) {
     const panel = pageHtml.match(/<section id="pagePanel"[\s\S]+?<\/section>/)?.[0];
     const script = pageHtml.match(/function mountPage\(call\)[\s\S]+?(?=\/\/ End shared panel)/)?.[0];
     if (!panel || !script) throw new Error('Invalid page component');
@@ -374,7 +375,7 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
               tool: kind === 'question' ? 'codex_interaction_card' : 'codex_approval_card',
               turnId, scope: { epoch: args.epoch, threadId, requestHandle, ...(kind === 'question' && { turnId }) } }];
           });
-          if (pageHtml && result.pageRequest) cards.push({ ...result.pageRequest, kind: 'page', view: 'page',
+          if (pageCardEnabled && result.pageRequest) cards.push({ ...result.pageRequest, kind: 'page', view: 'page',
             turnId: result.pageRequest.scope.turnId });
           if (cards.length) result = { ...result, cards };
         }
@@ -399,7 +400,7 @@ async function body(req) {
   return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks, size)));
 }
 // MCP exchanges own only their SDK transport, never the native connection or Thread.
-export async function startMcp({ bridge, capture = () => ({ bridge }), token, port = 8765, approvalHtml, progressHtml, admissionsHtml, taskRegistry, deviceRouting, makeServer, taskHandoffs, pageHtml }) {
+export async function startMcp({ bridge, capture = () => ({ bridge }), token, port = 8765, approvalHtml, progressHtml, admissionsHtml, taskRegistry, deviceRouting, makeServer, taskHandoffs }) {
   if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{32,128}$/.test(token)) throw new Error('Independent random loopback token required');
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('Invalid port');
   let active = 0;
@@ -422,7 +423,7 @@ export async function startMcp({ bridge, capture = () => ({ bridge }), token, po
       const generation = makeServer ? null : capture();
       const parsed = await body(req);
       if (res.destroyed) return;
-      mcp = makeServer ? makeServer() : buildMcp(generation.bridge, generation.queryStatus, approvalHtml, progressHtml, taskRegistry, deviceRouting, admissionsHtml, taskHandoffs, pageHtml);
+      mcp = makeServer ? makeServer() : buildMcp(generation.bridge, generation.queryStatus, approvalHtml, progressHtml, taskRegistry, deviceRouting, admissionsHtml, taskHandoffs);
       const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
       await mcp.connect(transport);
       if (res.destroyed) { await mcp.close(); return; }

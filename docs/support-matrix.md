@@ -3,6 +3,7 @@
 [简体中文](support-matrix.zh-CN.md) · [README](../README.md) · [Architecture](architecture.md)
 
 <a name="stable"></a>
+<a name="stable-release-120"></a>
 
 ## What do I have installed?
 
@@ -22,7 +23,7 @@ The core requires Node.js 22.13.0 or later, npm and a native Codex CLI signed in
 
 | Build | Scope | Evidence | Acceptance |
 | --- | --- | --- | --- |
-| 1.2.0 source | macOS Intel and Apple Silicon launcher | Ubuntu simulation and upstream artifact verification | Native macOS and host acceptance UNVERIFIED |
+| 1.2.0 source | macOS Intel and Apple Silicon launcher preview | Native launchd, Codex and Tunnel Runtime smoke passed on both architectures in [CI 49754760119](https://github.com/devcodex-labs/codex-bridge/actions/runs/49754760119) | Real host acceptance pending |
 | 1.2.0 source | npm global CLI update | Ubuntu fixtures and isolated official rollback-package staging | Windows and macOS native update UNVERIFIED |
 | 1.2.0 source | First edit with read-only defaults and restart ownership checks | Isolated launcher tests | Verify on the target installation |
 | 1.2.0 source | Task handoffs, turn steps and optional overall progress and v2 report requests | Local storage, SDK and simulated card tests | Live delivery, interaction order and native step events pending. Only one session advances a task. |
@@ -33,11 +34,11 @@ The four regression targets are Ubuntu, Windows and both macOS architectures. Wo
 
 | Capability | Limits |
 | --- | --- |
-| Multiple sessions and devices | Each device uses a separate Tunnel, native history and working tree. The host supplies authorized text to each session and checks the same changes on both devices. Optional handoff records bind requirements and evidence to a specific revision. No automatic transfer of memory, files or Threads. |
-| Progress and recovery | Check the original Turn and pending requests. When steps are absent, use verified activity. Overall progress is a host report. Releasing idle sessions is optional. The threshold is advisory. |
-| Cards and reports | A visible card can check progress every 60 seconds on supported clients. Eligible cards can request a single read-only report after verified completion. Delivery, Android refresh and fresh ChatGPT binding need host verification. A report cannot start another Turn. |
+| Multiple sessions and devices | Each device uses a separate Tunnel, native history and working tree. The host supplies authorized text to each session and checks the same changes on both devices. Optional handoff records in the 1.2.0 candidate bind requirements and evidence to a specific revision. No automatic transfer of memory, files or Threads. |
+| Progress and recovery | Check the original Turn and pending requests. When steps are absent, use verified activity. The 1.2.0 candidate can include overall progress from the host. Releasing idle sessions is optional. The threshold is advisory. |
+| Cards and reports | A visible card can check progress every 60 seconds on supported clients. Eligible v2 cards in the 1.2.0 candidate can request a single read-only report after verified completion. Delivery, Android refresh and fresh ChatGPT binding need host verification. A report cannot start another Turn. |
 | Approvals and deployment | Some requests require a local human confirmation. A remote card alone cannot grant it. Confirm live approvals and end-to-end Ubuntu operation in the intended environment. |
-| Managed page handoff on Windows | The source restricts handoff to one isolated public static document in the original Turn with specific controls. Verify actual client support. This does not cover private content, sign-in, form submission or mobile takeover. |
+| Page takeover | Page takeover, sign-in handoff and mobile takeover are deferred for 1.2.0. |
 
 <a name="browser"></a>
 
@@ -45,9 +46,7 @@ The four regression targets are Ubuntu, Windows and both macOS architectures. Wo
 
 **Managed Dedicated Chrome on Windows.** Start with a fresh dedicated profile or explicitly adopt a verified existing dedicated profile. Ordinary sessions can share its tabs and site data. After closing Chrome or reconnecting, list the pages again and verify the tab and document. Matching URLs alone cannot establish continuity.
 
-**Public page handoff (1.2.0 source).** Only managed `chrome_dedicated` on Windows supports this feature. With your explicit permission, the original task can offer one public static page opened in a fresh isolated context during that Turn. Use the card to expand a disclosure or select a standalone checkbox or radio button outside a form, then return control. Codex should check the receipt and a fresh snapshot of the same page before proceeding.
-
-The isolated page does not inherit the ordinary session’s sign-in state. The card cannot sign in, accept credentials or submit forms. Never use it for private content. Direct connections and headless browsers do not offer this handoff. Verify page eligibility and client support separately. [Windows setup and page restrictions](en/windows-workspace.md#optional-managed-dedicated-chrome-on-windows)
+[Windows managed Dedicated setup](en/windows-workspace.md#optional-managed-dedicated-chrome-on-windows)
 
 For a browser task on your device, register Chrome DevTools MCP on the same machine or container, under the same OS account and `CODEX_HOME` as the Codex CLI that Bridge uses. Codex selects and calls the browser tools. Choose `chrome_dedicated` for a visible, separate profile and `chrome_headless` for an explicitly requested isolated session without human interaction. Pause for the user to sign in on an authorized visible surface. Never paste credentials into chat.
 
