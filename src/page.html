@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Page handoff</title>
+<style>
+  * { box-sizing:border-box }
+  body { margin:0; color-scheme:light dark; color:CanvasText; font:14px/1.5 system-ui,sans-serif }
+  #pagePanel { padding:14px; max-width:760px; margin:auto; border:1px solid #8886; border-radius:16px; overflow-wrap:anywhere }
+  p { margin:8px 0 }
+  #shot { display:block; width:100%; height:auto; border-radius:12px; touch-action:manipulation }
+  [hidden] { display:none !important }
+  img[aria-disabled=false] { cursor:pointer }
+  button { font:inherit; color:inherit; min-height:44px; padding:8px 16px; border:1px solid #8888; border-radius:10px; background:transparent }
+</style>
+<section id="pagePanel" hidden>
+  <strong>Page handoff · 原页交接</strong>
+  <p id="pageState" role="status"></p>
+  <img hidden style="width:100%;max-width:720px;touch-action:manipulation" id="shot" alt="Authorized public document / 授权公开网页" aria-disabled="true">
+  <button hidden id="take">Take control · 接管</button>
+  <button hidden id="release">Cancel · 取消</button>
+</section>
+<script>
+function mountPage(call) {
+  const panel = document.getElementById('pagePanel'), state = document.getElementById('pageState');
+  const shot = document.getElementById('shot'), take = document.getElementById('take'), release = document.getElementById('release');
+  let scope, ticket, expiry, until, controls, pending, count = 0, closed, attempted;
+  let width, height;
+  const confirmed = () => count ? 'Confirmed · 已确认 ' + count + ' / 12 · ' : '';
+  function stop(message) {
+    closed = true;
+    clearTimeout(expiry);
+    ticket = controls = undefined;
+    take.hidden = release.hidden = shot.hidden = true;
+    shot.removeAttribute('src');
+    state.textContent = confirmed() + (message || (attempted ? 'Outcome unknown, do not retry · 结果未知，勿重试' :
+      'Unavailable or expired · 不可用或已过期'));
+  }
+  function accept(result, expected) {
+    const data = result?._meta?.['codexBridge/pageCard'];
+    if (closed || result.isError || result.structuredContent?.state !== expected || !data?.scope?.requestId ||
+        (scope && Object.keys(scope).some(k => data.scope[k] !== scope[k])) || !Number.isSafeInteger(data.expires) ||
+        data.expires <= Date.now() || typeof data.ticket !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(data.ticket)) throw Error();
+    ({ scope, ticket, expires: until } = data);
+    clearTimeout(expiry);
+    expiry = setTimeout(stop, Math.min(until - Date.now(), 151000));
+    if (expected === 'waiting') return;
+    const frame = data.frame;
+    if (frame?.state !== expected || frame.count !== count + Number(expected === 'changed') ||
+        !Number.isInteger(frame.width) || frame.width < 1 || frame.width > 720 ||
+        !Number.isInteger(frame.height) || frame.height < 1 || frame.height > 540 ||
+        !Array.isArray(frame.controls) || frame.controls.length > 32 ||
+        !frame.controls.every(box => Array.isArray(box) && box.length === 4 && box.every(Number.isFinite)) ||
+        typeof frame.data !== 'string' || frame.data.length > 131072 || !/^iVBOR[A-Za-z0-9+/=]+$/.test(frame.data)) throw Error();
+    attempted = false;
+    ({ controls, count, width, height } = frame);
+    shot.src = 'data:image/png;base64,' + frame.data;
+    shot.hidden = false;
+    shot.setAttribute('aria-disabled', String(!controls.length));
+    release.textContent = 'Return · 交还';
+    state.textContent = confirmed() + (controls.length ? 'Select a disclosure or option · 点击折叠标题或选项' : 'Please return · 请交还');
+  }
+  async function submit(e, action, point) {
+    if (!e.isTrusted || closed || pending || !scope || document.visibilityState !== 'visible') return;
+    pending = true;
+    take.hidden = release.hidden = true;
+    state.textContent = 'Checking · 正在核对';
+    try {
+      if (!ticket) accept(await call('codex_page_card', scope), 'waiting');
+      if (closed || Date.now() >= until || document.visibilityState !== 'visible') throw Error();
+      attempted = action === 'select';
+      const input = { ...scope, ticket, action, ...point };
+      ticket = undefined;
+      const result = await call('codex_page_action', input);
+      if (closed || result.isError) throw Error();
+      if (action === 'return' || action === 'cancel') {
+        if (result.structuredContent?.state !== (action === 'return' ? 'returned' : 'cancelled')) throw Error();
+        return stop(action === 'return' ? 'Returned · 已交还' : 'Cancelled · 已取消');
+      }
+      accept(result, action === 'take' ? 'held' : 'changed');
+      release.hidden = false;
+    } catch { stop(); }
+    finally { pending = false; }
+  }
+  take.addEventListener('click', e => submit(e, 'take'));
+  release.addEventListener('click', e => submit(e, controls ? 'return' : 'cancel'));
+  shot.addEventListener('click', e => {
+    if (shot.hidden || !controls || !shot.complete || !shot.naturalWidth) return;
+    const box = shot.getBoundingClientRect();
+    const x = Math.floor((e.clientX - box.left) * width / box.width);
+    const y = Math.floor((e.clientY - box.top) * height / box.height);
+    if (controls.some(([l,t,w,h]) => x >= l && x < l+w && y >= t && y < t+h)) submit(e, 'select', { x, y });
+  });
+  return { stop: () => stop(), offer(route, opening) {
+    if (!route?.requestId || route.requestId === scope?.requestId || pending || ticket) return;
+    scope = route;
+    closed = attempted = false;
+    count = 0;
+    panel.hidden = take.hidden = release.hidden = false;
+    release.textContent = 'Cancel · 取消';
+    state.textContent = 'Take control to view the authorized public page · 接管后显示授权公开网页';
+    if (opening) try { accept(opening, 'waiting'); } catch { stop(); }
+  } };
+}
+// End shared panel
+(() => {
+  const protocolVersion = '2026-01-26';
+  let origin, pending, observer, seq = 0, opened = false;
+  const post = data => parent.postMessage({ jsonrpc: '2.0', ...data }, !origin || origin === 'null' ? '*' : origin);
+  function ask(method, params) {
+    return new Promise((resolve, reject) => {
+      const id = ++seq;
+      pending = { id, resolve, reject, timer: setTimeout(reject, 12000) };
+      post({ id, method, params });
+    });
+  }
+  const page = mountPage((name, args) => ask('tools/call', { name, arguments: args }));
+  function stop() {
+    clearTimeout(pending?.timer);
+    observer?.disconnect();
+    page.stop();
+    window.removeEventListener('message', receive);
+  }
+  function receive(event) {
+    const m = event.data;
+    if (event.source !== parent || parent === window || m?.jsonrpc !== '2.0' ||
+        (origin && event.origin !== origin)) return;
+    if (origin && m.method === 'ui/resource-teardown') {
+      try { post({ id: m.id, result: {} }); } finally { stop(); }
+    } else if (origin && !opened && m.method === 'ui/notifications/tool-result' && m.id === undefined) {
+      opened = true;
+      page.offer(m.params?._meta?.['codexBridge/pageCard']?.scope, m.params);
+    } else if (!m.method && pending && pending.id === m.id) {
+      const { resolve, reject, timer } = pending;
+      clearTimeout(timer);
+      pending = undefined;
+      if (m.error || !m.result) return reject();
+      if (!origin) {
+        if (m.result.protocolVersion !== protocolVersion || typeof m.result.hostInfo?.name !== 'string' ||
+            !m.result.hostCapabilities || !m.result.hostContext ||
+            (event.origin !== 'null' && !/^https?:\/\//.test(event.origin))) return stop();
+        origin = event.origin;
+        post({ method: 'ui/notifications/initialized', params: {} });
+        if (window.ResizeObserver) {
+          observer = new ResizeObserver(() => post({ method: 'ui/notifications/size-changed',
+            params: { height: Math.ceil(document.body.getBoundingClientRect().height) } }));
+          observer.observe(document.body);
+        }
+      }
+      resolve(m.result);
+    }
+  }
+  window.addEventListener('message', receive);
+  window.addEventListener('pagehide', stop, { once: true });
+  if (parent === window) return stop();
+  ask('ui/initialize', { appInfo: { name: 'page', version: '1' }, appCapabilities: {}, protocolVersion }).catch(stop);
+})();
+</script>
+</html>

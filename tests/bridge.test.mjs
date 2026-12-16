@@ -1346,7 +1346,10 @@ test('progress requires the exact verified Turn and projects native events witho
 
 async function progressSdk(t, bridge, approvalHtml, registry, handoffs) {
   const deviceRouting = bridge.deviceId && { deviceId: bridge.deviceId };
-  const server = buildMcp(bridge, undefined, approvalHtml, '<script>const reportVersion = 0;</script>', registry, deviceRouting, undefined, handoffs);
+  const pages = ['test:visual', 'test:page:native'].includes(process.env.npm_lifecycle_event);
+  const server = buildMcp(bridge, undefined, approvalHtml, pages ? await readFile(new URL('../src/progress.html', import.meta.url), 'utf8') :
+    '<script>const reportVersion = 0;</script>', registry, deviceRouting, undefined, handoffs,
+    pages ? await readFile(new URL('../src/page.html', import.meta.url), 'utf8') : undefined);
   const client = new Client({ name: 'progress-review', version: '1.0.0' });
   const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
   await server.connect(serverSide);
@@ -1354,6 +1357,7 @@ async function progressSdk(t, bridge, approvalHtml, registry, handoffs) {
   t.after(async () => { await client.close(); await server.close(); });
   return {
     version: client.getServerVersion().version,
+    client,
     instructions: client.getInstructions(),
     registry: args => client.callTool({ name: 'codex_task_registry', arguments: args }),
     handoffRead: args => client.callTool({ name: 'codex_handoff_read', arguments: args }),
@@ -1387,9 +1391,9 @@ test('collaboration rules are a scoped local SDK read with the full initializati
   // Pin the complete public text to this revision, independently of the response digest.
   assert.equal(instructions.match(/Before ending each reply,/g)?.length, 1);
   assert.equal(reply.structuredContent.result.rules.match(/Before ending each reply,/g)?.length, 1);
-  assert.equal(Buffer.byteLength(instructions, 'utf8'), 39508);
-  assert.equal(digest, '4a26bf33364932d8a2187e1877ab9e485514de2ea948fe50d1608199a5403bea');
-  const expected = { epoch: before.epoch, state: 'ok', result: { revision: '11', digest, rules: instructions } };
+  assert.equal(Buffer.byteLength(instructions, 'utf8'), 39707);
+  assert.equal(digest, '5754944581b9600cb3238a68593dfa06165c6f1aebb2d788283a5d7f3897788b');
+  const expected = { epoch: before.epoch, state: 'ok', result: { revision: '12', digest, rules: instructions } };
   assert.deepEqual(reply.structuredContent, expected);
   assert.deepEqual(JSON.parse(reply.content[0].text), expected);
   assert.deepEqual((await query({ ...scope, params: {} })).structuredContent, expected);
@@ -1631,6 +1635,51 @@ async function reportFixture(t, task, api = protocol) {
   const check = async () => (await sdk.read({ ...scope, reportCheck: report })).structuredContent.reportCheck;
   return { ...f, sdk, scope, arm, finish, open, check, startTurn, binding, handoffs };
 }
+
+if (['test:visual', 'test:page:native'].includes(process.env.npm_lifecycle_event)) {
+  test('managed page evidence from isolated native App Server with local model transcript',
+    { skip: !process.env.CHROME_DEVTOOLS_MCP_TEST_BIN || !process.env.PAGE_TEST_CODEX }, async t => {
+      const { checkPeers } = await import('./fixtures/visual-peers.mjs');
+      await checkPeers(t, { native: progressSdk });
+    });
+  test('managed page evidence through the waiting tool, live card and original page',
+    { skip: !process.env.CHROME_DEVTOOLS_MCP_TEST_BIN }, async t => {
+      const { checkPeers } = await import('./fixtures/visual-peers.mjs');
+      await checkPeers(t, await reportFixture(t));
+    });
+  test('managed page evidence across two independent Chrome MCP peers',
+    { skip: !process.env.CHROME_DEVTOOLS_MCP_TEST_BIN }, async t => {
+      const { checkPeers } = await import('./fixtures/visual-peers.mjs');
+      await checkPeers(t);
+    });
+  test('managed page evidence with installed MCP, same URL and same-document return',
+    { skip: !process.env.CHROME_DEVTOOLS_MCP_TEST_BIN }, async t => {
+      const { checkInstalled } = await import('./fixtures/visual-mcp.mjs');
+      await checkInstalled(t, await reportFixture(t));
+    });
+}
+
+test('managed page evidence is scoped to one live Turn and never discloses the upstream reference', async t => {
+  const { scope, connection, bridge } = await reportFixture(t);
+  const { threadId, turnId, epoch } = scope;
+  const tag = 'f'.repeat(32);
+  function send(id, tool, ref, args = { pageId: 7 }) {
+    const item = { id, type: 'mcpToolCall', server: 'chrome_dedicated', tool, arguments: args, status: 'completed',
+      result: { content: [], _meta: { 'codexBridge/page': { tag: ref, pageId: 7 } } } };
+    connection.emit('notification', { method: 'item/completed', params: { threadId, turnId, item } });
+  }
+  send('early', 'take_snapshot', tag);
+  send('created', 'new_page', tag, { isolatedContext: 'private-fixture' });
+  send('other', 'take_snapshot', '0'.repeat(32));
+  send('wrong-page', 'take_snapshot', tag, { pageId: 8 });
+  send('same', 'take_snapshot', tag);
+  connection.complete(threadId, turnId);
+  send('late', 'take_snapshot', tag);
+  const events = await bridge.receive({ threadId, epoch, detail: 'all', waitMs: 0 });
+  const items = events.messages.map(r => r.message.params.item).filter(i => i?.type === 'mcpToolCall');
+  assert.deepEqual(items.map(i => i.pageObservation), [undefined, 'created', undefined, undefined, 'sameTab', undefined]);
+  assert.ok(!JSON.stringify(events).includes(tag) && !JSON.stringify(events).includes('private-fixture'));
+});
 
 function rollReportWindow({ connection, scope }) {
   const { threadId, turnId } = scope;

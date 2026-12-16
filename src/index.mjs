@@ -147,7 +147,7 @@ async function main() {
     return;
   }
   if (args.length || !process.send) throw new Error('Usage: codex-bridge start or codex-bridge start --foreground');
-  const { build, approvalHtml, progressHtml, admissionsHtml, approvalHelper, installed } = await requireDeployment();
+  const { build, approvalHtml, progressHtml, pageHtml, admissionsHtml, approvalHelper, installed } = await requireDeployment();
   const signal = AbortSignal.timeout(10000);
   const input = await new Promise((resolve, reject) => {
     process.once('message', resolve);
@@ -237,6 +237,10 @@ async function main() {
     validateInitialization: protocol.initialization,
     reportDisconnect: diagnostic => process.stderr.write(`Native App Server disconnected (${diagnostic.reason}) ${JSON.stringify(diagnostic)}\n`)
   });
+  // The owner belongs to the Bridge generation, outside NativeController's
+  // replaceable App Server. No registration means no watcher or Chrome process.
+  const dedicated = process.platform === 'win32'
+    ? (await import('../scripts/managed-chrome.mjs')).watchDedicated(root) : undefined;
   let http;
   let shutdown;
   const shutdownFailed = reason => {
@@ -248,7 +252,8 @@ async function main() {
     shutdown = controller.stop().then(result => {
       if (result.state === 'stopped') process.stdout.write('Codex Bridge stopped (native shutdown confirmed)\n');
       else shutdownFailed(result.reason);
-    }, () => shutdownFailed('shutdown-close-unconfirmed')).finally(() => {
+    }, () => shutdownFailed('shutdown-close-unconfirmed')).finally(async () => {
+      await dedicated?.close().catch(() => shutdownFailed('dedicated-close-unconfirmed'));
       process.removeListener('SIGINT', stop);
       process.removeListener('SIGTERM', stop);
       process.removeListener('disconnect', stop);
@@ -267,11 +272,12 @@ async function main() {
     if (shutdown) { await shutdown; return; }
     const verified = await readDeployment(undefined, { installed });
     if (JSON.stringify(verified.build) !== JSON.stringify(build) || verified.approvalHtml !== approvalHtml ||
-        verified.progressHtml !== progressHtml || verified.admissionsHtml !== admissionsHtml) {
+        verified.pageHtml !== pageHtml || verified.progressHtml !== progressHtml || verified.admissionsHtml !== admissionsHtml) {
       throw new Error('Could not verify a stable Bridge deployment during startup. Retry after the checkout or install finishes.');
     }
     http = await startMcp({ capture: () => controller.capture(), token, port: config.port,
-      approvalHtml, progressHtml, admissionsHtml, taskRegistry: createTaskRegistry({ dataRoot: root, directory: boundary.directory, sanitize, deviceId }),
+      approvalHtml, progressHtml, pageHtml: process.platform === 'win32' ? pageHtml : undefined,
+      admissionsHtml, taskRegistry: createTaskRegistry({ dataRoot: root, directory: boundary.directory, sanitize, deviceId }),
       taskHandoffs: deviceId && handoffModule.createTaskHandoffs({ dataRoot: root, isCurrentDirectory: boundary.isCurrentDirectory, sanitize, deviceId }),
       deviceRouting: deviceId && { deviceId, directory: boundary.directory, defaultCwd: boundary.roots[0], sanitize } });
     if (shutdown) { http.close(); http.closeAllConnections(); await shutdown; return; }

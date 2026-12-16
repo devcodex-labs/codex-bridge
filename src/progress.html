@@ -203,6 +203,7 @@
     </dl>
   </div>
   <p id="waitHint" hidden></p>
+  <!-- page-panel -->
   <p id="lastRead" hidden></p>
   <p id="advice" hidden></p>
   <p id="readAgeWarning" hidden></p>
@@ -998,8 +999,18 @@
       catch { settle()?.reject(new Error('hostUnavailable')); }
     });
   }
+  // Shared page controls
+  const pagePanel = typeof mountPage === 'function' && mountPage(async (name, args) => {
+    if (busy || closed || blocked || !binding || !scopeKeys.every(key => args[key] === scope[key]) ||
+        Object.keys(binding).some(key => args[key] !== binding[key]) || terminal.has(view?.status)) throw new Error('unavailable');
+    busy = true;
+    clearTimeout(refreshTimer);
+    try { return await ask('tools/call', { name, arguments: args }); }
+    finally { busy = false; scheduleRefresh(); }
+  });
   function close() {
     if (closed) return;
+    if (pagePanel) pagePanel.stop();
     closed = true;
     notice = undefined;
     clearTimeout(refreshTimer);
@@ -1110,6 +1121,10 @@
     // A cursor-free read may lose the only Turn evidence without disclosing the clearing revision.
     if (!continuous && !overall) withdrawnThrough = latestRevision;
     const terminalChecked = view?.terminalChecked || (verified && terminal.has(status));
+    if (pagePanel && terminal.has(status)) pagePanel.stop();
+    else if (pagePanel && binding && data.activeTurnVerified && data.pageRequest && !data.waiting) {
+      pagePanel.offer({ ...scope, ...binding, requestId: data.pageRequest });
+    }
     view = { status, verified, observedTerminal, terminalSeen, terminalChecked, verifiedTerminal,
       plan, reportedSteps, historicalReportedSteps, planStale, planPartial, stepChange, activity, verification,
       overall, stepSequence: data.stepSequence, planTruncated,

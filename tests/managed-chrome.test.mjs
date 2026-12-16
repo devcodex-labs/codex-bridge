@@ -10,11 +10,66 @@ import { PassThrough, Writable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { parseCommand } from '../scripts/cli.mjs';
-import { attestChrome, discoveryEndpoint, loadManagedChrome, managedFrameLimit, managedToolGate, runManagedChrome } from '../scripts/managed-chrome.mjs';
+import {
+  attestChrome, discoveryEndpoint, loadManagedChrome, managedFrameLimit, managedToolGate,
+  runManagedChrome, tabReferences, verifyDistribution, watchDedicated
+} from '../scripts/managed-chrome.mjs';
 
 const port = 19222;
 const endpoint = 'ws://127.0.0.1:19222/devtools/browser/11111111-2222-3333-4444-555555555555';
 const response = { Browser: 'Chrome/158.0.8127.108', 'Protocol-Version': '1.3', webSocketDebuggerUrl: endpoint };
+
+test('worker references survive MCP renumbering but distinguish identical URLs and new browsers', async () => {
+  const a = '1'.repeat(32), b = '2'.repeat(32);
+  const rows = [1, 2].map(id => ({ id, url: 'https://same.invalid/' }));
+  const before = await tabReferences(endpoint, rows, id => id === 1 ? a : b);
+  const after = await tabReferences(endpoint, rows, id => id === 2 ? a : b);
+  assert.equal(before.length, 2);
+  assert.notEqual(before[0].tabRef, before[1].tabRef);
+  assert.equal(before[0].tabRef, after[1].tabRef);
+  assert.deepEqual(Object.keys(after[0]), ['pageId', 'tabRef']);
+  assert.notEqual(before[0].tabRef, (await tabReferences(endpoint + '2', rows, id => id === 1 ? a : b))[0].tabRef);
+  assert.deepEqual(await tabReferences(endpoint, rows, () => a), []);
+  assert.deepEqual(await tabReferences(endpoint, rows, () => undefined), []);
+  assert.deepEqual(await tabReferences(endpoint, [rows[0], rows[0]], () => a), []);
+});
+
+test('worker mode is opt-in and rejects a plausible manifest with a substitute executable', async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'bridge-distribution-')));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  assert.equal(watchDedicated(root), undefined);
+  await writeFile(join(root, 'package.json'), JSON.stringify({
+    name: 'chrome-devtools-mcp', version: '1.14.0', bin: { 'chrome-devtools-mcp': 'chrome-devtools-mcp.js' }
+  }));
+  await writeFile(join(root, 'chrome-devtools-mcp.js'), 'throw new Error("never run")');
+  await assert.rejects(verifyDistribution(root), /managed-mcp-integrity/);
+});
+
+test('worker adoption requires the exact user Dedicated location, never personal or adjacent paths', {
+  skip: process.platform !== 'win32'
+}, async t => {
+  const local = await realpath(await mkdtemp(join(tmpdir(), 'bridge-profile-')));
+  const previous = process.env.LOCALAPPDATA;
+  process.env.LOCALAPPDATA = local;
+  t.after(async () => {
+    process.env.LOCALAPPDATA = previous;
+    await rm(local, { recursive: true, force: true });
+  });
+  const file = join(local, 'CodexBridge/managed-chrome/worker/managed-chrome.json');
+  const profile = join(local, 'CodexChromeMCP/profiles/dedicated');
+  const spec = { owner: 'bridge', chrome: join(local, 'chrome.exe'), mcp: join(local, 'mcp.js'), port };
+  await mkdir(dirname(file), { recursive: true });
+  await mkdir(profile, { recursive: true });
+  for (const candidate of [join(local, 'Google/Chrome/User Data'), dirname(profile), profile + '.other',
+    profile + '\\..\\dedicated', profile + '\\', null]) {
+    await writeFile(file, JSON.stringify({ ...spec, profile: candidate }));
+    await assert.rejects(loadManagedChrome(file, { checkExecutables: false }), /managed-dedicated-profile-required/);
+  }
+  await writeFile(file, JSON.stringify({ ...spec, profile }));
+  assert.equal((await loadManagedChrome(file, { checkExecutables: false })).browser.profile, profile);
+  await writeFile(file, JSON.stringify({ ...spec, allowSandboxRead: true }));
+  await assert.rejects(loadManagedChrome(file, { checkExecutables: false }), /managed-worker-config/);
+});
 
 test('managed Dedicated is explicit and does not inherit Bridge configuration', () => {
   assert.equal(parseCommand(['chrome-dedicated', 'mcp', '--config', 'C:\\local\\managed-chrome.json']).action, 'mcp');
@@ -70,6 +125,38 @@ test('new browser generations require successful page discovery before mutation'
   assert.equal(gate.busy, true);
 });
 
+test('managed page evidence follows a unique isolated creation, never selection or a recycled ID', () => {
+  const gate = managedToolGate();
+  let id = 0;
+  const run = (tool, args, result, generation = 'one') => {
+    gate.admit(++id, tool, generation, args);
+    const response = { id, result: { content: [], ...result } };
+    gate.settle(response);
+    assert.equal(response.result.structuredContent, undefined);
+    return response.result._meta?.['codexBridge/page'];
+  };
+  const first = { id: 2, isolatedContext: 'fixture', url: 'same', selected: true };
+  const other = { ...first, id: 3, isolatedContext: 'other', selected: false };
+  const create = (...pages) => run('new_page', { isolatedContext: 'fixture' }, { structuredContent: { pages } });
+  const result = { structuredContent: { snapshot: {} } };
+  const snapshot = (pageId, extra) => run('take_snapshot', { pageId }, { ...result, ...extra });
+  assert.equal(create(first, { ...other, isolatedContext: 'fixture' }), undefined);
+  assert.equal(create({ ...first, selected: false }, { ...other, selected: true }), undefined);
+  const tag = create(first, other);
+  assert.match(tag.tag, /^[a-f0-9]{32}$/);
+  assert.equal(tag.pageId, 2);
+  assert.equal(snapshot(3), undefined);
+  assert.equal(snapshot(undefined), undefined);
+  assert.equal(snapshot(2, { isError: true }), undefined);
+  assert.equal(snapshot(2, { structuredContent: {} }), undefined);
+  assert.deepEqual(snapshot(2), tag);
+  run('list_pages', {}, { structuredContent: { reconnected: true } });
+  assert.equal(snapshot(2), undefined);
+  assert.notEqual(create(first, other).tag, tag.tag);
+  run('list_pages', {}, {}, 'two');
+  assert.equal(run('take_snapshot', { pageId: 2 }, result, 'two'), undefined);
+});
+
 test('non-Windows managed entry fails before reading a config', { skip: process.platform === 'win32' }, async () => {
   await assert.rejects(loadManagedChrome('nonexistent.json'), /managed-windows-only/);
 });
@@ -110,6 +197,8 @@ test('managed MCP cancels preflight and sent calls, restores the upstream, and b
     '  if (method !== "tools/call") return;',
     '  if (params.name === "disconnect") return process.exit(7);',
     '  if (params.name === "hold") return;',
+    '  if (params.name === "new_page" && process.argv.includes("--experimentalStructuredContent"))',
+    '    return output({id,result:{content:[],structuredContent:{pages:[{id:9,isolatedContext:"private",selected:true}]}}});',
     '  if (params.name === "invalid") return process.stdout.write("{bad}\\n");',
     '  if (params.name === "large") return output({id,result:{content:[{type:"text",text:"界".repeat(2900000)}]}});',
     '  if (params.name === "screenshot") return output({id,result:{content:[{type:"image",mimeType:"image/png",data:"A".repeat(5300000)}]}});',
@@ -228,6 +317,11 @@ test('managed MCP cancels preflight and sent calls, restores the upstream, and b
     call(14, 'list_pages');
     assert.ok((await reply(14)).result);
     assert.ok(!messages.some(row => row.id === 13));
+
+    send({ id: 15, method: 'tools/call', params: { name: 'new_page', arguments: { isolatedContext: 'private' } } });
+    const created = (await reply(15)).result;
+    assert.equal(created._meta['codexBridge/page'].pageId, 9);
+    assert.equal(created.structuredContent, undefined);
 
     const eof = { entered: Promise.withResolvers(), aborted: Promise.withResolvers() };
     deferStatus = eof;

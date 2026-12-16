@@ -1,4 +1,5 @@
 import { bridgeVersion } from './deployment.mjs';
+import { pageSession } from './page-channel.mjs';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { collaborationInstructions, rulesMethod, rulesRevision } from './collaboration-rules.mjs';
 import { join } from 'node:path';
@@ -299,6 +300,7 @@ export class Bridge {
     });
     connection.on('notification', m => this.#receiveNotification(m));
     connection.on('disconnected', reason => {
+      for (const t of this.#threads.values()) t.pageSession?.close();
       this.pending.disconnect(); this.ledger.disconnect(reason); this.#threadResources.disconnect(reason); this.events.disconnect();
     });
   }
@@ -322,6 +324,7 @@ export class Bridge {
       // The stable notification carries no listener generation. Record it only as an observation.
       if (this.protocol.events.includes(m.method) && this.protocol.notification(m.method, m.params)) {
         const admission = this.#threads.get(eventThread(m));
+        admission?.pageSession?.close();
         if (admission?.report) admission.report.fault = true;
         const transaction = admission?.releasing;
         if (transaction?.dispatched) transaction.closeObserved = true;
@@ -391,6 +394,7 @@ export class Bridge {
     if (t.isolation) return true;
     t.uncertain = true;
     t.isolation = nativeFault(reason, details);
+    t.pageSession?.close();
     for (const cancelWait of t.writeWaits) cancelWait();
     t.writeWaits.clear();
     this.pending.isolateThread(threadId);
@@ -419,6 +423,8 @@ export class Bridge {
       return;
     }
     if (this.#turnScopeConflict(id, m)) throw new Error('Conflicting native notification scope');
+    if (t?.pageSession && (m.method === 'turn/completed' || m.method === 'error' ||
+        (m.method === 'item/completed' && p.item?.id === t.pageSession.itemId))) t.pageSession.close();
     if (t?.starting && m.method === 'error' && p.willRetry !== true) t.reportFault = true;
     const report = t?.report;
     if (report?.completed && m.method === 'thread/status/changed' && p.status?.type === 'active') report.fault = true;
@@ -470,10 +476,39 @@ export class Bridge {
       }
     }
     const message = this.sanitize(publicNotification(m));
+    // Correlation only. An MCP response never proves the current document or authorizes control.
+    if (m.method === 'item/completed' && p.item?.type === 'mcpToolCall' && p.item.server === 'chrome_dedicated' &&
+        this.deviceId && p.turnId && this.#activeTurn(id, t, p.turnId) && !t.starting && !t.releaseRisk &&
+        this.events.generation(id) === t.generation &&
+        message.params.threadId === id && message.params.turnId === p.turnId && message.params.item?.type === 'mcpToolCall') {
+      if (p.item.tool === 'new_page') t.pageObservation = undefined;
+      const { tag, pageId } = p.item.result?._meta?.['codexBridge/page'] ?? {};
+      if (p.item.status === 'completed' && !p.item.error && !p.item.result?.isError &&
+          !p.truncated && !p.item.truncated && !p.item.result?.truncated &&
+          typeof tag === 'string' && /^[a-f0-9]{32}$/.test(tag) && Number.isSafeInteger(pageId) && pageId > 0) {
+        if (p.item.tool === 'new_page' && typeof p.item.arguments?.isolatedContext === 'string' && p.item.arguments.isolatedContext) {
+          t.pageObservation = { tag, pageId, port: p.item.result._meta['codexBridge/page'].port, turnId: p.turnId };
+          message.params.item.pageObservation = 'created';
+        } else if (p.item.tool === 'take_snapshot' && p.item.arguments?.pageId === pageId &&
+            t.pageObservation?.tag === tag && t.pageObservation.pageId === pageId) {
+          message.params.item.pageObservation = 'sameTab';
+        }
+      }
+    }
     // Public item projections can omit native truncation flags.
     const incomplete = p.truncated || p.item?.truncated;
     if (!this.events.append(message, { incomplete }) || !t || t.uncertain || !p.turnId || t.active !== p.turnId ||
         message.params.threadId !== id || message.params.turnId !== p.turnId) return;
+    if (m.method === 'item/started' && p.item?.type === 'mcpToolCall' && p.item.server === 'chrome_dedicated' &&
+        p.item.tool === 'handoff_page' && p.item.status === 'inProgress' && p.item.id && !incomplete &&
+        !t.pageSession && t.pageObservation?.turnId === p.turnId && !t.releaseRisk && !t.starting &&
+        this.#activeTurn(id, t, p.turnId) && this.events.generation(id) === t.generation) {
+      const scope = { threadId: id, turnId: p.turnId, epoch: this.epoch, expectedDeviceId: this.deviceId,
+        expectedAdmissionGeneration: t.generation, requestId: randomUUID() };
+      t.pageSession = pageSession(t.pageObservation, p.item, scope, () => { t.pageSession = undefined; });
+      // Consume the channel only. The ordinary sameTab readback still needs the tag.
+      delete t.pageObservation.port;
+    }
     // One bounded projection per admission. Never retain raw commentary or bypass event truncation.
     const snapshot = stepSnapshot(message);
     const prior = t.steps?.turnId === p.turnId ? t.steps.snapshot : undefined;
@@ -891,6 +926,8 @@ export class Bridge {
           t.starting = true; t.completedDuringStart = null; start = true;
           // Invalidate even an in-flight claim before dispatching a successor.
           t.report = undefined;
+          t.pageSession?.close();
+          t.pageObservation = undefined;
           t.reportFault = false;
           this.events.beginReportWindow(prepared.threadId, observeReportEvent);
           t.stepReceipt = undefined;
@@ -1259,7 +1296,7 @@ export class Bridge {
     }
     this.#check(args.epoch); const t = this.#threads.get(identifier(args.threadId));
     if (!t || await this.boundary.directory(t.cwd) !== t.cwd || this.#threads.get(args.threadId) !== t) throw scopeError('Thread not admitted');
-    const r = await this.events.receive({ ...args, maxBytes: receiveBytes, ...(this.pending.list(args.threadId).length ? { waitMs: 0 } : {}) });
+    const r = await this.events.receive({ ...args, maxBytes: receiveBytes, ...(t.pageSession || this.pending.list(args.threadId).length ? { waitMs: 0 } : {}) });
     if (this.#accountRouting) await this.verifyAccountRouting();
     this.#check(args.epoch);
     const cwd = await this.boundary.directory(t.cwd);
@@ -1267,7 +1304,24 @@ export class Bridge {
     this.#checkAccountScope();
     if (cwd !== t.cwd || this.#threads.get(args.threadId) !== t) throw scopeError('Thread not admitted');
     const pendingRequests = this.pending.list(args.threadId);
-    return { ...r, ...eventScope(t.releaseRisk), pendingRequests, threadFault: t.isolation ?? null };
+    const page = t.pageSession;
+    const pageRequest = page && this.#activeTurn(args.threadId, t, page.scope.turnId) && !pendingRequests.length &&
+      page.available() && { tool: 'codex_page_card', scope: page.scope };
+    return { ...r, ...eventScope(t.releaseRisk), pendingRequests, threadFault: t.isolation ?? null,
+      ...(pageRequest && { pageRequest }) };
+  }
+  async pageCard(args) {
+    const t = this.#threads.get(args.threadId), page = t?.pageSession;
+    const check = () => {
+      this.#reportScope(args, t);
+      if (!page || t.pageSession !== page || page.scope.requestId !== args.requestId ||
+          page.scope.turnId !== args.turnId || !this.#activeTurn(args.threadId, t, args.turnId) ||
+          this.#reportPending(args.threadId)) throw scopeError('Page request unavailable');
+    };
+    check();
+    const result = await page.perform(args, check);
+    if (result.token) check();
+    return result;
   }
   #activeTurn(threadId, admission, turnId) {
     return !!admission && this.#threads.get(threadId) === admission && !admission.isolation &&
@@ -1559,6 +1613,11 @@ export class Bridge {
         Object.assign(result, steps.snapshot, { stepsRecovered: true });
         delete result.planStale;
       }
+    }
+    const page = admission.pageSession;
+    if (activeTurnVerified && page?.scope.turnId === turnId && page.available() &&
+        !this.#reportPending(threadId) && !view.waiting && !view.notices.includes('conflictingStatus')) {
+      result.pageRequest = page.scope.requestId;
     }
     const r = admission.report;
     if (prefix && matches && activeTurnVerified && view.notices.length === 1 && view.continuation &&
