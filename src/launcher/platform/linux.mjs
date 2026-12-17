@@ -1,7 +1,7 @@
 import { constants } from 'node:fs';
 import { access, lstat, open, readFile, readdir, readlink, realpath, stat } from 'node:fs/promises';
 import { homedir, userInfo } from 'node:os';
-import { posix as path } from 'node:path';
+import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { LauncherError } from '../config.mjs';
 import { readState, replaceState, stateDirectory, writeExclusive } from '../state.mjs';
@@ -136,8 +136,8 @@ function unit(instance, mode, input) {
   return { directory, name, file, descriptor, contents: lines && lines.join('\n') + '\n' };
 }
 
-const localPath = file => typeof file === 'string' && path.isAbsolute(file) &&
-  path.normalize(file) === file && !/[\u0000-\u001f\u007f]/u.test(file);
+const localPath = file => typeof file === 'string' && path.posix.isAbsolute(file) &&
+  path.posix.normalize(file) === file && !/[\u0000-\u001f\u007f]/u.test(file);
 
 function queryBusPath(env) {
   if (env.DBUS_SESSION_BUS_ADDRESS !== undefined) {
@@ -146,7 +146,7 @@ function queryBusPath(env) {
     const match = /^unix:path=(\/[A-Za-z0-9_./-]+)$/.exec(address);
     return match?.[0] === address && localPath(match[1]) && !match[1].endsWith('/') ? match[1] : null;
   }
-  if (env.XDG_RUNTIME_DIR !== undefined) return localPath(env.XDG_RUNTIME_DIR) ? path.join(env.XDG_RUNTIME_DIR, 'bus') : null;
+  if (env.XDG_RUNTIME_DIR !== undefined) return localPath(env.XDG_RUNTIME_DIR) ? path.posix.join(env.XDG_RUNTIME_DIR, 'bus') : null;
 }
 
 const pathInfo = file => lstat(file).catch(error => {
