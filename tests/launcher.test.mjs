@@ -20,6 +20,7 @@ import { defaultWorkspace, digest, editConfig, LauncherError, loadInstanceConfig
 import { collectCredentials, commitCredentials, savedCredentials, savedToken } from '../src/launcher/credentials.mjs';
 import { installLauncherCodex, linuxCodexVersion } from '../src/launcher/native.mjs';
 import { platform, platforms } from '../src/launcher/platform/index.mjs';
+import { userSystemctl } from '../src/launcher/platform/linux.mjs';
 import { parseListenerDiagnostics } from '../src/launcher/platform/windows.mjs';
 import { downloadReleaseAsset, launchRuntime, loopback, nativeProxySettings, pollState, runtimeEnvironment, runtimeSpec } from '../src/launcher/runtime.mjs';
 import { readState, runDirectory, stateDirectory, writeExclusive } from '../src/launcher/state.mjs';
@@ -642,6 +643,76 @@ async function restartFixture(t, { mode = 'manual', state = 'active', os = 'linu
     readState(file, { optional: true, json: false })));
   return { ...local, calls, registrationBytes, restart: () => local.command('restart') };
 }
+
+test('Linux user systemctl shares a trusted non-root bus across reads and controls', async () => {
+  const uid = 2345;
+  const runtime = `/run/user/${uid}`;
+  const bus = `${runtime}/bus`;
+  const directory = (owner, mode) => ({ uid: owner, mode, isDirectory: () => true });
+  const socket = { uid, nlink: 1, isSocket: () => true };
+  const paths = new Map(['/', '/run', '/run/user'].map(file => [file, directory(0, 0o755)]));
+  paths.set(runtime, directory(uid, 0o700));
+  paths.set(bus, socket);
+  const env = Object.freeze({ LC_ALL: 'other' });
+  const calls = [];
+  const execute = async (...args) => { calls.push(args); };
+  const inspect = async file => paths.get(file);
+  for (const args of [['show', '--', 'fixture.service'], ['show-environment'], ['daemon-reload'],
+    ['start', '--no-block', '--', 'fixture.service'], ['stop', '--', 'fixture.service'],
+    ['enable', '--', 'fixture.service'], ['disable', '--', 'fixture.service']]) {
+    const timeout = args[0] === 'stop' ? 36000 : 5000;
+    await userSystemctl(args, { env, uid, inspect, execute, timeout });
+    assert.deepEqual(calls.pop(), ['systemctl', ['--user', ...args], timeout,
+      { LC_ALL: 'C', DBUS_SESSION_BUS_ADDRESS: `unix:path=${bus}` }]);
+  }
+  assert.deepEqual(env, { LC_ALL: 'other' });
+
+  let explicitChecks = 0;
+  for (const explicit of [{ XDG_RUNTIME_DIR: '/explicit' }, { XDG_RUNTIME_DIR: runtime },
+    { DBUS_SESSION_BUS_ADDRESS: '' }, { DBUS_SESSION_BUS_ADDRESS: 'unix:path=/explicit/bus' }]) {
+    await userSystemctl(['show'], { uid, env: explicit, execute,
+      inspect: async file => { explicitChecks++; return inspect(file); } });
+    assert.deepEqual(calls.pop().at(-1), { ...explicit, LC_ALL: 'C' });
+  }
+  assert.equal(explicitChecks, 0, 'explicit environment must bypass inference');
+
+  for (const [file, info] of [['/run', { isDirectory: () => false }], ['/run/user', directory(uid, 0o755)],
+    ['/run/user', directory(0, 0o777)], [runtime, { isDirectory: () => false }], [runtime, directory(0, 0o700)],
+    [runtime, directory(uid, 0o770)], [bus, undefined], [bus, { ...socket, isSocket: () => false }],
+    [bus, { ...socket, uid: 0 }], [bus, { ...socket, nlink: 2 }]]) {
+    await userSystemctl(['show'], { env, uid, execute, inspect: async candidate => {
+      if (candidate !== file) return inspect(candidate);
+      if (!info) throw Object.assign(new Error(), { code: 'ENOENT' });
+      return info;
+    } });
+    assert.deepEqual(calls.pop().at(-1), { LC_ALL: 'C' }, file);
+  }
+});
+
+test('an unavailable Linux user manager gives status and restart safe evidence before stop', async t => {
+  const local = await commandFixture(t, { tty: false });
+  const noMedium = Object.assign(new Error('private diagnostic'), { code: 1,
+    stderr: 'Failed to connect to bus: No medium found\nprivate diagnostic' });
+  const execute = async () => { throw noMedium; };
+  const options = { env: { DBUS_SESSION_BUS_ADDRESS: 'unix:path=/explicit/bus' }, uid: 2345, execute };
+  local.context.operations.inspectInstance = () => userSystemctl(['show'], options);
+  await assert.rejects(userSystemctl(['stop'], options), error => error.code === 'service-manager-unavailable' &&
+    !error.message.includes('private diagnostic') && error.missingBusPath === undefined);
+  await assert.rejects(local.context.operations.inspectInstance(), error => error.code === 'service-manager-unavailable' &&
+    error.missingBusPath === '/explicit/bus');
+  assert.equal(await local.command('status'), 1);
+  await assert.rejects(local.command('restart'), { code: 'service-manager-unavailable' });
+  for (const line of local.stdout().trim().split('\n')) {
+    const status = JSON.parse(line);
+    assert.equal(status.state, 'unknown');
+    assert.equal(status.config, 'unchecked');
+    assert.equal(status.reason, 'service-manager-unavailable');
+    assert.match(status.guidance, /working service-manager session/);
+  }
+  assert.deepEqual(local.events, ['unlock']);
+  assert.match(local.terminal.screen(), /Restart failed before stop/);
+  assert.doesNotMatch(local.stdout() + local.terminal.screen(), /private diagnostic|explicit\/bus/);
+});
 
 test('restart rejects unverified running and target registrations before stop without changing files', async t => {
   for (const options of [

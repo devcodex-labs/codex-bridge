@@ -1346,10 +1346,10 @@ test('progress requires the exact verified Turn and projects native events witho
   assert.deepEqual(connection.sent, []);
 });
 
-async function progressSdk(t, bridge, approvalHtml, registry, handoffs) {
+async function progressSdk(t, bridge, approvalHtml, registry, handoffs, grouped = false) {
   const deviceRouting = bridge.deviceId && { deviceId: bridge.deviceId };
   const pages = ['test:visual', 'test:page:native'].includes(process.env.npm_lifecycle_event);
-  const server = buildMcp(bridge, undefined, approvalHtml, pages ? await readFile(new URL('../src/progress.html', import.meta.url), 'utf8') :
+  const server = buildMcp(bridge, undefined, approvalHtml, pages || grouped ? await readFile(new URL('../src/progress.html', import.meta.url), 'utf8') :
     '<script>const reportVersion = 0;</script>', registry, deviceRouting, undefined, handoffs,
     pages ? await readFile(new URL('../src/page.html', import.meta.url), 'utf8') : undefined);
   const client = new Client({ name: 'progress-review', version: '1.0.0' });
@@ -1393,9 +1393,9 @@ test('collaboration rules are a scoped local SDK read with the full initializati
   // Pin the complete public text to this revision, independently of the response digest.
   assert.equal(instructions.match(/Before ending each reply,/g)?.length, 1);
   assert.equal(reply.structuredContent.result.rules.match(/Before ending each reply,/g)?.length, 1);
-  assert.equal(Buffer.byteLength(instructions, 'utf8'), 41880);
-  assert.equal(digest, 'f4c580efb8c39321e78b93f020d3cdde1edd5597d27b32bc6ec9802006fa8bab');
-  const expected = { epoch: before.epoch, state: 'ok', result: { revision: '16', digest, rules: instructions } };
+  assert.equal(Buffer.byteLength(instructions, 'utf8'), 43329);
+  assert.equal(digest, '299b7a47aec63f906f988dd456c771a8c7a64b487466aff938464a765eba6950');
+  const expected = { epoch: before.epoch, state: 'ok', result: { revision: '18', digest, rules: instructions } };
   assert.deepEqual(reply.structuredContent, expected);
   assert.deepEqual(JSON.parse(reply.content[0].text), expected);
   assert.deepEqual((await query({ ...scope, params: {} })).structuredContent, expected);
@@ -1550,7 +1550,8 @@ test('bound progress distinguishes verified activity from history and same-versi
 
 test('full MCP discovery retains tools and advertises the current progress and approval resources', async t => {
   const bridge = { browserApprovals: true, protocol: { supportsUserInput: true }, userInputCard() {} };
-  const server = buildMcp(bridge, undefined, '<title>Approval</title>', '<script>const reportVersion = 0;</script>',
+  const progressHtml = await readFile(new URL('../src/progress.html', import.meta.url), 'utf8');
+  const server = buildMcp(bridge, undefined, '<title>Approval</title>', progressHtml,
     () => {}, { deviceId: 'a'.repeat(64) }, '<title>Threads</title>', { discover() {}, read() {}, save() {} });
   const client = new Client({ name: 'progress-discovery', version: '1' });
   const [left, right] = InMemoryTransport.createLinkedPair();
@@ -1584,7 +1585,7 @@ test('full MCP discovery retains tools and advertises the current progress and a
   const { resources } = await client.listResources();
   assert.deepEqual(resources.map(resource => resource.uri).sort(),
     ['approval-v4', 'approval-v5', 'approval-v6', 'approval-v7', 'progress', 'progress-v2', 'progress-v3', 'progress-v4',
-      'progress-v5', 'progress-v6', 'progress-v7', 'progress-v8', 'progress-v9', 'progress-v10', 'thread-admissions',
+      'progress-v5', 'progress-v6', 'progress-v7', 'progress-v8', 'progress-v9', 'progress-v10', 'progress-v11', 'thread-admissions',
       'thread-admissions-v2', 'thread-admissions-v3']
       .map(name => 'ui://codex-bridge/' + name + '.html').sort());
   const appOnly = tools.filter(tool => tool._meta?.ui?.visibility?.join() === 'app');
@@ -2214,6 +2215,130 @@ test('report offers and claims cannot detach or replace the original task or use
   assert.equal((await check()).state, 'unverified');
 });
 
+test('one MCP connection keeps concurrent tasks, progress and report claims independent', async t => {
+  const deviceId = 'a'.repeat(64);
+  const { bridge, connection, start, call, a } = await fixture(t, { deviceId });
+  const bindings = new Map();
+  const registry = async ({ taskKey }) => ({ state: 'found', binding: bindings.get(taskKey) });
+  const handoffs = { read: async () => ({ state: 'notFound' }), discover() {}, save() {}, progress() {} };
+  const { open, read, report } = await progressSdk(t, bridge, undefined, registry, handoffs);
+  const scopes = await Promise.all(['first', 'second'].map(async taskKey => {
+    const threadId = await start(a);
+    const { card } = await call('turn/start', { threadId, input: turnInput });
+    const task = { projectId: 'fixture', taskKey, bindingRevision: 1 };
+    bindings.set(taskKey, { ...task, revision: 1, deviceId, cwd: a, threadId, lastTurnId: card.scope.turnId });
+    return { ...card.scope, task };
+  }));
+  const cards = await Promise.all(scopes.map(scope => open({ ...scope, autoReport: { version: 1 } })));
+  const offers = cards.map(card => card._meta['codexBridge/reportOffer']);
+  assert.notEqual(offers[0].ref, offers[1].ref);
+  for (const [index, card] of cards.entries()) {
+    assert.equal(card.structuredContent.activeTurnVerified, true);
+    assert.deepEqual(card.structuredContent.task, scopes[index].task);
+  }
+  const arms = scopes.map((scope, index) => ({ ...scope, operation: 'arm', mountId: randomUUID(), ...offers[index] }));
+  assert.equal((await report({ ...arms[0], ...offers[1] })).structuredContent.error.code, 'scopeRejected');
+  const owners = await Promise.all(arms.map(arm => report(arm)));
+  assert.deepEqual(owners.map(reply => reply.structuredContent.state), ['armed', 'armed']);
+  const refresh = (index, prior) => read({ ...scopes[index], ...(prior && progressPosition(prior)) }).then(reply => reply.structuredContent);
+  const complete = (index, exitCode) => {
+    const { threadId, turnId } = scopes[index];
+    connection.emit('notification', { method: 'item/completed', params: { threadId, turnId,
+      item: { type: 'commandExecution', id: 'same-item-id', status: exitCode ? 'failed' : 'completed', exitCode } } });
+    connection.threads.get(threadId).turns = [{ id: turnId, status: 'completed', items: [] }];
+    connection.complete(threadId, turnId);
+  };
+  const running = await Promise.all(scopes.map((_, index) => refresh(index, cards[index].structuredContent)));
+  complete(1, 7);
+  const middle = await Promise.all(running.map((prior, index) => refresh(index, prior)));
+  assert.deepEqual(middle.map(view => view.status), ['inProgress', 'completed']);
+  assert.deepEqual(middle.map(view => view.verification), [undefined, { exitCode: 7 }]);
+  complete(0, 0);
+  const done = await Promise.all([refresh(0, middle[0]), refresh(1)]);
+  assert.deepEqual(done.map(view => view.status), ['completed', 'completed']);
+  assert.deepEqual(done.map(view => view.verification), [{ exitCode: 0 }, { exitCode: 7 }]);
+  assert.equal((await read({ ...scopes[0], ...progressPosition(done[1]) })).structuredContent.error.code, 'scopeRejected');
+  const claims = owners.map((reply, index) => ({ ...scopes[index], version: 1, ref: offers[index].ref,
+    mountId: arms[index].mountId, lease: reply._meta['codexBridge/reportLease'].lease,
+    operation: 'claim', attemptId: randomUUID(), ...progressPosition(done[index]) }));
+  assert.equal((await report({ ...claims[0], lease: claims[1].lease })).structuredContent.error.code, 'scopeRejected');
+  const results = await Promise.all(claims.flatMap(claim => [report(claim), report({ ...claim, attemptId: randomUUID() })]));
+  for (const [index, claim] of claims.entries()) {
+    const pair = results.slice(index * 2, index * 2 + 2).map(reply => reply.structuredContent);
+    const grant = pair.find(reply => reply.state === 'granted');
+    assert.equal(grant?.ref, claim.ref);
+    assert.equal(grant.terminal, 'completed');
+    assert.deepEqual(pair.find(reply => reply !== grant), { version: 1, state: 'suppressed', reason: 'alreadyClaimed' });
+    const { task } = scopes[1 - index];
+    const checks = [[scopes[index], claim.ref, 'claimed'], [scopes[index], claims[1 - index].ref, 'unverified'],
+      [{ ...scopes[index], task }, claim.ref, 'unverified']];
+    for (const [scope, ref, state] of checks) {
+      assert.deepEqual((await read({ ...scope, reportCheck: { version: 1, ref } })).structuredContent.reportCheck,
+        { version: 1, ref, state });
+    }
+  }
+  assert.deepEqual(connection.history.filter(({ method }) => !queryMethods.includes(method)).map(({ method }) => method).sort(),
+    ['thread/start', 'thread/start', 'turn/start', 'turn/start']);
+  assert.deepEqual(connection.sent, []);
+});
+
+test('combined progress card scopes two explicit Turns and keeps verification and offers separate', async t => {
+  const deviceId = 'a'.repeat(64);
+  const { bridge, connection, start, call, a } = await fixture(t, { deviceId });
+  const bindings = new Map();
+  const registry = async ({ taskKey }) => ({ state: 'found', binding: bindings.get(taskKey) });
+  const handoffs = { read: async () => ({ state: 'notFound' }), discover() {}, save() {}, progress() {} };
+  const { open, read, report } = await progressSdk(t, bridge, undefined, registry, handoffs, true);
+  const scopes = await Promise.all(['primary', 'secondary'].map(async taskKey => {
+    const threadId = await start(a);
+    const { card } = await call('turn/start', { threadId, input: turnInput });
+    const task = { projectId: 'fixture', taskKey, bindingRevision: 1 };
+    bindings.set(taskKey, { ...task, deviceId, cwd: a, threadId, lastTurnId: card.scope.turnId, revision: 1 });
+    return { ...card.scope, task, autoReport: { version: 1 } };
+  }));
+  const [first, second] = scopes;
+  for (const additionalTurns of [[], [second, second], [first], [{ ...second, turnId: first.turnId }],
+    [{ ...second, expectedDeviceId: 'b'.repeat(64) }], [{ ...second, expectedAdmissionGeneration: 'other' }],
+    [{ ...second, epoch: 'other' }], [{ ...second, task: first.task }],
+    [{ ...second, task: { ...second.task, bindingRevision: 2 }, autoReport: undefined }]]) {
+    const rejected = await open({ ...first, additionalTurns });
+    assert.equal(rejected.isError, true);
+    assert.equal(rejected._meta?.['codexBridge/reportOffer'], undefined);
+  }
+  const opening = await open({ ...first, additionalTurns: [second] });
+  const { additionalTurns: [secondary], ...primary } = opening.structuredContent;
+  assert.deepEqual(JSON.parse(opening.content[0].text), opening.structuredContent);
+  const offers = [opening._meta['codexBridge/reportOffer'], opening._meta['codexBridge/additionalReportOffer']];
+  assert.notEqual(offers[0].ref, offers[1].ref);
+  for (const [index, panel] of [primary, secondary].entries()) {
+    assert.equal(panel.scope.turnId, scopes[index].turnId);
+    assert.deepEqual(panel.task, scopes[index].task);
+    assert.equal(panel.activeTurnVerified, true);
+    assert.equal(panel.report.ref, offers[index].ref);
+    assert.ok(!opening.content[0].text.includes(offers[index].offer));
+  }
+  const { autoReport, ...firstRead } = first;
+  const { autoReport: secondReport, ...secondRead } = second;
+  const verify = scope => read({ ...scope, verifyTaskBinding: true });
+  const firstArm = { ...firstRead, operation: 'arm', ...offers[0], mountId: randomUUID() };
+  assert.equal((await report({ ...firstArm, ...offers[1] })).structuredContent.error.code, 'scopeRejected');
+  assert.equal((await verify(firstRead)).structuredContent.task.taskKey, 'primary');
+  bindings.get('secondary').revision++;
+  assert.equal((await verify(secondRead)).structuredContent.error.code, 'scopeRejected');
+  assert.equal((await verify(firstRead)).structuredContent.status, 'inProgress');
+  bindings.get('secondary').revision--;
+  connection.threads.get(second.threadId).turns = [{ id: second.turnId, status: 'completed', items: [] }];
+  connection.complete(second.threadId, second.turnId);
+  const completed = await open({ ...first, additionalTurns: [second] });
+  assert.equal(completed.structuredContent.activeTurnVerified, true);
+  assert.equal(completed.structuredContent.additionalTurns[0].status, 'completed');
+  assert.equal(completed.structuredContent.additionalTurns[0].report, undefined);
+  assert.equal(completed._meta['codexBridge/additionalReportOffer'], undefined);
+  assert.deepEqual((await open(first)).structuredContent.task, first.task);
+  assert.equal(connection.history.filter(row => row.method === 'turn/start').length, 2);
+  assert.deepEqual(connection.sent, []);
+});
+
 test('terminal remount projects only a verified original claim without exposing a reference or lease', async t => {
   const task = { projectId: 'demo', taskKey: 'remount', bindingRevision: 1 };
   const { sdk, scope, arm, finish, binding, connection } = await reportFixture(t, task);
@@ -2288,7 +2413,11 @@ for (const reason of ['conflict', 'pending', 'history', 'successor', 'partial', 
 }
 
 test('progress automation rejects expired offers, incomplete scopes and mixed operations', async t => {
+  const issuedAt = Date.now();
+  let now = issuedAt;
+  t.mock.method(Date, 'now', () => now);
   const { sdk, scope, arm } = await reportFixture(t);
+  const expired = await reportFixture(t);
   for (const autoReport of [{ version: 2 }, { version: 1, command: 'test' }, true]) {
     assert.equal((await sdk.open({ ...scope, autoReport })).isError, true);
   }
@@ -2298,35 +2427,57 @@ test('progress automation rejects expired offers, incomplete scopes and mixed op
     { ...arm, operation: 'claim' }, { ...arm, status: 'completed' }, { ...arm, offer: 'x'.repeat(2049) }]) {
     assert.equal((await sdk.report(invalid)).isError, true);
   }
-  const now = Date.now();
-  t.mock.method(Date, 'now', () => now + 61_000);
-  assert.equal((await sdk.report(arm)).structuredContent.reason, 'expired');
+  assert.equal(Number(arm.offer.split('.')[0]), issuedAt + 86_400_000);
+  now = issuedAt + 86_400_000 - 1;
+  assert.equal((await sdk.report(arm)).structuredContent.state, 'armed');
+  for (now of [issuedAt + 86_400_000, issuedAt + 86_400_001]) {
+    assert.deepEqual((await expired.sdk.report(expired.arm)).structuredContent,
+      { version: 1, state: 'suppressed', reason: 'expired' });
+    assert.equal((await expired.check()).state, 'unverified');
+  }
 });
 
 test('the report lease budget bounds only automation, and expiring owners never rearm from their receipts', async t => {
+  const issuedAt = Date.now();
+  let now = issuedAt;
+  t.mock.method(Date, 'now', () => now);
   const { bridge, start, call, a } = await fixture(t, { deviceId: 'a'.repeat(64), rpcLedgerOptions: { capacity: 300 } });
   const sdk = await progressSdk(t, bridge);
   const register = async () => {
     const threadId = await start(a);
-    const { card: { scope } } = await call('turn/start', { threadId, input: turnInput });
+    const dispatch = () => call('turn/start', { threadId, input: turnInput }, threadId);
+    const { card: { scope } } = await dispatch();
     const opening = await sdk.open({ ...scope, autoReport: { version: 1 } });
     const arm = { ...scope, operation: 'arm', mountId: randomUUID(), ...opening._meta['codexBridge/reportOffer'] };
-    return { scope, result: (await sdk.report(arm)).structuredContent };
+    const reply = await sdk.report(arm);
+    return { scope, arm, dispatch, result: reply.structuredContent, lease: reply._meta?.['codexBridge/reportLease']?.lease };
   };
   const first = await register();
   assert.equal(first.result.state, 'armed');
+  assert.deepEqual((await first.dispatch()).card.scope, first.scope);
   for (let i = 1; i < 128; i++) assert.equal((await register()).result.state, 'armed');
   const over = await register();
-  assert.equal(over.result.reason, 'unavailable');
+  assert.deepEqual(over.result, { version: 1, state: 'suppressed', reason: 'unavailable' });
+  assert.equal(over.lease, undefined);
   assert.equal((await sdk.read(over.scope)).structuredContent.activeTurnVerified, true);
-  const now = Date.now();
-  t.mock.method(Date, 'now', () => now + 86_400_001);
+  now = issuedAt + 86_400_000 - 1;
+  assert.equal((await sdk.report(over.arm)).structuredContent.reason, 'unavailable');
+  now++;
+  assert.equal((await sdk.report(over.arm)).structuredContent.reason, 'expired');
   assert.equal((await register()).result.state, 'armed');
-  for (const { scope } of [over, first]) {
-    const reopened = (await sdk.open({ ...scope, autoReport: { version: 1 } })).structuredContent;
-    assert.equal(reopened.report, undefined);
-    assert.equal(reopened.activeTurnVerified, true);
-  }
+  const retired = (await sdk.open({ ...first.scope, autoReport: { version: 1 } })).structuredContent;
+  assert.equal(retired.report, undefined);
+  assert.equal(retired.activeTurnVerified, true);
+  assert.equal((await sdk.report(first.arm)).structuredContent.reason, 'notEligible');
+  const { offer, ...owner } = first.arm;
+  assert.equal((await sdk.report({ ...owner, operation: 'claim', lease: first.lease, attemptId: randomUUID(),
+    ...progressPosition(retired) })).structuredContent.reason, 'notEligible');
+  const unopenedLease = await sdk.open({ ...over.scope, autoReport: { version: 1 } });
+  assert.equal(unopenedLease.structuredContent.activeTurnVerified, true);
+  assert.notEqual(unopenedLease.structuredContent.report.ref, over.arm.ref);
+  const fresh = { ...over.arm, ...unopenedLease._meta['codexBridge/reportOffer'], mountId: randomUUID() };
+  assert.equal((await sdk.report(fresh)).structuredContent.state, 'armed');
+  assert.equal((await sdk.report(fresh)).structuredContent.reason, 'alreadyArmed');
 });
 
 test('CUI02 progress pairs interleaved items across pages and empty refreshes', async t => {
@@ -3088,13 +3239,30 @@ test('interrupt receipt precedes the Turn outcome and an idle Thread can still r
   const { lease } = armed._meta['codexBridge/reportLease'];
   const claim = { ...scope, version: 1, ref: arm.ref, mountId: arm.mountId, operation: 'claim',
     lease, attemptId: randomUUID(), ...progressPosition(after) };
-  assert.equal((await sdk.report(claim)).structuredContent.reason, 'unverifiedTerminal');
-  assert.equal((await check()).state, 'unverified');
+  const grant = (await sdk.report(claim)).structuredContent;
+  assert.deepEqual(grant, { version: 1, ref: claim.ref, mountId: claim.mountId, attemptId: claim.attemptId,
+    state: 'granted', terminal: 'interrupted' });
+  assert.equal((await sdk.report(claim)).structuredContent.reason, 'alreadyClaimed');
+  assert.equal((await check()).state, 'claimed');
   const original = await bridge.receive({ epoch, rpcId: receipt.rpcId, waitMs: 0 });
   assert.equal(original.state, 'ok');
   assert.deepEqual(original.result, {});
   assert.deepEqual(connection.history.filter(row => !queryMethods.includes(row.method)).map(row => row.method),
     ['thread/start', 'turn/start', 'turn/interrupt']);
+  assert.deepEqual(connection.sent, []);
+});
+
+test('an interrupted report checkpoint cannot claim across an unread late command exit', async t => {
+  const { sdk, arm, finish, scope, connection, check } = await reportFixture(t);
+  const stale = await finish(await sdk.report(arm), 'interrupted');
+  connection.emit('notification', { method: 'item/completed', params: { threadId: scope.threadId, turnId: scope.turnId,
+    item: { type: 'commandExecution', id: 'late-exit', status: 'failed', exitCode: 7 } } });
+  assert.equal((await sdk.report(stale)).structuredContent.reason, 'unverifiedTerminal');
+  const fresh = (await sdk.read({ ...scope, ...progressPosition(stale) })).structuredContent;
+  assert.equal(fresh.status, 'interrupted');
+  assert.deepEqual(fresh.verification, { exitCode: 7 });
+  assert.equal((await sdk.report({ ...stale, ...progressPosition(fresh) })).structuredContent.reason, 'notEligible');
+  assert.equal((await check()).state, 'unverified');
   assert.deepEqual(connection.sent, []);
 });
 
@@ -3479,13 +3647,23 @@ async function denseOwnTurn(t, live = false) {
 }
 
 test('dense own Turn keeps a live executor snapshot after eviction without replacing it from history', async t => {
-  const f = await denseOwnTurn(t, true);
-  f.complete();
-  const facts = (await f.read(f.scope)).structuredContent;
-  assert.deepEqual(facts.notices, ['gap']);
-  assert.equal(facts.reportedSteps.filter(step => step.status === 'completed').length, 6);
-  assert.equal(facts.planStale, true);
-  assert.equal(facts.historicalReportedSteps, undefined);
+  for (const explicitGap of [false, true]) {
+    const f = await denseOwnTurn(t, true);
+    if (explicitGap) {
+      f.bridge.events.append({ method: 'bridge/eventGap', params: f.scope }, { gap: true });
+      rollReportWindow(f);
+    }
+    f.complete();
+    const facts = (await f.read(f.scope)).structuredContent;
+    assert.equal(facts.status, 'completed');
+    assert.deepEqual(facts.notices, ['gap']);
+    assert.deepEqual(facts.reportedSteps, Array.from({ length: 6 }, (_, i) => ({ step: 'Step ' + (i + 1), status: 'completed' })));
+    assert.equal(facts.stepsRecovered, explicitGap ? undefined : true,
+      JSON.stringify({ explicitGap, stale: facts.planStale, prefix: f.bridge.events.reportPrefix(f.scope.threadId, f.scope.turnId) }));
+    assert.equal(facts.planStale, explicitGap ? true : undefined, `explicit gap: ${explicitGap}`);
+    assert.equal(facts.historicalReportedSteps, undefined);
+    assert.equal(facts.reportClaimed, undefined);
+  }
 });
 
 test('dense own Turn recovers only a historical list from the newest descending page after completion', async t => {

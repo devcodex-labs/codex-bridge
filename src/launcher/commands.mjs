@@ -234,6 +234,10 @@ async function dispatch(command, instance, { deployment, adapter, io, operations
   let restartPhase = 'checking';
   const observe = () => operations.inspectInstance(instance, deployment).catch(error => ({
     state: 'unknown', bridge: 'unknown', tunnel: 'unknown', controlPlane: 'unknown', config: 'unchecked',
+    ...(error instanceof LauncherError && error.code === 'service-manager-unavailable' && {
+      reason: error.code,
+      guidance: 'Check this instance from the same user’s working service-manager session.'
+    }),
     ...(error instanceof LauncherError && ['worker-identity-unavailable', 'identity-unavailable'].includes(error.code) && {
       reason: error.code,
       guidance: 'Could not verify process identity. Check status with the original launcher and original configuration.'

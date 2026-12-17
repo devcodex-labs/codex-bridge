@@ -97,7 +97,7 @@ async function lock(file, timeout = 0) {
 }
 
 async function prerequisites({ allowForeground = false } = {}) {
-  try { await system('systemctl', ['--user', 'show-environment']); } catch {
+  try { await userSystemctl(['show-environment']); } catch {
     const error = new LauncherError('service-manager-unavailable', 'Use a working systemd user session or run start --foreground in a terminal');
     if (allowForeground) return error;
     throw error;
@@ -154,6 +154,40 @@ const pathInfo = file => lstat(file).catch(error => {
   throw error;
 });
 
+export async function userSystemctl(args, { timeout = 5000, env = process.env, uid = process.getuid(),
+  inspect = lstat, execute = system } = {}) {
+  const childEnv = { ...env, LC_ALL: 'C' };
+  if (env.XDG_RUNTIME_DIR === undefined && env.DBUS_SESSION_BUS_ADDRESS === undefined) {
+    const runtime = '/run/user/' + uid;
+    const bus = runtime + '/bus';
+    const trusted = async () => {
+      for (const directory of ['/', '/run', '/run/user']) {
+        const info = await inspect(directory);
+        if (!info.isDirectory() || info.uid !== 0 || (info.mode & 0o022)) return false;
+      }
+      const directory = await inspect(runtime);
+      if (!directory.isDirectory() || directory.uid !== uid || (directory.mode & 0o7777) !== 0o700) return false;
+      const socket = await inspect(bus);
+      return socket.isSocket() && socket.uid === uid && socket.nlink === 1;
+    };
+    // Supplying only the bus keeps systemctl on this socket. XDG_RUNTIME_DIR
+    // also enables systemd's separate private socket transport.
+    if (await trusted().catch(() => false)) childEnv.DBUS_SESSION_BUS_ADDRESS = 'unix:path=' + bus;
+  }
+  const query = args[0] === 'show';
+  return execute('systemctl', ['--user', ...args], timeout, childEnv).catch(error => {
+    if (query && error.code === 1 && /^LoadState=not-found$/m.test(error.stdout ?? '')) return { stdout: error.stdout };
+    const busUnavailable = error.code === 1 &&
+      /^Failed to connect to (?:user scope )?bus(?: via local transport)?: (?:No such file or directory|No medium found|Connection refused)\s*$/m
+        .test(error.stderr ?? '');
+    if (!query && !busUnavailable) throw error;
+    const unavailable = new LauncherError('service-manager-unavailable', 'Retry from the same user’s working systemd user session');
+    const queriedBus = queryBusPath(env);
+    if (query && busUnavailable && queriedBus) unavailable.missingBusPath = queriedBus;
+    throw unavailable;
+  });
+}
+
 async function absentBusPath(file) {
   if (await pathInfo(file)) return false;
   let protectedChild = false;
@@ -207,17 +241,7 @@ export async function noRegistrationFiles(instance, { env = process.env, home = 
 async function unitState(name) {
   const properties = ['LoadState', 'FragmentPath', 'DropInPaths', 'MainPID', 'ControlGroup', 'ActiveState',
     'Job', 'UnitFileState', 'NeedDaemonReload', 'ExecStart'];
-  const env = { ...process.env, LC_ALL: 'C' };
-  const queriedBus = queryBusPath(env);
-  const { stdout } = await system('systemctl', ['--user', 'show', '--property=' + properties.join(','), '--', name], 5000, env)
-    .catch(error => {
-      if (error.code === 1 && /^LoadState=not-found$/m.test(error.stdout ?? '')) return { stdout: error.stdout };
-      const unavailable = new LauncherError('service-manager-unavailable');
-      if (queriedBus && error.code === 1 &&
-          /^Failed to connect to (?:user scope )?bus(?: via local transport)?: (?:No such file or directory|No medium found|Connection refused)\s*$/m
-            .test(error.stderr ?? '')) unavailable.missingBusPath = queriedBus;
-      throw unavailable;
-    });
+  const { stdout } = await userSystemctl(['show', '--property=' + properties.join(','), '--', name]);
   const result = Object.fromEntries(stdout.trimEnd().split('\n').map(line => {
     const equals = line.indexOf('=');
     return [line.slice(0, equals), line.slice(equals + 1)];
@@ -243,7 +267,7 @@ async function ownedUnit(instance, mode, input, { create = false } = {}) {
     await stateDirectory(target.directory, instance.dataRoot, true);
     const file = await open(target.file, 'wx', 0o600);
     try { await file.writeFile(target.contents); } finally { await file.close(); }
-    await system('systemctl', ['--user', 'daemon-reload']);
+    await userSystemctl(['daemon-reload']);
     return ownedUnit(instance, mode, input);
   }
   if (!input || contents !== target.contents || state.LoadState !== 'loaded' || state.FragmentPath !== target.file ||
@@ -301,7 +325,7 @@ async function stopManaged(instance, record) {
     }
   } else if (idle(target.state)) return;
   else if (!record.pending) throw new LauncherError('owner-unknown');
-  await system('systemctl', ['--user', 'stop', '--', target.name], 36000);
+  await userSystemctl(['stop', '--', target.name], { timeout: 36000 });
   const verified = await ownedUnit(instance, record.mode, input);
   if (!idle(verified.state)) throw new LauncherError('stop-unconfirmed');
 }
@@ -330,7 +354,7 @@ export const linux = {
   validateManagedLaunch: true, platformServiceStop: true,
   async startManaged(instance, input) {
     const target = await prepareManaged(instance, 'manual', input);
-    await system('systemctl', ['--user', 'start', '--no-block', '--', target.name]);
+    await userSystemctl(['start', '--no-block', '--', target.name]);
   },
   async setAutostart(instance, enabled, input) {
     const status = await inspectAutostart(instance);
@@ -338,7 +362,7 @@ export const linux = {
     if (enabled) await prepareManaged(instance, 'autostart', input);
     if (status !== (enabled ? 'enabled' : 'disabled')) {
       const { name } = unit(instance, 'autostart', input);
-      await system('systemctl', ['--user', enabled ? 'enable' : 'disable', '--', name]);
+      await userSystemctl([enabled ? 'enable' : 'disable', '--', name]);
     }
     if (await inspectAutostart(instance) !== (enabled ? 'enabled' : 'disabled')) throw new LauncherError('autostart-unconfirmed');
   },

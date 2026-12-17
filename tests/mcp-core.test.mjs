@@ -7,9 +7,10 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { runInNewContext } from 'node:vm';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { TextContentSchema } from '@modelcontextprotocol/sdk/types.js';
-import { startMcp } from '../src/mcp.mjs';
+import { buildMcp, startMcp } from '../src/mcp.mjs';
 import { packageFiles, readDeployment } from '../src/deployment.mjs';
 import { progressContinuations, progressFacts, readProgress, stepSnapshot } from '../src/progress.mjs';
 import { handoffSaveInput } from '../src/task-handoff.mjs';
@@ -108,6 +109,7 @@ function assertProgressReportGuidance(guidance) {
   assert.match(guidance, /verified ongoing Turn needing async tracking.*read-only refresh for that Turn even without a pending decision.*Respect user preferences/);
   assert.match(guidance, /Reuse an accessible progress card without duplicate controls.*open one only under the existing card rules.*Only if no usable card is available.*scoped host refresh button.*unsupported or unverified.*explain the limit.*short text option/);
   assert.match(guidance, /successful open, app shell or report\.ref cannot prove the card is usable.*missing, unusable or unverified, or notice delivery is unknown.*task-specific read-only fallback in the visible reply from the start.*Check this Turn only.*Name the task when tracking several.*Never promise an automatic reply/);
+  assert.match(guidance, /For concurrent tasks, give each task its own named text request for a read-only check of its original Turn, even when a card is visible\. Verify rendering and conversation delivery for each task independently of tool receipts\./);
   assert.match(guidance, /top refresh button updates only the card.*Answer refreshProgress with text or a table only for the original scope/);
   assert.match(guidance, /Never dispatch, rebind, open a card, resume or delegate on refresh.*blocking native requests retain priority in their own flows/);
   assert.match(guidance, /progress, interim and final reports concise.*current language.*Chinese in Chinese conversations/);
@@ -379,7 +381,7 @@ test('MCP progress resource opens and refreshes only through read-only tools', a
   for (const text of [client.getInstructions(), refresh.description]) {
     assert.match(text, /durationMs is total Turn time, not reasoning time.*durationSource \(native or timestamps estimate\).*Zero is valid.*elapsedMsAtRead is an estimate/);
   }
-  assert.equal(card?._meta.ui.resourceUri, 'ui://codex-bridge/progress-v10.html');
+  assert.equal(card?._meta.ui.resourceUri, 'ui://codex-bridge/progress-v11.html');
   const report = tools.find(tool => tool.name === 'codex_progress_report');
   assert.deepEqual(report._meta.ui, { visibility: ['app'] });
   assert.deepEqual(report.annotations, { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false });
@@ -418,12 +420,15 @@ test('MCP progress resource opens and refreshes only through read-only tools', a
   const legacy = await client.readResource({ uri: 'ui://codex-bridge/progress.html' });
   assert.equal(legacy.contents[0].text, progressHtml);
   assert.match(progressHtml, /const reportVersion = 0;/);
-  assert.equal(resource.contents[0].text, progressHtml.replace('const reportVersion = 0;', 'const reportVersion = 1;'));
+  assert.match(resource.contents[0].text, /const groupVersion = 1;/);
+  assert.match(resource.contents[0].text, /<section id="second-progressPanel"[^>]*aria-labelledby="second-title" hidden>/);
+  assert.doesNotMatch(resource.contents[0].text, /<iframe\b/i);
   assert.doesNotMatch(resource.contents[0].text, /Codex Bridge automatic result notice v1|Report in this chat using only read-only queries/);
-  const oldProgressUris = ['progress-v2', 'progress-v3', 'progress-v4', 'progress-v5', 'progress-v6', 'progress-v7', 'progress-v8', 'progress-v9']
+  const oldProgressUris = ['progress-v2', 'progress-v3', 'progress-v4', 'progress-v5', 'progress-v6', 'progress-v7', 'progress-v8', 'progress-v9', 'progress-v10']
     .map(name => 'ui://codex-bridge/' + name + '.html');
   for (const uri of oldProgressUris) {
-    assert.deepEqual((await client.readResource({ uri })).contents, [{ ...resource.contents[0], uri }]);
+    assert.deepEqual((await client.readResource({ uri })).contents, [{ ...resource.contents[0], uri,
+      text: progressHtml.replace('const reportVersion = 0;', 'const reportVersion = 1;') }]);
   }
   const { resources } = await client.listResources();
   assert.deepEqual(resources.map(item => item.uri).sort(),
@@ -446,7 +451,13 @@ test('MCP progress resource opens and refreshes only through read-only tools', a
   }
   for (const guidance of [client.getInstructions(), call.description]) {
     assert.match(guidance, /initial turn\/start input.*update_plan at the start, on changes and at the end/);
-    assert.match(guidance, /separate commentary message.*CB_STEPS_V1.*\[x\].*\[>\].*\[ \]/);
+    assert.match(guidance, /send the complete checklist in a separate commentary message at each update\. Begin with CB_STEPS_V1 alone on line one.*\[x\].*\[>\].*\[ \]/);
+    assert.match(guidance, /Put any explanation in a different message\. Keep prose, blank lines, secrets and code fences out of the checklist message\./);
+    const example = guidance.match(/\n(CB_STEPS_V1\n\[x\] Check scope\n\[>\] Run tests\n\[ \] Review results)\n/)?.[1];
+    assert.deepEqual(stepSnapshot({ method: 'item/completed', params: {
+      item: { type: 'agentMessage', phase: 'commentary', text: example }
+    } })?.reportedSteps, [{ step: 'Check scope', status: 'completed' }, { step: 'Run tests', status: 'inProgress' },
+      { step: 'Review results', status: 'pending' }]);
   }
   for (const guidance of [client.getInstructions(), call.description, card.description, refresh.description]) {
     assert.match(guidance, /reportedSteps as an executor report for display only.*empty, stale or partial takes precedence/);
@@ -489,7 +500,7 @@ test('MCP progress resource opens and refreshes only through read-only tools', a
     assert.match(guidance, /record the limitation and use the existing explicit authorization and read-only reconciliation flow/);
   }
   for (const guidance of [client.getInstructions(), call.description, card.description]) {
-    assert.match(guidance, /brief user-visible text.*verified acceptance\/state.*read-only fallback.*progress card calls last, once per Turn.*Inline cards appear before the generated reply regardless of call order.*Do not force placement/);
+    assert.match(guidance, /brief user-visible text.*verified acceptance\/state.*read-only fallback.*progress card calls last\. Cover each Turn at most once\..*Inline cards appear before the generated reply regardless of call order.*Do not force placement/);
     assert.doesNotMatch(guidance, /as the final content of that reply|rendering, placement or reuse/);
     assert.match(guidance, /Reuse a working card for the exact Turn.*copyable text request.*Check only the progress of this Turn.*Do not continue/);
     assert.match(guidance, /zero automatic cards for a verified terminal result.*explicit historical card viewing.*user permits cards.*no native interaction blocks it.*no card already covers that scope/);
@@ -497,6 +508,7 @@ test('MCP progress resource opens and refreshes only through read-only tools', a
     assert.match(guidance, /Require activeTurnVerified: true with ready inProgress status and an exact scope, device and admission match/);
     assert.match(guidance, /Use scoped text if the field is missing or the evidence is uncertain/);
     assert.match(guidance, /A version, historical hint or response from another Connector cannot supply that evidence/);
+    assert.match(guidance, /use one codex_progress_card call.*advertises additionalTurns.*progress-v11\.html.*exactly one additionalTurns entry.*Name the tasks in panel order.*without issuing replacement card calls/);
   }
   assert.match(refresh.description, /verify activeTurnVerified: true on the exact original Connector/);
   assert.match(client.getInstructions(), /bottom refresh message requests text or a table.*Do not call codex_progress_card/);
@@ -608,8 +620,8 @@ test('deployment fingerprint includes the progress resource and its runtime code
   assert.notEqual((await readDeployment(dir)).build.sha256, second.build.sha256);
 });
 
-async function approvalHost(t, origin, { language = 'zh-CN', resource = 'approval', rejectPost, v2 = false } = {}) {
-  const source = await readFile(new URL('../src/' + resource + '.html', import.meta.url), 'utf8');
+async function approvalHost(t, origin, { language = 'zh-CN', resource = 'approval', rejectPost, v2 = false, resourceHtml } = {}) {
+  const source = resourceHtml ?? await readFile(new URL('../src/' + resource + '.html', import.meta.url), 'utf8');
   const html = v2 ? source.replace('const reportVersion = 0;', 'const reportVersion = 1;') : source;
   const script = html.match(/<script(?: type="module")?>([\s\S]*?)<\/script>/)[1];
   const sent = [];
@@ -697,13 +709,14 @@ async function approvalHost(t, origin, { language = 'zh-CN', resource = 'approva
     adjustWallTime(ms) { fixtureNow += ms; },
     adjustMonotonicTime(ms) { monotonicNow += ms; },
     timerCount(ms) { return [...timers.values()].filter(pending => pending.ms === ms).length; },
-    expireTimer(ms) {
+    expireTimer(ms, count = 1) {
       const matching = [...timers].filter(([, pending]) => pending.ms === ms);
-      assert.equal(matching.length, 1, 'expected one timer for ' + ms + ' ms');
-      const [[timer, { handler }]] = matching;
-      clearTimeout(timer);
-      timers.delete(timer);
-      handler();
+      assert.equal(matching.length, count, `expected ${count} timer(s) for ${ms} ms`);
+      for (const [timer, { handler }] of matching) {
+        clearTimeout(timer);
+        timers.delete(timer);
+        handler();
+      }
     },
     receive(data, { source = parent, from = origin } = {}) {
       listeners.get('message')?.({ source, origin: from, data: { jsonrpc: '2.0', ...data } });
@@ -1034,6 +1047,203 @@ async function respondToCard(host, result) {
 function controlReply(structuredContent, _meta) {
   return { content: [{ type: 'text', text: JSON.stringify(structuredContent) }], structuredContent, _meta };
 }
+
+test('one combined progress app independently reads, refreshes and reports two Turns through one host channel', async t => {
+  const html = await readFile(new URL('../src/progress.html', import.meta.url), 'utf8');
+  const server = buildMcp({}, undefined, undefined, html);
+  const client = new Client({ name: 'combined-progress-fixture', version: '1' });
+  const [left, right] = InMemoryTransport.createLinkedPair();
+  await server.connect(right);
+  await client.connect(left);
+  t.after(async () => { await client.close(); await server.close(); });
+  const { tools } = await client.listTools();
+  const uri = tools.find(tool => tool.name === 'codex_progress_card')._meta.ui.resourceUri;
+  assert.equal(uri, 'ui://codex-bridge/progress-v11.html');
+  const resourceHtml = (await client.readResource({ uri })).contents[0].text;
+  const origin = 'https://fixture.invalid';
+  const otherScope = { ...progressScope, threadId: 'second-thread', turnId: 'second-turn' };
+  const otherGeneration = 'second-admission';
+  const otherRef = 'a4361c93-fcec-4457-b11b-3cc7d257c2ac';
+  const otherOffer = '1800000000000.' + 'P'.repeat(43);
+  const otherLease = 'M'.repeat(43);
+  const tasks = ['primary', 'secondary'].map(taskKey => ({ projectId: 'fixture', taskKey, bindingRevision: 1 }));
+  const otherBoundScope = { ...otherScope, expectedDeviceId: progressBinding.deviceId, expectedAdmissionGeneration: otherGeneration };
+  const scopes = [{ ...boundProgressScope, task: tasks[0] }, { ...otherBoundScope, task: tasks[1] }];
+  const fresh = (index, status = 'inProgress', extra = {}) => noticeFacts({ status, task: tasks[index],
+    ...(index && { scope: otherScope, admissionGeneration: otherGeneration, continuation: 'second.' + 'y'.repeat(43) }),
+    cursor: `cursor-${index + 1}-${status}`, elapsedMsAtRead: (index + 1) * 1000, stepSequence: 1,
+    plan: [{ step: index ? 'Verify secondary' : 'Inspect primary', status: status === 'completed' ? 'completed' : 'inProgress' }], ...extra });
+  const initial = eligible => {
+    const opening = noticeOpening();
+    const secondReport = { version: 1, ref: otherRef };
+    const first = fresh(0, 'inProgress', { report: opening.structuredContent.report }).structuredContent;
+    const second = fresh(1, 'inProgress', eligible ? { report: secondReport } : { autoReportRequested: true }).structuredContent;
+    return controlReply({ ...first, additionalTurns: [second] }, { ...opening._meta,
+      ...(eligible && { 'codexBridge/additionalReportOffer': { ...secondReport, offer: otherOffer } }) });
+  };
+  const mount = async (t, result, options = {}) => {
+    const host = await approvalHost(t, origin, { language: 'en', resourceHtml: options.html ?? resourceHtml });
+    const init = latestRequest(host);
+    host.receive({ id: init.id, result: { ...uiInit, hostCapabilities: options.capabilities ?? chatCapabilities } });
+    await uiTick();
+    host.receive({ method: 'ui/notifications/tool-input', params: { arguments: { ...scopes[0], autoReport: { version: 1 },
+      additionalTurns: [{ ...scopes[1], ...(options.manualInput !== true && { autoReport: { version: 1 } }) }] } } });
+    host.receive(progressNotification(result), { from: 'https://wrong.invalid' });
+    assert.equal(host.sent.length, 2);
+    host.receive(progressNotification(result));
+    host.receive(progressNotification(result));
+    assert.equal(host.sent.filter(({ message }) => message.method === 'ui/initialize').length, 1);
+    return host;
+  };
+  const calls = (host, name) => host.sent.map(({ message }) => message).filter(message => message.params?.name === name);
+  const reads = host => calls(host, 'codex_progress_read');
+  const match = (requests, index) => requests.filter(query => query.params.arguments.threadId === scopes[index].threadId).at(-1);
+  const answer = async (host, request, result) => { host.receive({ id: request.id, result }); await uiTick(); };
+  const armReply = (query, lease) => {
+    const { mountId, ref } = query.params.arguments;
+    const owner = { version: 1, ref, mountId, state: 'armed' };
+    return controlReply(owner, { 'codexBridge/reportLease': { ...owner, lease } });
+  };
+  const grantReply = query => {
+    const { mountId, ref, attemptId } = query.params.arguments;
+    return controlReply({ version: 1, ref, mountId, attemptId, state: 'granted', terminal: 'completed' });
+  };
+
+  for (const mode of ['both', 'manual secondary', 'wrong owner', 'closed secondary', 'without messaging']) {
+    await t.test(mode, async t => {
+      const host = await mount(t, initial(mode !== 'manual secondary'),
+        mode === 'without messaging' ? { capabilities: legacyMessageCapabilities } : {});
+      const secondCanArm = !['manual secondary', 'without messaging'].includes(mode);
+      const n = key => host.nodes.get(key);
+      assert.equal(n('second-progressPanel').hidden, false);
+      assert.equal(n('title').textContent, 'Task 1');
+      assert.equal(n('second-title').textContent, 'Task 2');
+      const firstReads = reads(host);
+      assert.equal(firstReads.length, 2);
+      assert.notEqual(firstReads[0].id, firstReads[1].id);
+      for (const index of [1, 0]) {
+        const request = match(firstReads, index);
+        assert.deepEqual(JSON.parse(JSON.stringify(request.params.arguments)), { ...scopes[index], verifyTaskBinding: true,
+          cursor: `cursor-${index + 1}-inProgress`, continuation: fresh(index).structuredContent.continuation });
+        await answer(host, request, fresh(index, 'inProgress', { ...(mode === 'closed secondary' && index === 1 && { waiting: 'approval', pendingApprovals: 1 }) }));
+      }
+      assert.match(n('plan').textContent, /Inspect primary/);
+      assert.doesNotMatch(n('plan').textContent, /Verify secondary/);
+      assert.match(n('second-plan').textContent, /Verify secondary/);
+      assert.equal(n('elapsedRow').hidden, false);
+      assert.equal(n('second-elapsedRow').hidden, false);
+      assert.equal(n('supplement').hidden, true);
+      assert.equal(n('second-interrupt').hidden, true);
+      const arms = noticeCalls(host);
+      const mainArm = match(arms, 0), secondArm = match(arms, 1);
+      if (mode === 'without messaging') {
+        assert.equal(arms.length, 0);
+        assert.equal(n('messageRefresh').disabled, true);
+        assert.match(n('second-messageRefreshStatus').textContent, /ask in this chat about the original task/);
+        assert.equal(messagesSent(host).length, 0);
+        return;
+      }
+      assert.equal(arms.length, secondCanArm && mode !== 'closed secondary' ? 2 : 1);
+      if (secondArm) await answer(host, secondArm, armReply(secondArm, otherLease));
+      await answer(host, mainArm, armReply(mainArm, noticeLease));
+      if (mode === 'closed secondary') {
+        assert.match(n('second-status').textContent, /Waiting for approval/);
+        await host.click('second-closePanel');
+        assert.equal(n('second-progressPanel').hidden, true);
+        assert.equal(n('progressPanel').hidden, false);
+      }
+
+      host.advanceTime(60_000);
+      host.expireTimer(60_000, mode === 'closed secondary' ? 1 : 2);
+      const current = reads(host).slice(2);
+      const firstRead = match(current, 0), secondRead = match(current, 1);
+      if (secondRead) {
+        await answer(host, secondRead, fresh(1, 'completed', { stepSequence: 2 }));
+        assert.equal(n('second-status').textContent, 'Completed');
+        assert.notEqual(n('status').textContent, 'Completed');
+        assert.equal(messagesSent(host).length, 0);
+        const claim = match(noticeCalls(host), 1);
+        if (secondCanArm) {
+          assert.equal(claim.params.arguments.operation, 'claim');
+          assert.equal(claim.params.arguments.lease, otherLease);
+          assert.equal(claim.params.arguments.cursor, 'cursor-2-completed');
+          const grant = grantReply(claim);
+          if (mode === 'wrong owner') {
+            const wrong = { ...grant.structuredContent, mountId: mainArm.params.arguments.mountId, ref: noticeRef };
+            await answer(host, claim, controlReply(wrong));
+            await answer(host, claim, grant);
+            assert.equal(messagesSent(host).length, 0);
+          } else {
+            await answer(host, claim, grant);
+            assertChatMessage(latestRequest(host), 'Task 2 · Please report how this task ended.',
+              { version: 1, action: 'reportCompletedTurn', scope: otherBoundScope, task: tasks[1], ref: otherRef }, 'Task context');
+            await respondToCard(host, {});
+            await answer(host, claim, grant);
+            assert.equal(messagesSent(host).length, 1);
+          }
+        } else {
+          assert.equal(claim, undefined);
+          assert.equal(n('second-viewResult').hidden, false);
+        }
+      }
+      // A top refresh on the first panel only reads its original scope.
+      await answer(host, firstRead, fresh(0));
+      void host.click('refresh');
+      const manual = latestRequest(host);
+      assert.equal(manual.params.arguments.threadId, scopes[0].threadId);
+      await answer(host, manual, fresh(0));
+      host.advanceTime(60_000);
+      host.expireTimer(60_000);
+      await respondToCard(host, fresh(0, 'completed', { stepSequence: 2 }));
+      const claim = match(noticeCalls(host), 0);
+      assert.equal(claim.params.arguments.lease, noticeLease);
+      await answer(host, claim, grantReply(claim));
+      assertChatMessage(latestRequest(host), 'Task 1 · Please report how this task ended.',
+        { version: 1, action: 'reportCompletedTurn', scope: boundProgressScope, task: tasks[0], ref: noticeRef }, 'Task context');
+      await respondToCard(host, {});
+      await answer(host, claim, grantReply(claim));
+      assert.equal(messagesSent(host).length, mode === 'both' ? 2 : 1);
+      host.receive(progressNotification(initial(true)));
+      assert.equal(messagesSent(host).length, mode === 'both' ? 2 : 1);
+      host.receive({ id: 'fixture-close', method: 'ui/resource-teardown' });
+      assert.equal(Object.keys(latestRequest(host).result).length, 0);
+      assert.equal(host.waiterCount, 0);
+    });
+  }
+  for (const mode of ['wrong task', 'old resource', 'missing member']) {
+    const opening = initial(true);
+    if (mode === 'wrong task') opening.structuredContent.additionalTurns[0].task = tasks[0];
+    if (mode === 'missing member') opening.structuredContent.additionalTurns = [];
+    opening.content[0].text = JSON.stringify(opening.structuredContent);
+    const host = await mount(t, opening, mode === 'old resource' ? { html: html.replace('const reportVersion = 0;', 'const reportVersion = 1;') } : {});
+    assert.equal(reads(host).length, 0, mode);
+    assert.equal(messagesSent(host).length, 0, mode);
+    assert.equal(host.nodes.get('status').attributes.get('data-mount-stage'), 'invalid-result', mode);
+  }
+  const unauthorizedOffer = await mount(t, initial(true), { manualInput: true });
+  assert.equal(reads(unauthorizedOffer).length, 0);
+  assert.equal(messagesSent(unauthorizedOffer).length, 0);
+  const remounted = await mount(t, initial(true));
+  const remountReads = reads(remounted);
+  await answer(remounted, match(remountReads, 1), fresh(1, 'completed', { reportClaimed: true }));
+  await answer(remounted, match(remountReads, 0), fresh(0, 'completed', { reportClaimed: true }));
+  assert.equal(remounted.nodes.get('status').textContent, 'Completed');
+  assert.equal(remounted.nodes.get('second-status').textContent, 'Completed');
+  assert.equal(remounted.nodes.get('viewResult').hidden, true);
+  assert.equal(remounted.nodes.get('second-viewResult').hidden, true);
+  assert.deepEqual(noticeCalls(remounted), []);
+  assert.deepEqual(messagesSent(remounted), []);
+
+  const closing = await mount(t, initial(true));
+  const pendingReads = reads(closing);
+  await closing.click('second-closePanel');
+  await answer(closing, match(pendingReads, 1), fresh(1));
+  await answer(closing, match(pendingReads, 0), fresh(0));
+  assert.deepEqual(noticeCalls(closing).map(request => request.params.arguments.threadId), [progressScope.threadId]);
+  assert.equal(closing.nodes.get('second-progressPanel').hidden, true);
+  assert.equal(messagesSent(closing).length, 0);
+});
+
 async function registeredCard(t, { task } = {}) {
   const initial = noticeOpening();
   const taskFields = task ? { task } : {};
@@ -1696,11 +1906,19 @@ test('an armed timer still early after one wait or outside tolerance skips the r
 
     // The next regular read can confirm the original Turn.
     await noticeCycle(host, { status: nextStatus });
-    assert.equal(host.sent.length, count + 1);
+    const newCalls = () => host.sent.slice(count).map(({ message }) => {
+      assert.equal(message.method, 'tools/call');
+      assert.equal(message.params.arguments.threadId, boundProgressScope.threadId);
+      assert.equal(message.params.arguments.turnId, boundProgressScope.turnId);
+      return message.params.name;
+    });
+    const read = 'codex_progress_read', claim = 'codex_progress_report';
     if (nextStatus === 'inProgress') {
+      assert.deepEqual(newCalls(), [read]);
       assert.equal(noticeCalls(host).length, 1);
       await noticeCycle(host, { status: 'completed' });
     }
+    assert.deepEqual(newCalls(), nextStatus === 'inProgress' ? [read, read, claim] : [read, claim]);
     assert.deepEqual(noticeCalls(host).map(m => m.params.arguments.operation), ['arm', 'claim']);
     assert.equal(host.timerCount(60_000), 0);
     assert.equal(messagesSent(host).length, 0);
@@ -1720,27 +1938,51 @@ test('late visible cycles may check the terminal with a fresh bounded request', 
 });
 
 test('a lost, replaced or late progress grant cannot send or retry', async t => {
-  for (const reason of ['hidden', 'teardown', 'timeout', 'late', 'manual', 'different owner', 'different attempt', 'mixed content', 'suppressed']) {
+  for (const reason of ['hidden', 'teardown', 'timeout', 'late', 'manual refused', 'different owner', 'different attempt', 'mixed content', 'suppressed']) {
     const { host, grant, id } = await requestGrant(t);
     if (reason === 'hidden') { host.setVisibility('hidden'); host.setVisibility('visible'); }
-    if (reason === 'manual') host.click('refresh');
+    if (reason === 'manual refused') {
+      assert.equal(host.nodes.get('refresh').disabled, true);
+      const count = host.sent.length;
+      await host.click('refresh', false);
+      await host.click('refresh');
+      assert.equal(host.sent.length, count);
+    }
     if (reason === 'teardown') host.receive({ method: 'ui/resource-teardown', id: 'closing' });
     if (reason === 'timeout') host.expireTimer(25_000);
     if (reason === 'late') host.advanceTime(25_001);
     const wrong = { ...grant.structuredContent };
     if (reason === 'different owner') wrong.mountId = webcrypto.randomUUID();
     if (reason === 'different attempt') wrong.attemptId = webcrypto.randomUUID();
-    if (reason === 'suppressed') wrong.state = 'suppressed';
-    const result = controlReply(wrong);
+    const result = reason === 'suppressed' ? controlReply({ version: 1, state: 'suppressed', reason: 'alreadyClaimed' })
+      : reason === 'manual refused' ? { ...controlReply({ state: 'error',
+        error: { code: 'scopeRejected', message: 'Invalid report owner' } }), isError: true }
+        : controlReply(wrong);
     if (reason === 'mixed content') result.content[0].text = '{}';
     host.receive({ id, result });
     await uiTick();
     host.receive({ id, result: grant });
     await uiTick();
-    assert.equal(messagesSent(host).length, 0);
-    assert.equal(noticeCalls(host).length, 2);
+    assert.equal(messagesSent(host).length, 0, reason);
+    assert.deepEqual(noticeCalls(host).map(call => call.params.arguments.operation), ['arm', 'claim'], reason);
     if (reason !== 'teardown') assert.equal(host.nodes.get('refresh').disabled, false);
   }
+  const { host, id, grant } = await requestGrant(t);
+  assert.equal(host.nodes.get('refresh').disabled, true);
+  const count = host.sent.length;
+  await host.click('refresh', false);
+  await host.click('refresh');
+  assert.equal(host.sent.length, count);
+  host.receive({ id, result: grant });
+  await uiTick();
+  assert.equal(messagesSent(host).length, 1);
+  assertChatMessage(latestRequest(host), '请汇报这项任务的执行结果。',
+    { version: 1, action: 'reportCompletedTurn', scope: boundProgressScope, ref: noticeRef }, '任务关联');
+  await respondToCard(host, {});
+  host.receive({ id, result: grant });
+  await uiTick();
+  assert.equal(messagesSent(host).length, 1);
+  assert.deepEqual(noticeCalls(host).map(call => call.params.arguments.operation), ['arm', 'claim']);
 });
 
 // Existing rendering and interaction cases start after a successful round trip with unchanged facts.
@@ -2754,11 +2996,13 @@ test('progress reports reject mixed, clipped and non-commentary content as a who
     { method: 'item/started' }, { method: 'item/agentMessage/delta' }, { truncated: true }, { change: { truncated: true } },
     { change: { type: 'userMessage' } }, { change: { type: 'commandExecution' } }, { change: { phase: 'final_answer' } },
     { scope: { threadId: 'other' } }, { scope: { turnId: 'other' } },
-    ...['Review', 'Note\n' + text, '~~~\n' + text + '\n~~~', text + '\nDone', text + '\n', text + '\n[?] Missing',
+    ...['Review', 'Note\n' + text, 'CB_STEPS_V1 plan update\n[>] Review', header + '\n[>] Review',
+      '~~~\n' + text + '\n~~~', text + '\nDone', text + '\n', text + '\n[?] Missing',
       header, header + '[x]  Extra', text + '\r', text + '\u202e', text + '\t', text + '\0', text + '<img>',
       text + '\n[ ] [REDACTED]', header + '[ ] ' + 'a'.repeat(181), text + '\n[ ] Next'.repeat(16)]
       .map(text => ({ change: { text } }))
   ]) assert.equal((await project(invalid)).reportedSteps, undefined);
+  assert.deepEqual((await project({})).reportedSteps, [{ step: 'Review', status: 'inProgress' }]);
   const max = await project({ change: { text: header + Array(16).fill('[x] ' + '证'.repeat(180)).join('\n') } });
   assert.equal(max.reportedSteps.length, 16);
   assert.equal(max.status, 'inProgress');

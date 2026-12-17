@@ -1609,9 +1609,12 @@ export class Bridge {
     const prefix = view.notices.includes('gap') &&
       view.notices.every(code => code === 'gap' || code === 'eventTruncated') && tag === taskTag;
     const observedClaim = admission.report?.state === 'claimed' && admission.report.turnId === turnId ? admission.report : undefined;
-    const matches = reportRequest && (!reportRequest.prefixOnly || (prefix && args.continuation) || observedClaim) &&
+    const matches = reportRequest && (reportRequest.verifyTask || !reportRequest.prefixOnly || (prefix && args.continuation) || observedClaim) &&
       await reportTaskMatches(reportRequest.args, admission.cwd, reportRequest.stores);
     checkBinding();
+    if (reportRequest?.verifyTask && (!matches || !task || tag !== taskTag || !eligible())) {
+      throw scopeError('Progress task binding changed');
+    }
     const projectedRunning = view.state === 'ready' && view.status === 'inProgress';
     const stillActive = projectedRunning && this.#activeTurn(threadId, admission, turnId);
     if (projectedRunning) {

@@ -178,7 +178,7 @@
   <symbol id="icon-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/></symbol>
   <symbol id="icon-shield" viewBox="0 0 24 24"><path d="M12 22s7-3 7-10V5l-7-3-7 3v7c0 7 7 10 7 10Z"/></symbol>
 </svg>
-<main aria-labelledby="title">
+<main id="progressPanel" aria-labelledby="title">
   <header class="card-header">
     <span class="tile"><svg class="icon" aria-hidden="true"><use href="#icon-terminal"></use></svg></span>
     <div class="titlebox"><h1 id="title">Task progress</h1></div>
@@ -257,8 +257,48 @@
     <p id="messageRefreshStatus" role="status"></p>
   </section>
   <p id="noticeStatus" role="status" hidden></p>
+  <button id="closePanel" class="refresh rule" type="button" hidden></button>
 </main>
 <script type="module">
+const groupVersion = 0;
+const protocolVersion = '2026-01-26';
+const requestTimeout = 25_000;
+const parent = window.parent;
+const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+const id = value => typeof value === 'string' && value.length > 0 && value.length <= 512;
+const number = value => Number.isSafeInteger(value) && value >= 0;
+const offline = () => navigator.onLine === false;
+const requests = new Map();
+let sequence = 0, hostOrigin, initialized = false, hostClosed = false, observer;
+
+function post(message) {
+  // An opaque sandbox origin requires '*' as the target, with Window and received origin still pinned.
+  parent.postMessage({ jsonrpc: '2.0', ...message }, !hostOrigin || hostOrigin === 'null' ? '*' : hostOrigin);
+}
+function settle(requestId) {
+  const pending = requests.get(requestId);
+  requests.delete(requestId);
+  if (pending) clearTimeout(pending.timer);
+  return pending;
+}
+function requestHost(owner, method, params) {
+  return new Promise((resolve, reject) => {
+    if (method !== 'ui/initialize' && offline()) return reject(new Error('offline'));
+    if (hostClosed || parent === window || (!initialized && method !== 'ui/initialize') ||
+        [...requests.values()].some(request => request.owner === owner)) return reject(new Error('hostUnavailable'));
+    const requestId = ++sequence;
+    const timer = setTimeout(() => settle(requestId)?.reject(new Error('timedOut')), requestTimeout);
+    requests.set(requestId, { owner, method, resolve, reject, timer });
+    try { post({ id: requestId, method, params }); }
+    catch { settle(requestId)?.reject(new Error('hostUnavailable')); }
+  });
+}
+
+function createPanel(prefix = '') {
+  const getNode = name => document.getElementById(prefix + name);
+  const root = getNode('progressPanel');
+  const owner = {};
+  const ask = (method, params) => requestHost(owner, method, params);
   const elements = Object.fromEntries(['title', 'status', 'language', 'refresh', 'refreshLabel', 'elapsedLabel', 'elapsed',
     'views', 'currentTask', 'overallTask', 'overall', 'overallGoal', 'overallState', 'overallNote',
     'overallCount', 'overallSegments', 'overallSteps', 'overallTodo', 'overallGroups',
@@ -267,8 +307,8 @@
     'lastRead', 'terminalHistory', 'planSection', 'planLabel', 'plan', 'planCount', 'planProgress', 'components', 'statusRow',
     'stageSection', 'stageLabel', 'stage', 'completedSection', 'completedLabel', 'completedSteps',
     'nextSection', 'nextLabel', 'nextSteps', 'verificationSection', 'verificationLabel', 'verification',
-    'messageRefreshArea', 'messageRefresh', 'messageRefreshLabel', 'messageRefreshStatus', 'noticeStatus']
-    .map(id => [id, document.getElementById(id)]));
+    'messageRefreshArea', 'messageRefresh', 'messageRefreshLabel', 'messageRefreshStatus', 'noticeStatus', 'closePanel']
+    .map(id => [id, getNode(id)]));
   const strings = {
     noticeDisabled: ['Automatic reporting unavailable.', '自动汇报不可用。'],
     reportRequested: ['Report requested.', '已请求汇报'],
@@ -420,7 +460,6 @@
   const statuses = new Set(['unknown', 'inProgress', ...terminal]);
   const caution = new Set(['threadFault', 'conflictingStatus', 'conflictingDuration', 'nativeError']);
   const refreshInterval = 60_000;
-  const requestTimeout = 25_000;
   const prefixRecheckDelay = 250;
   const terminalCheckDelay = 250;
   const reportVersion = 0;
@@ -454,8 +493,6 @@
   const validLayout = value => Array.isArray(value) && value.length > 0 && value.length <= Object.keys(componentNodes).length &&
     new Set(value).size === value.length && value.every(key => typeof key === 'string' && Object.hasOwn(componentNodes, key));
   const scopeKeys = ['epoch', 'threadId', 'turnId'];
-  const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
-  const id = value => typeof value === 'string' && value.length > 0 && value.length <= 512;
   const validScope = value => record(value) && Object.keys(value).length === scopeKeys.length && scopeKeys.every(key => id(value[key]));
   const sameScope = value => validScope(value) && scopeKeys.every(key => value[key] === scope[key]);
   const validBinding = data => (data.deviceId === undefined && data.admissionGeneration === undefined) ||
@@ -470,7 +507,6 @@
     (data.terminalUnconfirmed === undefined || typeof data.terminalUnconfirmed === 'boolean') &&
     (data.provisionalTerminal === undefined ||
       data.terminalUnconfirmed === true && data.status === 'unknown' && terminal.has(data.provisionalTerminal));
-  const number = value => Number.isSafeInteger(value) && value >= 0;
   const label = key => strings[key][language === 'zh-CN' ? 1 : 0];
   function taskErrorLabel(details) {
     if (!details) return label('nativeError');
@@ -484,10 +520,8 @@
   }
   let language = locale(navigator.language) ?? 'en';
   let pickedLanguage = false;
-  const parent = window.parent;
-  const protocolVersion = '2026-01-26';
-  let hostOrigin, initialized = false, closed = false, blocked = false, busy = false;
-  let sequence = 0, request, observer, scope, cursor, continuation;
+  let closed = false, blocked = false, busy = false, groupIndex;
+  let scope, cursor, continuation;
   let binding, canMessage = false, messageScope, messageScopeChecked = false;
   let recoveryScopeChecked = false;
   let interruptArmed = false, supplementOpen = false, actionStatus, lastIntent;
@@ -497,9 +531,8 @@
     handlePending: 'chatPending', inspect: 'chatHistory', inspectFailure: 'chatFailure', supplement: 'chatSupplement',
     interrupt: 'chatInterrupt', nextStep: 'chatNext', continueTask: 'chatContinue' };
   const actionNodes = Object.fromEntries([...actionNames, 'actionArea', 'actionStatus', 'supplementText']
-    .map(key => [key, document.getElementById(key)]));
+    .map(key => [key, getNode(key)]));
   let screen = 'loading', view, issues = [], lastRead, lastReadTick, lastReadSource;
-  const offline = () => navigator.onLine === false;
   const transientReadErrors = new Set(['offline', 'timedOut', 'hostUnavailable', 'rpcFailed', 'disconnected', 'readFailed']);
   const recoveringRead = () => issues.length === 1 && transientReadErrors.has(issues[0]);
   let task, latestRevision = 0, withdrawnThrough = 0, overallSelected = false;
@@ -508,12 +541,13 @@
     typeof value.projectId === 'string' && value.projectId.length <= 128 &&
     /^[A-Za-z0-9][A-Za-z0-9._-]*(?:\/[A-Za-z0-9][A-Za-z0-9._-]*)?$/.test(value.projectId) &&
     messageId(value.taskKey) && value.taskKey.length <= 128 && number(value.bindingRevision) && value.bindingRevision > 0;
+  const taskLabel = () => (language === 'zh-CN' ? '任务 ' : 'Task ') + groupIndex;
   function conversationMessage(action, { ref, text } = {}) {
     const intent = { version: 1, action: action === 'viewResult' ? 'refreshProgress' : action, scope: messageScope,
       ...(task && { task }), ...(ref && { ref }) };
     const titled = ['reportCompletedTurn', 'refreshProgress', 'viewResult', 'inspect', 'inspectFailure', 'handlePending'].includes(action);
     return { role: 'user', content: [
-      { type: 'text', text: label(actionText[action]) + (text ? '\n' + text : '') },
+      { type: 'text', text: (groupIndex ? taskLabel() + ' · ' : '') + label(actionText[action]) + (text ? '\n' + text : '') },
       { type: 'text', text: JSON.stringify(intent), annotations: { audience: ['assistant'] },
         ...(titled && canMessage && { _meta: { 'openai/title': label('reportContextTitle') } }) }
     ] };
@@ -704,15 +738,22 @@
     }, 1000);
   }
   function render() {
-    document.documentElement.lang = language;
-    document.title = label('title');
+    if (!prefix) {
+      document.documentElement.lang = language;
+      document.title = label('title');
+    }
+    if (root) root.lang = language;
     for (const key of ['title', 'elapsedLabel', 'pendingLabel']) elements[key].textContent = label(key);
+    if (groupIndex) elements.title.textContent = taskLabel();
+    elements.closePanel.hidden = !groupIndex;
+    elements.closePanel.textContent = language === 'zh-CN' ? '关闭此面板' : 'Close this panel';
+    if (groupIndex) elements.closePanel.setAttribute('aria-label', taskLabel() + ' · ' + elements.closePanel.textContent);
     elements.noReplay.textContent = label(blocked ? 'checkOriginal' : 'noReplay');
     elements.language.value = language;
     elements.language.setAttribute('aria-label', label('language'));
     const refreshLabel = label(scope && issues.length && !blocked ? 'retryRefresh' : 'refreshCard');
     elements.refreshLabel.textContent = refreshLabel;
-    elements.refresh.setAttribute('aria-label', refreshLabel);
+    elements.refresh.setAttribute('aria-label', groupIndex ? taskLabel() + ' · ' + refreshLabel : refreshLabel);
     elements.refresh.setAttribute('title', refreshLabel);
     const current = !blocked && !closed && view?.verified && !issues.length;
     const activeView = current && view.status === 'inProgress' && !view.nativeError &&
@@ -837,9 +878,10 @@
     if (view.status === 'inProgress' && view.nativeError) return ['inspectFailure'];
     if (!view.verified) return terminalReportStatus() ? [] : ['inspect'];
     if (view.status === 'inProgress' && view.waiting) return ['refreshProgress', 'handlePending'];
-    if (view.status === 'inProgress') return ['refreshProgress', 'supplement', 'interrupt'];
+    if (view.status === 'inProgress') return groupIndex ? ['refreshProgress'] : ['refreshProgress', 'supplement', 'interrupt'];
     if (!terminal.has(view.status)) return ['inspectFailure'];
     const result = terminalReportStatus() ? [] : ['viewResult'];
+    if (groupIndex) return result;
     if (view.status === 'completed' && view.plan?.some(step => step.status === 'pending') &&
         !view.planStale && !view.planPartial) result.push('nextStep');
     if (view.status === 'interrupted') result.push('continueTask');
@@ -953,35 +995,9 @@
     render();
   });
 
-  function post(message) {
-    // An opaque sandbox origin requires '*' as the target, with Window and received origin still pinned.
-    parent.postMessage({ jsonrpc: '2.0', ...message }, !hostOrigin || hostOrigin === 'null' ? '*' : hostOrigin);
-  }
-  function settle() {
-    const pending = request;
-    request = undefined;
-    if (pending) clearTimeout(pending.timer);
-    return pending;
-  }
-  function ask(method, params) {
-    return new Promise((resolve, reject) => {
-      if (method !== 'ui/initialize' && offline()) return reject(new Error('offline'));
-      if (closed || request || parent === window || (!initialized && method !== 'ui/initialize')) {
-        reject(new Error('hostUnavailable'));
-        return;
-      }
-      const requestId = ++sequence;
-      const timer = setTimeout(() => {
-        if (request?.id === requestId) settle().reject(new Error('timedOut'));
-      }, requestTimeout);
-      request = { id: requestId, method, resolve, reject, timer };
-      try { post({ id: requestId, method, params }); }
-      catch { settle()?.reject(new Error('hostUnavailable')); }
-    });
-  }
   // Shared page controls
-  const pagePanel = typeof mountPage === 'function' && mountPage(async (name, args) => {
-    if (busy || closed || blocked || !binding || !scopeKeys.every(key => args[key] === scope[key]) ||
+  const pagePanel = !prefix && typeof mountPage === 'function' && mountPage(async (name, args) => {
+    if (groupIndex || busy || closed || blocked || !binding || !scopeKeys.every(key => args[key] === scope[key]) ||
         Object.keys(binding).some(key => args[key] !== binding[key]) || terminal.has(view?.status)) throw new Error('unavailable');
     busy = true;
     clearTimeout(refreshTimer);
@@ -995,25 +1011,18 @@
     notice = undefined;
     clearTimeout(refreshTimer);
     clearTimeout(clockTimer);
-    document.removeEventListener?.('visibilitychange', onVisibility);
-    window.removeEventListener('online', onOnline);
-    window.removeEventListener('offline', onOffline);
     continuation = undefined;
-    settle()?.reject(new Error('closed'));
-    observer?.disconnect();
-    window.removeEventListener('message', onMessage);
-    window.removeEventListener('pagehide', close);
+    for (const [requestId, pending] of requests) {
+      if (pending.owner === owner) settle(requestId)?.reject(new Error('closed'));
+    }
     render();
   }
-  function validInitialization(data) {
-    return record(data) && data.protocolVersion === protocolVersion && record(data.hostInfo) &&
-      typeof data.hostInfo.name === 'string' && typeof data.hostInfo.version === 'string' &&
-      record(data.hostCapabilities) && record(data.hostContext);
-  }
-  function validOrigin(origin) {
-    if (origin === 'null') return true;
-    try { const url = new URL(origin); return /^https?:$/.test(url.protocol) && origin === url.origin; } catch { return false; }
-  }
+  elements.closePanel.addEventListener('click', event => {
+    if (event.isTrusted && groupIndex && !closed) {
+      close();
+      root.hidden = true;
+    }
+  });
 
   function apply(data, readSource) {
     const continuous = continuation && data.continuation;
@@ -1105,7 +1114,7 @@
     if (!continuous && !overall) withdrawnThrough = latestRevision;
     const terminalChecked = view?.terminalChecked || (verified && terminal.has(status));
     if (pagePanel && terminal.has(status)) pagePanel.stop();
-    else if (pagePanel && binding && data.activeTurnVerified && data.pageRequest && !data.waiting) {
+    else if (!groupIndex && pagePanel && binding && data.activeTurnVerified && data.pageRequest && !data.waiting) {
       pagePanel.offer({ ...scope, ...binding, requestId: data.pageRequest });
     }
     view = { status, verified, observedTerminal, terminalSeen, terminalChecked, verifiedTerminal,
@@ -1126,8 +1135,8 @@
 
   const resultLimit = 64 * 1024;
   const resultDepth = 16;
-  function withinJsonBudget(data) {
-    let remaining = resultLimit;
+  function withinJsonBudget(data, limit = resultLimit) {
+    let remaining = limit;
     function visit(value, depth) {
       if (value === null || typeof value === 'boolean' || typeof value === 'string' || Number.isFinite(value)) {
         if (typeof value === 'string' && value.length > remaining) return false;
@@ -1160,10 +1169,11 @@
     return keys.length === Object.keys(right).length &&
       keys.every(key => Object.hasOwn(right, key) && equalJson(left[key], right[key], depth + 1));
   }
-  function decodeResult(result) {
+  function decodeResult(result, opening = false) {
     if (!record(result) || (result.isError !== undefined && typeof result.isError !== 'boolean')) throw new Error('invalidResponse');
     const { structuredContent, content, isError } = result;
-    if (structuredContent !== undefined && (!record(structuredContent) || !withinJsonBudget(structuredContent))) {
+    const limit = opening && groupVersion === 1 ? resultLimit * 2 : resultLimit;
+    if (structuredContent !== undefined && (!record(structuredContent) || !withinJsonBudget(structuredContent, limit))) {
       throw new Error('invalidResponse');
     }
     let textData;
@@ -1172,10 +1182,10 @@
       if (content.length) {
         const [item] = content;
         if (content.length !== 1 || item?.type !== 'text' || typeof item.text !== 'string' ||
-            item.text.length > resultLimit) throw new Error('invalidResponse');
+            item.text.length > limit) throw new Error('invalidResponse');
         try { textData = JSON.parse(item.text); }
         catch { throw new Error(isError && structuredContent === undefined ? 'toolRejected' : 'invalidResponse'); }
-        if (!record(textData) || !withinJsonBudget(textData) ||
+        if (!record(textData) || !withinJsonBudget(textData, limit) ||
             (structuredContent !== undefined && !equalJson(structuredContent, textData))) {
           throw new Error('invalidResponse');
         }
@@ -1197,8 +1207,31 @@
       throw new Error(message === 'Native connection not ready' ? 'disconnected' : 'toolRejected');
     }
     if (data?.state === 'unavailable') throw new Error('readFailed');
-    if (!snapshot(data)) throw new Error('invalidResponse');
+    if (!snapshot(data) || (Object.hasOwn(data, 'additionalTurns')
+      ? !opening || groupVersion !== 1 : !withinJsonBudget(data))) throw new Error('invalidResponse');
     return data;
+  }
+  function groupSnapshots(data, input) {
+    const { additionalTurns, ...first } = data;
+    if (!Array.isArray(additionalTurns) || additionalTurns.length !== 1) throw new Error('invalidResponse');
+    const [second] = additionalTurns;
+    const rows = [first, second];
+    if (!rows.every(item => snapshot(item) && item.deviceId && withinJsonBudget(item) &&
+        (item.task === undefined || validTask(item.task)) && !Object.hasOwn(item, 'additionalTurns') &&
+        (item.components === undefined || validLayout(item.components))) ||
+        first.deviceId !== second.deviceId || first.scope.epoch !== second.scope.epoch ||
+        first.scope.threadId === second.scope.threadId || first.scope.turnId === second.scope.turnId ||
+        (first.task && first.task.projectId === second.task?.projectId && first.task.taskKey === second.task.taskKey) ||
+        (first.report && first.report.ref === second.report?.ref)) throw new Error('invalidResponse');
+    // When the host also forwards the original grouped input, require the same ordering and bindings.
+    if (input && (!Array.isArray(input.additionalTurns) || input.additionalTurns.length !== 1 ||
+      ![input, input.additionalTurns[0]].every((turn, index) => {
+        const item = rows[index];
+        return turn && scopeKeys.every(key => turn[key] === item.scope[key]) && turn.expectedDeviceId === item.deviceId &&
+          turn.expectedAdmissionGeneration === item.admissionGeneration && equalJson(turn.task, item.task) &&
+          (!item.report || turn.autoReport?.version === 1);
+      }))) throw new Error('scopeChanged');
+    return rows;
   }
   const noticeBusy = () => ['noticeChecking', 'noticeGranted', 'noticeAttempted'].includes(noticeStatus);
   const uuid = value => typeof value === 'string' &&
@@ -1425,11 +1458,16 @@
   }
   // First load only. A later manual refresh cannot establish how the card first mounted.
   const mountStage = stage => elements.status.setAttribute('data-mount-stage', stage);
-  function open(result) {
-    if (scope) return;
+  function rejectOpening(error) {
+    mountStage('invalid-result');
+    screen = 'unavailable';
+    readFailure(error.message);
+    render();
+  }
+  function open(data, meta, index) {
+    groupIndex = index;
     mountStage('tool-result');
     try {
-      const data = decodeResult(result);
       if (data.components !== undefined && !validLayout(data.components)) throw new Error('invalidResponse');
       scope = Object.freeze({ ...data.scope });
       if (data.deviceId) binding = Object.freeze({ expectedDeviceId: data.deviceId, expectedAdmissionGeneration: data.admissionGeneration });
@@ -1447,14 +1485,13 @@
       }
       blocked = false;
       apply(data);
-      try { prepareNotice(data, result._meta); } catch { stopNotice(); }
+      try { prepareNotice(data, meta); } catch { stopNotice(); }
+      if (prefix) root.hidden = false;
       nextRefresh = 0;
       if (offline()) readFailure('offline');
       scheduleRefresh();
     } catch (error) {
-      mountStage('invalid-result');
-      screen = 'unavailable';
-      readFailure(error.message);
+      return rejectOpening(error);
     }
     render();
   }
@@ -1519,7 +1556,7 @@
       const initialPosition = continuation && { cursor, continuation };
       const read = async (position = continuation && { cursor, continuation }) =>
         decodeResult(await ask('tools/call', { name: 'codex_progress_read',
-          arguments: { ...scope, ...binding, ...(task && { task }), ...position } }));
+          arguments: { ...scope, ...binding, ...(task && { task, ...(groupIndex && { verifyTaskBinding: true }) }), ...position } }));
       let data;
       const readStart = Date.now(), readTick = performance.now();
       try { data = await read(); }
@@ -1548,7 +1585,7 @@
       }
       if (closed) return;
       if (!sameScope(data.scope) || (binding && (binding.expectedDeviceId !== data.deviceId ||
-          binding.expectedAdmissionGeneration !== data.admissionGeneration))) {
+          binding.expectedAdmissionGeneration !== data.admissionGeneration)) || (groupIndex && !equalJson(task, data.task))) {
         if (firstAttempt) mountStage('first-read-failed');
         readFailure('scopeChanged');
       } else {
@@ -1598,6 +1635,7 @@
     if (event.isTrusted) return recoveringRead() ? sendIntent('inspect', true) : sendIntent('refreshProgress');
   });
   function onOffline() {
+    if (closed) return;
     offlineGeneration++;
     visibilityChange++;
     if (scope && !blocked && (!issues.length || recoveringRead())) readFailure('offline');
@@ -1605,6 +1643,7 @@
     scheduleRefresh();
   }
   function onOnline() {
+    if (closed) return;
     if (document.visibilityState === 'visible' && recoveringRead()) wakeRequested = true;
     render();
     scheduleRefresh();
@@ -1613,9 +1652,28 @@
     visibilityChange++;
     onOnline();
   }
-  document.addEventListener?.('visibilitychange', onVisibility);
-  window.addEventListener('online', onOnline);
-  window.addEventListener('offline', onOffline);
+  return { open, decodeResult, groupSnapshots, rejectOpening, close, onVisibility, onOnline, onOffline,
+    start(data) {
+      if (!pickedLanguage) language = locale(data.hostContext.locale) ?? language;
+      const { hostCapabilities } = data;
+      canMessage = record(hostCapabilities.message?.text) && record(hostCapabilities.experimental?.['openai/message']);
+      mountStage('awaiting-result');
+      render();
+    },
+    initializing() { mountStage('initializing'); render(); },
+    connectionFailed() { mountStage('connection-failed'); screen = 'hostUnavailable'; render(); }
+  };
+}
+
+  function validInitialization(data) {
+    return record(data) && data.protocolVersion === protocolVersion && record(data.hostInfo) &&
+      typeof data.hostInfo.name === 'string' && typeof data.hostInfo.version === 'string' &&
+      record(data.hostCapabilities) && record(data.hostContext);
+  }
+  function validOrigin(origin) {
+    if (origin === 'null') return true;
+    try { const url = new URL(origin); return /^https?:$/.test(url.protocol) && origin === url.origin; } catch { return false; }
+  }
 
   // Keep these roles in sync across the three standalone resources.
   function applyHostAppearance(context) {
@@ -1655,12 +1713,49 @@
     }
   }
 
+  const primary = createPanel();
+  const panels = [primary];
+  let opened = false, originalInput, initialization;
+  function openProgress(result) {
+    if (opened) return;
+    try {
+      const data = primary.decodeResult(result, true);
+      if (Object.hasOwn(data, 'additionalTurns')) {
+        const [first, second] = primary.groupSnapshots(data, originalInput);
+        const extra = createPanel('second-');
+        panels.push(extra);
+        extra.start(initialization);
+        opened = true;
+        primary.open(first, result._meta, 1);
+        extra.open(second, { 'codexBridge/reportOffer': result._meta?.['codexBridge/additionalReportOffer'] }, 2);
+      } else {
+        if (originalInput?.additionalTurns !== undefined) throw new Error('scopeChanged');
+        opened = true;
+        primary.open(data, result._meta);
+      }
+    } catch (error) { primary.rejectOpening(error); }
+  }
+  const onVisibility = () => panels.forEach(panel => panel.onVisibility());
+  const onOnline = () => panels.forEach(panel => panel.onOnline());
+  const onOffline = () => panels.forEach(panel => panel.onOffline());
+  function closeHost() {
+    if (hostClosed) return;
+    hostClosed = true;
+    for (const panel of panels) panel.close();
+    for (const requestId of requests.keys()) settle(requestId)?.reject(new Error('closed'));
+    observer?.disconnect();
+    document.removeEventListener?.('visibilitychange', onVisibility);
+    window.removeEventListener('online', onOnline);
+    window.removeEventListener('offline', onOffline);
+    window.removeEventListener('message', onMessage);
+    window.removeEventListener('pagehide', closeHost);
+  }
   function onMessage(event) {
     const data = event.data;
-    if (closed || parent === window || event.source !== parent || !record(data) || data.jsonrpc !== '2.0' ||
+    if (hostClosed || parent === window || event.source !== parent || !record(data) || data.jsonrpc !== '2.0' ||
         (hostOrigin !== undefined && event.origin !== hostOrigin)) return;
-    if (data.method === undefined && request && data.id === request.id) {
-      const pending = settle();
+    if (data.method === undefined && requests.has(data.id)) {
+      const pending = settle(data.id);
       if (Object.hasOwn(data, 'result') === Object.hasOwn(data, 'error')) {
         pending.reject(new Error('invalidResponse'));
       } else if (Object.hasOwn(data, 'error')) {
@@ -1677,36 +1772,37 @@
       return;
     }
     if (!initialized) return;
-    if (data.method === 'ui/notifications/tool-result' && !Object.hasOwn(data, 'id')) open(data.params);
+    if (data.method === 'ui/notifications/tool-input' && !Object.hasOwn(data, 'id') && !opened && !originalInput &&
+        record(data.params?.arguments)) originalInput = data.params.arguments;
+    if (data.method === 'ui/notifications/tool-result' && !Object.hasOwn(data, 'id')) openProgress(data.params);
     if (data.method === 'ui/notifications/host-context-changed' && !Object.hasOwn(data, 'id')) applyHostAppearance(data.params);
     if (data.method === 'ui/resource-teardown' && (id(data.id) || number(data.id))) {
-      try { post({ id: data.id, result: {} }); } finally { close(); }
+      try { post({ id: data.id, result: {} }); } finally { closeHost(); }
     }
   }
   window.addEventListener('message', onMessage);
-  window.addEventListener('pagehide', close);
-  mountStage('initializing');
-  render();
-  ask('ui/initialize', { appInfo: { name: 'codex-progress', version: '0.2.0' }, appCapabilities: {}, protocolVersion }).then(data => {
-    if (closed) return;
-    if (!pickedLanguage) language = locale(data.hostContext.locale) ?? language;
+  window.addEventListener('pagehide', closeHost);
+  window.addEventListener('online', onOnline);
+  window.addEventListener('offline', onOffline);
+  document.addEventListener?.('visibilitychange', onVisibility);
+  primary.initializing();
+  requestHost(null, 'ui/initialize', { appInfo: { name: 'codex-progress', version: '0.2.0' }, appCapabilities: {}, protocolVersion }).then(data => {
+    if (hostClosed) return;
+    initialization = data;
     applyHostAppearance(data.hostContext);
     initialized = true;
-    const { hostCapabilities } = data;
-    canMessage = record(hostCapabilities.message?.text) && record(hostCapabilities.experimental?.['openai/message']);
-    mountStage('awaiting-result');
-    render();
+    primary.start(data);
     post({ method: 'ui/notifications/initialized', params: {} });
-    if (!window.ResizeObserver || closed) return;
+    if (!window.ResizeObserver || hostClosed) return;
     let height;
     observer = new window.ResizeObserver(() => {
       const measured = Math.ceil(document.body.getBoundingClientRect().height);
-      if (closed || measured === height) return;
+      if (hostClosed || measured === height) return;
       height = measured;
       post({ method: 'ui/notifications/size-changed', params: { height } });
     });
     observer.observe(document.body, { box: 'border-box' });
-  }).catch(() => { if (!closed) { mountStage('connection-failed'); screen = 'hostUnavailable'; render(); } });
+  }).catch(() => { if (!hostClosed) primary.connectionFailed(); });
 </script>
 </body>
 </html>

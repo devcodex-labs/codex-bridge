@@ -43,8 +43,8 @@ The conversation carries the user’s choices. The client controls which tools i
 | Source | Tools | App only | MCP Apps resources |
 | --- | ---: | ---: | ---: |
 | v1.1.2 tag | 17 | 4 | 3 |
-| 1.2.0 release candidate | 20 | 5 | 17 |
-| Explicit page handoff test assembly | 22 | 6 | 18 |
+| 1.2.0 release candidate | 20 | 5 | 18 |
+| Explicit page handoff test assembly | 22 | 6 | 19 |
 
 Version 1.2.0 adds `codex_handoff_read`, `codex_handoff_save`, the app-only `codex_progress_report` and the versioned progress resources. Device routing, registry and handoff availability, card templates, native question support and local approval capabilities determine the actual list. The client can further restrict calls. A successful `codex_query` for `bridge/status` verifies a read. Starting work requires permission for `codex_call`. Native events feed scoped reads. Bridge advertises no MCP Events subscription or automatic dispatch of a successor Turn.
 
@@ -128,7 +128,7 @@ Progress reads issue a cursor and signed continuation together, bound to the Tur
 
 ### Automatic result requests
 
-The 1.2.0 candidate registers up to 20 tools and 17 resources. Page handoff is deferred and assembled only in isolated tests. New cards reference `ui://codex-bridge/progress-v10.html`, `ui://codex-bridge/approval-v7.html` for approvals, questions and forms, and `ui://codex-bridge/thread-admissions-v3.html` for Thread resources. Progress v2–v9, approval v4–v6, and both earlier Thread resource URIs serve the corresponding new HTML under the same access and feature conditions when older cards reload them. The original `ui://codex-bridge/progress.html` stays manual. Already mounted cards and historical messages retain their original behavior. The versioned progress resources use notice protocol 1. Missing or inconsistent data, metadata, text support or permissions leave the manual path available.
+The 1.2.0 candidate registers up to 20 tools and 18 resources. Page handoff is deferred and assembled only in isolated tests. New cards reference `ui://codex-bridge/progress-v11.html`, `ui://codex-bridge/approval-v7.html` for approvals, questions and forms, and `ui://codex-bridge/thread-admissions-v3.html` for Thread resources. Progress v2–v10 continue to serve the versioned single-Turn app. Approval v4–v6 and both earlier Thread resource URIs serve the corresponding new HTML under the same access and feature conditions. The original `ui://codex-bridge/progress.html` stays manual. Already mounted cards and historical messages retain their original behavior. The versioned progress resources use notice protocol 1. Missing or inconsistent data, metadata, text support or permissions leave the manual path available.
 
 A verified terminal card offers at most one manual result request and uses the existing `refreshProgress` action with the original scope. Pending, acknowledged or uncertain result sends and possibly consumed automatic grants suppress duplicate result buttons. A known refusal restores the single manual entry when the card is still eligible. An exact bound remount can recover only the automatic grant marker from the current scoped read. That marker proves permission consumption. A valid host ACK shows **Report requested.** for automatic, manual result and running progress requests. The assistant's actual reply requires separate evidence. The card retains scoped read-only refresh where the scope is valid.
 
@@ -372,6 +372,10 @@ The cards add a 16px outer gutter on each side when MCP Apps host context declar
 
 Each `codex_progress_read` scans at most three event pages. `eventMore` indicates unread events. It alone implies neither failure nor loss. If a terminal result is needed, use bounded read-only follow-ups on the same Connector, device, epoch, Thread, Turn and admission generation. Pass the `cursor` and signed `continuation` together from the same `codex_progress_card` or `codex_progress_read` response. Never substitute a `codex_receive` cursor. Stop on scope mismatch. Check scoped native history for gaps or truncation. If the evidence remains inconclusive, report unknown and avoid redispatch. Report Turn status, command exit code and acceptance separately. A completed Turn can include a nonzero exit, and exit 0 alone cannot establish acceptance.
 
+When two independently verified Turns on distinct Threads of the same Connector need progress in one reply, check that discovery advertises `additionalTurns` on `codex_progress_card` and the v11 resource. Make one call with the primary fields and exactly one `additionalTurns` entry. Supply both panels’ `epoch`, `threadId`, `turnId`, `expectedDeviceId`, `expectedAdmissionGeneration` and applicable `task`. Both scopes must share the device and epoch. Choose `autoReport` for each panel independently. Identify the tasks in panel order in the visible reply. The resource uses a single host channel and separate scoped reads for each panel. A grouped panel with a tracked task requests `verifyTaskBinding: true` on refresh. A failed binding check stops that panel. An offer for the additional panel stays in `_meta["codexBridge/additionalReportOffer"]`. Leases and claims use the existing per-Turn protocol.
+
+Each panel shows its own evidence and supports read-only refresh and local close. A report message identifies one original Turn. Submit any work-changing decision through the original task’s conversation flow. When grouping, rendering or messaging is unavailable, use the named text checks for the two original tasks and leave their existing authorization unchanged. Refresh the tool schema and load the v11 resource for acceptance. Isolated tests establish scope and message behavior. Actual visibility and receipt of both reports in the target host still need separate verification.
+
 If the pair is missing or expired, preserve any observed terminal evidence or conflict and reconcile it with history. A card remembers even a lone `terminalUnconfirmed: true` for its scope across refreshes. A Thread fault may hide the specific outcome. Keep it unknown until verified. On expiry, only a card without such evidence may retry once in the same scope without the pair. If the signed pair matches the original scope but has expired and terminal evidence or a conflict prevents that retry, the card preserves the available status, plan, reliable duration and verification evidence as history. The current state remains unverified. Card actions and refresh stay disabled. Ask in chat for a read-only check of the original Turn. A scope mismatch keeps the snapshot hidden. `planPartial: true` marks a partial list even when the plan is current. A partial plan cannot establish a unique stage or the full set of completed or pending steps.
 
 ### Overall progress
@@ -388,7 +392,7 @@ In the host report, use `{"name":"(authorized-wait) Build","status":"pending"}` 
 
 ### Turn steps
 
-For multi-step work, the host asks Codex in the initial input to use `update_plan` at the start, on transitions or changes and at the end. These are Turn steps from `turn/plan/updated`, separate from a formal Plan proposal. When the tool is unavailable, ask for a complete standalone commentary message at each update. Send only the lines below, without fences or surrounding prose.
+For multi-step work, the host asks Codex in the initial input to use `update_plan` at the start, on transitions or changes and at the end. These are Turn steps from `turn/plan/updated`, separate from a formal Plan proposal. When the tool is unavailable, send the complete checklist as its own commentary message at each update. Put explanations in a different message. Use only the lines below, with no fences or blank lines.
 
 ```text
 CB_STEPS_V1
