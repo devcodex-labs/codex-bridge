@@ -18,13 +18,10 @@ const systemEnvironment = (listenerDiagnostics = false) => ({
 });
 
 const listenerDiagnosticFields = {
-  start: [], 'module-start': [], module: ['found', 'source', 'moduleName', 'version', 'elapsedMs'],
-  'query-start': [], 'query-end': ['elapsedMs', 'count', 'match'],
+  start: [], 'query-start': [], 'query-end': ['elapsedMs', 'count', 'match'],
   'query-error': ['elapsedMs', 'exceptionType', 'fullyQualifiedErrorId', 'categoryInfo', 'commandName', 'message']
 };
 const diagnosticValues = {
-  source: ['NetTCPIP', 'other'],
-  moduleName: ['NetTCPIP', 'other'],
   match: ['match', 'no-match', 'multiple', 'address-mismatch', 'owner-mismatch'],
   exceptionType: ['Microsoft.Management.Infrastructure.CimException', 'System.Management.Automation.CommandNotFoundException',
     'System.Management.Automation.CmdletInvocationException', 'System.Management.Automation.ParameterBindingException',
@@ -37,13 +34,11 @@ const diagnosticValues = {
 };
 
 function validDiagnosticValue(key, value) {
-  if (value === null) return ['source', 'moduleName', 'version', 'commandName'].includes(key);
-  if (key === 'found') return typeof value === 'boolean';
+  if (value === null) return key === 'commandName';
   if (key === 'count' || key === 'elapsedMs') return Number.isInteger(value) && value >= 0 && value <= 300000;
   if (typeof value !== 'string' || value.length > 240 || /[^\x20-\x7e]/.test(value)) return false;
-  if (key === 'version') return /^\d{1,5}(?:\.\d{1,5}){1,3}$/.test(value);
   if (key === 'fullyQualifiedErrorId') {
-    return /^(?:CmdletizationQuery_NotFound(?:_(?:LocalPort|LocalAddress|State|OwningProcess))?,Get-NetTCPConnection|HRESULT 0x[0-9A-F]{8},Get-NetTCPConnection|CommandNotFoundException|other)$/i.test(value);
+    return /^(?:CmdletizationQuery_NotFound(?:_(?:LocalPort|LocalAddress|State|OwningProcess))?,Get-NetTCPConnection|HRESULT 0x[0-9A-F]{8},Get-NetTCPConnection|CommandNotFoundException|CouldNotAutoLoadModule|other)$/i.test(value);
   }
   return diagnosticValues[key]?.includes(value) ?? false;
 }

@@ -700,6 +700,21 @@ test('an unavailable Linux user manager gives status and restart safe evidence b
     !error.message.includes('private diagnostic') && error.missingBusPath === undefined);
   await assert.rejects(local.context.operations.inspectInstance(), error => error.code === 'service-manager-unavailable' &&
     error.missingBusPath === '/explicit/bus');
+  await assert.rejects(userSystemctl(['show'], { uid: options.uid, execute, env: { XDG_RUNTIME_DIR: '/explicit' } }),
+    error => error.code === 'service-manager-unavailable' && error.missingBusPath === '/explicit/bus');
+  for (const env of [
+    { DBUS_SESSION_BUS_ADDRESS: 'unix:path=/explicit//bus' },
+    { DBUS_SESSION_BUS_ADDRESS: 'unix:path=/explicit/../bus' },
+    { DBUS_SESSION_BUS_ADDRESS: 'unix:path=/explicit/bus/' },
+    { DBUS_SESSION_BUS_ADDRESS: 'unix:path=/explicit/bus;unix:path=/other/bus' },
+    { XDG_RUNTIME_DIR: '/explicit/./runtime' },
+    { XDG_RUNTIME_DIR: '/explicit\nruntime' },
+    { XDG_RUNTIME_DIR: 'C:\\explicit' }
+  ]) {
+    await assert.rejects(userSystemctl(['show'], { ...options, env }), error =>
+      error.code === 'service-manager-unavailable' && error.missingBusPath === undefined &&
+      !error.message.includes('private diagnostic'));
+  }
   assert.equal(await local.command('status'), 1);
   await assert.rejects(local.command('restart'), { code: 'service-manager-unavailable' });
   for (const line of local.stdout().trim().split('\n')) {
@@ -1609,19 +1624,20 @@ test('platform lock keeps ownership after the system lock request exits', { time
 test('Windows listener diagnostics retain only bounded structured fields', () => {
   const line = event => 'codex-bridge-listener-ps ' + JSON.stringify(event);
   const privateText = 'C:\\Users\\Fixture\\private.ps1\nFixtureUser:fixture-secret';
-  const module = { stage: 'module', found: true, source: 'NetTCPIP', moduleName: 'NetTCPIP',
-    version: '1.0.0.0', elapsedMs: 18 };
   const error = { stage: 'query-error', elapsedMs: 120, exceptionType: 'Microsoft.Management.Infrastructure.CimException',
     fullyQualifiedErrorId: 'HRESULT 0x80041003,Get-NetTCPConnection', categoryInfo: 'PermissionDenied',
     commandName: 'Get-NetTCPConnection', message: 'Access denied.' };
+  const unavailable = { stage: 'query-error', exceptionType: 'System.Management.Automation.CommandNotFoundException',
+    fullyQualifiedErrorId: 'CouldNotAutoLoadModule', categoryInfo: 'ObjectNotFound', commandName: null,
+    message: 'Listener query command unavailable.' };
   assert.deepEqual(parseListenerDiagnostics(Buffer.from([
-    privateText, line({ stage: 'start', cwd: privateText }), line({ stage: 'module-start' }), line(module),
-    line({ stage: 'query-start' }), line({ ...error, pid: 27, port: 12345, account: privateText }),
+    privateText, line({ stage: 'start', cwd: privateText }), line({ stage: 'module', source: privateText }),
+    line({ stage: 'query-start' }), line({ ...error, pid: 27, port: 12345, account: privateText }), line(unavailable),
     line({ ...error, elapsedMs: -1, exceptionType: privateText, fullyQualifiedErrorId: privateText,
       categoryInfo: privateText, commandName: privateText, message: privateText }),
     line({ stage: '__proto__', message: privateText }), 'codex-bridge-listener-ps {"stage":"query-end"'
   ].join('\r\n'))), [
-    { stage: 'start' }, { stage: 'module-start' }, module, { stage: 'query-start' }, error, { stage: 'query-error' }
+    { stage: 'start' }, { stage: 'query-start' }, error, unavailable, { stage: 'query-error' }
   ]);
   assert.deepEqual(parseListenerDiagnostics([
     line({ stage: 'query-end', count: 1, match: 'match', elapsedMs: 7, excess: 'x'.repeat(1024) }),

@@ -10,23 +10,6 @@ function Write-ListenerDiagnostic([string]$Stage, [hashtable]$Fields = @{}) {
     } catch { }
 }
 
-function Write-ListenerModuleDiagnostic {
-    try {
-        Write-ListenerDiagnostic 'module-start'
-        $watch = [Diagnostics.Stopwatch]::StartNew()
-        $command = Get-Command -Name Get-NetTCPConnection -ErrorAction SilentlyContinue
-        $elapsed = $watch.ElapsedMilliseconds
-        $version = [string]$command.Version
-        Write-ListenerDiagnostic 'module' @{
-            found = [bool]$command
-            source = if ($command.Source -eq 'NetTCPIP') { 'NetTCPIP' } elseif ($command.Source) { 'other' }
-            moduleName = if ($command.ModuleName -eq 'NetTCPIP') { 'NetTCPIP' } elseif ($command.ModuleName) { 'other' }
-            version = if ($version -match '^[0-9]{1,5}(?:\.[0-9]{1,5}){1,3}\z') { $version }
-            elapsedMs = $elapsed
-        }
-    } catch { }
-}
-
 function Write-ListenerQueryError($Record, [long]$ElapsedMs) {
     try {
         $type = $Record.Exception.GetType().FullName
@@ -37,10 +20,10 @@ function Write-ListenerQueryError($Record, [long]$ElapsedMs) {
         $message = $message -replace '(?i)["''](?:[A-Z]:[\\/]|\\\\|/)[^"'']+["'']', '[path]'
         $message = $message -replace '(?i)(?:[A-Z]:[\\/]|\\\\|(?<!\w)/)[^\s"''<>|]+', '[path]'
         # Report only known summaries. Free text can contain ports, paths, accounts or secrets.
-        $summary = switch -Regex ($message) {
+        $summary = switch -Regex ($id + ' ' + $message) {
+            '^(?:CommandNotFoundException|CouldNotAutoLoadModule) |not recognized|command not found|无法识别' { 'Listener query command unavailable.'; break }
             'no .* objects? found|no matching' { 'No listener matched the query.'; break }
             'access (is )?denied|拒绝访问' { 'Access denied.'; break }
-            'not recognized|command not found|无法识别' { 'Listener query command unavailable.'; break }
             'timed out|timeout|超时' { 'Listener query timed out.'; break }
             'service (is )?unavailable|RPC server is unavailable' { 'Listener query service unavailable.'; break }
             default { 'PowerShell listener query failed.' }
@@ -51,7 +34,7 @@ function Write-ListenerQueryError($Record, [long]$ElapsedMs) {
                 'System.Management.Automation.CommandNotFoundException', 'System.Management.Automation.CmdletInvocationException',
                 'System.Management.Automation.ParameterBindingException', 'System.Management.Automation.RuntimeException',
                 'System.UnauthorizedAccessException')) { $type } else { 'other' }
-            fullyQualifiedErrorId = if ($id -match '^(?:CmdletizationQuery_NotFound(?:_(?:LocalPort|LocalAddress|State|OwningProcess))?,Get-NetTCPConnection|HRESULT 0x[0-9A-F]{8},Get-NetTCPConnection|CommandNotFoundException)\z') { $id } else { 'other' }
+            fullyQualifiedErrorId = if ($id -match '^(?:CmdletizationQuery_NotFound(?:_(?:LocalPort|LocalAddress|State|OwningProcess))?,Get-NetTCPConnection|HRESULT 0x[0-9A-F]{8},Get-NetTCPConnection|CommandNotFoundException|CouldNotAutoLoadModule)\z') { $id } else { 'other' }
             categoryInfo = if ($category -cin @('NotSpecified', 'ObjectNotFound', 'InvalidArgument', 'InvalidOperation',
                 'PermissionDenied', 'SecurityError', 'ResourceUnavailable', 'OperationTimeout', 'ConnectionError',
                 'MetadataError')) { $category } else { 'Other' }
@@ -207,13 +190,12 @@ try {
         }
         'listener' {
             if ($listenerDiagnostics) {
-                Write-ListenerModuleDiagnostic
                 Write-ListenerDiagnostic 'query-start'
                 $queryWatch = [Diagnostics.Stopwatch]::StartNew()
                 $queryElapsed = $null
             }
             try {
-                $matches = @(Get-NetTCPConnection -LocalPort ([uint16]$data.port) -State Listen -ErrorAction Stop)
+                $matches = @(NetTCPIP\Get-NetTCPConnection -LocalPort ([uint16]$data.port) -State Listen -ErrorAction Stop)
             } catch {
                 if ($listenerDiagnostics) {
                     $queryElapsed = $queryWatch.ElapsedMilliseconds

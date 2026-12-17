@@ -1,7 +1,7 @@
 import { constants } from 'node:fs';
 import { access, lstat, open, readFile, readdir, readlink, realpath, stat } from 'node:fs/promises';
 import { homedir, userInfo } from 'node:os';
-import path from 'node:path';
+import { posix as path } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { LauncherError } from '../config.mjs';
 import { readState, replaceState, stateDirectory, writeExclusive } from '../state.mjs';
