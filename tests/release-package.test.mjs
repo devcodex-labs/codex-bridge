@@ -386,14 +386,18 @@ test('npm and Release download frozen files directly into their working director
   }
 });
 
-test('stable release notes retain historical language and describe both supported launchers', () => {
+test('changelog and release notes use English and link both supported launchers', () => {
   const changelog = readFileSync(new URL('../CHANGELOG.md', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
   const changes = changelog.split('\n## 1.0.2\n')[1]?.split('\n## ')[0];
   assert.ok(changes?.trim());
   assert.doesNotMatch(changes, /\p{Script=Han}/u);
   const current = changelog.split('\n## 1.0.3\n')[1]?.split('\n## ')[0];
   assert.match(current, /Refresh Progress/);
-  assert.match(current, /刷新进度/);
+  assert.doesNotMatch(changelog, /\p{Script=Han}/u);
+  const version = readJson('package.json').version;
+  const entries = changelog.split(/^## /m).filter(section => section.split('\n', 1)[0] === version);
+  assert.equal(entries.length, 1);
+  assert.match(entries[0].slice(version.length), /[A-Za-z]/);
   const script = readFileSync(new URL('../scripts/release-package.mjs', import.meta.url), 'utf8');
   const boilerplate = script.split('const notes = ')[1]?.split('await writeFile')[0];
   assert.match(boilerplate, /Install on Windows or Ubuntu:/);
