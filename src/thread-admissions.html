@@ -53,6 +53,10 @@
   [hidden] { display: none !important; }
   html, body, main { width: 100%; max-width: 100%; min-width: 0; margin-inline: 0; }
   body { margin: 0; padding: 0; color: var(--fg); overflow-wrap: anywhere; }
+  :root[data-host-mobile="true"] body {
+    padding-left: min(25%, max(16px, var(--host-safe-left, 0px), env(safe-area-inset-left, 0px)));
+    padding-right: min(25%, max(16px, var(--host-safe-right, 0px), env(safe-area-inset-right, 0px)));
+  }
   main { padding: 18px; border: 1px solid var(--line); border-radius: 16px; background: var(--card); }
   @media (max-width: 420px) { main { padding: 14px; } }
   h1, h2, p { margin: 0; }
@@ -64,7 +68,7 @@
     border: 1px solid var(--line); background: var(--soft); }
   .icon { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor;
     stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
-  #status, #device, .stats, #threshold, #selection, .row-meta, #detailStatus {
+  #status, #device, .stats, #selection, .row-meta, #detailStatus {
     font-size: var(--meta-size); line-height: var(--meta-leading);
   }
   #device, .row-meta { color: var(--muted); }
@@ -88,7 +92,7 @@
     font-size: var(--section-size); line-height: var(--section-leading); }
   summary::before { content: '›'; color: var(--muted); }
   details[open] > summary::before { transform: rotate(90deg); }
-  #select, #threshold, #plan .toolbar, #detailStatus, #results { margin-top: 12px; }
+  #select, #plan .toolbar, #detailStatus, #results { margin-top: 12px; }
   #detailStatus:empty, #results:empty { display: none; }
   #search { flex: 1 1 145px; }
   #selection { flex: 1 1 auto; }
@@ -111,9 +115,8 @@
   <select id="language" aria-label="Language"><option value="en">English</option><option value="zh-CN">简中</option></select>
   <button id="refresh" type="button">Refresh list</button></header>
 <p id="device" hidden></p>
-<p id="status" role="status">Connecting to host</p>
+<p id="status" role="status">Connecting…</p>
 <div class="stats" role="group" id="stats" hidden><p id="metricTotal"></p><p id="metricIdle"></p><p id="metricBusy"></p><p id="metricBlocked"></p></div>
-<p id="threshold" hidden></p>
 <fieldset id="browse" disabled>
   <legend id="findLabel">Find Threads</legend><div class="toolbar">
   <input id="search" type="search" aria-label="Search name, directory or ID" placeholder="Name, directory or ID" maxlength="256">
@@ -149,16 +152,17 @@
   const $ = id => document.getElementById(id);
   const version = '2026-01-26';
   let origin, scope, pending, batch, list, lastDetails, filter = {}, sequence = 0, closed = false, running = false, locked = false;
-  let language = navigator.language?.startsWith('zh') ? 'zh-CN' : 'en', needsInspection = false, filtersDirty = false;
+  let language = navigator.language?.startsWith('zh') ? 'zh-CN' : 'en', connecting = true, needsInspection = false, filtersDirty = false;
   let listCursor, previous = [], detailsPrevious = [];
   let mode = 'ids', oldest = 0, selectionVersion = 0, previewVersion;
   let reviewedThrough = 0, detailsState = 'readingDetails', expiryTimer, scopeInvalid = false;
-  let confirmIssued = false, uncertainIndex;
+  let confirmIssued = false, uncertainIndex, stopStatus;
   const chosen = new Map(), excluded = new Set();
   const send = message => parent.postMessage({ jsonrpc: '2.0', ...message }, origin && origin !== 'null' ? origin : '*');
   const status = message => { $('status').textContent = message; };
   const record = value => value && typeof value === 'object' && !Array.isArray(value);
   const labels = {
+    connecting: ['Connecting…','正在连接…'],
     title: ['Thread resources','会话资源'], refresh: ['Refresh list','刷新列表'], findLabel: ['Find Threads','查找会话'], find: ['Find','查询'],
     listLabel: ['Thread list','会话列表'], filterLabel: ['Filters','筛选'], applyFilters: ['Apply filters','应用筛选'],
     batchLabel: ['Batch selection','批量选择'], previous: ['Previous page','上一页'], page: ['Next page','下一页'],
@@ -188,6 +192,8 @@
     previewExpired: ['The fixed preview expired. Go back to create a new preview.','固定预览已过期，请返回后重新预览。'],
     releaseResults: ['Release results','会话释放结果'], releasingBatch: ['Release in progress','正在释放会话'],
     unconfirmed: ['Confirmation has no verified receipt. Return before making a new preview.','尚无已核实的确认回执，请返回后再重新预览。'],
+    stopping: ['Stopping further releases…','正在停止后续释放…'],
+    stopUnknown: ['Stop status unknown. Inspect the fixed preview first.','停止状态未知，请先核对'],
     stopped: ['Stopped sending. An issued request may still finish.','已停止后续发送。在途请求仍可能完成。']
   };
   const label = key => labels[key]?.[language === 'zh-CN' ? 1 : 0] ?? key;
@@ -209,7 +215,10 @@
     if (list && !batch && !scopeInvalid) renderPage(list);
     if (batch) { renderBatch(batch); if (lastDetails) renderDetails(lastDetails); }
     if (scopeInvalid) status(label('scopeChanged'));
+    else if (stopStatus) status(label(stopStatus));
     else if (needsInspection) status(label('ambiguous'));
+    else if (batch?.stopped) status(label('stopped'));
+    else if (connecting && !scope) status(label('connecting'));
   }
   $('language').addEventListener('change', event => {
     if (!event.isTrusted || closed) return;
@@ -283,12 +292,11 @@
     $('device').hidden = false;
     $('device').textContent = `${label('device')} ${scope.expectedDeviceId.slice(0, 12)}`;
     $('device').setAttribute('title', scope.expectedDeviceId);
-    $('metricTotal').textContent = `${label('total')} ${list.visibleAdmissions ?? '—'}`;
+    $('metricTotal').textContent = `${label('total')} ${list.visibleAdmissions ?? '—'}` +
+      (list.releaseSuggested ? ` · ${label('threshold')} ${list.releaseThreshold ?? '—'}` : '');
     $('metricIdle').textContent = `${label('idleCandidate')} ${list.counts?.idleCandidate ?? '—'}`;
     $('metricBusy').textContent = `${label('active')} ${list.counts?.active ?? '—'}`;
     $('metricBlocked').textContent = `${label('blocked')} ${list.counts?.blocked ?? '—'}`;
-    $('threshold').hidden = !list.releaseSuggested;
-    $('threshold').textContent = `${label('threshold')} ${list.releaseThreshold ?? ''}`;
     $('rows').replaceChildren();
     for (const row of list.items) {
       const item = document.createElement('li');
@@ -317,7 +325,7 @@
     }
     if (!list.items.length) $('rows').append(element('li', label('noMatches')));
     renderSelection();
-    status(selectionChanged ? label('selectionChanged') : `${label('matches')} ${list.total}`);
+    status(selectionChanged ? label('selectionChanged') : list.items.length ? `${label('matches')} ${list.total}` : '');
   }
   function invalidate() {
     selectionVersion++;
@@ -353,16 +361,18 @@
     $('browse').hidden = true;
     $('refresh').hidden = true;
     $('stats').hidden = true;
-    $('threshold').hidden = true;
     $('planTitle').textContent = label(data.confirmed ? (terminal ? 'releaseResults' : 'releasingBatch') : 'planTitle');
-    $('summary').textContent = `${data.selected} ${label('selected')} · ${label('remaining')} ${data.estimatedRemaining ?? '—'} · ${label('done')} ${data.next}/${data.selected} · ${Object.entries(data.counts).map(([key, value]) => `${label(key)} ${value}`).join(' · ')}`;
+    const count = data.confirmed ? `${label('done')} ${data.next}/${data.selected}` : `${data.selected} ${label('selected')}`;
+    const outcomes = data.confirmed ? Object.entries(data.counts).filter(([, value]) => value > 0)
+      .map(([key, value]) => `${label(key)} ${value}`) : [];
+    $('summary').textContent = [count, `${label('remaining')} ${data.estimatedRemaining ?? '—'}`, ...outcomes].join(' · ');
     $('releaseProgress').hidden = !data.confirmed;
     $('releaseProgress').max = data.selected;
     $('releaseProgress').value = data.next;
     $('confirm').disabled = !canConfirm();
     $('confirm').hidden = data.confirmed || data.stopped || data.closed;
     $('back').hidden = data.confirmed;
-    $('stop').hidden = terminal || !data.confirmed || scopeInvalid;
+    $('stop').hidden = terminal || !data.confirmed || scopeInvalid || !!stopStatus;
     $('resumeRelease').hidden = !canResume();
     $('closeResult').hidden = !terminal || data.counts.inFlight > 0 || needsInspection || scopeInvalid;
     $('details').disabled = scopeInvalid;
@@ -400,7 +410,11 @@
           data.items.some((row, offset) => row.index !== first + offset) ||
           (first + data.items.length < selected ? typeof data.nextCursor !== 'string' || !data.nextCursor ||
             data.nextCursor === data.pageCursor : data.nextCursor !== null)) throw new Error(label('detailsUnavailable'));
-      needsInspection = false;
+      // A read started before Stop cannot settle that action.
+      if (stopStatus !== 'stopping' || data.stopped || data.closed || data.next === data.selected) {
+        needsInspection = false;
+        stopStatus = undefined;
+      }
       if (uncertainIndex !== undefined && data.next > uncertainIndex) uncertainIndex = undefined;
       lastDetails = data;
       detailsPrevious = history;
@@ -417,10 +431,8 @@
       }
       renderBatch(data);
       if (lastDetails) renderDetails(lastDetails);
-      if (!data.confirmed) status(label('planTitle'));
-      else if (data.stopped) status(label('stopped'));
-      else if (uncertainIndex !== undefined) status(label('ambiguous'));
-      else status(label(data.next === data.selected ? 'releaseResults' : 'releasingBatch'));
+      status(stopStatus ? label(stopStatus) : data.stopped ? label('stopped') :
+        uncertainIndex !== undefined ? label('ambiguous') : '');
     } catch (error) {
       clearDetails('detailsUnavailable');
       throw error;
@@ -440,11 +452,21 @@
     if (!event.isTrusted || !scope || scopeInvalid || closed || locked) return;
     const wasPreview = !!batch;
     locked = $('browse').disabled = true;
-    try { await execute(); } catch (error) {
+    try {
+      await execute();
+      if (stopStatus === 'stopping' && batch?.confirmed && !closed && !scopeInvalid) {
+        await stopBatch();
+        await showDetails();
+      }
+    } catch (error) {
       if (running) needsInspection = true;
+      if (stopStatus === 'stopping') stopStatus = 'stopUnknown';
       running = false;
-      if (batch) renderBatch(batch);
-      status(scopeInvalid ? label('scopeChanged') : needsInspection ? label('ambiguous') : error.message);
+      if (!closed) {
+        if (batch) renderBatch(batch);
+        status(scopeInvalid ? label('scopeChanged') : stopStatus ? label(stopStatus) :
+          needsInspection ? label('ambiguous') : error.message);
+      }
     } finally {
       locked = false;
       $('browse').disabled = closed || scopeInvalid;
@@ -518,7 +540,7 @@
     previewVersion = selectionVersion;
     const snapshot = await call('preview', { filter, selection });
     clearDetails();
-    status(label('planTitle'));
+    status('');
     renderBatch(snapshot);
     $('planTitle').focus();
     watchPreview(snapshot);
@@ -538,6 +560,7 @@
     clearDetails();
     batch = undefined;
     confirmIssued = needsInspection = false;
+    stopStatus = undefined;
     uncertainIndex = undefined;
     $('plan').hidden = true; $('browse').hidden = false; $('refresh').hidden = false;
     renderPage(list);
@@ -556,6 +579,22 @@
       mode = 'ids'; chosen.clear(); excluded.clear(); invalidate(); await reload();
     }
   });
+  async function stopBatch() {
+    const { preview, selected } = batch;
+    try {
+      const result = await call('stop', { preview });
+      if (result.stopped !== true || result.confirmed !== true || result.selected !== selected) {
+        throw new Error(label('stopUnknown'));
+      }
+      stopStatus = undefined;
+      renderBatch(result);
+      status(label('stopped'));
+    } catch (error) {
+      needsInspection = true;
+      stopStatus = 'stopUnknown';
+      throw error;
+    }
+  }
   async function execute() {
     running = true;
     while (running && !closed && batch.next < batch.selected) {
@@ -567,7 +606,7 @@
       }
     }
     running = false;
-    if (!closed && batch.next < batch.selected && !batch.stopped) renderBatch(await call('stop', { preview: batch.preview }));
+    if (!closed && batch.next < batch.selected && !batch.stopped) await stopBatch();
     if (!closed) await showDetails();
   }
   on('confirm', async () => {
@@ -581,30 +620,37 @@
     const result = await call('confirm', { preview: batch.preview });
     needsInspection = false;
     renderBatch(result);
-    status(label(result.confirmed ? 'releasingBatch' : 'unconfirmed'));
+    status(result.stopped ? label('stopped') : '');
     if (!result.confirmed || result.stopped || result.closed) { running = false; return; }
     if (running && !closed) await execute();
-    else if (!closed) { renderBatch(await call('stop', { preview: batch.preview })); await showDetails(); }
+    else if (!closed) { await stopBatch(); await showDetails(); }
   });
   on('resumeRelease', () => { if (canResume()) return execute(); });
   $('stop').addEventListener('click', async event => {
-    if (!event.isTrusted || !batch?.confirmed || batch.stopped || batch.closed || closed || scopeInvalid) return;
+    if (!event.isTrusted || !batch?.confirmed || batch.stopped || batch.closed || closed || scopeInvalid || stopStatus) return;
     running = false;
-    status(label('stopped'));
+    needsInspection = true;
+    stopStatus = 'stopping';
+    status(label(stopStatus));
+    renderBatch(batch);
     if (!locked) {
       locked = true;
       try {
-        const result = await call('stop', { preview: batch.preview });
         clearDetails();
-        renderBatch(result);
+        await stopBatch();
       }
-      catch (error) { status(error.message); }
-      finally { locked = false; $('browse').disabled = closed; }
+      catch {
+        if (!closed) {
+          status(label(scopeInvalid ? 'scopeChanged' : 'stopUnknown'));
+          renderBatch(batch);
+        }
+      }
+      finally { locked = false; $('browse').disabled = closed || scopeInvalid; }
     }
   });
   const parent = window.parent;
   translate();
-  if (parent === window) { status(label('fallback')); return; }
+  if (parent === window) { connecting = false; status(label('fallback')); return; }
   function close() {
     running = false; closed = true; $('browse').disabled = true; $('plan').hidden = true;
     clearTimeout(expiryTimer);
@@ -613,6 +659,15 @@
   // Keep these roles in sync across the three standalone resources.
   function applyHostAppearance(context) {
     const root = document.documentElement;
+    if (context && Object.hasOwn(context, 'platform')) {
+      root.setAttribute('data-host-mobile', String(context.platform === 'mobile'));
+    }
+    if (context && Object.hasOwn(context, 'safeAreaInsets')) {
+      for (const side of ['left', 'right']) {
+        const inset = context.safeAreaInsets?.[side];
+        root.style.setProperty('--host-safe-' + side, (Number.isFinite(inset) && inset >= 0 ? inset : 0) + 'px');
+      }
+    }
     if (context?.theme === 'light' || context?.theme === 'dark') root.setAttribute('data-theme', context.theme);
     const variables = context?.styles?.variables;
     if (!variables || typeof variables !== 'object' || Array.isArray(variables)) return;
@@ -674,7 +729,10 @@
       if (typeof host.hostContext?.locale === 'string') language = host.hostContext.locale.startsWith('zh') ? 'zh-CN' : 'en';
       applyHostAppearance(host.hostContext); translate();
       send({ method: 'ui/notifications/initialized', params: {} });
-    }).catch(error => { if (!closed) status(`${error.message}. ${label('fallback')}`); });
+    }).catch(error => {
+      connecting = false;
+      if (!closed) status(`${error.message}. ${label('fallback')}`);
+    });
 })();
 </script>
 </html>

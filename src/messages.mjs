@@ -383,7 +383,7 @@ export class ThreadEvents {
     }
   }
   has(id) { return this.#threads.get(id)?.admitted === true; }
-  append(message, { gap = false, incomplete = false } = {}) {
+  append(message, { gap = false, incomplete = false, displayOnly = false } = {}) {
     if (this.#closed) return false;
     const id = eventThread(message);
     if (!id) return false;
@@ -391,15 +391,16 @@ export class ThreadEvents {
     if (!t) { this.#earlyGap = true; return false; }
     const sequence = ++t.sequence;
     let entry = { sequence, message };
-    if (size(entry) > this.maxBytes / 2) {
+    const originalBytes = size(entry);
+    if (originalBytes > this.maxBytes / 2) {
       entry = truncatedEvent({ ...entry, originalBytes: size(message) }, id, this.maxBytes / 2);
     }
-    const bytes = size(entry);
+    const bytes = entry.truncated ? size(entry) : originalBytes;
     const w = t.reportWindow;
     if (w) {
-      w.blocked ||= gap || entry.truncated === true || message.method === 'bridge/eventGap' ||
+      w.blocked ||= gap || incomplete || (!displayOnly && entry.truncated === true) || message.method === 'bridge/eventGap' ||
         message.method === 'bridge/threadUncertain';
-      w.uncertain ||= !w.observe(w, message, bytes);
+      if (!w.observe(w, message, originalBytes, displayOnly)) w.uncertain = true;
     }
     const steps = t.history?.steps;
     if (steps) {
@@ -407,7 +408,7 @@ export class ThreadEvents {
       if (gap || incomplete || entry.truncated || !steps.observe(steps, message, bytes) ||
           (!prior && steps.turnId && !this.#untouched(t, steps.turnId))) t.history.steps = undefined;
     }
-    t.entries.push({ entry, bytes, order: ++this.#order }); t.bytes += bytes;
+    t.entries.push({ entry, bytes, displayOnly, order: ++this.#order }); t.bytes += bytes;
     this.#bytes += bytes;
     this.#content.add(id);
     if (gap) t.gapAt = sequence;
@@ -431,7 +432,7 @@ export class ThreadEvents {
     }
     return seq;
   }
-  read({ epoch, threadId, cursor, limit = 20, detail = 'key', maxBytes = 128 * 1024 }) {
+  read({ epoch, threadId, cursor, limit = 20, detail = 'key', maxBytes = 128 * 1024, progressDisplay = false }) {
     if (epoch !== this.epoch) fail('Stale epoch', 'scopeRejected');
     if (this.#closed) fail('Native connection closed');
     if (!this.has(threadId)) fail('Thread not admitted', 'scopeRejected');
@@ -446,13 +447,14 @@ export class ThreadEvents {
     let gap = windowGap || seq < t.gapAt;
     seq = Math.max(seq, first - 1);
     const messages = []; let bytes = 0, skipped = 0;
-    for (const { entry } of t.entries) {
+    for (const { entry, bytes: entryBytes, displayOnly } of t.entries) {
       if (entry.sequence <= seq) continue;
       if (messages.length >= limit) break;
       if (detail === 'key' && /delta$/i.test(entry.message?.method ?? '') && !entry.truncated) { seq = entry.sequence; skipped++; continue; }
-      const output = size(entry) > maxBytes - 64
+      let output = entryBytes > maxBytes - 64
         ? truncatedEvent(entry, threadId, maxBytes - 64)
         : entry;
+      if (progressDisplay && output.truncated && displayOnly) output = { ...output, displayOnly: true };
       const n = size(output) + 1;
       if (bytes + n > maxBytes) break;
       messages.push(output); bytes += n; seq = entry.sequence;

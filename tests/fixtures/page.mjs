@@ -12,7 +12,7 @@ export async function checkPage(t, { connection, sdk, scope }, { A, one, two, b2
   const card = args => call('codex_page_card', args);
   const act = args => call('codex_page_action', args);
   const html = (await client.readResource({ uri: 'ui://codex-bridge/page.html' })).contents[0].text;
-  const progress = (await client.readResource({ uri: 'ui://codex-bridge/progress-v2.html' })).contents[0].text;
+  const progress = (await client.readResource({ uri: 'ui://codex-bridge/progress-v10.html' })).contents[0].text;
   const ui = await owned(t);
   const run = expression => evaluate(ui, expression);
   const until = async expression => {

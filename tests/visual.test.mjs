@@ -23,6 +23,14 @@ test('the package retains deferred page code without a CLI switch', () => {
 
 const pageUri = 'ui://codex-bridge/page.html';
 const progressV2 = 'ui://codex-bridge/progress-v2.html';
+const progressV3 = 'ui://codex-bridge/progress-v3.html';
+const progressV4 = 'ui://codex-bridge/progress-v4.html';
+const progressV5 = 'ui://codex-bridge/progress-v5.html';
+const progressV6 = 'ui://codex-bridge/progress-v6.html';
+const progressV7 = 'ui://codex-bridge/progress-v7.html';
+const progressV8 = 'ui://codex-bridge/progress-v8.html';
+const progressV9 = 'ui://codex-bridge/progress-v9.html';
+const progressV10 = 'ui://codex-bridge/progress-v10.html';
 
 test('normal Bridge HTTP excludes page handoff tools, resource and progress panel', async t => {
   const deployment = await readDeployment();
@@ -38,7 +46,7 @@ test('normal Bridge HTTP excludes page handoff tools, resource and progress pane
     requestInit: { headers: { 'x-codex-bridge-token': token } }
   }));
   const { tools } = await client.listTools(), { resources } = await client.listResources();
-  assert.deepEqual([tools.length, tools.filter(v => v._meta?.ui?.visibility?.join() === 'app').length, resources.length], [20, 5, 4]);
+  assert.deepEqual([tools.length, tools.filter(v => v._meta?.ui?.visibility?.join() === 'app').length, resources.length], [20, 5, 17]);
   assert.ok(!tools.some(tool => /^codex_page_/.test(tool.name)));
   assert.ok(!resources.some(resource => resource.uri === pageUri));
   const scope = { epoch: 'e', threadId: 't', turnId: 'u', expectedDeviceId: deviceId,
@@ -50,10 +58,11 @@ test('normal Bridge HTTP excludes page handoff tools, resource and progress pane
   }
   assert.equal(pageCard.mock.callCount(), 0);
   await assert.rejects(client.readResource({ uri: pageUri }), /not found/i);
-  for (const uri of ['ui://codex-bridge/progress.html', progressV2]) {
+  const versionedUris = [progressV2, progressV3, progressV4, progressV5, progressV6, progressV7, progressV8, progressV9, progressV10];
+  for (const [uri, reportVersion] of [['ui://codex-bridge/progress.html', 0], ...versionedUris.map(uri => [uri, 1])]) {
     const { contents } = await client.readResource({ uri });
     assert.doesNotMatch(contents[0].text, /id="pagePanel"|function mountPage\(|img-src data:/);
-    assert.match(contents[0].text, new RegExp(`const reportVersion = ${uri === progressV2 ? 1 : 0};`));
+    assert.match(contents[0].text, new RegExp(`const reportVersion = ${reportVersion};`));
   }
 });
 
@@ -69,11 +78,14 @@ test('explicit SDK assembly offers scoped handoff but no trial tools or unbound 
   await client.connect(a);
   t.after(async () => { await client.close(); await server.close(); });
   const { tools } = await client.listTools(), { resources } = await client.listResources();
-  assert.deepEqual([tools.length, tools.filter(v => v._meta?.ui?.visibility?.join() === 'app').length, resources.length], [22,6,5]);
+  assert.deepEqual([tools.length, tools.filter(v => v._meta?.ui?.visibility?.join() === 'app').length, resources.length], [22, 6, 18]);
   const card = tools.find(v => v.name === 'codex_page_card');
   assert.equal(card._meta.ui.resourceUri, pageUri);
   assert.equal((await client.readResource({ uri: card._meta.ui.resourceUri })).contents[0].text, pageHtml);
-  const { contents } = await client.readResource({ uri: progressV2 });
+  const { contents } = await client.readResource({ uri: progressV10 });
+  for (const uri of [progressV2, progressV3, progressV4, progressV5, progressV6, progressV7, progressV8, progressV9]) {
+    assert.equal((await client.readResource({ uri })).contents[0].text, contents[0].text);
+  }
   assert.match(contents[0].text, /id="pagePanel"/);
   assert.match(contents[0].text, /function mountPage\(/);
   const action = tools.find(v => v.name === 'codex_page_action');

@@ -1,13 +1,12 @@
 import assert from 'node:assert/strict';
-import childProcess from 'node:child_process';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
-import { syncBuiltinESMExports } from 'node:module';
 import { pageRequests } from '../../scripts/page-request.mjs';
 import { pageSession } from '../../src/page-channel.mjs';
 
 // Run the real HTTP upgrade and TCP channel on a disposable loopback port.
-// Substitute Windows process ownership evidence in this fixture only.
+// Both peers share this test process. Validate their disposable loopback
+// connection here and leave Windows process ownership to production.
 export async function exchange(t, pause, beforeWait = () => {}) {
   const service = createServer();
   const sockets = new Set();
@@ -17,20 +16,12 @@ export async function exchange(t, pause, beforeWait = () => {}) {
   });
   service.listen(0, '127.0.0.1');
   await once(service, 'listening');
-  let verifyPeer;
-  if (process.platform === 'win32') {
-    const { execFile } = childProcess;
-    const mock = t.mock.method(childProcess, 'execFile', (...args) =>
-      args[1].at(-1)?.includes('Get-NetTCPConnection -LocalAddress 127.0.0.1')
-        ? args.at(-1)(null) : execFile(...args));
-    syncBuiltinESMExports();
-    t.after(() => { mock.mock.restore(); syncBuiltinESMExports(); });
-  } else {
-    verifyPeer = socket => {
-      assert.equal(socket.remoteAddress, '127.0.0.1');
-      assert.ok(socket.localPort && socket.remotePort);
-    };
-  }
+  const port = service.address().port;
+  const verifyPeer = (socket, relay) => {
+    assert.equal(socket.remoteAddress, '127.0.0.1');
+    assert.equal(relay ? socket.localPort : socket.remotePort, port);
+    assert.ok(relay ? socket.remotePort : socket.localPort);
+  };
   const pages = pageRequests(service, { pause }, verifyPeer);
   const ref = { tag: 'fixture', pageId: 1 };
   pages.offer(ref);

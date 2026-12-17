@@ -9,7 +9,7 @@ import { nativeCardKind, validApprovalContent } from './elicitation.mjs';
 import { userInputRequest } from './user-input.mjs';
 import { NativeCapacityError, NativeWriteSkipped } from './app-server.mjs';
 import { nativeErrorDetails, nativeFault } from './diagnostics.mjs';
-import { progressContinuations, readProgress, reportOffers, reportTaskMatches, stepSnapshot } from './progress.mjs';
+import { progressContinuations, progressEventPageBytes as receiveBytes, readProgress, reportOffers, reportTaskMatches, stepSnapshot } from './progress.mjs';
 import { goalNotifications } from './protocol.mjs';
 import { admissionList, matchesAdmission, releaseAction, resourceInput, ThreadResources } from './thread-resources.mjs';
 
@@ -18,6 +18,7 @@ const rpcError = (code, message) => ({ state: 'error', error: { code, message } 
 const error = message => rpcError('requestRejected', message);
 const scopeError = message => new BridgeRequestError(message, 'scopeRejected');
 const suppress = reason => ({ version: 1, state: 'suppressed', reason });
+const reportTerminals = new Set(['completed', 'failed', 'interrupted']);
 const leaseHash = lease => createHash('sha256').update(lease).digest();
 const reportBudget = 128;
 const unsubscribeMethod = 'thread/unsubscribe';
@@ -29,7 +30,6 @@ const earlyTurnSlots = 32;
 const earlyTurnBytes = 64 * 1024;
 // Reserve a separate sub-budget for early payloads and their bounded gap indexes.
 const earlyCacheBudget = 3 * 1024 * 1024;
-const receiveBytes = 24 * 1024;
 const releaseStatuses = new Set(['notLoaded', 'notSubscribed', 'unsubscribed']);
 const notificationTurnId = ({ method, params }) =>
   method === 'turn/started' || method === 'turn/completed' ? params?.turn?.id : params?.turnId;
@@ -92,16 +92,24 @@ function observeStepWindow(window, message, bytes) {
 }
 // Only known, scoped progress records may roll out of a reporting window.
 // The receipt and active admission are checked independently of this witness.
-function observeReportEvent(window, message, bytes) {
-  const { method, params } = message;
-  if (bytes > receiveBytes - 64 || params.truncated || params.item?.truncated) return false;
-  if (method === 'thread/status/changed') {
-    return params.status?.type === 'active' && params.status.activeFlags?.length === 0;
+function observeReportEvent(window, message, bytes, displayOnly) {
+  const { method, params, source } = message;
+  if (!displayOnly && bytes > receiveBytes - 64) {
+    window.blocked = true;
+    return false;
   }
+  if (method === 'thread/status/changed') {
+    return params.status?.type === 'idle' || (params.status?.type === 'active' && Array.isArray(params.status.activeFlags));
+  }
+  if (method === 'serverRequest/resolved' || (method === 'bridge/pendingRequest' && source === 'bridge')) return !!window.turnId;
   const id = notificationTurnId(message);
   if (method === 'turn/started') {
     if (params.turn?.status !== 'inProgress' || params.turn.error != null ||
         (params.turnId !== undefined && params.turnId !== id)) return false;
+  } else if (method === 'turn/completed') {
+    if (params.turnId !== undefined && params.turnId !== id || !reportTerminals.has(params.turn?.status)) return false;
+  } else if (method === 'error') {
+    if (typeof params.error?.message !== 'string' || typeof params.willRetry !== 'boolean') return false;
   } else if (!threadLocalNotifications.has(method)) return false;
   if (!id || typeof id !== 'string') return false;
   window.turnId ??= id;
@@ -219,6 +227,7 @@ function publicResult(method, result) {
 function publicNotification({ method, params: p }) {
   if (method === 'item/started' || method === 'item/completed') {
     return { method, params: { ...pick(p, ['threadId', 'turnId', 'startedAtMs', 'completedAtMs', 'contentTokenCount']),
+      ...(p.item?.type === 'agentMessage' && p.truncated === true && { truncated: true }),
       item: publicItem(p.item) } };
   }
   if (method === 'item/mcpToolCall/progress') return { method, params: pick(p, ['threadId', 'turnId', 'itemId']) };
@@ -426,19 +435,16 @@ export class Bridge {
     if (this.#turnScopeConflict(id, m)) throw new Error('Conflicting native notification scope');
     if (t?.pageSession && (m.method === 'turn/completed' || m.method === 'error' ||
         (m.method === 'item/completed' && p.item?.id === t.pageSession.itemId))) t.pageSession.close();
-    if (t?.starting && m.method === 'error' && p.willRetry !== true) t.reportFault = true;
     const report = t?.report;
-    if (report?.completed && m.method === 'thread/status/changed' && p.status?.type === 'active') report.fault = true;
-    if (report && m.method === 'error' && p.willRetry !== true && (!p.turnId || p.turnId === report.turnId)) {
-      report.fault = true;
-    }
+    if (report?.terminal && m.method === 'thread/status/changed' && p.status?.type === 'active') report.fault = true;
     if (report && m.method === 'turn/completed') {
       const turn = p.turn;
-      if (turn.id !== report.turnId || turn.status !== 'completed' || turn.error != null || this.#reportPending(id) ||
-          (!report.completed && t.active !== turn.id) ||
+      if (turn.id !== report.turnId || (p.turnId !== undefined && p.turnId !== turn.id) ||
+          !reportTerminals.has(turn.status) || (turn.status === 'completed' && turn.error != null) || this.#reportPending(id) ||
+          (report.terminal ? report.terminal !== turn.status : t.active !== turn.id) ||
           (report.duration != null && turn.durationMs != null && report.duration !== turn.durationMs)) report.fault = true;
       else {
-        report.completed = true;
+        report.terminal = turn.status;
         report.duration ??= turn.durationMs;
       }
     }
@@ -497,8 +503,19 @@ export class Bridge {
       }
     }
     // Public item projections can omit native truncation flags.
-    const incomplete = p.truncated || p.item?.truncated;
-    if (!this.events.append(message, { incomplete }) || !t || t.uncertain || !p.turnId || t.active !== p.turnId ||
+    const incomplete = p.truncated || p.item?.truncated || p.turn?.truncated || p.turn?.items?.some(item => item.truncated);
+    const commandId = m.method === 'item/commandExecution/outputDelta' ? p.itemId : p.item?.id;
+    const commandPayload = (m.method === 'item/commandExecution/outputDelta' && typeof p.delta === 'string') ||
+      (['item/started', 'item/completed'].includes(m.method) && p.item?.type === 'commandExecution' &&
+        typeof p.item.aggregatedOutput === 'string');
+    // Only a complete native command record with intact scope can explain
+    // a clipped display entry. A public placeholder cannot supply that proof.
+    const displayOnly = !incomplete && commandPayload && !!p.turnId &&
+      typeof commandId === 'string' && commandId.length > 0 && commandId.length <= 512 &&
+      commandId === (m.method === 'item/commandExecution/outputDelta' ? message.params.itemId : message.params.item?.id) &&
+      (p.turnId === t?.verifiedTurn || p.turnId === t?.completedTurn) &&
+      message.params.threadId === id && message.params.turnId === p.turnId;
+    if (!this.events.append(message, { incomplete, displayOnly }) || !t || t.uncertain || !p.turnId || t.active !== p.turnId ||
         message.params.threadId !== id || message.params.turnId !== p.turnId) return;
     if (this.#createPageSession && m.method === 'item/started' && p.item?.type === 'mcpToolCall' && p.item.server === 'chrome_dedicated' &&
         p.item.tool === 'handoff_page' && p.item.status === 'inProgress' && p.item.id && !incomplete &&
@@ -518,7 +535,7 @@ export class Bridge {
           message.params.item?.text?.startsWith?.('CB_STEPS_V1')) t.steps.incomplete = true;
       return;
     }
-    if (snapshot.reportedSteps && (prior?.plan || prior?.planTruncated)) {
+    if ((snapshot.reportedSteps || snapshot.reportedStepsOverLimit) && (prior?.plan || prior?.planTruncated)) {
       // The window can outlive this Turn's snapshot. Keep only provenance, off the public event.
       this.#nativeBeforeReport.set(message, { sequence: t.steps.sequence, truncated: !!prior.planTruncated,
         cleared: prior.plan?.length === 0 && !prior.planPartial });
@@ -526,6 +543,7 @@ export class Bridge {
     }
     const sequence = this.events.lastSequence(id);
     if (Buffer.byteLength(JSON.stringify({ sequence, message })) <= receiveBytes - 64) {
+      if (snapshot.reportedStepsOverLimit && prior?.reportedSteps) snapshot.reportedSteps = prior.reportedSteps;
       t.steps = { turnId: p.turnId, sequence, snapshot };
     } else if (snapshot.plan) {
       t.steps = { turnId: p.turnId, sequence, snapshot: { planTruncated: true } };
@@ -929,7 +947,6 @@ export class Bridge {
           t.report = undefined;
           t.pageSession?.close();
           t.pageObservation = undefined;
-          t.reportFault = false;
           this.events.beginReportWindow(prepared.threadId, observeReportEvent);
           t.stepReceipt = undefined;
           this.events.beginStepWindow(prepared.threadId, observeStepWindow);
@@ -1030,8 +1047,8 @@ export class Bridge {
             ...(this.deviceId && { expectedDeviceId: this.deviceId, expectedAdmissionGeneration: t.generation }) } };
         // Only this validated new native start can create eligibility. Replaying
         // an RPC receipt, resuming or reading history never enters this branch.
-        if (this.deviceId && !t.reportFault && !t.completedDuringStart && t.completedTurn !== result.turn.id &&
-            result.turn.error == null) {
+        if (this.deviceId && !t.completedDuringStart && t.completedTurn !== result.turn.id &&
+            result.turn.error == null && !result.turn.truncated && !result.truncated) {
           t.report = { turnId: result.turn.id, source: randomUUID(), state: 'eligible' };
         }
       }
@@ -1282,7 +1299,7 @@ export class Bridge {
       return { epoch: this.epoch, ...rpcError('rpcBusy', cause.message) };
     }
   }
-  async receive(args) {
+  async receive(args, { progressDisplay = false } = {}) {
     fields(args, ['epoch', 'threadId', 'rpcId', 'cursor', 'waitMs', 'limit', 'detail']);
     if (args.epoch !== this.epoch) throw scopeError('Stale epoch');
     if (this.#accountRouting) await this.verifyAccountRouting();
@@ -1297,7 +1314,8 @@ export class Bridge {
     }
     this.#check(args.epoch); const t = this.#threads.get(identifier(args.threadId));
     if (!t || await this.boundary.directory(t.cwd) !== t.cwd || this.#threads.get(args.threadId) !== t) throw scopeError('Thread not admitted');
-    const r = await this.events.receive({ ...args, maxBytes: receiveBytes, ...(t.pageSession || this.pending.list(args.threadId).length ? { waitMs: 0 } : {}) });
+    const r = await this.events.receive({ ...args, maxBytes: receiveBytes, progressDisplay,
+      ...(t.pageSession || this.pending.list(args.threadId).length ? { waitMs: 0 } : {}) });
     if (this.#accountRouting) await this.verifyAccountRouting();
     this.#check(args.epoch);
     const cwd = await this.boundary.directory(t.cwd);
@@ -1345,9 +1363,9 @@ export class Bridge {
   #reportPending(threadId) {
     return this.pending.hasOutstanding(threadId) || this.pending.list(threadId).length > 0;
   }
-  #reportComplete(t, record) {
+  #reportTerminal(t, record) {
     return t.report === record && !t.starting && !t.active && !t.verifiedTurn && !record.fault &&
-      record.completed && t.completedTurn === record.turnId;
+      reportTerminals.has(record.terminal) && t.completedTurn === record.turnId;
   }
   // Both open and reportCheck are pure reads. No allocation of an owner
   // slot, no renewal of a lease and no consumption during a progress read.
@@ -1355,18 +1373,23 @@ export class Bridge {
     const { threadId, turnId, reportCheck } = args;
     const t = this.#threads.get(threadId), r = t?.report;
     const fallback = reportCheck ? { reportCheck: { ...reportCheck, state: 'unverified' } } : {};
-    if (!r || r.turnId !== turnId || view.state !== 'ready' || view.terminalUnconfirmed || view.nativeError ||
+    if (!r || r.turnId !== turnId || view.state !== 'ready' || view.terminalUnconfirmed ||
         view.notices.some(code => ['threadFault', 'eventMore', 'conflictingStatus', 'conflictingDuration'].includes(code))) return fallback;
     const context = this.#reportScope(args, t);
     if (!Object.values(context.scope).every(value =>
       /^[A-Za-z0-9][A-Za-z0-9._-]{0,511}$/.test(value) && this.sanitize(value) === value)) return fallback;
-    if (!matches || r.fault || t.starting || this.#reportPending(threadId)) return fallback;
+    if (!matches || r.fault || t.starting || this.#reportPending(threadId) ||
+        this.events.reportPrefix(threadId, turnId) === 'unknown') return fallback;
     if (reportCheck) {
       return r.state === 'claimed' && r.ref === reportCheck.ref && r.tag === context.tag &&
-        this.#reportComplete(t, r) && view.status === 'completed'
+        this.#reportTerminal(t, r) && view.status === r.terminal
         ? { reportCheck: { ...reportCheck, state: 'claimed' } } : fallback;
     }
-    if (r.state !== 'eligible' || !view.activeTurnVerified || !view.continuation ||
+    if (r.state === 'claimed' && r.tag === context.tag && this.#reportTerminal(t, r) && view.status === r.terminal) {
+      // A remount may suppress duplicate result requests. It gains no ref, lease or send authority.
+      return { claimed: true };
+    }
+    if (r.state !== 'eligible' || !view.activeTurnVerified || !view.continuation || view.nativeError || view.nativeErrorDetails ||
         !this.#activeTurn(threadId, t, turnId)) return fallback;
     if (view.notices.length && !view.reportPrefixVerified) return fallback;
     return { offer: this.#offers.issue(r.source, context) };
@@ -1381,19 +1404,20 @@ export class Bridge {
     }
     return used < reportBudget;
   }
-  async #latestCompleted(args, context, r) {
+  async #latestReportTerminal(args, context, r, requiresOwner = false) {
     const { epoch, threadId, turnId, continuation, cursor } = args;
     const checkpoint = this.#progressContinuations.open(continuation, context.scope, cursor);
     if (!checkpoint?.eventCursor || checkpoint.taskTag !== context.tag) throw scopeError('Invalid report checkpoint');
     const end = checkpoint.terminal;
-    if (end?.status !== 'completed' || end.error || checkpoint.provisional || checkpoint.conflict ||
-        checkpoint.nativeError || checkpoint.nativeErrorDetails || checkpoint.durationConflict || checkpoint.rpcId) return false;
+    if ((requiresOwner && checkpoint.reportMount !== r.mountId) || end?.status !== r.terminal ||
+        (end.status === 'completed' && (end.error || checkpoint.nativeErrorDetails)) ||
+        checkpoint.provisional || checkpoint.conflict || checkpoint.nativeError || checkpoint.durationConflict || checkpoint.rpcId) return false;
     const page = this.events.read({ epoch, threadId, cursor: checkpoint.eventCursor, detail: 'all', limit: 1 });
     if (page.gap || page.hasMore || page.messages.length || page.nextCursor !== checkpoint.eventCursor) return false;
     const method = 'thread/turns/list', fields = this.protocol.fields.get(method);
     if (!this.boundary.methods.includes(method) || !fields?.has('limit') || !fields.has('sortDirection')) return false;
     const params = { threadId, limit: 1, sortDirection: 'desc', ...(fields.has('itemsView') && { itemsView: 'summary' }) };
-    // A completed history row can coexist with an active Thread even without a status event.
+    // A terminal history row can coexist with an active Thread even without a status event.
     // Keep the preflight observation local to this claim, outside the public receipt.
     const reportPreflight = {};
     const receipt = await this.query({ method, expectedEpoch: epoch, params },
@@ -1404,10 +1428,21 @@ export class Bridge {
     const rows = receipt.result?.data;
     const latest = rows?.[0];
     if (rows?.length !== 1 || latest?.id !== turnId || latest.truncated ||
-        latest.status !== 'completed' || latest.error != null) return false;
+        latest.status !== r.terminal || (latest.status === 'completed' && latest.error != null)) return false;
     const durations = [latest.durationMs, r.duration, end.durationSource === 'native' ? end.durationMs : null]
       .filter(value => value != null);
     return durations.every(ms => Number.isSafeInteger(ms) && ms >= 0 && ms === durations[0]);
+  }
+  async #lateReportPosition(args, checkpoint, r) {
+    if (checkpoint.terminal) return args;
+    // Completion overtook the card's running read. Advance that exact signed
+    // position in Bridge and require terminal evidence before arming.
+    const { epoch, threadId, turnId, expectedAdmissionGeneration, cursor, continuation } = args;
+    const view = await this.progress({ epoch, threadId, turnId, expectedAdmissionGeneration, cursor, continuation });
+    if (view.state === 'ready' && view.status === r.terminal && !view.terminalUnconfirmed && view.continuation &&
+        view.notices.every(code => code === 'gap' || code === 'eventTruncated')) {
+      return { ...args, cursor: view.cursor, continuation: view.continuation };
+    }
   }
   async progressReport(args, stores) {
     const { threadId, turnId, ref, mountId, attemptId, operation } = args;
@@ -1416,18 +1451,18 @@ export class Bridge {
     if (!r || r.turnId !== turnId || t.starting) return suppress('notEligible');
     if (r.state === 'claimed' || r.state === 'checking') return suppress('alreadyClaimed');
     const arm = operation === 'arm';
+    let checkpoint;
     if (arm) {
       if (r.state !== 'eligible') return suppress('alreadyArmed');
       const expires = this.#offers.verify(r.source, context, ref, args.offer);
       if (!expires) throw scopeError('Invalid automatic report offer');
-      if (expires <= Date.now()) {
-        t.report = undefined;
-        return suppress('expired');
+      if (expires <= Date.now()) return suppress('expired');
+      if (args.continuation) {
+        checkpoint = this.#progressContinuations.open(args.continuation, context.scope, args.cursor);
+        if (!checkpoint?.eventCursor || checkpoint.taskTag !== context.tag) throw scopeError('Invalid report checkpoint');
       }
-      if (!this.#reportSlot()) {
-        t.report = undefined;
-        return suppress('unavailable');
-      }
+      if (!this.#activeTurn(threadId, t, turnId) && !checkpoint) return suppress('unverifiedTerminal');
+      if (!this.#reportSlot()) return suppress('unavailable');
       Object.assign(r, { state: 'arming', ref, mountId, tag: context.tag, deadline: expires });
     } else {
       if (operation !== 'claim' || r.state !== 'armed') return suppress('notEligible');
@@ -1437,32 +1472,43 @@ export class Bridge {
     }
     // Reserved before the first await. Every unsuccessful exit retires this
     // reservation, without touching a newer admission or successor Turn.
-    const tail = this.events.lastSequence(threadId);
+    let tail = this.events.lastSequence(threadId);
     try {
       if (Date.now() >= r.deadline) return suppress('expired');
       if (this.#reportPending(threadId)) return suppress('pendingInteraction');
-      if (!arm && (!this.#reportComplete(t, r) || !await this.#latestCompleted(args, context, r))) {
-        return suppress('unverifiedTerminal');
+      const terminalScope = () => this.#reportTerminal(t, r) &&
+        this.events.reportPrefix(threadId, turnId) !== 'unknown';
+      let position;
+      if (!arm || r.terminal) {
+        if (!terminalScope() || (arm && !checkpoint)) return suppress('unverifiedTerminal');
+        position = arm ? await this.#lateReportPosition(args, checkpoint, r) : args;
+        if (!position || !await this.#latestReportTerminal(position, context, r, !arm)) return suppress('unverifiedTerminal');
       }
       if (!await reportTaskMatches(args, t.cwd, stores)) throw scopeError('Automatic report task binding changed');
+      if (arm && !position && r.terminal) {
+        if (!checkpoint || !terminalScope() || this.#reportPending(threadId)) return suppress('unverifiedTerminal');
+        tail = this.events.lastSequence(threadId);
+        position = await this.#lateReportPosition(args, checkpoint, r);
+        if (!position || !await this.#latestReportTerminal(position, context, r)) return suppress('unverifiedTerminal');
+        if (!await reportTaskMatches(args, t.cwd, stores)) throw scopeError('Automatic report task binding changed');
+      }
       this.#reportScope(args, t);
       if (t.report !== r || t.starting || r.fault || r.state !== (arm ? 'arming' : 'checking') ||
           r.ref !== ref || r.mountId !== mountId || r.tag !== context.tag) return suppress('notEligible');
       if (Date.now() >= r.deadline) return suppress('expired');
       if (this.#reportPending(threadId)) return suppress('pendingInteraction');
+      if (position && (!terminalScope() || this.events.lastSequence(threadId) !== tail ||
+          !this.#progressContinuations.open(position.continuation, context.scope, position.cursor))) return suppress('unverifiedTerminal');
       const owner = { version: 1, ref, mountId };
       if (arm) {
-        if (!this.#activeTurn(threadId, t, turnId) || r.completed ||
+        if ((!position && (!this.#activeTurn(threadId, t, turnId) || r.terminal)) ||
             this.events.reportPrefix(threadId, turnId) === 'unknown') return suppress('notEligible');
         const lease = randomBytes(32).toString('base64url');
-        Object.assign(r, { state: 'armed', digest: leaseHash(lease), deadline: Date.now() + 86_400_000 });
+        Object.assign(r, { state: 'armed', digest: leaseHash(lease) });
         return { ...owner, state: 'armed', lease };
       }
-      if (!this.#reportComplete(t, r) || this.events.lastSequence(threadId) !== tail ||
-          !this.#progressContinuations.open(args.continuation, context.scope, args.cursor) ||
-          !timingSafeEqual(r.digest, leaseHash(args.lease))) return suppress('unverifiedTerminal');
-      t.report = { state: 'claimed', ref, turnId, tag: r.tag, completed: true, duration: r.duration };
-      return { ...owner, state: 'granted', attemptId, terminal: 'completed' };
+      t.report = { state: 'claimed', ref, turnId, tag: r.tag, terminal: r.terminal, duration: r.duration };
+      return { ...owner, state: 'granted', attemptId, terminal: r.terminal };
     } finally {
       if (t.report === r && r.state !== 'armed') t.report = undefined;
     }
@@ -1522,7 +1568,7 @@ export class Bridge {
     let eventTail, eventFirst;
     const { lastObservedActivity, historical, stepsOnly, ...view } = await readProgress(scope, args.cursor, {
       receive: async options => {
-        const page = await this.receive(options);
+        const page = await this.receive(options, { progressDisplay: true });
         eventTail = page.window?.last;
         eventFirst = page.window?.first;
         return page;
@@ -1544,17 +1590,26 @@ export class Bridge {
       retainedSteps: () => admission.steps?.turnId === turnId ? admission.steps : undefined,
       nativeBeforeReport: message => this.#nativeBeforeReport.get(message),
       readOverall,
-      seal: (cursor, history) => this.#progressContinuations.seal(admissionScope, cursor,
-        taskTag ? { ...history, taskTag, handoffRevision: revision } : history),
+      seal: (cursor, history) => {
+        const checkpoint = taskTag ? { ...history, taskTag, handoffRevision: revision } : history;
+        const report = admission.report;
+        if (report?.state === 'armed' && report.tag === taskTag && report.turnId === turnId &&
+            history.terminal?.status === report.terminal && this.#reportTerminal(admission, report)) {
+          const owned = this.#progressContinuations.seal(admissionScope, cursor, { ...checkpoint, reportMount: report.mountId });
+          if (owned) return owned;
+        }
+        return this.#progressContinuations.seal(admissionScope, cursor, checkpoint);
+      },
       itemKey: id => this.#progressContinuations.itemKey(admissionScope, id),
       supports: (method, field) => this.boundary.methods.includes(method) &&
         (field === undefined || this.protocol.fields.get(method)?.has(field)),
       active: () => this.#activeTurn(threadId, admission, turnId)
     }, resume);
     // Recheck the admission and activity *after* any optional storage I/O.
-    const prefix = view.notices.length === 1 && view.notices[0] === 'gap' &&
-      this.events.reportPrefix(threadId, turnId) === 'evicted' && tag === taskTag;
-    const matches = reportRequest && (!reportRequest.prefixOnly || prefix) &&
+    const prefix = view.notices.includes('gap') &&
+      view.notices.every(code => code === 'gap' || code === 'eventTruncated') && tag === taskTag;
+    const observedClaim = admission.report?.state === 'claimed' && admission.report.turnId === turnId ? admission.report : undefined;
+    const matches = reportRequest && (!reportRequest.prefixOnly || (prefix && args.continuation) || observedClaim) &&
       await reportTaskMatches(reportRequest.args, admission.cwd, reportRequest.stores);
     checkBinding();
     const projectedRunning = view.state === 'ready' && view.status === 'inProgress';
@@ -1601,16 +1656,23 @@ export class Bridge {
       ...(overall && view.state === 'ready' && !view.terminalUnconfirmed && view.status !== 'unknown' &&
         !view.notices.includes('conflictingStatus') && !admission.isolation && { task, overall }),
       ...(activeTurnVerified && { activeTurnVerified: true }) };
-    // The signed position may still describe a lost interval. Recheck the
-    // independent admission snapshot on every read, never advance that position.
+    // The signed position may still describe a lost interval. Compare the
+    // independent snapshot with the latest steps actually read, whether
+    // retained in the event window or recovered from the admission.
     const steps = admission.steps;
-    if (activeTurnVerified && view.planStale && !view.planPartial && !view.planTruncated &&
+    const r = admission.report;
+    const reportPrefix = this.events.reportPrefix(threadId, turnId);
+    const verifiedReportTerminal = this.deviceId && args.expectedAdmissionGeneration === admission.generation &&
+      view.state === 'ready' && !view.terminalUnconfirmed && r?.turnId === turnId &&
+      this.#reportTerminal(admission, r) && view.status === r.terminal;
+    if ((activeTurnVerified || verifiedReportTerminal) && view.planStale && !view.planPartial && !view.planTruncated &&
         steps?.turnId === turnId && !steps.incomplete && steps.sequence === view.stepSequence &&
-        steps.sequence < eventFirst && eventTail === this.events.lastSequence(threadId) &&
-        this.events.reportPrefix(threadId, turnId) === 'evicted' && view.notices.every(code => code === 'gap') &&
+        (steps.sequence < eventFirst || view.notices.includes('gap')) && steps.sequence <= eventTail &&
+        eventTail === this.events.lastSequence(threadId) &&
+        reportPrefix === 'evicted' && view.notices.every(code => code === 'gap') &&
         !this.#reportPending(threadId) && eligible()) {
-      const { plan, reportedSteps, planPartial } = steps.snapshot;
-      if (!planPartial && (plan?.length || reportedSteps?.length)) {
+      const { plan, reportedSteps, planPartial, reportedStepsOverLimit } = steps.snapshot;
+      if (!planPartial && !reportedStepsOverLimit && (plan?.length || reportedSteps?.length)) {
         Object.assign(result, steps.snapshot, { stepsRecovered: true });
         delete result.planStale;
       }
@@ -1620,14 +1682,17 @@ export class Bridge {
         !this.#reportPending(threadId) && !view.waiting && !view.notices.includes('conflictingStatus')) {
       result.pageRequest = page.scope.requestId;
     }
-    const r = admission.report;
-    if (prefix && matches && activeTurnVerified && view.notices.length === 1 && view.continuation &&
-        r?.turnId === turnId && r.state === 'eligible' && !r.fault && !r.completed && !admission.starting &&
-        !view.nativeErrorDetails && !view.waiting && view.pendingApprovals === 0 && !this.#reportPending(threadId) &&
+    if (prefix && matches && (activeTurnVerified || verifiedReportTerminal) && eventTail === this.events.lastSequence(threadId) &&
+        (reportPrefix === 'evicted' || (reportPrefix === 'intact' && view.notices.includes('eventTruncated'))) &&
+        !view.notices.includes('eventMore') && view.continuation &&
+        r?.turnId === turnId && r.state === 'eligible' && !r.fault && !admission.starting &&
+        (!view.nativeErrorDetails || r.terminal === 'failed') && !view.waiting && view.pendingApprovals === 0 && !this.#reportPending(threadId) &&
         reportRequest.args.expectedDeviceId === this.deviceId && (!reportRequest.args.task || task) && eligible()) {
       result.reportPrefixVerified = true;
     }
-    if (reportRequest && !reportRequest.prefixOnly) result.reportInfo = this.#progressReportInfo(reportRequest.args, result, matches);
+    if (reportRequest && (!reportRequest.prefixOnly || (observedClaim && admission.report === observedClaim && eligible()))) {
+      result.reportInfo = this.#progressReportInfo(reportRequest.args, result, matches);
+    }
     return result;
   }
   async #checkApprovalScope({ epoch, threadId, requestHandle }) {

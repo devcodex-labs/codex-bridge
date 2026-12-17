@@ -262,7 +262,7 @@ Windows 上使用 `workspace-write` 时，先在 Codex 原生配置中启用[受
 卡片优先使用 MCP Apps 初始化返回的宿主 locale，否则使用浏览器语言，非中文使用英文。可在 English 与简体中文间切换，当前请求、原生内容、表单输入和审批状态保持原样，无须重新加载。
 
 1. 停止旧实例后，使用原配置运行 `codex-bridge start`。Bridge 沿用现有沙箱和审批人设置。`auto_review` 继续自动处理符合条件的请求。`approvalPolicy: never` 时关闭网页审批。启动器和手工入口均拒绝已停用的 `--web-approvals` 参数。
-2. 部署更新后刷新 ChatGPT 私有插件。通过 `bridge/status` 核对 `browserApprovals: true`，确认 `codex_approval_card` 和 `codex_interaction_card` 使用 `ui://codex-bridge/approval-v4.html`，并核对 `codex_approval_read` 已注册。
+2. 部署更新后刷新 ChatGPT 私有插件。通过 `bridge/status` 核对 `browserApprovals: true`，确认 `codex_approval_card` 和 `codex_interaction_card` 使用 `ui://codex-bridge/approval-v7.html`，并核对 `codex_approval_read` 已注册。
 3. 启动一项会触发原生审批的任务。ChatGPT 调用 `codex_receive` 获取待审批请求，再用对应的 epoch、Thread ID 和句柄调用 `codex_approval_card`。
 4. 在卡片核对预览后点击「批准一次」，再在本机 Windows 桌面核对原生详情。托管模式下，在弹窗键入确认指令并点击 **Allow**。前台模式下，在 Bridge 控制台键入确认。关闭、取消、超时或本机确认通道不可用均不会批准。若原请求仍待处理，可以再次发起确认。
 5. 如果卡片未加载审批详情，检查 ChatGPT 连接后点「重新查询状态」。这一步只读取详情。卡片显示「已过期」或「已处理」时，审批按钮不可用。看到「已批准」「已拒绝」或「已取消」表示对应回复已转发给 Codex，可用 `codex_receive` 或原生历史确认后续执行结果。

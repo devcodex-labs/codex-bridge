@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { runInNewContext } from 'node:vm';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { TextContentSchema } from '@modelcontextprotocol/sdk/types.js';
 import { startMcp } from '../src/mcp.mjs';
 import { packageFiles, readDeployment } from '../src/deployment.mjs';
 import { progressContinuations, progressFacts, readProgress, stepSnapshot } from '../src/progress.mjs';
@@ -273,16 +274,25 @@ test('MCP Apps card resource and UI-only submit tool are available in browser mo
   const submit = tools.find(tool => tool.name === 'codex_approval_submit');
   assert.equal(card.annotations.readOnlyHint, true);
   assert.equal(submit.annotations.readOnlyHint, false);
-  assert.equal(card._meta.ui.resourceUri, 'ui://codex-bridge/approval-v4.html');
+  assert.equal(card._meta.ui.resourceUri, 'ui://codex-bridge/approval-v7.html');
   assert.deepEqual(detail._meta.ui, { visibility: ['app'] });
   assert.equal(detail.annotations.readOnlyHint, true);
   assert.deepEqual(submit._meta.ui.visibility, ['app']);
   assert.equal(submit.annotations.idempotentHint, false);
-  assert.ok((await client.listResources()).resources.some(item => item.uri === card._meta.ui.resourceUri));
+  const oldApprovalUris = ['ui://codex-bridge/approval-v4.html', 'ui://codex-bridge/approval-v5.html', 'ui://codex-bridge/approval-v6.html'];
+  const approvalUris = [card._meta.ui.resourceUri, ...oldApprovalUris];
+  const { resources } = await client.listResources();
+  for (const uri of approvalUris) assert.ok(resources.some(item => item.uri === uri));
   assert.equal((await client.readResource({ uri: 'ui://codex-bridge/progress.html' })).contents[0].text, progressHtml);
   const resource = await client.readResource({ uri: card._meta.ui.resourceUri });
   assert.equal(resource.contents[0].mimeType, 'text/html;profile=mcp-app');
+  for (const uri of oldApprovalUris) {
+    assert.deepEqual((await client.readResource({ uri })).contents, [{ ...resource.contents[0], uri }]);
+  }
   const html = resource.contents[0].text;
+  assert.equal(html, approvalHtml);
+  assert.match(html, /annotations: \{ audience: \['assistant'\] \}/);
+  assert.doesNotMatch(html, /A native interaction reply was forwarded to Codex\. Verify the original Connector/);
   for (const pattern of [/codex_approval_submit/, /codex_approval_read/, /event\.isTrusted/, /formContent/,
     /id="decline"/, /id="cancel"/, /previewDigest/, /waitingLocal/]) assert.match(html, pattern);
   assert.doesNotMatch(html, /innerHTML|window\.open|indexedDB|localStorage|manual-pairing|approval-code|pair-confirm|codex_approval_pair/);
@@ -306,6 +316,12 @@ test('MCP Apps card resource and UI-only submit tool are available in browser mo
     await client.callTool({ name: submit.name, arguments: input });
   }
   assert.deepEqual(seen, accepted);
+  bridge.browserApprovals = false;
+  const disabledResources = (await client.listResources()).resources;
+  for (const uri of approvalUris) {
+    assert.ok(!disabledResources.some(item => item.uri === uri));
+    await assert.rejects(client.readResource({ uri }), /not found/i);
+  }
 });
 
 test('Thread resources card and host fallback require the exact Connector identity', async t => {
@@ -330,7 +346,13 @@ test('Thread resources card and host fallback require the exact Connector identi
   assert.deepEqual(seen, []);
   assert.equal((await tool(card, scope)).structuredContent.deviceId, deviceId);
   assert.equal((await tool('codex_thread_resources', { ...scope, request: { action: 'list' } })).structuredContent.canRelease, false);
-  assert.equal((await client.readResource({ uri: 'ui://codex-bridge/thread-admissions.html' })).contents[0].text, admissionsHtml);
+  const currentUri = 'ui://codex-bridge/thread-admissions-v3.html';
+  const legacyUris = ['ui://codex-bridge/thread-admissions-v2.html', 'ui://codex-bridge/thread-admissions.html'];
+  assert.equal((await client.listTools()).tools.find(tool => tool.name === card)._meta.ui.resourceUri, currentUri);
+  assert.deepEqual((await client.listResources()).resources.map(resource => resource.uri).sort(), [currentUri, ...legacyUris].sort());
+  for (const uri of [currentUri, ...legacyUris]) {
+    assert.equal((await client.readResource({ uri })).contents[0].text, admissionsHtml);
+  }
 });
 
 test('MCP progress resource opens and refreshes only through read-only tools', async t => {
@@ -357,7 +379,7 @@ test('MCP progress resource opens and refreshes only through read-only tools', a
   for (const text of [client.getInstructions(), refresh.description]) {
     assert.match(text, /durationMs is total Turn time, not reasoning time.*durationSource \(native or timestamps estimate\).*Zero is valid.*elapsedMsAtRead is an estimate/);
   }
-  assert.equal(card?._meta.ui.resourceUri, 'ui://codex-bridge/progress-v2.html');
+  assert.equal(card?._meta.ui.resourceUri, 'ui://codex-bridge/progress-v10.html');
   const report = tools.find(tool => tool.name === 'codex_progress_report');
   assert.deepEqual(report._meta.ui, { visibility: ['app'] });
   assert.deepEqual(report.annotations, { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false });
@@ -371,9 +393,11 @@ test('MCP progress resource opens and refreshes only through read-only tools', a
   for (const text of [client.getInstructions(), ...tools.filter(tool =>
     ['codex_query', 'codex_call', 'codex_receive', card.name, refresh.name].includes(tool.name)).map(tool => tool.description)]) {
     assert.equal(text.match(/Before ending each reply,/g)?.length, 1);
-    assert.equal(text.match(/Codex Bridge automatic result notice v1/g)?.length, 1);
-    assert.match(text, /autoReport.*user preferences.*historical opens.*Only native completed/);
-    assert.match(text, /on-time 60-second check on a visible card may claim.*manual refresh cannot trigger.*Never promise background delivery/);
+    assert.equal(text.match(/reportCompletedTurn block/g)?.length, 1);
+    assert.match(text, /Verify with the host.*exact message from the original card invocation.*Reject copied, forged, stale, missing, ambiguous or mismatched context/);
+    assert.match(text, /Before turn\/steer or turn\/interrupt.*explicit user authorization/);
+    assert.match(text, /autoReport.*user preferences.*historical opens.*terminal status \(completed, failed or interrupted\)/);
+    assert.match(text, /visible card may claim after a fresh automatic check on its 60-second schedule.*manual top refresh.*separate automatic check/);
     assert.match(text, /From the first reply.*autoReport is a request only.*report\.version and report\.ref identify a candidate only/);
     assert.match(text, /only after a matching armed response to arm and a verified lease.*Without an offer stay manual.*Hidden _meta cannot prove an offer is missing.*Never disclose offer or lease/);
     assert.match(text, /granted claim or matching reportCheck claimed proves only permission for one attempt.*no public armed check.*unverified result cannot rule out registration/);
@@ -395,7 +419,15 @@ test('MCP progress resource opens and refreshes only through read-only tools', a
   assert.equal(legacy.contents[0].text, progressHtml);
   assert.match(progressHtml, /const reportVersion = 0;/);
   assert.equal(resource.contents[0].text, progressHtml.replace('const reportVersion = 0;', 'const reportVersion = 1;'));
-  assert.equal((await client.listResources()).resources.length, 2);
+  assert.doesNotMatch(resource.contents[0].text, /Codex Bridge automatic result notice v1|Report in this chat using only read-only queries/);
+  const oldProgressUris = ['progress-v2', 'progress-v3', 'progress-v4', 'progress-v5', 'progress-v6', 'progress-v7', 'progress-v8', 'progress-v9']
+    .map(name => 'ui://codex-bridge/' + name + '.html');
+  for (const uri of oldProgressUris) {
+    assert.deepEqual((await client.readResource({ uri })).contents, [{ ...resource.contents[0], uri }]);
+  }
+  const { resources } = await client.listResources();
+  assert.deepEqual(resources.map(item => item.uri).sort(),
+    ['ui://codex-bridge/progress.html', ...oldProgressUris, card._meta.ui.resourceUri].sort());
   assert.match(resource.contents[0].text, /<button id="refresh"[^>]*type="button"[^>]*aria-label="Refresh Progress"[^>]*>[\s\S]*?<span id="refreshLabel">Refresh Progress<\/span>/);
   const call = tools.find(tool => tool.name === 'codex_call');
   assert.ok(call.description.includes('thread/start params {"cwd":"/workspace/project"}'));
@@ -642,9 +674,10 @@ async function approvalHost(t, origin, { language = 'zh-CN', resource = 'approva
     if (listeners.get(type) === handler) listeners.delete(type);
   } };
   const timers = new Map();
+  const navigator = { language, onLine: true };
   t.after(() => { for (const timer of timers.keys()) clearTimeout(timer); });
   runInNewContext(script, {
-    window, crypto: webcrypto, TextEncoder, URL, document, Date: FixtureDate, performance: { now: () => monotonicNow }, navigator: { language },
+    window, crypto: webcrypto, TextEncoder, URL, document, Date: FixtureDate, performance: { now: () => monotonicNow }, navigator,
     setTimeout(handler, ms) {
       const timer = setTimeout(() => { timers.delete(timer); handler(); }, ms);
       timers.set(timer, { handler, ms });
@@ -658,6 +691,7 @@ async function approvalHost(t, origin, { language = 'zh-CN', resource = 'approva
     get waiterCount() { return timers.size; },
     hide() { listeners.get('pagehide')?.(); },
     setVisibility(value) { document.visibilityState = value; documentListeners.get('visibilitychange')?.(); },
+    setOnline(value) { navigator.onLine = value; listeners.get(value ? 'online' : 'offline')?.(); },
     advanceTime(ms) { fixtureNow += ms; monotonicNow += ms; },
     now() { return fixtureNow; },
     adjustWallTime(ms) { fixtureNow += ms; },
@@ -761,7 +795,8 @@ async function mountProgress(t, initial, hostCapabilities = {}, hidden = false, 
 const noticeRef = 'f34764cf-69c0-4c53-892a-19d7c1af7614';
 const noticeLease = 'L'.repeat(43);
 const noticeOffer = '1800000000000.' + 'O'.repeat(43);
-const noticeCapabilities = { message: { text: {} } };
+const legacyMessageCapabilities = { message: { text: {} } };
+const chatCapabilities = { ...legacyMessageCapabilities, experimental: { 'openai/message': {} } };
 const noticeFacts = overrides => progressResult({ pendingApprovals: 0, ...overrides });
 function noticeOpening() {
   const report = { version: 1, ref: noticeRef };
@@ -771,6 +806,227 @@ const latestRequest = host => host.sent.at(-1).message;
 const noticeCalls = host => host.sent.map(({ message }) => message).filter(m => m.params?.name === 'codex_progress_report');
 const messagesSent = host => host.sent.filter(({ message }) => message.method === 'ui/message');
 const noticeText = host => host.nodes.get('noticeStatus').textContent;
+
+test('first visible progress read can arm an original offer after completion', async t => {
+  const task = { projectId: 'fixture', taskKey: 'late', bindingRevision: 1 };
+  const opening = noticeOpening();
+  opening.structuredContent.task = task;
+  const host = await mountProgress(t, opening, chatCapabilities, true, undefined, true);
+  host.advanceTime(180_000);
+  host.setVisibility('visible');
+  await respondToCard(host, noticeFacts({ status: 'completed', cursor: 'end' }));
+  const arm = noticeCalls(host).at(-1)?.params.arguments;
+  assert.equal(arm?.operation, 'arm');
+  assert.equal(arm.cursor, 'end');
+  assert.equal(host.nodes.get('viewResult').hidden, true);
+  await host.click('refresh');
+  await host.click('viewResult');
+  const { version, ref, mountId } = arm;
+  const armed = { version, ref, mountId, state: 'armed' };
+  await respondToCard(host, controlReply(armed, { 'codexBridge/reportLease': { ...armed, lease: noticeLease } }));
+  assert.equal(noticeCalls(host).length, 1);
+  host.advanceTime(250);
+  host.expireTimer(250);
+  assert.equal(latestRequest(host).params.name, 'codex_progress_read');
+  await respondToCard(host, noticeFacts({ status: 'completed', cursor: 'fresh' }));
+  const claim = noticeCalls(host).at(-1).params.arguments;
+  assert.equal(claim.operation, 'claim');
+  assert.equal(claim.cursor, 'fresh');
+  assert.equal(claim.mountId, mountId);
+  assert.equal(messagesSent(host).length, 0);
+  await respondToCard(host, controlReply({ version, ref, mountId, attemptId: claim.attemptId, state: 'granted', terminal: 'completed' }));
+  assertChatMessage(latestRequest(host), '请汇报这项任务的执行结果。',
+    { version, action: 'reportCompletedTurn', ref, scope: boundProgressScope, task }, '任务关联');
+  await respondToCard(host, {});
+  await host.click('viewResult');
+  assert.equal(messagesSent(host).length, 1);
+  assert.equal(host.nodes.get('noticeStatus').textContent, '已请求汇报');
+});
+
+test('manual terminal refresh leaves the original offer for an independent automatic read', async t => {
+  const host = await mountProgress(t, noticeOpening(), chatCapabilities, false, undefined, true);
+  await respondToCard(host, noticeFacts({ state: 'unavailable' }));
+  const manual = host.click('refresh');
+  await respondToCard(host, noticeFacts({ status: 'completed', cursor: 'manual' }));
+  await manual;
+  assert.equal(noticeCalls(host).length, 0);
+  host.advanceTime(250);
+  host.expireTimer(250);
+  assert.equal(latestRequest(host).params.name, 'codex_progress_read');
+  await respondToCard(host, noticeFacts({ status: 'completed', cursor: 'automatic' }));
+  assert.equal(noticeCalls(host).length, 1);
+  assert.equal(noticeCalls(host)[0].params.arguments.cursor, 'automatic');
+  assert.equal(messagesSent(host).length, 0);
+});
+
+test('progress keeps the original offer until an unread suffix drains across multiple reads', async t => {
+  const host = await mountProgress(t, noticeOpening(), chatCapabilities, false, undefined, true);
+  const unread = { state: 'unverified', status: 'unknown', notices: ['eventMore'] };
+  await respondToCard(host, noticeFacts({ ...unread, cursor: 'partial-1' }));
+  await noticeCycle(host, { ...unread, cursor: 'partial-2' }, 250, 250);
+  assert.equal(host.timerCount(250), 0);
+  const manual = host.click('refresh');
+  assert.equal(latestRequest(host).params.arguments.cursor, 'partial-2');
+  await respondToCard(host, noticeFacts({ ...progressFacts({ state: 'ready', status: 'completed', terminalUnconfirmed: true,
+    notices: ['eventMore'] }), cursor: 'manual-partial' }));
+  await manual;
+  assert.equal(host.timerCount(60_000), 1);
+  await noticeCycle(host, { ...unread, cursor: 'partial-3' });
+  assert.deepEqual(JSON.parse(JSON.stringify(latestRequest(host).params.arguments)),
+    { ...boundProgressScope, cursor: 'manual-partial', continuation: fixtureContinuation });
+  assert.equal(host.timerCount(250), 0);
+  assert.equal(noticeCalls(host).length, 0);
+  assert.equal(messagesSent(host).length, 0);
+  await noticeCycle(host, { status: 'completed', cursor: 'drained' });
+  const { version, ref, mountId, operation, cursor } = noticeCalls(host).at(-1)?.params.arguments ?? {};
+  assert.equal(operation, 'arm');
+  assert.equal(cursor, 'drained');
+  const armed = { version, ref, mountId, state: 'armed' };
+  await respondToCard(host, controlReply(armed, { 'codexBridge/reportLease': { ...armed, lease: noticeLease } }));
+  assert.equal(noticeCalls(host).length, 1);
+  await noticeCycle(host, { status: 'completed', cursor: 'owner-terminal' }, 250, 250);
+  const claim = noticeCalls(host).at(-1).params.arguments;
+  assert.equal(claim.operation, 'claim');
+  assert.equal(claim.cursor, 'owner-terminal');
+  assert.equal(messagesSent(host).length, 0);
+  await respondToCard(host, controlReply({ version, ref, mountId, attemptId: claim.attemptId, state: 'granted', terminal: 'completed' }));
+  assertChatMessage(latestRequest(host), '请汇报这项任务的执行结果。',
+    { version, action: 'reportCompletedTurn', scope: boundProgressScope, ref }, '任务关联');
+  await respondToCard(host, {});
+  assert.deepEqual(noticeCalls(host).map(call => call.params.arguments.operation), ['arm', 'claim']);
+  assert.equal(messagesSent(host).length, 1);
+});
+
+test('progress keeps the armed lease across unread pages and a reported remount stays read-only', async t => {
+  const host = await registeredCard(t);
+  const stillUnread = { ...progressFacts({ state: 'ready', status: 'completed', terminalUnconfirmed: true,
+    notices: ['gap', 'eventTruncated', 'eventMore'] }), cursor: 'lease-partial' };
+  assert.equal(stillUnread.status, 'unknown');
+  assert.equal(stillUnread.provisionalTerminal, 'completed');
+  await noticeCycle(host, stillUnread);
+  assert.equal(host.timerCount(250), 0);
+  assert.deepEqual(noticeCalls(host).map(call => call.params.arguments.operation), ['arm']);
+  assert.equal(messagesSent(host).length, 0);
+  await noticeCycle(host, { status: 'completed', cursor: 'lease-drained' });
+  const { version, ref, mountId, attemptId, operation, cursor } = latestRequest(host).params.arguments;
+  assert.equal(operation, 'claim');
+  assert.equal(cursor, 'lease-drained');
+  await respondToCard(host, controlReply({ version, ref, mountId, attemptId, state: 'granted', terminal: 'completed' }));
+  assertChatMessage(latestRequest(host), '请汇报这项任务的执行结果。',
+    { version, action: 'reportCompletedTurn', scope: boundProgressScope, ref }, '任务关联');
+  await respondToCard(host, {});
+  assert.equal(messagesSent(host).length, 1);
+
+  const reopened = await mountProgress(t, noticeOpening(), chatCapabilities, false, undefined, true);
+  await respondToCard(reopened, noticeFacts({ status: 'completed', reportClaimed: true }));
+  await reopened.click('viewResult');
+  assert.equal(noticeCalls(reopened).length, 0);
+  assert.equal(messagesSent(reopened).length, 0);
+});
+
+test('progress unread pages honor paused transport, original scope and offer validity', async t => {
+  const task = { projectId: 'fixture', taskKey: 'drain', bindingRevision: 1 };
+  const unread = { state: 'unverified', status: 'unknown', notices: ['eventMore'], cursor: 'partial' };
+  const blocked = {
+    successor: { scope: { ...progressScope, turnId: 'successor' } },
+    'changed binding': { task: { ...task, bindingRevision: 2 } },
+    conflict: { notices: ['eventMore', 'conflictingStatus'] },
+    'unverified gap': { notices: ['eventMore', 'gap', 'eventTruncated'] },
+    'unsigned position': { cursor: undefined, continuation: undefined },
+    'native input': { state: 'ready', status: 'inProgress', waiting: 'userInput' }
+  };
+  for (const mode of ['hidden', 'offline', 'timeout', 'expired', 'history', ...Object.keys(blocked)]) await t.test(mode, async t => {
+    const opening = mode === 'history' ? noticeFacts({ task }) : noticeOpening();
+    opening.structuredContent.task = task;
+    if (mode === 'expired') opening._meta['codexBridge/reportOffer'].offer = String(Date.now() + 90_000) + '.' + 'O'.repeat(43);
+    const host = await mountProgress(t, opening, chatCapabilities, false, undefined, true);
+    await respondToCard(host, noticeFacts(unread));
+    const firstDelay = mode === 'history' ? 60_000 : 250;
+    await noticeCycle(host, unread, firstDelay, firstDelay);
+    if (mode === 'hidden' || mode === 'offline' || mode === 'timeout') {
+      if (mode === 'hidden') host.setVisibility('hidden');
+      if (mode === 'offline') host.setOnline(false);
+      if (mode === 'timeout') {
+        host.advanceTime(60_000);
+        host.expireTimer(60_000);
+        host.expireTimer(25_000);
+        await uiTick();
+      }
+      const sent = host.sent.length;
+      host.advanceTime(180_000);
+      assert.equal(host.sent.length, sent);
+      assert.equal(host.timerCount(60_000) + host.timerCount(250), 0);
+    } else {
+      host.advanceTime(60_000);
+      host.expireTimer(60_000);
+      const page = noticeFacts({ ...unread, ...blocked[mode] });
+      await respondToCard(host, JSON.parse(JSON.stringify(page)));
+      if (mode !== 'successor') await noticeCycle(host, { status: 'completed', cursor: 'drained' });
+    }
+    assert.equal(noticeCalls(host).length, 0);
+    assert.equal(messagesSent(host).length, 0);
+  });
+});
+
+test('progress retains a live original offer on first checkpoint expiry only without an unresolved prefix', async t => {
+  for (const gap of [false, true]) {
+    const opening = noticeOpening();
+    if (gap) Object.assign(opening.structuredContent, { notices: ['gap'], reportPrefixVerified: true });
+    const host = await mountProgress(t, opening, chatCapabilities, true, undefined, true);
+    host.advanceTime(1_800_001);
+    host.setVisibility('visible');
+    assert.equal(latestRequest(host).params.arguments.continuation, fixtureContinuation);
+    const expired = { ...controlReply({ state: 'error', error: { code: 'scopeRejected', message: 'Progress continuation expired' } }), isError: true };
+    await respondToCard(host, expired);
+    assert.deepEqual(JSON.parse(JSON.stringify(latestRequest(host).params.arguments)), boundProgressScope);
+    await respondToCard(host, noticeFacts({ status: 'completed', cursor: 'fresh' }));
+    assert.equal(noticeCalls(host).length, Number(!gap));
+    assert.equal(messagesSent(host).length, 0);
+  }
+});
+
+test('mobile terminal progress exposes one manual result entry and retires it after receipt', async t => {
+  const host = await openProgress(t, undefined, noticeFacts({ status: 'completed' }), chatCapabilities);
+  const nodes = host.nodes;
+  assert.equal(nodes.get('messageRefreshArea').hidden, true);
+  assert.equal(nodes.get('viewResult').hidden, false);
+  const sending = host.click('viewResult');
+  assertChatMessage(latestRequest(host), '请汇报这项任务的结果。',
+    { version: 1, action: 'refreshProgress', scope: boundProgressScope });
+  assert.equal(nodes.get('viewResult').hidden, true);
+  await respondToCard(host, {});
+  await sending;
+  await host.click('viewResult');
+  await host.click('messageRefresh');
+  assert.equal(messagesSent(host).length, 1);
+  assert.equal(nodes.get('actionStatus').textContent, '已请求汇报');
+  assert.equal(nodes.get('refresh').disabled, false);
+});
+
+test('mobile terminal progress remount restores only a bound claim and keeps the card read-only', async t => {
+  const result = noticeFacts({ status: 'completed', reportClaimed: true });
+  const host = await openProgress(t, undefined, result, chatCapabilities);
+  assert.equal(host.nodes.get('viewResult').hidden, true);
+  assert.equal(host.nodes.get('messageRefreshArea').hidden, true);
+  assert.equal(host.nodes.get('refresh').disabled, false);
+  assert.equal(host.nodes.get('actionStatus').textContent, '汇报状态待核实，请只读核对。');
+  await host.click('viewResult');
+  assert.equal(messagesSent(host).length, 0);
+});
+function assertChatMessage(message, visible, intent, contextTitle) {
+  assert.equal(message.method, 'ui/message');
+  for (const block of message.params.content) assert.equal(TextContentSchema.safeParse(block).success, true);
+  const params = JSON.parse(JSON.stringify(message.params));
+  params.content[1].text = JSON.parse(params.content[1].text);
+  if (['refreshProgress', 'inspect', 'inspectFailure', 'handlePending', 'interactionForwarded'].includes(intent.action)) {
+    contextTitle = /\p{Script=Han}/u.test(visible) ? '任务关联' : 'Task context';
+  }
+  assert.deepEqual(params, { role: 'user', content: [
+    { type: 'text', text: visible },
+    { type: 'text', text: intent, annotations: { audience: ['assistant'] },
+      ...(contextTitle && { _meta: { 'openai/title': contextTitle } }) }
+  ] });
+}
 async function respondToCard(host, result) {
   host.receive({ id: latestRequest(host).id, result });
   await uiTick();
@@ -778,41 +1034,189 @@ async function respondToCard(host, result) {
 function controlReply(structuredContent, _meta) {
   return { content: [{ type: 'text', text: JSON.stringify(structuredContent) }], structuredContent, _meta };
 }
-async function registeredCard(t) {
-  const host = await mountProgress(t, noticeOpening(), noticeCapabilities, false, undefined, true);
+async function registeredCard(t, { task } = {}) {
+  const initial = noticeOpening();
+  const taskFields = task ? { task } : {};
+  Object.assign(initial.structuredContent, taskFields);
+  const host = await mountProgress(t, initial, chatCapabilities, false, undefined, true);
   assert.equal(latestRequest(host).params.name, 'codex_progress_read');
   assert.equal(noticeCalls(host).length, 0);
-  await respondToCard(host, noticeFacts());
+  await respondToCard(host, noticeFacts(taskFields));
   const arm = latestRequest(host).params;
-  assert.match(noticeText(host), /正在请求登记/);
+  assert.equal(host.nodes.get('noticeStatus').hidden, true);
   assert.equal(arm.name, 'codex_progress_report');
   const owner = { version: 1, ref: noticeRef, mountId: arm.arguments.mountId };
-  assert.deepEqual(JSON.parse(JSON.stringify(arm.arguments)), { ...boundProgressScope, ...owner, operation: 'arm', offer: noticeOffer });
+  assert.deepEqual(JSON.parse(JSON.stringify(arm.arguments)), { ...boundProgressScope, ...taskFields, ...owner,
+    operation: 'arm', offer: noticeOffer, cursor: 'first-cursor', continuation: fixtureContinuation });
   const armed = { ...owner, state: 'armed' };
   await respondToCard(host, controlReply(armed, { 'codexBridge/reportLease': { ...armed, lease: noticeLease } }));
-  assert.match(host.nodes.get('noticeStatus').textContent, /完成后将尝试/);
+  assert.equal(host.nodes.get('noticeStatus').hidden, true);
   return host;
 }
-async function noticeCycle(host, overrides, elapsed = 60_000) {
+async function noticeCycle(host, overrides, elapsed = 60_000, due = 60_000) {
   host.advanceTime(elapsed);
-  host.expireTimer(60_000);
+  host.expireTimer(due);
   assert.equal(latestRequest(host).params.name, 'codex_progress_read');
   await respondToCard(host, noticeFacts(overrides));
 }
-async function requestGrant(t) {
-  const host = await registeredCard(t);
-  await noticeCycle(host, { status: 'completed', cursor: 'end', verification: { exitCode: 1 } });
+async function requestGrant(t, options) {
+  const host = await registeredCard(t, options);
+  const taskFields = options?.task ? { task: options.task } : {};
+  await noticeCycle(host, { status: 'completed', cursor: 'end', verification: { exitCode: 1 }, ...taskFields });
   const { id, params } = latestRequest(host);
   assert.equal(params.name, 'codex_progress_report');
-  assert.match(noticeText(host), /正在申请发送许可/);
+  assert.equal(host.nodes.get('actionStatus').textContent, '正在准备汇报请求…');
   const { attemptId, mountId } = params.arguments;
   assert.notEqual(attemptId, mountId);
   assert.equal(mountId, noticeCalls(host)[0].params.arguments.mountId);
   const owner = { version: 1, ref: noticeRef, mountId, attemptId };
-  assert.deepEqual(JSON.parse(JSON.stringify(params.arguments)), { ...boundProgressScope, ...owner, operation: 'claim',
+  assert.deepEqual(JSON.parse(JSON.stringify(params.arguments)), { ...boundProgressScope, ...taskFields, ...owner, operation: 'claim',
     lease: noticeLease, cursor: 'end', continuation: fixtureContinuation });
   return { host, id, grant: controlReply({ ...owner, state: 'granted', terminal: 'completed' }) };
 }
+
+test('first progress prefix miss rechecks the original position once before arm and one terminal notice', async t => {
+  const opening = noticeOpening();
+  Object.assign(opening.structuredContent, { notices: ['gap'], reportPrefixVerified: true });
+  const host = await mountProgress(t, opening, chatCapabilities, false, undefined, true);
+  const first = latestRequest(host);
+  await respondToCard(host, noticeFacts({ notices: ['gap'], cursor: 'later', stepSequence: 9,
+    plan: [{ step: 'Latest stage', status: 'inProgress' }] }));
+  assert.equal(noticeCalls(host).length, 0);
+  assert.equal(host.timerCount(250), 1);
+  host.expireTimer(250);
+  await uiTick();
+  const replay = latestRequest(host);
+  assert.notEqual(replay.id, first.id);
+  assert.deepEqual(replay.params, first.params);
+  await respondToCard(host, noticeFacts({ notices: ['gap'], reportPrefixVerified: true, cursor: 'older', stepSequence: 8,
+    plan: [{ step: 'Older stage', status: 'inProgress' }] }));
+  const arm = latestRequest(host).params;
+  assert.equal(arm.arguments.operation, 'arm');
+  assert.match(host.nodes.get('plan').textContent, /Latest stage/);
+  assert.doesNotMatch(host.nodes.get('plan').textContent, /Older stage/);
+  const armed = { version: 1, ref: noticeRef, mountId: arm.arguments.mountId, state: 'armed' };
+  await respondToCard(host, controlReply(armed, { 'codexBridge/reportLease': { ...armed, lease: noticeLease } }));
+  const beforeCycle = host.sent.length;
+  await noticeCycle(host, { status: 'completed', cursor: 'end' });
+  assert.equal(host.sent[beforeCycle].message.params.arguments.cursor, 'later');
+  const claim = latestRequest(host).params.arguments;
+  assert.equal(claim.operation, 'claim');
+  await respondToCard(host, controlReply({ ...armed, state: 'granted', attemptId: claim.attemptId, terminal: 'completed' }));
+  assertChatMessage(latestRequest(host), '请汇报这项任务的执行结果。',
+    { version: 1, action: 'reportCompletedTurn', scope: boundProgressScope, ref: noticeRef }, '任务关联');
+  await respondToCard(host, {});
+  await host.click('viewResult');
+  assert.deepEqual(noticeCalls(host).map(call => call.params.arguments.operation), ['arm', 'claim']);
+  assert.equal(messagesSent(host).length, 1);
+  assert.equal(host.nodes.get('viewResult').hidden, true);
+});
+
+test('progress rechecks a gap first seen after an eligible clean opening', async t => {
+  const host = await mountProgress(t, noticeOpening(), chatCapabilities, false, undefined, true);
+  await respondToCard(host, noticeFacts({ notices: ['gap'] }));
+  host.expireTimer(250);
+  await uiTick();
+  await respondToCard(host, noticeFacts({ notices: ['gap'], reportPrefixVerified: true }));
+  assert.deepEqual(noticeCalls(host).map(call => call.params.arguments.operation), ['arm']);
+  assert.equal(messagesSent(host).length, 0);
+});
+
+test('progress prefix recheck fails closed without fresh same-gap proof and never repeats', async t => {
+  const openedTask = { projectId: 'project', taskKey: 'task', bindingRevision: 1 };
+  const confirmed = { notices: ['gap'], reportPrefixVerified: true };
+  for (const [mode, facts] of [
+    ['missing', { notices: ['gap'] }],
+    ['advanced without proof', { notices: [] }],
+    ['proof without gap', { notices: [], reportPrefixVerified: true }],
+    ['event loss', { ...confirmed, notices: ['gap', 'threadFault'] }],
+    ['unverified terminal', { ...confirmed, status: 'completed', terminalUnconfirmed: true }],
+    ['pending', { ...confirmed, waiting: 'userInput' }],
+    ['scope', { ...confirmed, scope: { ...progressScope, turnId: 'next-turn' } }],
+    ['device', { ...confirmed, deviceId: 'a'.repeat(64) }],
+    ['admission', { ...confirmed, admissionGeneration: 'next-generation' }],
+    ['task', { ...confirmed, task: { ...openedTask, bindingRevision: 2 } }],
+    ['candidate', { ...confirmed, report: { version: 1, ref: '095244f8-b29e-4b77-a0fe-ced8e062ce9c' } }],
+    ['hidden before read', confirmed],
+    ['visibility changed during read', confirmed],
+    ['offer expired', confirmed],
+    ['read timeout', confirmed],
+    ['manual refresh', confirmed]
+  ]) {
+    const opening = noticeOpening();
+    Object.assign(opening.structuredContent, confirmed, { task: openedTask });
+    opening._meta['codexBridge/reportOffer'].offer = String(Date.now() + 10_000) + '.' + 'O'.repeat(43);
+    const host = await mountProgress(t, opening, chatCapabilities, false, undefined, true);
+    const first = latestRequest(host);
+    await respondToCard(host, noticeFacts({ notices: ['gap'], cursor: 'advanced' }));
+    assert.equal(host.timerCount(250), 1, mode);
+    if (mode === 'hidden before read') host.setVisibility('hidden');
+    if (mode === 'manual refresh') await host.click('refresh');
+    if (mode === 'offer expired') host.advanceTime(10_100);
+    host.expireTimer(250);
+    await uiTick();
+    if (['hidden before read', 'offer expired', 'manual refresh'].includes(mode)) {
+      assert.equal(latestRequest(host).id, first.id, mode);
+    } else {
+      const recheck = latestRequest(host);
+      assert.notEqual(recheck.id, first.id, mode);
+      assert.deepEqual(recheck.params, first.params, mode);
+      if (mode === 'visibility changed during read') {
+        host.setVisibility('hidden');
+        host.setVisibility('visible');
+      }
+      if (mode === 'read timeout') host.expireTimer(25_000);
+      else await respondToCard(host, noticeFacts(facts));
+      await uiTick();
+    }
+    host.setVisibility('visible');
+    assert.equal(host.timerCount(250), 0, mode);
+    assert.equal(noticeCalls(host).length, 0, mode);
+    assert.equal(messagesSent(host).length, 0, mode);
+    await noticeCycle(host, { status: 'completed' });
+    assert.equal(host.nodes.get('viewResult').hidden, false, mode);
+    assert.equal(noticeCalls(host).length, 0, mode);
+  }
+});
+
+test('terminal progress shows the automatic fallback with just one read-only result request', async t => {
+  const { host } = await requestGrant(t);
+  const { html, nodes } = host;
+  const suppressed = controlReply({ version: 1, state: 'suppressed', reason: 'unverifiedTerminal' });
+  await respondToCard(host, suppressed);
+  // The VM does not derive visibility from markup ancestry. Verify the live
+  // region is a sibling of the controls that disappear on completion.
+  assert.ok(/<\/section>\s*<p id="noticeStatus" role="status" hidden><\/p>\s*<\/main>/.test(html),
+    'notice must be outside the terminal-hidden controls');
+  assert.equal(nodes.get('noticeStatus').hidden, false);
+  assert.match(noticeText(host), /^自动汇报不可用。$/);
+  assert.equal(nodes.get('messageRefreshArea').hidden, true);
+  assert.equal(nodes.get('viewResult').hidden, false);
+  assert.equal(nodes.get('refresh').disabled, false);
+  await host.click('messageRefresh');
+  assert.equal(messagesSent(host).length, 0);
+
+  const refresh = host.click('refresh');
+  assert.equal(latestRequest(host).params.name, 'codex_progress_read');
+  await respondToCard(host, noticeFacts({ status: 'completed', cursor: 'end' }));
+  await refresh;
+  assert.match(noticeText(host), /^自动汇报不可用。$/);
+  assert.equal(noticeCalls(host).length, 2);
+  assert.equal(messagesSent(host).length, 0);
+
+  const sending = host.click('viewResult');
+  assertChatMessage(latestRequest(host), '请汇报这项任务的结果。',
+    { version: 1, action: 'refreshProgress', scope: boundProgressScope });
+  await respondToCard(host, {});
+  await sending;
+  await host.click('viewResult');
+  await host.click('messageRefresh');
+  assert.equal(messagesSent(host).length, 1);
+  assert.equal(nodes.get('viewResult').hidden, true);
+  assert.equal(nodes.get('noticeStatus').hidden, true);
+  assert.equal(nodes.get('actionStatus').textContent, '已请求汇报');
+  assert.equal(nodes.get('refresh').disabled, false);
+});
 
 test('progress mount markers distinguish initialization, accepted results and the first read without replay', async t => {
   const stage = host => host.nodes.get('status').getAttribute('data-mount-stage');
@@ -855,26 +1259,20 @@ test('progress mount markers distinguish initialization, accepted results and th
 });
 
 test('progress v2 sends one scoped automatic request only after a correlated grant and distinguishes receipt from delivery', async t => {
-  for (const [ack, status] of [[{}, /宿主已接收/], [{ isError: false }, /宿主已接收/],
+  const task = { projectId: 'fixture', taskKey: 'automatic-result', bindingRevision: 1 };
+  for (const [ack, status] of [[{}, /^已请求汇报$/], [{ isError: false }, /^已请求汇报$/],
     [{ isError: true }, /被拒绝/], [{ extra: true }, /送达状态未知/], [null, /送达状态未知/], [undefined, /送达状态未知/]]) {
-    const { host, grant, id } = await requestGrant(t);
+    const { host, grant, id } = await requestGrant(t, { task });
     assert.equal(messagesSent(host).length, 0);
     host.receive({ id: id - 1, result: grant });
     assert.equal(messagesSent(host).length, 0);
     await respondToCard(host, grant);
-    assert.match(noticeText(host), /正在向宿主发送汇报请求/);
+    assert.match(noticeText(host), /^正在请求汇报…$/);
     const message = latestRequest(host);
-    assert.equal(message.method, 'ui/message');
-    assert.equal(message.params.role, 'user');
-    assert.equal(message.params.content.length, 1);
-    const [item] = message.params.content;
-    assert.equal(item.type, 'text');
-    assert.match(item.text, /^Codex Bridge automatic result notice v1\.\nThis is an automated read-only report request/);
-    assert.match(item.text, /Do not dispatch, resume, steer, approve, change bindings, open cards, delegate/);
-    assert.deepEqual(JSON.parse(item.text.split('\n').at(-1)),
-      { action: 'reportCompletedTurn', version: 1, ref: noticeRef, scope: boundProgressScope });
+    assertChatMessage(message, '请汇报这项任务的执行结果。',
+      { version: 1, action: 'reportCompletedTurn', scope: boundProgressScope, ref: noticeRef, task }, '任务关联');
     for (const secret of [noticeLease, noticeOffer, fixtureContinuation, 'exitCode', 'attemptId', 'mountId']) {
-      assert.ok(!item.text.includes(secret));
+      assert.ok(!JSON.stringify(message.params.content).includes(secret));
     }
     if (ack === undefined) host.expireTimer(25_000);
     else host.receive({ id: message.id, result: ack });
@@ -890,20 +1288,24 @@ test('progress v2 sends one scoped automatic request only after a correlated gra
     assert.equal(messagesSent(host).length, 1);
     assert.equal(noticeCalls(host).length, 2);
     assert.equal(host.timerCount(60_000), 0);
-    assert.equal(host.nodes.get('messageRefresh').disabled, false);
+    assert.equal(host.nodes.get('messageRefreshArea').hidden, true);
+    assert.equal(host.nodes.get('noticeStatus').hidden, false);
+    assert.equal(host.nodes.get('viewResult').hidden, ack?.isError !== true);
+    assert.equal(host.nodes.get('refresh').disabled, false);
   }
 });
 
 for (const status of ['inProgress', 'interrupted']) {
-  test('manual v2 card and remount keep the gap warning separate for ' + status, async t => {
+  test('manual v2 card and remount leave window diagnostics out of ' + status, async t => {
     const opening = noticeFacts({ status, notices: ['gap'] });
     for (const result of [opening, { content: [{ type: 'text', text: JSON.stringify(opening.structuredContent) }] }]) {
-      const host = await mountProgress(t, result, noticeCapabilities, false, undefined, true);
+      const host = await mountProgress(t, result, chatCapabilities, false, undefined, true);
       host.selectLanguage('en');
-      assert.equal(noticeText(host), 'No automatic candidate in this card. Report manually in chat.');
+      assert.equal(host.nodes.get('noticeStatus').hidden, true);
       const detail = status === 'interrupted' ? { verification: { exitCode: 0 } } : {};
       await respondToCard(host, noticeFacts({ status, notices: ['gap'], ...detail }));
-      assert.match(host.nodes.get('alerts').textContent, /event window has a gap/i);
+      assert.equal(host.nodes.get('warning').hidden, true);
+      assert.equal(host.nodes.get('planStatus').textContent, 'Steps unverified');
       if (status === 'interrupted') {
         assert.equal(host.nodes.get('status').textContent, 'Interrupted');
         assert.match(host.nodes.get('advice').textContent, /may still be running/);
@@ -911,8 +1313,7 @@ for (const status of ['inProgress', 'interrupted']) {
       }
       assert.doesNotMatch(noticeText(host), /registration|skipped|unavailable/i);
       host.selectLanguage('zh-CN');
-      assert.match(noticeText(host), /未收到自动汇报候选/);
-      assert.doesNotMatch(noticeText(host), /登记/);
+      assert.equal(host.nodes.get('planStatus').textContent, '步骤待核实');
       assert.equal(host.nodes.get('refresh').disabled, false);
       assert.equal(noticeCalls(host).length, 0);
       assert.equal(messagesSent(host).length, 0);
@@ -920,18 +1321,16 @@ for (const status of ['inProgress', 'interrupted']) {
   });
 }
 
-test('requested v2 card without a candidate explains missing evidence without attempting registration', async t => {
-  for (const [facts, reason] of [
-    [{ notices: ['gap'] }, /无法核实事件缺口/],
-    [{ notices: ['gap', 'eventTruncated'] }, /截断/],
-    [{ waiting: 'userInput' }, /未决原生交互/],
-    [{}, /未收到自动汇报候选/]
-  ]) {
+test('requested v2 card without a candidate falls back to one manual request', async t => {
+  for (const facts of [{ notices: ['gap'] }, { notices: ['gap', 'eventTruncated'] }, { waiting: 'userInput' }, {}]) {
     const initial = noticeFacts({ ...facts, autoReportRequested: true });
-    const host = await mountProgress(t, initial, noticeCapabilities, false, undefined, true);
+    const host = await mountProgress(t, initial, chatCapabilities, false, undefined, true);
     await respondToCard(host, noticeFacts());
-    assert.match(noticeText(host), reason);
-    assert.match(noticeText(host), /手动/);
+    assert.equal(host.nodes.get('noticeStatus').hidden, true);
+    await noticeCycle(host, { status: 'completed' });
+    assert.equal(noticeText(host), '自动汇报不可用。');
+    assert.equal(host.nodes.get('viewResult').hidden, false);
+    assert.equal(host.nodes.get('messageRefreshArea').hidden, true);
     assert.equal(noticeCalls(host).length, 0);
     assert.equal(messagesSent(host).length, 0);
   }
@@ -941,51 +1340,90 @@ for (const phase of ['open', 'first read']) {
   test('report prefix proof gates registration at ' + phase, async t => {
     for (const [eligible, extra] of [
       [true, {}], [false, { reportPrefixVerified: undefined }], [false, { reportPrefixVerified: 1 }],
-      [false, { notices: ['gap', 'eventMore'] }], [false, { notices: ['gap', 'eventTruncated'] }],
+      [false, { notices: ['gap', 'eventMore'] }], [true, { notices: ['gap', 'eventTruncated'] }],
+      [false, { notices: ['gap', 'eventTruncated'], reportPrefixVerified: undefined }],
       [false, { notices: ['gap', 'conflictingStatus'] }], [false, { notices: ['gap', 'unknown'] }],
       [false, { nativeError: true }], [false, { waiting: 'userInput' }], [false, { pendingApprovals: 1 }],
-      [false, { activeTurnVerified: false }], [false, { status: 'completed' }]
+      [false, { activeTurnVerified: false }], [phase === 'first read', { status: 'completed' }]
     ]) {
       const gap = { notices: ['gap'], reportPrefixVerified: true, ...extra };
       if (gap.reportPrefixVerified === undefined) delete gap.reportPrefixVerified;
       const initial = noticeOpening();
       if (phase === 'open') Object.assign(initial.structuredContent, gap);
-      const host = await mountProgress(t, initial, noticeCapabilities, false, undefined, true);
+      const host = await mountProgress(t, initial, chatCapabilities, false, undefined, true);
       await respondToCard(host, noticeFacts(phase === 'open' ? {} : gap));
       assert.equal(noticeCalls(host).length, eligible ? 1 : 0, JSON.stringify(extra));
       assert.equal(messagesSent(host).length, 0);
+      if (phase === 'first read' && gap.notices.length === 1 && gap.notices[0] === 'gap' && gap.reportPrefixVerified !== true) {
+        host.expireTimer(250);
+        await uiTick();
+        await respondToCard(host, noticeFacts(gap));
+        assert.equal(noticeCalls(host).length, 0);
+        assert.equal(host.timerCount(250), 0);
+      }
       if (eligible) {
         assert.equal(noticeCalls(host)[0].params.arguments.operation, 'arm');
-        assert.match(noticeText(host), /历史/);
+        assert.equal(host.nodes.get('noticeStatus').hidden, true);
       } else if (!gap.reportPrefixVerified) {
-        assert.match(noticeText(host), /缺口.*手动/);
+        assert.equal(host.nodes.get('noticeStatus').hidden, true);
         assert.equal(host.nodes.get('refresh').disabled, false);
       }
     }
   });
 }
 
-test('automatic mode needs the v2 template, matching metadata, live activity, text support and no blockers', async t => {
-  const expected = { legacy: /^$/, manual: /未收到自动汇报候选/, missing: /登记元数据/, version: /候选信息无效/,
-    ref: /登记元数据/, 'no text': /缺少所需能力/, 'arm timeout': /登记结果未知/ };
-  for (const mode of ['legacy', 'manual', 'missing', 'version', 'ref', 'no text', 'terminal', 'pending', 'error', 'arm timeout']) {
+test('automatic mode needs the v2 template, matching metadata, live activity, extended messaging and no blockers', async t => {
+  for (const mode of ['legacy', 'manual', 'missing', 'version', 'ref', 'no text', 'no capabilities', 'unverified terminal', 'pending', 'error', 'arm timeout']) {
     const initial = mode === 'manual' ? noticeFacts() : noticeOpening();
     if (mode === 'missing') delete initial._meta;
     if (mode === 'version') initial.structuredContent.report.version = 2;
     if (mode === 'ref') initial._meta['codexBridge/reportOffer'].ref = webcrypto.randomUUID();
-    const host = await mountProgress(t, initial, mode === 'no text' ? {} : noticeCapabilities, false, undefined, mode !== 'legacy');
-    await respondToCard(host, noticeFacts(mode === 'terminal' ? { status: 'completed' } :
+    const capabilities = mode === 'no text' ? { experimental: chatCapabilities.experimental } :
+      mode === 'no capabilities' ? {} : chatCapabilities;
+    const host = await mountProgress(t, initial, capabilities, false, undefined, mode !== 'legacy');
+    await respondToCard(host, noticeFacts(mode === 'unverified terminal' ? { status: 'completed', terminalUnconfirmed: true } :
       mode === 'pending' ? { waiting: 'userInput' } : mode === 'error' ? { nativeError: true } : {}));
     if (mode === 'arm timeout') { host.expireTimer(25_000); await uiTick(); }
     assert.equal(host.nodes.get('status').getAttribute('data-mount-stage'), 'first-read-applied');
-    assert.match(noticeText(host), expected[mode] ?? /未发起登记.*活动状态或安全条件/);
+    assert.equal(host.nodes.get('noticeStatus').hidden, true);
     assert.equal(noticeCalls(host).length, mode === 'arm timeout' ? 1 : 0);
     assert.equal(messagesSent(host).length, 0);
     assert.equal(host.nodes.get('refresh').disabled, false);
   }
 });
 
-test('progress v2 shows only validated registration and claim outcomes without leaking replies or retrying', async t => {
+test('automatic mode needs both messaging capabilities before an offer can arm or recover', async t => {
+  const invalidCapabilities = [
+    legacyMessageCapabilities,
+    { ...legacyMessageCapabilities, experimental: {} },
+    ...[true, null, []].map(value => ({ ...legacyMessageCapabilities, experimental: { 'openai/message': value } })),
+    { ...chatCapabilities, message: { text: true } }
+  ];
+  for (const capabilities of invalidCapabilities) {
+    const opening = noticeOpening();
+    const host = await mountProgress(t, opening, capabilities, false, undefined, true);
+    await respondToCard(host, noticeFacts());
+    assert.equal(noticeCalls(host).length, 0, JSON.stringify(capabilities));
+
+    const firstRead = latestRequest(host);
+    host.setVisibility('hidden');
+    host.setOnline(false);
+    host.setOnline(true);
+    host.setVisibility('visible');
+    const recoveryRead = latestRequest(host);
+    assert.notEqual(recoveryRead.id, firstRead.id);
+    assert.equal(recoveryRead.params.name, 'codex_progress_read');
+    host.receive(progressNotification(opening));
+    await respondToCard(host, noticeFacts({ status: 'completed', cursor: 'end' }));
+    assert.equal(host.nodes.get('status').textContent, '已完成');
+    assert.equal(host.nodes.get('refresh').disabled, false);
+    assert.equal(host.nodes.get('viewResult').hidden, true);
+    assert.equal(noticeCalls(host).length, 0);
+    assert.equal(messagesSent(host).length, 0);
+  }
+});
+
+test('progress v2 keeps uncertain or occupied claims read-only without exposing control replies or retrying', async t => {
   const suppressed = reason => controlReply({ version: 1, state: 'suppressed', reason });
   const mismatch = suppressed('expired');
   mismatch.content[0].text = '{}';
@@ -995,112 +1433,126 @@ test('progress v2 shows only validated registration and claim outcomes without l
   const invalidRequest = rejected({ code: 'requestRejected', message: 'Invalid progress report operation' });
   const mixed = rejected(ownerError);
   mixed.content = invalidRequest.content;
-  for (const [operation, reply, expected, english] of [
+  for (const [operation, reply, claimUnknown = false] of [
     // The RPC id matches, but an error body must not identify a different mount.
-    ['claim', rejected(ownerError, { mountId: noticeRef }), /发送许可结果未知/, /Send permission unknown/],
-    ['arm', suppressed('expired'), /登记未获准.*资格已过期/],
-    ['arm', suppressed('alreadyArmed'), /登记未获准.*登记资格已被占用/],
-    ['arm', suppressed('unavailable'), /登记未获准.*资格暂不可用/],
-    ['arm', suppressed('notEligible'), /登记未获准.*不符合资格/],
-    ['arm', suppressed('alreadyClaimed'), /登记未获准.*占用或消费/],
-    ['arm', suppressed('pendingInteraction'), /登记未获准.*未决原生交互/],
-    ['arm', suppressed('unverifiedTerminal'), /登记结果未知/, /Registration outcome unknown/],
-    ['arm', refusal, /登记未获准.*作用域核对未通过/],
-    ['arm', invalidRequest, /登记未获准.*请求被拒绝/],
-    ['arm', rejected({ code: 'scopeRejected' }), /登记结果未知/],
-    ['arm', rejected({ ...ownerError, message: 42 }), /登记结果未知/],
-    ['arm', rejected({ ...ownerError, code: ['scopeRejected'] }), /登记结果未知/],
-    ['arm', rejected(null), /登记结果未知/],
-    ['arm', mismatch, /登记结果未知/],
-    ['arm', null, /未能核实登记凭证/],
-    ['claim', suppressed('pendingInteraction'), /发送许可未获准.*未决原生交互/],
-    ['claim', suppressed('unverifiedTerminal'), /发送许可未获准.*终态未核实/],
-    ['claim', suppressed('alreadyClaimed'), /发送许可未获准.*占用或消费/],
-    ['claim', suppressed('notEligible'), /发送许可未获准.*不符合资格/],
-    ['claim', suppressed('expired'), /发送许可未获准.*资格已过期/],
-    ['claim', suppressed('alreadyArmed'), /发送许可结果未知/],
-    ['claim', suppressed('unavailable'), /发送许可结果未知/],
-    ['claim', rejected(ownerError), /发送许可未获准.*作用域核对未通过/, /Send permission declined.*Scope rejected/],
-    ['claim', invalidRequest, /发送许可未获准.*请求被拒绝/],
-    ['claim', rejected({ ...ownerError, attemptId: noticeRef }), /发送许可结果未知/],
-    ['claim', rejected({ code: 'bridgeError', message: noticeLease }), /发送许可结果未知/],
-    ['claim', mixed, /发送许可结果未知/],
-    ['claim', suppressed(noticeLease), /发送许可结果未知/],
-    ['claim', suppressed('__proto__'), /发送许可结果未知/]
+    ['claim', rejected(ownerError, { mountId: noticeRef }), true],
+    ['arm', suppressed('expired')],
+    ['arm', suppressed('alreadyArmed'), true],
+    ['arm', suppressed('unavailable')],
+    ['arm', suppressed('notEligible')],
+    ['arm', suppressed('alreadyClaimed'), true],
+    ['arm', suppressed('pendingInteraction')],
+    ['arm', suppressed('unverifiedTerminal')],
+    ['arm', refusal],
+    ['arm', invalidRequest],
+    ['arm', rejected({ code: 'scopeRejected' })],
+    ['arm', rejected({ ...ownerError, message: 42 })],
+    ['arm', rejected({ ...ownerError, code: ['scopeRejected'] })],
+    ['arm', rejected(null)],
+    ['arm', mismatch],
+    ['arm', null],
+    ['claim', suppressed('pendingInteraction')],
+    ['claim', suppressed('unverifiedTerminal')],
+    ['claim', suppressed('alreadyClaimed'), true],
+    ['claim', suppressed('notEligible')],
+    ['claim', suppressed('expired')],
+    ['claim', suppressed('alreadyArmed'), true],
+    ['claim', suppressed('unavailable'), true],
+    ['claim', rejected(ownerError)],
+    ['claim', invalidRequest],
+    ['claim', rejected({ ...ownerError, attemptId: noticeRef }), true],
+    ['claim', rejected({ code: 'bridgeError', message: noticeLease }), true],
+    ['claim', mixed, true],
+    ['claim', suppressed(noticeLease), true],
+    ['claim', suppressed('__proto__'), true]
   ]) {
     const arm = operation === 'arm';
-    const host = arm ? await mountProgress(t, noticeOpening(), noticeCapabilities, false, undefined, true)
+    const host = arm ? await mountProgress(t, noticeOpening(), chatCapabilities, false, undefined, true)
       : (await requestGrant(t)).host;
     if (arm) await respondToCard(host, noticeFacts());
     const { id, params } = latestRequest(host);
     assert.equal(params.arguments.operation, operation);
     await respondToCard(host, reply ?? controlReply({ version: 1, ref: noticeRef, mountId: params.arguments.mountId, state: 'armed' }));
-    const observed = noticeText(host);
-    assert.match(observed, expected);
-    if (english) {
-      host.selectLanguage('en');
-      assert.match(noticeText(host), english);
-      assert.ok(!noticeText(host).includes(ownerError.message));
-      host.selectLanguage('zh-CN');
-    }
-    for (const raw of [noticeLease, noticeOffer, noticeRef, fixtureContinuation, '__proto__', ownerError.message,
-      invalidRequest.structuredContent.error.message]) assert.ok(!observed.includes(raw));
     host.receive({ id, result: suppressed('expired') });
     if (arm) await noticeCycle(host, { status: 'completed' });
-    assert.equal(noticeText(host), observed);
+    const feedback = () => claimUnknown ? host.nodes.get('actionStatus').textContent : noticeText(host);
+    for (const [locale, copy] of [
+      ['zh-CN', claimUnknown ? '汇报状态待核实，请只读核对。' : '自动汇报不可用。'],
+      ['en', claimUnknown ? 'Report status unverified. Check without resending.' : 'Automatic reporting unavailable.']
+    ]) {
+      host.selectLanguage(locale);
+      assert.equal(feedback(), copy);
+      for (const raw of [noticeLease, noticeOffer, noticeRef, fixtureContinuation, '__proto__', ownerError.message,
+        invalidRequest.structuredContent.error.message]) assert.ok(!feedback().includes(raw));
+    }
+    assert.equal(host.nodes.get('viewResult').hidden, claimUnknown);
+    if (claimUnknown) await host.click('viewResult');
     assert.equal(noticeCalls(host).length, arm ? 1 : 2);
     assert.deepEqual(noticeCalls(host).map(call => call.params.arguments.operation), arm ? ['arm'] : ['arm', 'claim']);
     assert.equal(messagesSent(host).length, 0);
-    assert.equal(host.nodes.get('messageRefresh').disabled, false);
+    assert.equal(host.nodes.get('refresh').disabled, false);
+    assert.equal(host.nodes.get('messageRefreshArea').hidden, true);
   }
 });
 
-test('visible timers require a fresh active read after even a short hidden period', async t => {
+test('a fresh visible read after hiding may confirm the original terminal', async t => {
   for (const first of ['completed', 'inProgress']) {
     const host = await registeredCard(t);
     host.setVisibility('hidden');
     host.setVisibility('visible');
     await noticeCycle(host, { status: first });
-    assert.equal(noticeCalls(host).length, 1);
     assert.equal(messagesSent(host).length, 0);
-    if (first === 'completed') {
-      assert.equal(host.timerCount(60_000), 0);
-      assert.match(noticeText(host), /已登记.*未申请发送许可/);
-    } else {
+    if (first === 'inProgress') {
+      assert.equal(noticeCalls(host).length, 1);
       await noticeCycle(host, { status: 'completed' });
-      assert.equal(noticeCalls(host).length, 2);
-      assert.equal(latestRequest(host).params.arguments.operation, 'claim');
-      host.expireTimer(25_000);
-      await uiTick();
-      assert.match(noticeText(host), /发送许可结果未知/);
-      assert.equal(messagesSent(host).length, 0);
-      assert.equal(host.timerCount(60_000), 0);
     }
+    assert.equal(noticeCalls(host).length, 2);
+    assert.equal(latestRequest(host).params.arguments.operation, 'claim');
+    host.expireTimer(25_000);
+    await uiTick();
+    assert.equal(host.nodes.get('actionStatus').textContent, '汇报状态待核实，请只读核对。');
+    assert.equal(host.nodes.get('viewResult').hidden, true);
+    assert.equal(messagesSent(host).length, 0);
+    assert.equal(host.timerCount(60_000), 0);
   }
 });
 
-test('manual, hidden, late and conflicting progress never trigger a claim, verified new cycles still can', async t => {
-  for (const mode of ['manual', 'hidden', 'late', 'failed', 'interrupted', 'conflict', 'waiting']) {
+test('only a matching automatic check can claim after manual refresh, late wake or a native wait', async t => {
+  for (const mode of ['manual', 'hidden', 'late', 'conflict', 'approval', 'userInput', 'form']) {
     const host = await registeredCard(t);
     if (mode === 'manual') {
       host.click('messageRefresh');
-      assert.match(latestRequest(host).params.content[0].text, /refreshProgress/);
+      assertChatMessage(latestRequest(host), '请汇报这项任务的进度。',
+        { version: 1, action: 'refreshProgress', scope: boundProgressScope });
       await respondToCard(host, {});
       host.click('refresh');
       assert.equal(latestRequest(host).params.name, 'codex_progress_read');
       await respondToCard(host, noticeFacts({ status: 'completed' }));
+      assert.equal(noticeCalls(host).length, 1);
+      await noticeCycle(host, { status: 'completed' }, 250, 250);
     } else if (mode === 'hidden') {
       host.setVisibility('hidden');
       host.advanceTime(65_000);
       host.setVisibility('visible');
       await respondToCard(host, noticeFacts({ status: 'completed' }));
+    } else if (mode === 'late' || mode === 'conflict') {
+      await noticeCycle(host, { status: 'completed', notices: mode === 'conflict' ? ['conflictingStatus'] : [] },
+        mode === 'late' ? 120_000 : 60_000);
     } else {
-      await noticeCycle(host, mode === 'waiting' ? { waiting: 'approval', pendingApprovals: 1 } :
-        { status: ['failed', 'interrupted'].includes(mode) ? mode : 'completed',
-          notices: mode === 'conflict' ? ['conflictingStatus'] : [] }, mode === 'late' ? 120_000 : 60_000);
+      await noticeCycle(host, { waiting: mode, pendingApprovals: mode === 'userInput' ? 0 : 1 });
+      assert.equal(noticeCalls(host).length, 1);
+      assert.equal(host.nodes.get('noticeStatus').hidden, true);
+      await noticeCycle(host, { status: 'completed' });
     }
-    assert.equal(noticeCalls(host).length, 1);
+    assert.equal(noticeCalls(host).length, mode === 'conflict' ? 1 : 2);
     assert.equal(messagesSent(host).length, mode === 'manual' ? 1 : 0);
+    if (mode !== 'conflict') {
+      const { arguments: { attemptId, mountId, lease } } = latestRequest(host).params;
+      assert.equal(mountId, noticeCalls(host)[0].params.arguments.mountId);
+      assert.equal(lease, noticeLease);
+      await respondToCard(host, controlReply({ version: 1, ref: noticeRef, attemptId, mountId, state: 'granted', terminal: 'completed' }));
+      assert.equal(messagesSent(host).length, mode === 'manual' ? 2 : 1);
+    }
   }
   const host = await registeredCard(t);
   host.setVisibility('hidden');
@@ -1114,11 +1566,52 @@ test('manual, hidden, late and conflicting progress never trigger a claim, verif
   assert.equal(messagesSent(host).length, 0);
 });
 
+test('failed and interrupted cards request the original result only after a matching terminal grant', async t => {
+  for (const status of ['failed', 'interrupted']) {
+    for (const matching of [true, false]) {
+      const host = await registeredCard(t);
+      host.selectLanguage('en');
+      await noticeCycle(host, { status: 'inProgress', nativeError: true });
+      assert.equal(noticeCalls(host).length, 1);
+      await noticeCycle(host, { status, nativeError: status === 'failed', verification: { exitCode: 7 } });
+      const { attemptId, mountId } = latestRequest(host).params.arguments;
+      assert.equal(latestRequest(host).params.arguments.operation, 'claim');
+      await respondToCard(host, controlReply({ version: 1, ref: noticeRef, attemptId, mountId,
+        state: 'granted', terminal: matching ? status : 'completed' }));
+      assert.equal(messagesSent(host).length, matching ? 1 : 0);
+      assert.equal(noticeCalls(host).length, 2);
+      if (matching) {
+        assertChatMessage(latestRequest(host), 'Please report how this task ended.',
+          { version: 1, action: 'reportCompletedTurn', scope: boundProgressScope, ref: noticeRef }, 'Task context');
+        await respondToCard(host, {});
+        assert.match(noticeText(host), /^Report requested\.$/);
+      }
+    }
+  }
+});
+
+test('a visibility change during a read leaves terminal reporting for a new visible read', async t => {
+  const host = await registeredCard(t);
+  host.advanceTime(60_000);
+  host.expireTimer(60_000);
+  assert.equal(latestRequest(host).params.name, 'codex_progress_read');
+  host.setVisibility('hidden');
+  await respondToCard(host, noticeFacts({ status: 'completed' }));
+  assert.equal(noticeCalls(host).length, 1);
+  assert.equal(host.timerCount(60_000), 0);
+  host.advanceTime(65_000);
+  host.setVisibility('visible');
+  assert.equal(latestRequest(host).params.name, 'codex_progress_read');
+  await respondToCard(host, noticeFacts({ status: 'completed' }));
+  assert.equal(noticeCalls(host).length, 2);
+  assert.equal(messagesSent(host).length, 0);
+});
+
 test('a read response queued before the timeout callback must still meet both notice deadlines', async t => {
   for (const initial of [true, false]) {
     for (const [wall, tick] of [[25_001, 25_001], [25_000, 1], [1, 25_000], [-1, 1], [1, -1], [1, NaN]]) {
       const host = initial
-        ? await mountProgress(t, noticeOpening(), noticeCapabilities, false, undefined, true)
+        ? await mountProgress(t, noticeOpening(), chatCapabilities, false, undefined, true)
         : await registeredCard(t);
       if (!initial) {
         host.advanceTime(60_000);
@@ -1130,10 +1623,12 @@ test('a read response queued before the timeout callback must still meet both no
       assert.equal(host.timerCount(25_000), 1);
       await respondToCard(host, noticeFacts({ status: initial ? 'inProgress' : 'completed' }));
       assert.equal(host.timerCount(25_000), 0);
-      assert.match(host.nodes.get('noticeStatus').textContent, /自动汇报不可用/);
+      assert.equal(host.nodes.get('noticeStatus').hidden, initial);
+      if (!initial) assert.equal(noticeText(host), '自动汇报不可用。');
       assert.equal(host.nodes.get('status').textContent, initial ? '执行中' : '已完成');
       assert.equal(host.nodes.get('refresh').disabled, false);
-      assert.equal(host.nodes.get('messageRefresh').disabled, false);
+      assert.equal(host.nodes.get('messageRefreshArea').hidden, !initial);
+      if (!initial) assert.equal(host.nodes.get('viewResult').hidden, false);
       if (initial) await noticeCycle(host, { status: 'completed' });
       assert.deepEqual(noticeCalls(host).map(m => m.params.arguments.operation), initial ? [] : ['arm']);
       assert.equal(messagesSent(host).length, 0);
@@ -1151,10 +1646,10 @@ test('a visible cycle rounds up both remaining times and waits once for a slight
   assert.equal(resumed.timerCount(59_999), 0);
   assert.equal(resumed.timerCount(60_000), 1);
   await noticeCycle(resumed, { status: 'completed' });
-  assert.equal(noticeCalls(resumed).length, 1);
+  assert.equal(noticeCalls(resumed).length, 2);
   assert.equal(messagesSent(resumed).length, 0);
 
-  for (const [wallDelay, early, allowed] of [[0, 0.4, true], [0, 2, true], [4999, 0.4, false]]) {
+  for (const [wallDelay, early] of [[0, 0.4], [0, 2], [4999, 0.4]]) {
     const host = await registeredCard(t);
     const count = host.sent.length;
     const wait = Math.ceil(early);
@@ -1170,7 +1665,7 @@ test('a visible cycle rounds up both remaining times and waits once for a slight
     assert.equal(host.sent.length, count + 1);
     assert.equal(latestRequest(host).params.name, 'codex_progress_read');
     await respondToCard(host, noticeFacts({ status: 'completed' }));
-    assert.deepEqual(noticeCalls(host).map(m => m.params.arguments.operation), allowed ? ['arm', 'claim'] : ['arm']);
+    assert.deepEqual(noticeCalls(host).map(m => m.params.arguments.operation), ['arm', 'claim']);
     assert.equal(messagesSent(host).length, 0);
   }
 });
@@ -1199,26 +1694,26 @@ test('an armed timer still early after one wait or outside tolerance skips the r
     assert.deepEqual(noticeCalls(host).map(m => m.params.arguments.operation), ['arm']);
     assert.equal(messagesSent(host).length, 0);
 
-    // A completion during the gap cannot trigger a catch-up notice.
+    // The next regular read can confirm the original Turn.
     await noticeCycle(host, { status: nextStatus });
     assert.equal(host.sent.length, count + 1);
-    assert.equal(noticeCalls(host).length, 1);
     if (nextStatus === 'inProgress') {
+      assert.equal(noticeCalls(host).length, 1);
       await noticeCycle(host, { status: 'completed' });
-      assert.deepEqual(noticeCalls(host).map(m => m.params.arguments.operation), ['arm', 'claim']);
     }
+    assert.deepEqual(noticeCalls(host).map(m => m.params.arguments.operation), ['arm', 'claim']);
     assert.equal(host.timerCount(60_000), 0);
     assert.equal(messagesSent(host).length, 0);
   }
 });
 
-test('only cycles less than five seconds late on both clocks may claim', async t => {
-  for (const [wall, tick, allowed] of [[0, 0, true], [4999, 4999.9, true], [5000, 4999, false], [4999, 5000, false]]) {
+test('late visible cycles may check the terminal with a fresh bounded request', async t => {
+  for (const [wall, tick] of [[0, 0], [4999, 4999.9], [5000, 4999], [4999, 5000]]) {
     const host = await registeredCard(t);
     host.adjustWallTime(wall);
     host.adjustMonotonicTime(tick);
     await noticeCycle(host, { status: 'completed' });
-    assert.deepEqual(noticeCalls(host).map(m => m.params.arguments.operation), allowed ? ['arm', 'claim'] : ['arm']);
+    assert.deepEqual(noticeCalls(host).map(m => m.params.arguments.operation), ['arm', 'claim']);
     assert.equal(messagesSent(host).length, 0);
     assert.equal(host.timerCount(60_000), 0);
   }
@@ -1228,7 +1723,7 @@ test('a lost, replaced or late progress grant cannot send or retry', async t => 
   for (const reason of ['hidden', 'teardown', 'timeout', 'late', 'manual', 'different owner', 'different attempt', 'mixed content', 'suppressed']) {
     const { host, grant, id } = await requestGrant(t);
     if (reason === 'hidden') { host.setVisibility('hidden'); host.setVisibility('visible'); }
-    if (reason === 'manual') host.click('messageRefresh');
+    if (reason === 'manual') host.click('refresh');
     if (reason === 'teardown') host.receive({ method: 'ui/resource-teardown', id: 'closing' });
     if (reason === 'timeout') host.expireTimer(25_000);
     if (reason === 'late') host.advanceTime(25_001);
@@ -1244,7 +1739,7 @@ test('a lost, replaced or late progress grant cannot send or retry', async t => 
     await uiTick();
     assert.equal(messagesSent(host).length, 0);
     assert.equal(noticeCalls(host).length, 2);
-    if (reason !== 'teardown') assert.equal(host.nodes.get('messageRefresh').disabled, false);
+    if (reason !== 'teardown') assert.equal(host.nodes.get('refresh').disabled, false);
   }
 });
 
@@ -1266,7 +1761,7 @@ test('a remounted progress card checks the original Turn once before exposing ac
   const initial = progressResult({ plan: progressIntentPlan, elapsedMsAtRead: 7000 });
   const completed = progressResult({ status: 'completed', durationMs: 4200, durationSource: 'native' });
   for (const hidden of [false, true]) {
-    const host = await mountProgress(t, initial, { message: { text: {} } }, hidden);
+    const host = await mountProgress(t, initial, chatCapabilities, hidden);
     const n = key => host.nodes.get(key);
     assert.match(n('alerts').textContent, /历史快照.*当前状态未核实/);
     assert.notEqual(n('status').textContent, '执行中');
@@ -1309,7 +1804,7 @@ test('a remounted progress card checks the original Turn once before exposing ac
 
 test('terminal snapshots require a read even when hidden and never authorize stale follow-ups', async t => {
   const initial = progressResult({ status: 'completed', durationMs: 4500, durationSource: 'native', plan: progressIntentPlan });
-  const host = await mountProgress(t, initial, { message: { text: {} } }, true);
+  const host = await mountProgress(t, initial, chatCapabilities, true);
   const n = key => host.nodes.get(key);
   assert.match(n('alerts').textContent, /历史快照.*已完成/);
   assert.equal(n('elapsed').textContent, '4.5 秒');
@@ -1324,7 +1819,7 @@ test('terminal snapshots require a read even when hidden and never authorize sta
   assert.equal(n('elapsed').textContent, '4.5 秒');
   assert.equal(host.timerCount(60000), 0);
   await refreshProgressCard(host, { waiting: 'approval' });
-  assert.equal(n('status').textContent, '状态未知');
+  assert.equal(n('status').textContent, '状态待核实');
   assert.equal(host.timerCount(60000), 0);
   assert.match(n('elapsedLabel').textContent, /历史耗时.*已完成/);
   assert.equal(n('elapsed').textContent, '4.5 秒');
@@ -1340,16 +1835,16 @@ test('terminal snapshots require a read even when hidden and never authorize sta
 test('a terminal conflict on the first read stops scheduling but keeps manual reconciliation', async t => {
   const initial = progressResult({ status: 'completed', durationMs: 4500, durationSource: 'native', plan: progressIntentPlan });
   for (const reply of [{ status: 'failed' }, { status: 'unknown', notices: ['conflictingStatus'] }]) {
-    const host = await mountProgress(t, initial, { message: { text: {} } });
+    const host = await mountProgress(t, initial, chatCapabilities);
     const n = key => host.nodes.get(key);
     host.receive({ id: host.sent[2].message.id, result: progressResult({ ...reply, cursor: 'conflict' }) });
     await uiTick();
     const checkConflict = () => {
-      assert.equal(n('status').textContent, '状态未知');
+      assert.equal(n('status').textContent, '状态待核实');
       assert.match(n('alerts').textContent, /终态不一致/);
       assert.equal(n('elapsedRow').hidden, true);
       assert.equal(n('terminalHistory').hidden, true);
-      assert.equal(n('autoRefresh').hidden, true);
+      assert.equal(host.nodes.has('autoRefresh'), false);
       assert.equal(host.timerCount(60000), 0);
       assert.equal(n('refresh').disabled, false);
       assert.equal(n('inspect').hidden, false);
@@ -1391,7 +1886,7 @@ test('scheduled reads drain conflict pages and still recheck a provisional termi
     { name: 'codex_progress_read', arguments: { ...boundProgressScope, cursor: 'unread', continuation: fixtureContinuation } });
   host.receive({ id: message.id, result: progressResult(conflict) });
   await uiTick();
-  assert.equal(host.nodes.get('status').textContent, '状态未知');
+  assert.equal(host.nodes.get('status').textContent, '状态待核实');
   assert.equal(host.timerCount(60000), 0);
   host.hide();
 
@@ -1411,17 +1906,17 @@ test('scheduled reads drain conflict pages and still recheck a provisional termi
   pending.hide();
 });
 
-test('failed or unverifiable first checks keep the snapshot read-only until a bound retry', async t => {
+test('progress failed or unverifiable first checks keep the snapshot read-only until a bound retry', async t => {
   const initial = progressResult({ waiting: 'approval' });
   const legacy = progressResult();
   delete legacy.structuredContent.activeTurnVerified;
   for (const [reply, reason] of [
-    [null, /超时/], [{ error: { code: -32601 } }, /不支持进度刷新/],
-    [{ result: { isError: true, structuredContent: { state: 'error', error: { message: 'Native connection not ready' } } } }, /原生连接不可用/],
+    [null, /已暂停自动刷新/], [{ error: { code: -32601 } }, /不支持进度刷新/],
+    [{ result: { isError: true, structuredContent: { state: 'error', error: { message: 'Native connection not ready' } } } }, /已暂停自动刷新/],
     [{ result: legacy }, /当前状态未核实/],
     [{ result: progressResult({ deviceId: 'c'.repeat(64) }) }, /接入不再匹配/]
   ]) {
-    const host = await mountProgress(t, initial, { message: { text: {} } });
+    const host = await mountProgress(t, initial, chatCapabilities);
     const n = key => host.nodes.get(key);
     assert.equal(n('waitHint').hidden, true);
     const { id } = host.sent[2].message;
@@ -1429,18 +1924,18 @@ test('failed or unverifiable first checks keep the snapshot read-only until a bo
     else host.expireTimer(25000);
     await uiTick();
     host.receive({ id, result: initial });
-    assert.match(n('alerts').textContent, reason);
+    assert.match(n('status').textContent + n('alerts').textContent, reason);
     assert.equal(n('lastRead').textContent, '尚无已核实的查询结果。');
     for (const key of ['handlePending', 'interrupt', 'interruptConfirm', 'supplement']) {
       assert.equal(n(key).hidden, true);
       await host.click(key);
     }
     assert.equal(host.sent.length, 3);
-    if (reply?.error) assert.equal(host.timerCount(60000), 0);
+    if (reply?.result !== legacy) assert.equal(host.timerCount(60000), 0);
     if (reply?.result?.structuredContent?.deviceId === 'c'.repeat(64)) {
       assert.equal(n('refresh').disabled, true);
     } else {
-      assert.equal(n('inspect').hidden, false);
+      assert.equal(n('inspect').hidden, reply?.result !== legacy);
       await refreshProgressCard(host, {});
       assert.equal(n('interrupt').hidden, false);
       await refreshProgressCard(host, { waiting: 'approval' });
@@ -1455,7 +1950,7 @@ test('mount checks only retry expired nonterminal checkpoints and retain the exa
     error: { code: 'scopeRejected', message: 'Progress continuation expired' } } };
   const task = { projectId: 'demo', taskKey: 'read', bindingRevision: 3 };
   for (const facts of [{}, { status: 'completed' }, { status: 'unknown', terminalUnconfirmed: true }]) {
-    const host = await mountProgress(t, progressResult({ ...facts, task }), { message: { text: {} } });
+    const host = await mountProgress(t, progressResult({ ...facts, task }), chatCapabilities);
     const first = host.sent[2].message;
     assert.deepEqual(JSON.parse(JSON.stringify(first.params.arguments)),
       { ...boundProgressScope, task, cursor: 'first-cursor', continuation: fixtureContinuation });
@@ -1490,7 +1985,7 @@ test('only an expired same-scope checkpoint retains the terminal snapshot withou
   const expired = rejection('Progress continuation expired');
   for (const result of [expired, rejection('Stale epoch'), rejection('Invalid progress continuation'),
     progressResult({ deviceId: 'c'.repeat(64) }), progressResult({ admissionGeneration: 'changed' })]) {
-    const host = await mountProgress(t, initial, { message: { text: {} } });
+    const host = await mountProgress(t, initial, chatCapabilities);
     const n = key => host.nodes.get(key);
     const { message } = host.sent[2];
     assert.deepEqual(JSON.parse(JSON.stringify(message.params)),
@@ -1499,16 +1994,17 @@ test('only an expired same-scope checkpoint retains the terminal snapshot withou
     await uiTick();
     assert.equal(n('status').textContent, '卡片已失效');
     assert.equal(n('lastRead').textContent, '尚无已核实的查询结果。');
-    for (const key of ['metrics', 'timing', 'planSection', 'details', 'verificationSection', 'acceptance']) {
+    for (const key of ['metrics', 'timing', 'planSection']) {
       assert.equal(n(key).hidden, result !== expired, key);
     }
+    assert.equal(n('verificationSection').hidden, true);
     if (result === expired) {
       assert.equal(n('warning').hidden, false);
       assert.match(n('alerts').textContent, /历史快照.*已完成.*历史读取已过期.*当前状态未核实/);
       assert.equal(n('elapsedRow').hidden, false);
       assert.match(n('elapsedLabel').textContent, /历史快照.*已完成/);
       assert.equal(n('elapsed').textContent, '4.5 秒');
-      assert.match(n('planLabel').textContent, /本轮步骤历史.*可能已过时/);
+      assert.match(n('planLabel').textContent, /本轮步骤历史.*步骤待核实/);
       assert.match(n('plan').textContent, /Confirm supported data fields/);
       assert.equal(n('planProgress').hidden, true);
       assert.match(n('verification').textContent, /此前观察到的命令退出码 0/);
@@ -1538,13 +2034,13 @@ test('only an expired same-scope checkpoint retains the terminal snapshot withou
   }
 });
 
-test('progress action intents require text capability, trusted clicks, and fixed admission scope', async t => {
+test('progress action intents require extended messaging, trusted clicks, and fixed admission scope', async t => {
   const deviceId = 'a'.repeat(64), admissionGeneration = 'generation-1';
   const facts = progressResult({ deviceId, admissionGeneration });
   const fallback = await openProgress(t, undefined, facts, { message: { image: {} } });
   assert.equal(fallback.nodes.get('supplement').hidden, true);
-  assert.match(fallback.nodes.get('actionStatus').textContent, /宿主/);
-  const host = await openProgress(t, undefined, facts, { message: { text: {} } });
+  assert.match(fallback.nodes.get('actionStatus').textContent, /顶部刷新.*原任务/);
+  const host = await openProgress(t, undefined, facts, chatCapabilities);
   assert.equal(host.nodes.get('supplement').hidden, false);
   host.nodes.get('supplementText').value = 'Check the existing output';
   await host.click('supplement', false);
@@ -1558,14 +2054,14 @@ test('progress action intents require text capability, trusted clicks, and fixed
   const sent = host.click('supplementSend');
   const message = host.sent.at(-1).message;
   assert.equal(message.method, 'ui/message');
-  const [, encoded] = message.params.content[0].text.split('\n');
-  assert.deepEqual(JSON.parse(encoded), { action: 'supplement', scope: { ...progressScope, expectedDeviceId: deviceId,
-    expectedAdmissionGeneration: admissionGeneration }, instruction: 'Check the existing output' });
+  assertChatMessage(message, '请将以下补充指令转达给 Codex：\nCheck the existing output',
+    { version: 1, action: 'supplement', scope: { ...progressScope, expectedDeviceId: deviceId,
+      expectedAdmissionGeneration: admissionGeneration } });
   await host.click('supplementSend');
   assert.equal(host.sent.length, 4);
   host.receive({ id: message.id, result: {} });
   await sent;
-  assert.match(host.nodes.get('actionStatus').textContent, /宿主已收到意图/);
+  assert.match(host.nodes.get('actionStatus').textContent, /^已提交补充指令$/);
   await host.click('interrupt');
   assert.equal(host.sent.length, 4);
   assert.equal(host.nodes.get('interruptConfirm').hidden, false);
@@ -1574,7 +2070,8 @@ test('progress action intents require text capability, trusted clicks, and fixed
   assert.equal(host.sent.length, 4);
   await host.click('interrupt');
   const interrupt = host.click('interruptConfirm');
-  assert.match(host.sent.at(-1).message.params.content[0].text, /"action":"interrupt"/);
+  assertChatMessage(latestRequest(host), '请中断这项任务。', { version: 1, action: 'interrupt',
+    scope: { ...progressScope, expectedDeviceId: deviceId, expectedAdmissionGeneration: admissionGeneration } });
   host.expireTimer(25000);
   await interrupt;
   assert.equal(host.sent.length, 5);
@@ -1594,52 +2091,120 @@ test('progress action intents require text capability, trusted clicks, and fixed
 
 test('progress actions expose pending, terminal and read-only recovery without direct native writes', async t => {
   const scoped = { deviceId: 'a'.repeat(64), admissionGeneration: 'generation-1' };
-  const capabilities = { message: { text: {} } };
-  for (const [facts, button] of [
-    [{ waiting: 'approval' }, 'handlePending'], [{ status: 'completed' }, 'viewResult'],
-    [{ status: 'interrupted' }, 'continueTask'], [{ status: 'failed' }, 'inspectFailure'],
-    [{ status: 'unknown', notices: ['threadFault'] }, 'inspect']
+  const capabilities = chatCapabilities;
+  for (const [facts, button, english, chinese] of [
+    [{ waiting: 'approval' }, 'handlePending', 'Please check what needs my attention.', '请查看有哪些事项需要我处理。'],
+    [{ status: 'completed' }, 'viewResult', 'Please show the result of this task.', '请汇报这项任务的结果。'],
+    [{ status: 'interrupted' }, 'continueTask', 'Please check whether this task can continue.', '请确认这项任务能否继续。'],
+    [{ status: 'completed', plan: [{ step: 'Remaining', status: 'pending' }] }, 'nextStep',
+      'Please review the next step for this task.', '请确认这项任务的下一步。'],
+    [{ status: 'failed' }, 'viewResult', 'Please show the result of this task.', '请汇报这项任务的结果。'],
+    [{ nativeError: true }, 'inspectFailure', 'Please check what went wrong with this task.', '请查看这项任务失败或异常的原因。'],
+    [{ status: 'unknown', notices: ['threadFault'] }, 'inspect', 'Please check this task’s history.', '请查看这项任务的历史。']
   ]) {
-    const host = await openProgress(t, undefined, progressResult({ ...scoped, ...facts }), capabilities);
-    assert.equal(host.nodes.get(button).hidden, false);
-    assert.equal(host.nodes.get('supplement').hidden, true);
-    const sending = host.click(button);
-    const message = host.sent.at(-1).message;
-    assert.equal(message.method, 'ui/message');
-    host.receive({ id: 'close', method: 'ui/resource-teardown' });
-    await sending;
-    assert.deepEqual(host.sent.map(entry => entry.message.method), ['ui/initialize', 'ui/notifications/initialized', 'tools/call', 'ui/message', undefined]);
-    assert.equal(host.nodes.get(button).hidden, true);
+    for (const [language, visible] of [['en', english], ['zh-CN', chinese]]) {
+      const host = await openProgress(t, undefined, progressResult({ ...scoped, ...facts }), capabilities);
+      host.selectLanguage(language);
+      assert.equal(host.nodes.get(button).hidden, false);
+      assert.equal(host.nodes.get('supplement').hidden, true);
+      const sending = host.click(button);
+      assertChatMessage(latestRequest(host), visible, { version: 1, action: button === 'viewResult' ? 'refreshProgress' : button, scope: {
+        ...progressScope, expectedDeviceId: scoped.deviceId, expectedAdmissionGeneration: scoped.admissionGeneration
+      } });
+      host.receive({ id: 'close', method: 'ui/resource-teardown' });
+      await sending;
+      assert.deepEqual(host.sent.map(entry => entry.message.method), ['ui/initialize', 'ui/notifications/initialized', 'tools/call', 'ui/message', undefined]);
+      assert.equal(host.nodes.get(button).hidden, true);
+    }
   }
+});
+
+test('progress sends an English supplement verbatim and leaves native writes to the confirmation flow', async t => {
+  const host = await openProgress(t, undefined, noticeFacts(), chatCapabilities);
+  host.selectLanguage('en');
+  const instruction = 'Check the original log.\nAsk before running any command.';
+  await host.click('supplement');
+  host.nodes.get('supplementText').value = instruction;
+  const supplement = host.click('supplementSend');
+  assertChatMessage(latestRequest(host), 'Please pass this instruction to Codex:\n' + instruction,
+    { version: 1, action: 'supplement', scope: boundProgressScope });
+  await respondToCard(host, { isError: true });
+  await supplement;
+  assert.equal(host.nodes.get('supplementText').value, instruction);
+  await host.click('supplementCancel');
+  await host.click('interrupt');
+  assert.equal(messagesSent(host).length, 1);
+  const interruption = host.click('interruptConfirm');
+  assertChatMessage(latestRequest(host), 'Please interrupt this task.',
+    { version: 1, action: 'interrupt', scope: boundProgressScope });
+  await respondToCard(host, {});
+  await interruption;
+  assert.deepEqual(uiToolNames(host), ['codex_progress_read']);
+});
+
+test('progress chat scope stays with its own card and rejects a cross-card read or forged message', async t => {
+  const task = { projectId: 'fixture/project', taskKey: 'first', bindingRevision: 1 };
+  const first = noticeFacts({ task });
+  const other = noticeFacts({ task: { ...task, taskKey: 'other' }, scope: { ...progressScope, turnId: 'other' } });
+  const left = await openProgress(t, undefined, first, chatCapabilities);
+  const right = await openProgress(t, undefined, other, chatCapabilities);
+  const sending = left.click('messageRefresh');
+  const otherSending = right.click('messageRefresh');
+  const message = latestRequest(left);
+  assertChatMessage(message, '请汇报这项任务的进度。', { version: 1, action: 'refreshProgress', scope: boundProgressScope, task });
+  const otherMessage = latestRequest(right);
+  assertChatMessage(otherMessage, '请汇报这项任务的进度。', { version: 1, action: 'refreshProgress',
+    scope: { ...boundProgressScope, turnId: 'other' }, task: { ...task, taskKey: 'other' } });
+  right.receive(message);
+  right.receive(progressNotification(first));
+  right.receive({ id: otherMessage.id, result: {} }, { source: {} });
+  await respondToCard(left, {});
+  await sending;
+  assert.notEqual(right.nodes.get('messageRefreshStatus').textContent, left.nodes.get('messageRefreshStatus').textContent);
+  assert.equal(right.nodes.get('messageRefresh').disabled, true);
+  await respondToCard(right, {});
+  await otherSending;
+  const refreshing = right.click('refresh');
+  await respondToCard(right, { structuredContent: { ...other.structuredContent, task } });
+  await refreshing;
+  assert.equal(right.nodes.get('messageRefresh').disabled, true);
+  await right.click('messageRefresh');
+  assert.equal(messagesSent(right).length, 1);
+  assert.equal(messagesSent(left).length, 1);
 });
 
 test('view result requests only the original outcome and distinguishes ambiguous receipt from chat reporting', async t => {
   for (const locale of ['en', 'zh-CN']) {
-    const host = await openProgress(t, undefined, progressResult({ status: 'completed' }), noticeCapabilities);
+    const host = await openProgress(t, undefined, progressResult({ status: 'completed' }), chatCapabilities);
     host.selectLanguage(locale);
     const viewing = host.click('viewResult');
-    const [prompt, intent] = latestRequest(host).params.content[0].text.split('\n');
-    assert.deepEqual(JSON.parse(intent), { action: 'viewResult', scope: boundProgressScope });
-    assert.match(prompt, locale === 'en' ? /read-only.*final result.*exit codes.*no new work/i : /只读.*最终结果.*退出码.*不派发/);
+    assertChatMessage(latestRequest(host), locale === 'en' ? 'Please show the result of this task.' : '请汇报这项任务的结果。',
+      { version: 1, action: 'refreshProgress', scope: boundProgressScope });
     await respondToCard(host, { isError: false });
     await viewing;
-    assert.match(host.nodes.get('actionStatus').textContent, /chat for the result|对话中核对结果/);
+    assert.match(host.nodes.get('actionStatus').textContent, /^(Report requested\.|已请求汇报)$/);
     assert.equal(messagesSent(host).length, 1);
-    const reporting = host.click('messageRefresh');
-    assert.match(latestRequest(host).params.content[0].text, /refreshProgress/);
-    await respondToCard(host, { isError: false, unknown: true });
-    await reporting;
-    assert.match(host.nodes.get('messageRefreshStatus').textContent, /unknown|未知/i);
-    assert.equal(messagesSent(host).length, 2);
-    assert.equal(host.nodes.get('messageRefresh').disabled, true);
+    await host.click('messageRefresh');
+    await host.click('viewResult');
+    assert.equal(messagesSent(host).length, 1);
+    assert.equal(host.nodes.get('messageRefreshArea').hidden, true);
+    assert.equal(host.nodes.get('viewResult').hidden, true);
     assert.equal(host.nodes.get('refresh').disabled, false);
+    const uncertain = await openProgress(t, undefined, progressResult({ status: 'completed' }), chatCapabilities);
+    uncertain.selectLanguage(locale);
+    const pending = uncertain.click('viewResult');
+    await respondToCard(uncertain, { isError: false, unknown: true });
+    await pending;
+    assert.match(uncertain.nodes.get('actionStatus').textContent, /unknown|未知/i);
+    assert.equal(uncertain.nodes.get('viewResult').hidden, true);
+    assert.equal(uncertain.nodes.get('refresh').disabled, false);
   }
 });
 
 test('bottom progress refresh sends one scoped read-only request while top and timer only read the card', async t => {
   const deviceId = 'a'.repeat(64), admissionGeneration = 'generation-original';
   const facts = progressResult({ deviceId, admissionGeneration });
-  const host = await openProgress(t, undefined, facts, { message: { text: {} } });
+  const host = await openProgress(t, undefined, facts, chatCapabilities);
   const messages = () => host.sent.slice(3).map(entry => entry.message);
   const binding = { ...progressScope, expectedDeviceId: deviceId, expectedAdmissionGeneration: admissionGeneration };
   assert.equal(host.nodes.get('messageRefreshLabel').textContent, '在对话中汇报');
@@ -1670,56 +2235,40 @@ test('bottom progress refresh sends one scoped read-only request while top and t
   await host.click('refresh');
   assert.equal(messages().length, 3);
   const sent = messages()[2];
-  assert.equal(sent.method, 'ui/message');
-  assert.equal(sent.params.role, 'user');
-  assert.equal(sent.params.content.length, 1);
-  assert.equal(sent.params.content[0].type, 'text');
-  const [instruction, scope] = sent.params.content[0].text.split('\n');
-  assert.match(instruction, /only read-only queries.*original Connector and device.*epoch, Thread, Turn and admission generation.*codex_progress_read.*Stop.*unverified.*native events and history/);
-  assert.match(instruction, /No new cards, codex_progress_card, dispatch, redispatch, resume, steer, new Threads or Turns, binding changes or other writes/);
-  assert.match(instruction, /does not refresh the card or authorize work.*text or a table.*user’s language.*verified status from acceptance/);
-  assert.match(instruction, /completed, current and remaining work.*evidence.*pending requests.*unknowns.*blockers.*risks.*next steps.*user action/);
-  assert.match(instruction, /Omit raw tool inputs and outputs.*JSON.*internal markers.*work notes.*bounded, authorized and redacted diagnostics on explicit request.*Never disclose secrets/);
-  assert.deepEqual(JSON.parse(scope), { action: 'refreshProgress', scope: binding });
+  assertChatMessage(sent, 'Please report progress on this task.', { version: 1, action: 'refreshProgress', scope: binding });
   host.receive({ id: sent.id, result: {} });
   await sending;
   assert.equal(host.nodes.get('messageRefreshStatus').textContent,
-    'The host received the request. Check the conversation for the progress report.');
+    'Report requested.');
   assert.equal(messages().length, 3);
 });
 
 test('Chinese bottom progress report sends one scoped read-only request without plan text', async t => {
   const deviceId = 'a'.repeat(64), admissionGeneration = 'first';
   const host = await openProgress(t, undefined, progressResult({ deviceId, admissionGeneration,
-    status: 'completed', plan: [{ step: '{"output":"MACHINE_SAMPLE"}', status: 'completed' }] }), { message: { text: {} } });
+    plan: [{ step: '{"output":"MACHINE_SAMPLE"}', status: 'completed' }] }), chatCapabilities);
   const done = host.click('messageRefresh');
   const { message } = host.sent.at(-1);
-  assert.equal(message.method, 'ui/message');
-  assert.equal(message.params.role, 'user');
-  assert.equal(message.params.content.length, 1);
-  const [instruction, intent, ...extra] = message.params.content[0].text.split('\n');
-  assert.deepEqual(extra, []);
-  assert.match(instruction, /只读汇报.*原连接和设备.*codex_progress_read.*服务代次、线程、轮次和接入代次.*停止.*原生事件和历史/);
-  assert.match(instruction, /禁止开卡、派发、重试任务、恢复、引导、新建线程或轮次、改绑定及其他写入.*不刷新卡片.*不授权/);
-  assert.match(instruction, /用户当前语言.*状态与验收.*证据摘要.*阻塞.*风险.*用户动作.*省略工具参数.*内部标记.*明确要求诊断.*有界.*获授权.*脱敏.*绝不披露秘密/);
-  assert.doesNotMatch(instruction, /MACHINE_SAMPLE/);
-  assert.deepEqual(JSON.parse(intent), { action: 'refreshProgress', scope: {
+  assertChatMessage(message, '请汇报这项任务的进度。', { version: 1, action: 'refreshProgress', scope: {
     ...progressScope, expectedDeviceId: deviceId, expectedAdmissionGeneration: admissionGeneration
   } });
   host.receive({ id: message.id, result: {} });
   await done;
   assert.equal(host.sent.length, 4);
+  assert.equal(host.nodes.get('messageRefreshStatus').textContent, '已请求汇报');
   assertNoMachineText(host);
 });
 
 test('bottom progress refresh fails closed without support, binding or valid card scope', async t => {
   const scope = { deviceId: 'a'.repeat(64), admissionGeneration: 'generation-original' };
-  const supported = { message: { text: {} } };
+  const supported = chatCapabilities;
   for (const [facts, capabilities, reason] of [
-    [scope, { message: { image: {} } }, /当前宿主不支持/],
-    [null, supported, /缺少已核实/],
-    [{ ...scope, state: 'unverified', status: 'unknown' }, supported, /核对卡片状态/],
-    [{ ...scope, status: 'unknown', notices: ['threadFault'] }, supported, /核对卡片状态/]
+    [scope, { message: { image: {} } }, /请刷新进度.*原任务/],
+    [scope, legacyMessageCapabilities, /请刷新进度.*原任务/],
+    [scope, { ...legacyMessageCapabilities, experimental: { 'openai/message': true } }, /请刷新进度.*原任务/],
+    [null, supported, /任务范围待核实/],
+    [{ ...scope, state: 'unverified', status: 'unknown' }, supported, /请先刷新进度/],
+    [{ ...scope, status: 'unknown', notices: ['threadFault'] }, supported, /请先刷新进度/]
   ]) {
     const result = progressResult(facts ?? {});
     if (!facts) {
@@ -1735,6 +2284,11 @@ test('bottom progress refresh fails closed without support, binding or valid car
     }
     assert.equal(host.nodes.get('messageRefresh').disabled, true);
     assert.match(host.nodes.get('messageRefreshStatus').textContent, reason);
+    const canInspectInChat = !!facts && capabilities === supported;
+    assert.equal(host.nodes.get('actionArea').hidden, !canInspectInChat);
+    if (canInspectInChat) {
+      assert.ok(['inspect', 'inspectFailure'].some(id => !host.nodes.get(id).hidden));
+    }
     await host.click('messageRefresh');
     assert.equal(host.sent.length, 3);
   }
@@ -1749,19 +2303,21 @@ test('bottom progress refresh fails closed without support, binding or valid car
     host.receive({ id: host.sent.at(-1).message.id, result: reply });
     await refresh;
     assert.equal(host.nodes.get('messageRefresh').disabled, true);
+    assert.equal(host.nodes.get('viewResult').hidden, true);
     await host.click('messageRefresh');
+    await host.click('viewResult');
     assert.deepEqual(host.sent.slice(2).map(({ message }) => message.method), ['tools/call', 'tools/call']);
   }
 });
 
-test('bottom progress refresh preserves terminal duration and never retries rejection, timeout or teardown', async t => {
+test('terminal result request preserves duration and never retries rejection, timeout or teardown', async t => {
   const facts = progressResult({ deviceId: 'a'.repeat(64), admissionGeneration: 'generation-original', status: 'completed', durationMs: 4550, durationSource: 'native' });
-  const capabilities = { message: { text: {} } };
+  const capabilities = chatCapabilities;
   for (const kind of ['rejection', 'timeout', 'teardown']) {
     const host = await openProgress(t, undefined, facts, capabilities);
-    assert.equal(host.nodes.get('messageRefresh').disabled, false);
+    assert.equal(host.nodes.get('viewResult').disabled, false);
     assert.equal(host.nodes.get('elapsed').textContent, '4.55 秒');
-    const sending = host.click('messageRefresh');
+    const sending = host.click('viewResult');
     const id = host.sent.at(-1).message.id;
     if (kind === 'rejection') host.receive({ id, result: { isError: true } });
     if (kind === 'timeout') host.expireTimer(25000);
@@ -1774,10 +2330,11 @@ test('bottom progress refresh preserves terminal duration and never retries reje
     if (kind === 'teardown') assert.equal(host.nodes.get('messageRefreshArea').hidden, true);
     else {
       assert.equal(host.nodes.get('elapsed').textContent, '4.55 秒');
-      assert.match(host.nodes.get('messageRefreshStatus').textContent, kind === 'timeout' ? /送达状态未知/ : /宿主拒绝/);
+      assert.match(host.nodes.get('actionStatus').textContent, kind === 'timeout' ? /送达状态未知/ : /请求被拒绝/);
+      assert.equal(host.nodes.get('viewResult').hidden, kind === 'timeout');
     }
     if (kind !== 'rejection') {
-      await host.click('messageRefresh');
+      await host.click('viewResult');
       assert.equal(host.sent.filter(({ message }) => message.method === 'ui/message').length, 1);
     }
   }
@@ -1789,7 +2346,7 @@ test('R01 a completed card shows unknown after isolation and retains historical 
   const request = host.sent.at(-1).message;
   host.receive({ id: request.id, result: progressResult({ status: 'unknown', notices: ['threadFault'], nativeError: true }) });
   await refreshing;
-  assert.match(host.nodes.get('status').textContent, /状态未知/);
+  assert.match(host.nodes.get('status').textContent, /状态待核实/);
   assert.match(host.nodes.get('elapsedLabel').textContent, /历史/);
   assert.match(host.nodes.get('elapsed').textContent, /2.5/);
 });
@@ -1929,7 +2486,8 @@ test('CUI05 confirmation waits for matching fixed details and clears failed or e
   await read;
   assert.equal(h.node('confirm').disabled, false);
   assert.match(h.node('risk').textContent, /other Chats.*task bindings and files/);
-  assert.match(h.node('summary').textContent, /^2 selected.*Estimated remaining 3/);
+  assert.equal(h.node('summary').textContent, '2 selected · Estimated remaining 3');
+  assert.equal(h.node('status').textContent, '');
   read = h.click('details');
   assert.equal(h.node('confirm').disabled, true);
   assert.equal(h.node('results').children.length, 0);
@@ -1951,6 +2509,27 @@ test('CUI05 confirmation waits for matching fixed details and clears failed or e
   assert.match(h.node('detailStatus').textContent, /preview expired/);
   await h.click('back');
   assert.equal(h.document.activeElement, h.node('preview'));
+});
+
+test('CUI05 localizes connection and shows one empty-list message with the release threshold in the count', async t => {
+  const host = await approvalHost(t, 'https://fixture.invalid', { resource: 'thread-admissions', language: 'zh-CN' });
+  const n = id => host.nodes.get(id);
+  assert.equal(n('status').textContent, '正在连接…');
+  host.receive({ id: host.sent[0].message.id, result: { ...uiInit, hostContext: { locale: 'zh-CN' } } });
+  await uiTick();
+  host.receive({ method: 'ui/notifications/tool-result', params: { structuredContent: {
+    epoch: 'epoch', deviceId: 'b'.repeat(64), items: [], total: 0, canRelease: true, visibleAdmissions: 5,
+    releaseSuggested: true, releaseThreshold: 4
+  } } });
+  assert.equal(n('rows').textContent, '没有匹配会话');
+  assert.equal(n('status').textContent, '');
+  assert.equal(n('metricTotal').textContent, '已接入 5 · 已达到释放提醒阈值 4');
+  host.selectLanguage('en');
+  assert.equal(n('rows').textContent, 'No matching Threads');
+  assert.equal(n('metricTotal').textContent, 'Admissions 5 · Release suggested at threshold 4');
+  assert.equal(n('status').textContent, '');
+  assert.equal(n('preview').disabled, true);
+  assert.equal(host.sent.filter(({ message }) => message.method === 'tools/call').length, 0);
 });
 
 test('CUI05 list retains input and rechecks changed admissions before preview', async t => {
@@ -2025,8 +2604,86 @@ test('CUI05 stop preserves an issued item and the fixed preview remains inspecta
   assert.deepEqual(h.actions().map(x => x.action), ['preview', 'inspect', 'confirm', 'next', 'stop', 'inspect']);
 });
 
+test('CUI05 a lost stop receipt fences release until fixed preview inspection and an explicit continue', async t => {
+  const h = await resourceCardFixture(t);
+  await h.click('pageSelect');
+  const opening = h.click('preview');
+  h.reply(h.batch); await uiTick();
+  h.reply(h.detail(0, { items: h.rows.slice(0, 2).map((row, index) => ({ ...row, index, state: 'unsent' })), nextCursor: null }));
+  await opening;
+  const confirming = h.click('confirm');
+  const confirmed = { ...h.batch, confirmed: true };
+  h.reply(confirmed); await uiTick();
+  assert.equal(h.actions().at(-1).action, 'next');
+  h.expireTimer(25_000);
+  await confirming;
+  const idle = { ...confirmed, next: 1, counts: { ...confirmed.counts, success: 1, unsent: 1 } };
+  const beforeStop = h.click('details');
+  h.reply(h.detail(0, idle)); await beforeStop;
+  assert.equal(h.node('resumeRelease').hidden, false);
+
+  // Stop is clicked while an earlier read is in flight. That result cannot
+  // satisfy Stop or cause the next release to be sent.
+  const earlier = h.click('details');
+  await h.click('stop');
+  assert.equal(h.node('resumeRelease').hidden, true);
+  h.reply(h.detail(0, idle)); await uiTick();
+  assert.deepEqual(h.actions().at(-1), { action: 'stop', preview: h.batch.preview });
+  const stop = latestRequest(h).id;
+  h.expireTimer(25_000);
+  await earlier;
+  h.selectLanguage('zh-CN');
+  assert.equal(h.node('status').textContent, '停止状态未知，请先核对');
+  assert.equal(h.node('resumeRelease').hidden, true);
+  h.receive({ id: stop, result: { structuredContent: { ...h.page, ...idle, stopped: true } } });
+  const count = h.actions().length;
+  h.setVisibility('hidden');
+  h.setOnline(false);
+  h.setVisibility('visible');
+  h.setOnline(true);
+  await h.click('resumeRelease');
+  await h.click('stop');
+  assert.equal(h.actions().length, count);
+  const inspected = h.click('details');
+  assert.deepEqual(h.actions().at(-1), { action: 'inspect', preview: h.batch.preview });
+  h.reply(h.detail(0, idle));
+  await inspected;
+  assert.equal(h.node('resumeRelease').hidden, false);
+  assert.equal(h.actions().filter(action => action.action === 'next').length, 1);
+  assert.equal(h.actions().length, count + 1);
+  const resumed = h.click('resumeRelease');
+  assert.deepEqual(h.actions().at(-1), { action: 'next', preview: h.batch.preview, index: 1 });
+  const complete = { ...idle, next: 2, counts: { ...idle.counts, success: 2, unsent: 0 } };
+  h.reply(complete); await uiTick();
+  h.reply(h.detail(0, complete));
+  await resumed;
+});
+
+test('CUI05 failed list refresh and abandoning an unconfirmed preview never send a release on return', async t => {
+  const h = await resourceCardFixture(t);
+  await h.click('pageSelect');
+  const saved = h.node('selection').textContent;
+  const refresh = h.click('refresh');
+  h.expireTimer(25_000);
+  await refresh;
+  assert.equal(h.node('selection').textContent, saved);
+  const opening = h.click('preview');
+  h.reply(h.batch); await uiTick();
+  h.reply(h.detail(0)); await opening;
+  const abandoning = h.click('back');
+  assert.deepEqual(h.actions().at(-1), { action: 'stop', preview: h.batch.preview });
+  h.expireTimer(25_000);
+  await abandoning;
+  h.setVisibility('hidden');
+  h.setVisibility('visible');
+  h.setOnline(true);
+  await h.click('confirm');
+  assert.deepEqual(h.actions().map(action => action.action), ['list', 'preview', 'inspect', 'stop']);
+  assert.equal(h.node('confirm').disabled, true);
+});
+
 test('R01 three standalone cards provide scoped themes, wrapping and touch controls', async () => {
-  const typography = [], adapters = [];
+  const typography = [], gutters = [], adapters = [];
   for (const file of ['thread-admissions', 'progress', 'approval']) {
     const html = await readFile(new URL(`../src/${file}.html`, import.meta.url), 'utf8');
     assert.match(html, /color-scheme:\s*light dark/);
@@ -2036,11 +2693,16 @@ test('R01 three standalone cards provide scoped themes, wrapping and touch contr
     assert.match(html, /:focus-visible/);
     assert.match(html, /Content-Security-Policy/);
     const source = html.replaceAll('\r\n', '\n');
-    typography.push(source.match(/\/\* R2 typography roles[\s\S]+?strong \{[^}]+\}/)[0]);
+    const sharedTheme = source.match(/\/\* R2 typography roles[\s\S]+?strong \{[^}]+\}/)[0];
+    // The warning background is a local token for cards that render it.
+    assert.equal(/^    --warn-bg:/m.test(sharedTheme), source.includes('var(--warn-bg)'));
+    typography.push(sharedTheme.replace(/^    --warn-bg: [^;\n]+;\n/m, ''));
+    gutters.push(source.match(/:root\[data-host-mobile="true"\] body \{[^}]+\}/)[0]);
     adapters.push(source.match(/function applyHostAppearance\(context\) \{[\s\S]+?\n  \}/)[0]);
     assert.doesNotThrow(() => new Function(html.match(/<script(?: type="module")?>([\s\S]+)<\/script>/)[1]));
   }
   assert.equal(new Set(typography).size, 1);
+  assert.equal(new Set(gutters).size, 1);
   assert.equal(new Set(adapters).size, 1);
 });
 
@@ -2094,11 +2756,11 @@ test('progress reports reject mixed, clipped and non-commentary content as a who
     { scope: { threadId: 'other' } }, { scope: { turnId: 'other' } },
     ...['Review', 'Note\n' + text, '~~~\n' + text + '\n~~~', text + '\nDone', text + '\n', text + '\n[?] Missing',
       header, header + '[x]  Extra', text + '\r', text + '\u202e', text + '\t', text + '\0', text + '<img>',
-      text + '\n[ ] [REDACTED]', header + '[ ] ' + 'a'.repeat(181), text + '\n[ ] Next'.repeat(8)]
+      text + '\n[ ] [REDACTED]', header + '[ ] ' + 'a'.repeat(181), text + '\n[ ] Next'.repeat(16)]
       .map(text => ({ change: { text } }))
   ]) assert.equal((await project(invalid)).reportedSteps, undefined);
-  const max = await project({ change: { text: header + Array(8).fill('[x] ' + '证'.repeat(180)).join('\n') } });
-  assert.equal(max.reportedSteps.length, 8);
+  const max = await project({ change: { text: header + Array(16).fill('[x] ' + '证'.repeat(180)).join('\n') } });
+  assert.equal(max.reportedSteps.length, 16);
   assert.equal(max.status, 'inProgress');
   assert.equal(max.plan, undefined);
   assert.equal(max.verification, undefined);
@@ -2131,11 +2793,8 @@ test('progress steps follow signed snapshots through idle ticks, parallel work, 
   assert.equal(n('planCount').textContent, '已完成 1 / 3');
   assert.equal(n('plan').children[0].children[0].textContent, '✓');
   assert.equal(n('plan').children[1].children[0].textContent, '2');
-  assert.match(host.html, /<details id="details" hidden>\s*<summary id="detailsLabel">/);
-  assert.equal(n('details').hidden, false);
-  assert.ok(n('details').children.includes(n('verificationSection')));
-  assert.ok(host.html.indexOf('id="warning"') < host.html.indexOf('id="planSection"'));
-  n('details').open = true;
+  assert.doesNotMatch(host.html, /id="details"|执行详情与验证证据|Execution details and verification evidence/);
+  assert.equal(n('verificationSection').hidden, true);
   await tick();
   await tick();
   assert.equal(n('planCount').textContent, '已完成 1 / 3');
@@ -2156,15 +2815,15 @@ test('progress steps follow signed snapshots through idle ticks, parallel work, 
   assert.equal(n('stage').textContent, '核对样本');
   await tick([]);
   assert.equal(n('plan').children.length, 0);
-  assert.equal(n('noSteps').hidden, false);
-  assert.equal(n('details').open, true);
+  assert.equal(n('planSection').hidden, true);
+  assert.equal(n('planStatus').hidden, true);
   assert.equal(host.sent.filter(({ message }) => message.method === 'ui/message').length, 0);
 });
 
 test('progress steps label executor evidence without granting actions or replacing native history', async t => {
   const binding = { deviceId: 'a'.repeat(64), admissionGeneration: 'one' };
   const report = { ...binding, reportedSteps: progressIntentPlan };
-  const host = await openProgress(t, undefined, progressResult(report), { message: { text: {} } });
+  const host = await openProgress(t, undefined, progressResult(report), chatCapabilities);
   const n = id => host.nodes.get(id);
   const refresh = async facts => {
     const done = host.click('refresh');
@@ -2179,8 +2838,9 @@ test('progress steps label executor evidence without granting actions or replaci
     structuredContent: { state: 'error', error: { message: 'Native connection not ready' } } } });
   await failed;
   assert.equal(successfulTime(host), originalTime);
-  assert.match(n('planLabel').textContent, /执行方上报.*可能已过时/);
-  assert.match(n('alerts').textContent, /原生连接不可用/);
+  assert.match(n('planLabel').textContent, /执行方上报.*步骤待核实/);
+  assert.equal(n('status').textContent, '刷新失败，已暂停自动刷新');
+  assert.equal(host.timerCount(60_000), 0);
   assert.equal(n('planCount').hidden, true);
   assert.equal(n('stageSection').hidden, true);
   await refresh({ notices: ['gap'], planStale: true });
@@ -2194,7 +2854,6 @@ test('progress steps label executor evidence without granting actions or replaci
   assert.equal(n('interrupt').hidden, true);
   await refresh({ status: 'completed', verification: { exitCode: 0 } });
   assert.equal(n('nextStep').hidden, true);
-  assert.equal(n('acceptance').hidden, false);
   assert.equal(n('viewResult').hidden, false);
   assert.doesNotMatch(n('plan').textContent, /执行中/);
   host.selectLanguage('en');
@@ -2248,7 +2907,6 @@ test('V4 progress lays out the same native facts for progress, waiting, evidence
     if (components.includes('waiting')) assert.match(host.nodes.get('waitHint').textContent, /回答原生问题/);
     if (components.includes('verification')) {
       assert.match(host.nodes.get('verification').textContent, /命令退出码 0/);
-      assert.match(host.nodes.get('acceptance').textContent, /验收尚未确认/);
     }
     host.selectLanguage('en');
     assertOrder();
@@ -2272,7 +2930,7 @@ test('V4 progress distinguishes missing or stale evidence and fails closed on an
   const components = ['stage', 'plan', 'verification', 'waiting'];
   const host = await openProgress(t, undefined, progressResult({ ...facts, components }));
   assert.equal(host.nodes.get('stageSection').hidden, true);
-  assert.match(host.nodes.get('planLabel').textContent, /可能已过时/);
+  assert.match(host.nodes.get('planLabel').textContent, /步骤待核实/);
   assert.match(host.nodes.get('verification').textContent, /此前观察到/);
   assert.equal(host.nodes.get('waitHint').hidden, false);
   const empty = await openProgress(t, undefined, progressResult({ components: ['verification'] }));
@@ -2295,14 +2953,14 @@ test('V4 progress distinguishes missing or stale evidence and fails closed on an
 });
 
 test('V4-R02 progress UI separates partial plans from stale plans and never infers a unique stage', async t => {
-  const nine = Array.from({ length: 9 }, (_, i) => ({ step: 'Inventory review ' + (i + 1),
-    status: i === 2 || i === 8 ? 'inProgress' : i < 2 ? 'completed' : 'pending' }));
+  const seventeen = Array.from({ length: 17 }, (_, i) => ({ step: 'Inventory review ' + (i + 1),
+    status: i === 2 || i === 16 ? 'inProgress' : i < 2 ? 'completed' : 'pending' }));
   const facts = async (plan, gap = false) => progressFacts(await readProgress(progressScope, undefined, {
     ...progressIntentFixture(),
     receive: () => ({ gap, messages: [{ sequence: 1, message: { method: 'turn/plan/updated',
       params: { ...progressScope, plan } } }], nextCursor: 'first-cursor', pendingRequests: [] })
   }));
-  const partial = await facts(nine);
+  const partial = await facts(seventeen);
   const host = await openProgress(t, undefined,
     progressResult({ ...partial, components: ['stage', 'plan', 'completed', 'next'] }));
   const elements = host.nodes;
@@ -2315,17 +2973,19 @@ test('V4-R02 progress UI separates partial plans from stale plans and never infe
     await done;
   };
   assert.equal(elements.get('stageSection').hidden, true);
+  assert.equal(elements.get('plan').children.length, 16);
+  assert.equal(elements.get('planCount').hidden, true);
   partialLabels(/部分列表/);
-  assert.doesNotMatch(elements.get('planLabel').textContent, /可能已过时/);
+  assert.doesNotMatch(elements.get('planLabel').textContent, /步骤待核实/);
   await refresh({});
   partialLabels(/部分列表/);
   assert.equal(elements.get('stageSection').hidden, true);
-  await refresh(await facts(nine, true));
-  partialLabels(/可能已过时.*部分列表/);
-  await refresh(await facts(nine.slice(0, 5)));
+  await refresh(await facts(seventeen, true));
+  partialLabels(/步骤待核实.*部分列表/);
+  await refresh(await facts(seventeen.slice(0, 5)));
   assert.equal(elements.get('stageSection').hidden, false);
-  assert.equal(elements.get('stage').textContent, nine[2].step);
-  for (const key of ['planLabel', 'completedLabel', 'nextLabel']) assert.doesNotMatch(elements.get(key).textContent, /部分列表|可能已过时/);
+  assert.equal(elements.get('stage').textContent, seventeen[2].step);
+  for (const key of ['planLabel', 'completedLabel', 'nextLabel']) assert.doesNotMatch(elements.get(key).textContent, /部分列表|步骤待核实/);
   host.selectLanguage('en');
   await refresh(partial);
   partialLabels(/Partial list/);
@@ -2347,18 +3007,18 @@ test('historical executor reads reject partial item pages even with a complete-l
   }
 });
 
-test('historical prefix warning survives the first cursor read and manual refresh without a list', async t => {
+test('unverified steps remain labeled after cursor reads without showing window diagnostics', async t => {
   const facts = { status: 'completed', durationMs: 265620, notices: ['gap'], planStale: true };
-  const host = await mountProgress(t, noticeFacts(facts), noticeCapabilities, false, undefined, true);
+  const host = await mountProgress(t, noticeFacts(facts), chatCapabilities, false, undefined, true);
   const n = id => host.nodes.get(id);
-  assert.match(n('alerts').textContent, /事件窗口存在缺口/);
+  assert.equal(n('planStatus').textContent, '步骤待核实');
   await respondToCard(host, noticeFacts({ status: 'completed' }));
-  assert.equal(n('warning').hidden, false);
-  assert.match(n('alerts').textContent, /事件窗口存在缺口/);
-  assert.match(n('noSteps').textContent, /本轮概览.*已完成.*原轮历史/);
+  assert.equal(n('warning').hidden, true);
+  assert.equal(n('status').textContent, '已完成');
+  assert.equal(n('planStatus').textContent, '步骤待核实');
   await refreshProgressCard(host, { status: 'completed', pendingApprovals: 0 });
   host.selectLanguage('en');
-  assert.match(n('alerts').textContent, /event window has a gap/i);
+  assert.equal(n('planStatus').textContent, 'Steps unverified');
   assert.equal(n('planCount').hidden, true);
   assert.equal(noticeCalls(host).length, 0);
 });
@@ -2367,16 +3027,15 @@ test('historical prefix permits only independently verified history on a manual 
   const historicalReportedSteps = ['Check', 'Review', 'Verify'].map(step => ({ step, status: 'completed' }));
   const facts = { status: 'completed', historicalReportedSteps, historyGapExcluded: true,
     pendingApprovals: 0, notices: ['gap'], planStale: true, verification: { exitCode: 0, prior: true } };
-  const host = await mountProgress(t, noticeFacts(facts), noticeCapabilities, false, undefined, true);
+  const host = await mountProgress(t, noticeFacts(facts), chatCapabilities, false, undefined, true);
   const n = id => host.nodes.get(id);
   assert.equal(n('plan').children.length, 0);
   await respondToCard(host, noticeFacts(facts));
   for (let i = 0; i < 2; i++) {
-    assert.match(n('planLabel').textContent, /历史.*执行方上报.*可能已过时/);
+    assert.equal(n('planLabel').textContent, '本轮步骤历史 · 执行方上报');
     assert.equal(n('planCount').textContent, '已完成 3 / 3');
     assert.match(n('verification').textContent, /此前观察到的命令退出码 0/);
-    assert.match(n('alerts').textContent, /事件窗口存在缺口/);
-    assert.equal(n('warning').hidden, false);
+    assert.equal(n('warning').hidden, true);
     assert.equal(n('stageSection').hidden, true);
     for (const action of ['nextStep', 'continueTask', 'interrupt', 'handlePending']) assert.equal(n(action).hidden, true);
     await refreshProgressCard(host, facts);
@@ -2403,17 +3062,16 @@ test('historical executor steps are read-only on every verified terminal mount',
   for (const status of ['completed', 'interrupted']) {
     const facts = { status, historicalReportedSteps, pendingApprovals: 0 };
     const initial = progressResult(facts);
-    const host = await mountProgress(t, initial, { message: { text: {} } }, false);
+    const host = await mountProgress(t, initial, chatCapabilities, false);
     const n = id => host.nodes.get(id);
     assert.equal(n('plan').children.length, 0);
     host.receive({ id: host.sent[2].message.id, result: initial });
     await uiTick();
     assert.match(n('planLabel').textContent, /历史.*执行方上报/);
     assert.equal(n('planCount').textContent, '已完成 3 / 3');
-    assert.equal(n('noSteps').hidden, true);
+    assert.equal(n('planStatus').hidden, true);
     assert.equal(n('stageSection').hidden, true);
     assert.equal(n('nextStep').hidden, true);
-    assert.equal(n('acceptance').hidden, false);
     assert.equal(n('status').textContent, status === 'completed' ? '已完成' : '已中断');
     host.selectLanguage('en');
     assert.match(n('planLabel').textContent, /history.*Executor report/);
@@ -2435,26 +3093,27 @@ test('historical executor steps are read-only on every verified terminal mount',
   }
 });
 
-test('turn overview follows verified activity until real steps replace it', async t => {
+test('progress follows verified activity until real steps replace it', async t => {
   for (const source of ['plan', 'reportedSteps']) {
     const host = await openProgress(t, undefined, progressResult({ pendingApprovals: 0, activity: null }));
     const n = id => host.nodes.get(id);
     const refresh = data => refreshProgressCard(host, { pendingApprovals: 0, ...data });
-    assert.equal(n('noSteps').hidden, false);
-    assert.match(n('noSteps').textContent, /本轮概览.*已受理/);
+    assert.equal(n('stageSection').hidden, true);
+    assert.equal(n('status').textContent, '执行中');
     const activity = { kind: 'commandExecution', state: 'current', phase: 'started', sequence: 1, text: 'PRIVATE' };
     await refresh({ activity });
     assert.match(n('stage').textContent, /当前活动.*命令执行/);
-    assert.doesNotMatch(n('noSteps').textContent, /PRIVATE|%|1\s*\/\s*1/);
+    assert.doesNotMatch(n('stage').textContent, /PRIVATE|%|1\s*\/\s*1/);
     assert.equal(n('planCount').hidden, true);
     await refresh({ activity, waiting: 'approval', pendingApprovals: 1 });
-    assert.match(n('noSteps').textContent, /等待审批/);
+    assert.equal(n('status').textContent, '等待审批');
     assert.doesNotMatch(n('stage').textContent, /当前活动/);
     await refresh({ activity, notices: ['gap'] });
-    assert.match(n('alerts').textContent, /缺口/);
+    assert.equal(n('planStatus').textContent, '步骤待核实');
+    assert.equal(n('warning').hidden, true);
     assert.doesNotMatch(n('stage').textContent, /当前活动/);
     await refresh({ [source]: progressIntentPlan, stepSequence: 4 });
-    assert.equal(n('noSteps').hidden, true);
+    assert.equal(n('planStatus').hidden, true);
     assert.equal(n('plan').children.length, 3);
     await refresh({ [source]: [{ step: 'Older', status: 'completed' }], stepSequence: 2 });
     assert.equal(n('planCount').hidden, true);
@@ -2463,26 +3122,26 @@ test('turn overview follows verified activity until real steps replace it', asyn
   }
 });
 
-test('turn overview separates command exit, interruption, tool evidence and acceptance', async t => {
+test('explicit verification separates command exit, interruption and acceptance', async t => {
   for (const [status, exitCode] of [['completed', 7], ['interrupted', 0]]) {
-    const facts = { status, verification: { exitCode }, activity: { kind: 'agentMessage',
+    const facts = { status, components: ['status', 'verification'], verification: { exitCode }, activity: { kind: 'agentMessage',
       phase: 'finished', state: 'observed', sequence: 9 }, result: { text: 'PRIVATE' } };
     const host = await openProgress(t, undefined, progressResult(facts));
     const n = id => host.nodes.get(id);
-    assert.match(n('noSteps').textContent, status === 'completed' ? /本轮.*已完成/ : /本轮.*已中断/);
-    assert.match(n('noSteps').textContent, new RegExp('命令退出码 ' + exitCode));
-    assert.doesNotMatch(n('noSteps').textContent, /PRIVATE|验收通过/);
-    assert.equal(n('acceptance').hidden, false);
+    assert.equal(n('status').textContent, status === 'completed' ? '已完成' : '已中断');
+    assert.match(n('verification').textContent, new RegExp('命令退出码 ' + exitCode));
+    assert.doesNotMatch(n('verification').textContent, /PRIVATE|验收通过/);
     assert.equal(n('planProgress').hidden, true);
     host.selectLanguage('en');
-    assert.match(n('noSteps').textContent, /command exit code/);
+    assert.match(n('verification').textContent, /command exit code/);
     if (status === 'interrupted') assert.match(n('advice').textContent, /may still be running/);
     await refreshProgressCard(host, { status, notices: ['gap'], verification: { exitCode, prior: true } });
-    assert.match(n('noSteps').textContent, /Earlier observed/);
+    assert.match(n('verification').textContent, /Earlier observed/);
   }
   const host = await openProgress(t, undefined, progressResult({ status: 'completed',
     activity: { kind: 'mcpToolCall', state: 'observed', phase: 'finished', sequence: 3 } }));
-  assert.match(host.nodes.get('noSteps').textContent, /最近观察到的结束.*MCP 工具调用/);
+  assert.equal(host.nodes.get('stageSection').hidden, true);
+  assert.equal(host.nodes.get('status').textContent, '已完成');
 });
 
 test('CUI02 progress UI clears an empty Plan and describes only verified activity as current', async t => {
@@ -2519,7 +3178,8 @@ test('CUI02 progress UI clears an empty Plan and describes only verified activit
   assert.equal(n('planCount').hidden, true);
   await refresh({ plan, planStale: true, activity: current, notices: ['gap'] });
   assert.equal(n('stage').textContent, '最近观察到的开始 · 命令执行');
-  assert.match(n('alerts').textContent, /事件窗口存在缺口/);
+  assert.equal(n('warning').hidden, true);
+  assert.match(n('planLabel').textContent, /步骤待核实/);
   const observed = { ...current, phase: 'finished', sequence: 3, state: 'observed' };
   await refresh({ plan: [], activity: observed });
   assert.equal(n('stage').textContent, '最近观察到的结束 · 命令执行');
@@ -2528,11 +3188,11 @@ test('CUI02 progress UI clears an empty Plan and describes only verified activit
   assert.equal(n('status').textContent, '等待处理 MCP 表单请求');
 
   await refresh({ plan: [], activity: null });
-  assert.equal(n('stage').textContent, '任务已接收，等待可核实且可在此卡片显示的执行活动。');
+  assert.equal(n('stageSection').hidden, true);
   host.selectLanguage('en');
-  assert.equal(n('stage').textContent, 'Task accepted. Waiting for a verified execution activity this card can show.');
+  assert.equal(n('status').textContent, 'In progress');
   await refresh({ plan: [] });
-  assert.equal(n('stage').textContent, 'Waiting for verified stage information.');
+  assert.equal(n('stageSection').hidden, true);
   await refresh({ plan: [], activity: current });
   assert.equal(n('stage').textContent, 'Current activity · Command execution');
   await refresh({ status: 'completed', plan: [], activity: observed, durationMs: 420 });
@@ -2541,25 +3201,21 @@ test('CUI02 progress UI clears an empty Plan and describes only verified activit
 });
 
 test('CUI02-R02 progress shows incomplete evidence without Plan or displayable activity', async t => {
-  for (const [notices, expected] of [
-    [['gap'], /事件窗口存在缺口/],
-    [['eventTruncated'], /部分事件详情已截断/],
-    [['eventMore'], /下次读取可查看后续执行事件/],
-    [['gap', 'eventTruncated', 'eventMore'], /部分事件详情已截断.*下次读取可查看后续执行事件/]
-  ]) {
+  for (const notices of [['gap'], ['eventTruncated'], ['eventMore'], ['gap', 'eventTruncated', 'eventMore']]) {
     const host = await openProgress(t, undefined, progressResult({ notices }));
     const n = id => host.nodes.get(id);
     assert.equal(n('planSection').hidden, true);
-    assert.equal(n('stage').textContent, '执行活动证据不完整。');
-    assert.equal(n('warning').hidden, false);
-    assert.match(n('alerts').textContent, expected);
+    assert.equal(n('stageSection').hidden, true);
+    assert.equal(n('warning').hidden, true);
+    assert.equal(n('planStatus').textContent, '步骤待核实');
     assert.equal(n('noReplay').hidden, true);
     host.hide();
   }
 
   const wait = await openProgress(t, undefined, progressResult({ notices: ['gap'], waiting: 'userInput', activity: null }));
   assert.equal(wait.nodes.get('status').textContent, '等待用户回答');
-  assert.match(wait.nodes.get('waitHint').textContent, /回答原生问题.*事件窗口存在缺口/);
+  assert.match(wait.nodes.get('waitHint').textContent, /回答原生问题/);
+  assert.doesNotMatch(wait.nodes.get('waitHint').textContent, /缺口/);
   assert.equal(wait.nodes.get('warning').hidden, true);
   assert.doesNotMatch(wait.nodes.get('stage').textContent, /任务已接收/);
   wait.hide();
@@ -2567,9 +3223,9 @@ test('CUI02-R02 progress shows incomplete evidence without Plan or displayable a
   const priority = await openProgress(t, undefined, progressResult({
     notices: ['threadFault', 'eventTruncated'], components: ['updated']
   }));
-  assert.equal(priority.nodes.get('status').textContent, '状态未知');
+  assert.equal(priority.nodes.get('status').textContent, '状态待核实');
   assert.match(priority.nodes.get('alerts').children[0].textContent, /无法确认任务状态/);
-  assert.equal(priority.nodes.get('alerts').children[1].textContent, '执行活动证据不完整。');
+  assert.equal(priority.nodes.get('alerts').children.length, 1);
   assert.match(priority.nodes.get('noReplay').textContent, /请勿重复派发/);
   priority.hide();
 });
@@ -2578,9 +3234,9 @@ test('CUI02-R02 progress first frame of an unverified Turn allows only scoped ve
   const admission = { deviceId: 'a'.repeat(64), admissionGeneration: 'generation-1' };
   const host = await openProgress(t, undefined, progressResult({ ...admission, state: 'unverified', status: 'unknown',
     notices: ['eventMore'], activity: { kind: 'commandExecution', phase: 'started', sequence: 2, state: 'observed' } }),
-  { message: { text: {} } });
+  chatCapabilities);
   const n = id => host.nodes.get(id);
-  assert.equal(n('status').textContent, '状态未知');
+  assert.equal(n('status').textContent, '状态待核实');
   assert.equal(n('stageSection').hidden, true);
   assert.equal(n('elapsedRow').hidden, true);
   assert.equal(n('lastRead').textContent, '尚无已核实的查询结果。');
@@ -2686,7 +3342,7 @@ test('F01-R01 progress UI follows the actual unverified cursor from open or an e
       return codec.open(continuation, progressScope, cursor).eventCursor;
     };
     if (alreadyBound) assert.equal(await refresh(), 'C0');
-    assert.equal(host.nodes.get('status').textContent, '状态未知');
+    assert.equal(host.nodes.get('status').textContent, '状态待核实');
     assert.equal(host.nodes.get('noReplay').textContent, '状态无法确认，请勿重复派发；刷新后再试。');
     assert.equal(await refresh(), 'C3');
     assert.equal(host.nodes.get('status').textContent, '已完成');
@@ -2721,7 +3377,7 @@ test('progress UI binds once, refreshes with its own cursor, and renders bilingu
       notices: ['gap', 'threadFault', 'historyMore'], cursor: 'next-cursor' }) });
     await refreshing;
     host.receive({ id: message.id, result: progressResult({ status: 'failed' }) });
-    assert.equal(host.nodes.get('status').textContent, '状态未知');
+    assert.equal(host.nodes.get('status').textContent, '状态待核实');
     assert.equal(host.nodes.get('elapsedRow').hidden, true);
     assert.equal(host.nodes.get('terminalHistory').hidden, true);
     for (const id of ['view', 'activePlan', 'terminalPlan', 'activity', 'activitySection',
@@ -2736,13 +3392,13 @@ test('progress UI binds once, refreshes with its own cursor, and renders bilingu
     assert.match(host.nodes.get('noReplay').textContent, /请勿重复派发/);
     host.selectLanguage('en');
     assert.equal(host.document.documentElement.lang, 'en');
-    assert.equal(host.nodes.get('status').textContent, 'Status unknown');
+    assert.equal(host.nodes.get('status').textContent, 'Status unverified');
     assert.equal(host.nodes.get('elapsedRow').hidden, true);
     const next = host.click('refresh');
     assert.equal(host.sent.at(-1).message.params.arguments.cursor, 'next-cursor');
     host.receive({ id: host.sent.at(-1).message.id, result: progressResult({ cursor: 'later-cursor' }) });
     await next;
-    assert.equal(host.nodes.get('status').textContent, 'Status unknown');
+    assert.equal(host.nodes.get('status').textContent, 'Status unverified');
     assert.equal(host.nodes.get('terminalHistory').hidden, true);
     const verified = host.click('refresh');
     assert.equal(host.sent.at(-1).message.params.arguments.cursor, 'later-cursor');
@@ -2798,10 +3454,13 @@ test('H03 rejects inconsistent, malformed and out-of-scope refresh responses wit
     assert.match(host.nodes.get('alerts').textContent, /响应格式或内容无效/);
     assert.equal(host.nodes.get('refresh').disabled, false);
   }
-  for (const [code, expected] of [[-32601, /不支持进度刷新/], [-32602, /拒绝了刷新参数/], [-32603, /宿主无法执行刷新请求/]]) {
+  for (const [code, expected] of [[-32601, /不支持进度刷新/], [-32602, /拒绝了刷新参数/]]) {
     await reply({ error: { code, message: 'private-detail', data: { secret: 'private-detail' } } });
     assert.match(host.nodes.get('alerts').textContent, expected);
   }
+  await reply({ error: { code: -32603, message: 'private-detail', data: { secret: 'private-detail' } } });
+  assert.equal(host.nodes.get('status').textContent, '刷新失败，已暂停自动刷新');
+  assert.equal(host.timerCount(60_000), 0);
   await reply({ result: progressText(completed), error: { code: -32603 } });
   assert.match(host.nodes.get('alerts').textContent, /响应格式或内容无效/);
   for (const key of ['epoch', 'threadId', 'turnId']) {
@@ -2865,7 +3524,7 @@ test('progress UI clears waiters on timeout and teardown, and rejects cross-scop
   host.expireTimer(25000);
   await expired;
   assert.equal(host.nodes.get('refresh').disabled, false);
-  assert.match(host.nodes.get('alerts').children[0].textContent, /超时/);
+  assert.equal(host.nodes.get('status').textContent, '刷新失败，已暂停自动刷新');
   const cross = host.click('refresh');
   const second = host.sent.at(-1).message.id;
   host.receive({ id: first, result: progressResult({ status: 'completed' }) });
@@ -2907,8 +3566,8 @@ test('V2 progress separates questions and approvals and does not infer a wait fr
     [{ waiting: 'url', pendingApprovals: 0 }, '等待授权'],
     [{ waiting: 'approval', pendingApprovals: 0 }, '执行中'],
     [{ waiting: 'userInput', notices: ['gap'] }, '等待用户回答'],
-    [{ status: 'unknown' }, '状态未知'],
-    [{ state: 'unverified', status: 'unknown', waiting: 'userInput' }, '状态未知'],
+    [{ status: 'unknown' }, '状态待核实'],
+    [{ state: 'unverified', status: 'unknown', waiting: 'userInput' }, '状态待核实'],
     [{ status: 'failed', waiting: 'approval', nativeError: true }, '失败']
   ]) {
     const host = await openProgress(t, undefined, progressResult(facts));
@@ -2928,7 +3587,7 @@ test('V2 progress separates questions and approvals and does not infer a wait fr
     }
     if (facts.nativeError) assert.equal(host.nodes.get('warning').hidden, false);
     if (facts.notices?.includes('gap')) assert.equal(host.nodes.get('warning').hidden, true);
-    if (expected === '状态未知') assert.equal(host.nodes.get('noReplay').hidden, false);
+    if (expected === '状态待核实') assert.equal(host.nodes.get('noReplay').hidden, false);
     host.hide();
   }
 });
@@ -3008,7 +3667,7 @@ test('unified R-01 trusted question, approval and form forwarding each request o
     ['command', 'cancel'], ['elicitation', 'accept'], ['elicitation', 'decline'], ['elicitation', 'cancel']]) {
     await t.test(kind + ' ' + action, async t => {
       const host = await approvalHost(t, 'https://fixture.invalid', { language: 'en' });
-      host.receive({ id: host.sent[0].message.id, result: { ...uiInit, hostCapabilities: { message: { text: {} } } } });
+      host.receive({ id: host.sent[0].message.id, result: { ...uiInit, hostCapabilities: chatCapabilities } });
       await uiTick();
       const continuationScope = { ...uiScope, deviceId: 'a'.repeat(64), turnId: 'original', admissionGeneration: 'generation' };
       const question = kind === 'question';
@@ -3026,7 +3685,8 @@ test('unified R-01 trusted question, approval and form forwarding each request o
       } else if (fields.length) {
         fields[0].children.at(-2).children[0].value = 'Value for native reply only';
       }
-      host.selectLanguage('zh-CN');
+      const chinese = action !== 'decline';
+      host.selectLanguage(chinese ? 'zh-CN' : 'en');
       host.receive(hostContextChange({ theme: 'dark' }));
       const notifications = () => host.sent.filter(({ message }) => message.method === 'ui/message');
       await host.click(action, false);
@@ -3046,17 +3706,15 @@ test('unified R-01 trusted question, approval and form forwarding each request o
         continuationScope: { ...continuationScope, details: 'not in message' } }) });
       await submitted;
       const [{ message }] = notifications();
-      assert.equal(message.params.role, 'user');
-      assert.equal(message.params.content.length, 1);
-      const { text } = message.params.content[0];
-      assert.deepEqual(JSON.parse(text.split('\n').at(-1)), { action: 'interactionForwarded', state: 'forwarded', scope: continuationScope });
-      assert.match(text, /scoped read-only native state/);
-      assert.doesNotMatch(text, /native reply only|not in message|opaque-fixture/);
-      assert.match(host.nodes.get('status').textContent, /已转发/);
+      assertChatMessage(message, chinese ? '请查询我回复后的任务状态。' : 'Please check the status after my reply.',
+        { version: 1, action: 'interactionForwarded', state: 'forwarded', scope: continuationScope });
+      assert.match(host.nodes.get('status').textContent, chinese ? /^回复已转发$/ : /^Reply forwarded\.$/);
       host.receive({ id: message.id, result: {} });
       await uiTick();
       host.selectLanguage('en');
-      assert.match(host.nodes.get('handoff-status').textContent, /acknowledged the status request/);
+      assert.equal(host.nodes.get('handoff-status').textContent, 'Status check requested.');
+      host.selectLanguage('zh-CN');
+      assert.equal(host.nodes.get('handoff-status').textContent, '已请求查询状态');
       await host.click(action);
       assert.equal(notifications().length, 1);
       assert.deepEqual(uiToolNames(host), [request.params.name]);
@@ -3066,13 +3724,14 @@ test('unified R-01 trusted question, approval and form forwarding each request o
 
 test('unified R-01 never retries handoff or treats history, mismatches or message ambiguity as success', async t => {
   for (const scenario of ['history', 'pending', 'unknown', 'expired', 'invalid', 'isError', 'missing', 'changed',
-    'no capability', 'rejected', 'needs confirmation', 'timeout', 'closed before reply', 'closed during message']) {
+    'no capability', 'old host', 'rejected', 'needs confirmation', 'timeout', 'closed before reply', 'closed during message']) {
     await t.test(scenario, async t => {
       const host = await approvalHost(t, 'https://fixture.invalid', { language: 'en' });
       host.receive({ id: host.sent[0].message.id, result: { ...uiInit,
-        hostCapabilities: scenario === 'no capability' ? {} : { message: { text: {} } } } });
+        hostCapabilities: scenario === 'no capability' ? {} :
+          scenario === 'old host' ? legacyMessageCapabilities : chatCapabilities } });
       await uiTick();
-      const continuationScope = { ...uiScope, turnId: 'original', deviceId: 'device', admissionGeneration: 'generation' };
+      const continuationScope = { ...uiScope, turnId: 'original', deviceId: 'a'.repeat(64), admissionGeneration: 'generation' };
       const card = uiDetailResult({ ...uiScope, turnId: 'original', continuationScope, state: 'ready', kind: 'userInput',
         questions: [{ id: 'note', header: 'Note', question: 'Add a note' }] });
       host.receive({ ...uiSummary, params: card });
@@ -3088,19 +3747,28 @@ test('unified R-01 never retries handoff or treats history, mismatches or messag
       const messages = () => host.sent.filter(({ message }) => message.method === 'ui/message');
       const delivered = ['rejected', 'needs confirmation', 'timeout', 'closed during message'].includes(scenario);
       assert.equal(messages().length, Number(delivered));
+      if (['no capability', 'old host', 'missing', 'changed'].includes(scenario)) {
+        assert.match(host.nodes.get('handoff-status').textContent, /Check the original turn in chat/);
+      }
       if (delivered) {
         const messageId = messages()[0].message.id;
+        assertChatMessage(messages()[0].message, 'Please check the status after my reply.',
+          { version: 1, action: 'interactionForwarded', state: 'forwarded', scope: continuationScope });
         if (scenario === 'timeout') host.expireTimer(25000);
         else {
           if (scenario === 'closed during message') host.hide();
           host.receive({ id: messageId, result: scenario === 'rejected' ? { isError: true } : { requiresConfirmation: true } });
         }
         await uiTick();
-        assert.match(host.nodes.get('handoff-status').textContent, scenario === 'rejected' ? /declined/ :
-          scenario === 'closed during message' ? /Requesting/ : /unconfirmed/);
+        assert.match(host.nodes.get('handoff-status').textContent, scenario === 'rejected' ? /rejected/ :
+          scenario === 'closed during message' ? /Requesting/ : /delivery unknown/);
         assert.match(host.nodes.get('status').textContent, /forwarded/i);
+        host.receive({ id: messageId, result: {} });
+        await host.click('refresh');
+        assertUiActionsDisabled(host);
+        assert.deepEqual(uiToolNames(host), ['codex_interaction_answer']);
       }
-      if (scenario === 'isError') assert.match(host.nodes.get('status').textContent, /Submission outcome unknown/);
+      if (scenario === 'isError') assert.match(host.nodes.get('status').textContent, /Submission status unknown/);
       if (['pending', 'unknown', 'isError'].includes(scenario)) {
         const queried = host.click('refresh');
         assert.equal(host.sent.at(-1).message.params.name, 'codex_interaction_read');
@@ -3122,7 +3790,7 @@ test('R-01-R1 distinguishes unsent answers, unavailable details and unconfirmed 
     questions: [{ id: 'note', header: 'Note', question: 'Enter a note' }] };
   async function open(t, { summary = detail, rejectPost } = {}) {
     const host = await approvalHost(t, 'https://fixture.invalid', { language: 'zh-CN', rejectPost });
-    host.receive({ id: host.sent[0].message.id, result: { ...uiInit, hostCapabilities: { message: { text: {} } } } });
+    host.receive({ id: host.sent[0].message.id, result: { ...uiInit, hostCapabilities: chatCapabilities } });
     await uiTick();
     host.receive({ ...uiSummary, params: uiDetailResult(summary) });
     return host;
@@ -3147,7 +3815,7 @@ test('R-01-R1 distinguishes unsent answers, unavailable details and unconfirmed 
   await t.test('initial question details are unavailable', async t => {
     const host = await open(t, { summary: { ...detail, state: 'pending' } });
     await checkReadFailure(host);
-    copy(host, /未能加载问答详情/, /Could not load question details/);
+    copy(host, /问答详情不可用/, /Question details unavailable/);
     assert.deepEqual(uiToolNames(host), ['codex_interaction_read']);
   });
   await t.test('answer was never posted', async t => {
@@ -3157,7 +3825,7 @@ test('R-01-R1 distinguishes unsent answers, unavailable details and unconfirmed 
     copy(host, /本次回答尚未提交/, /No answer was submitted/);
     assert.deepEqual(uiToolNames(host), []);
     await checkReadFailure(host);
-    copy(host, /未能加载问答详情/, /Could not load question details/);
+    copy(host, /问答详情不可用/, /Question details unavailable/);
   });
   for (const result of ['timeout', 'pending']) await t.test(result + ' then a failed read', async t => {
     const host = await open(t);
@@ -3166,10 +3834,10 @@ test('R-01-R1 distinguishes unsent answers, unavailable details and unconfirmed 
     if (result === 'timeout') host.expireTimer(25000);
     else host.receive({ id: host.sent.at(-1).message.id, result: uiDetailResult({ state: 'pending' }) });
     await submit;
-    if (result === 'timeout') copy(host, /提交结果未知/, /Submission outcome unknown/);
+    if (result === 'timeout') copy(host, /提交状态未知/, /Submission status unknown/);
     await checkReadFailure(host);
-    if (result === 'timeout') copy(host, /未能查询提交状态.*禁止重复提交/, /Could not check submission status.*Do not submit again/);
-    else copy(host, /未能查询回答状态.*禁止重复提交/, /Could not check answer status.*Do not submit again/);
+    if (result === 'timeout') copy(host, /查询失败，提交状态仍未知/, /Status check failed.*still unconfirmed/);
+    else copy(host, /回答状态待核实，请先查询状态/, /Answer unconfirmed.*Check status/);
     assert.equal(host.nodes.get('accept').disabled, true);
     await host.click('accept');
     assert.deepEqual(uiToolNames(host), ['codex_interaction_answer', 'codex_interaction_read']);
@@ -3185,7 +3853,7 @@ test('R-01-R1 distinguishes unsent answers, unavailable details and unconfirmed 
     assert.equal(message.params.name, 'codex_approval_read');
     host.receive({ id: message.id, result: { isError: true } });
     await read;
-    copy(host, /未加载审批详情.*尚未提交批准或拒绝/, /Approval details could not be loaded.*No decision was submitted/);
+    copy(host, /审批详情不可用，尚未提交决定/, /Approval details unavailable.*No decision was submitted/);
     assert.deepEqual(uiToolNames(host), ['codex_approval_read']);
   });
 });
@@ -3250,7 +3918,7 @@ test('R08 approval UI opens directly and requests local confirmation only on cli
     assert.deepEqual(uiToolNames(host), []);
     const done = host.click('accept');
     const { message } = host.sent.at(-1);
-    assert.match(host.nodes.get('status').textContent, /Waiting for confirmation in the local Bridge console/);
+    assert.match(host.nodes.get('status').textContent, /^Waiting for local confirmation\.$/);
     assert.equal(message.params.name, 'codex_approval_submit');
     assert.equal(message.params.arguments.proof, undefined);
     host.receive({ id: message.id, result: { structuredContent: { state: 'error', error: { code: 'localConfirmationRequired' } } } });
@@ -3265,15 +3933,15 @@ test('approval UI times out the detail host call at 25 seconds and a read-only r
   host.expireTimer(25000);
   await done;
   const { nodes } = host;
-  assert.match(nodes.get('status').textContent, /未加载审批详情，本次尚未提交批准或拒绝/);
-  assert.doesNotMatch(nodes.get('status').textContent, /提交结果未知/);
+  assert.match(nodes.get('status').textContent, /审批详情不可用，尚未提交决定/);
+  assert.doesNotMatch(nodes.get('status').textContent, /提交状态未知/);
   assert.equal(nodes.get('request').hidden, true);
   assertUiActionsDisabled(host);
   host.receive({ id, result: uiReadyDetail() });
   await uiTick();
   assert.equal(nodes.get('request').hidden, true);
   await refreshUiDetail(host, uiReadyDetail());
-  assert.match(nodes.get('status').textContent, /核对请求内容/);
+  assert.equal(nodes.get('status').textContent, '');
   assert.equal(nodes.get('request').hidden, false);
   assert.equal(nodes.get('accept').disabled, false);
   assert.equal(nodes.get('decline').disabled, false);
@@ -3285,9 +3953,9 @@ test('approval UI keeps explicit Bridge unknown read-only even if a refresh retu
   const { host, id, done } = await startUiDetail(t);
   host.receive({ id, result: uiDetailResult({ state: 'unknown' }) });
   await done;
-  assert.match(host.nodes.get('status').textContent, /提交结果未知/);
+  assert.match(host.nodes.get('status').textContent, /提交状态未知/);
   await refreshUiDetail(host, uiReadyDetail());
-  assert.match(host.nodes.get('status').textContent, /禁止重复提交/);
+  assert.match(host.nodes.get('status').textContent, /请先查询状态/);
   assert.equal(host.nodes.get('request').hidden, false);
   assertUiActionsDisabled(host);
   assert.deepEqual(uiToolNames(host), ['codex_approval_read', 'codex_approval_read']);
@@ -3306,22 +3974,22 @@ test('approval UI never repeats a timed-out submit and refresh can confirm its h
   host.expireTimer(25000);
   await uiTick();
   const { nodes } = host;
-  assert.match(nodes.get('status').textContent, /提交结果未知。未确认是否写入，禁止重复提交/);
+  assert.match(nodes.get('status').textContent, /^提交状态未知，请先查询状态$/);
   host.selectLanguage('en');
-  assert.match(nodes.get('status').textContent, /Do not submit again/);
+  assert.match(nodes.get('status').textContent, /Check status first/);
   assertUiActionsDisabled(host);
   host.selectLanguage('zh-CN');
   assert.equal(nodes.get('refresh').hidden, false);
   assertUiActionsDisabled(host);
   await refreshUiDetail(host, uiReadyDetail());
   assert.equal(nodes.get('request').hidden, false);
-  assert.match(nodes.get('status').textContent, /禁止重复提交/);
+  assert.match(nodes.get('status').textContent, /请先查询状态/);
   assertUiActionsDisabled(host);
   await refreshUiDetail(host, { isError: true, content: [] });
-  assert.match(nodes.get('status').textContent, /未能查询提交状态。未确认是否写入，禁止重复提交/);
+  assert.match(nodes.get('status').textContent, /^查询失败，提交状态仍未知。$/);
   assertUiActionsDisabled(host);
   await refreshUiDetail(host, uiDetailResult({ state: 'alreadyResponded', decision: 'decline' }));
-  assert.match(nodes.get('status').textContent, /已转发给 Codex（拒绝回复）/);
+  assert.match(nodes.get('status').textContent, /^回复已转发$/);
   assert.equal(nodes.get('refresh').hidden, true);
   assertUiActionsDisabled(host);
   assert.deepEqual(uiToolNames(host), ['codex_approval_read', 'codex_approval_submit',
@@ -3436,14 +4104,34 @@ test('approval UI preserves native form values while switching before and during
   };
   assert.equal(canonicalJson(payload), canonicalJson(expected));
   host.selectLanguage('en');
-  assert.match(nodes.get('status').textContent, /Waiting for confirmation in the local Bridge console/);
+  assert.match(nodes.get('status').textContent, /^Waiting for local confirmation\.$/);
   assertUiActionsDisabled(host);
   host.receive({ id: message.id, result: { structuredContent: { state: 'forwarded', decision: 'accept' } } });
   await uiTick();
-  assert.match(nodes.get('status').textContent, /Forwarded to Codex \(Approval reply\).*operation outcome/);
+  assert.match(nodes.get('status').textContent, /^Reply forwarded\.$/);
   host.selectLanguage('zh-CN');
-  assert.match(nodes.get('status').textContent, /已转发给 Codex（批准回复）/);
+  assert.match(nodes.get('status').textContent, /^回复已转发$/);
   assert.deepEqual(uiToolNames(host), ['codex_approval_read', 'codex_approval_submit']);
+});
+
+test('approval form read failure preserves the same preview input without replaying local confirmation', async t => {
+  const { host, id, done } = await startUiDetail(t);
+  const detail = uiReadyDetail({ fields: [{ name: 'note', type: 'string', required: true }] });
+  host.receive({ id, result: detail });
+  await done;
+  const input = () => host.nodes.get('fields').children[0].children.at(-2).children[0];
+  input().value = 'fixture note';
+  await host.click('accept');
+  const submit = latestRequest(host);
+  assert.equal(submit.params.name, 'codex_approval_submit');
+  assert.match(host.nodes.get('status').textContent, /等待本机确认/);
+  await respondToCard(host, uiDetailResult({ error: { code: 'localConfirmationRequired' } }));
+  await refreshUiDetail(host, { isError: true });
+  assertUiActionsDisabled(host);
+  await refreshUiDetail(host, detail);
+  assert.equal(input().value, 'fixture note');
+  assert.deepEqual(uiToolNames(host), ['codex_approval_read', 'codex_approval_submit', 'codex_approval_read', 'codex_approval_read']);
+  assert.equal(host.nodes.get('accept').disabled, false);
 });
 
 test('R08 URL card offers refusal without displaying an unverified link', async t => {
@@ -3538,11 +4226,11 @@ for (const source of ['plan', 'reportedSteps']) {
     const done = ['Read', 'Check'].map(step => ({ step, status: 'completed' }));
     const facts = { [source]: done, stepSequence: 1, pendingApprovals: 0,
       activity: { state: 'current', kind: 'agentMessage', phase: 'started', sequence: 2 } };
-    const host = await openProgress(t, undefined, progressResult(facts), noticeCapabilities);
+    const host = await openProgress(t, undefined, progressResult(facts), chatCapabilities);
     const n = id => host.nodes.get(id);
     assert.equal(n('status').textContent, '执行中');
     assert.equal(n('stage').textContent, '当前步骤已完成，任务仍在执行');
-    assert.match(n('observed').textContent, /Codex 消息/);
+    assert.equal(host.nodes.has('observed'), false);
     assert.equal(n('planCount').textContent, '已完成 2 / 2');
     assert.equal(n('viewResult').hidden, true);
     assert.equal(host.timerCount(60_000), 1);
@@ -3582,37 +4270,56 @@ for (const source of ['plan', 'reportedSteps']) {
     await refreshProgressCard(host, { plan: [], stepSequence: ++sequence });
     assert.equal(n('planCount').hidden, true);
     assert.equal(n('plan').children.length, 0);
-    assert.match(n('noSteps').textContent, /暂无/);
+    assert.equal(n('planStatus').hidden, true);
     await refreshProgressCard(host, { plan: progressIntentPlan, stepSequence: ++sequence });
     assert.doesNotMatch(n('planLabel').textContent, /新增|移除|调整/);
   });
 }
 
-test('bound step recovery keeps event warnings and cannot verify the Turn or old command evidence', async t => {
+test('bound step recovery shows verified steps and labels unverified lists inline', async t => {
   const host = await openProgress(t, undefined, progressResult({ plan: progressIntentPlan, stepSequence: 1 }));
   const facts = { plan: [{ step: 'Review', status: 'inProgress' }], stepSequence: 9, stepsRecovered: true,
     verification: { exitCode: 0, prior: true }, notices: ['gap'] };
   const n = id => host.nodes.get(id);
   await refreshProgressCard(host, facts);
   assert.equal(n('stage').textContent, 'Review');
-  assert.match(n('alerts').textContent, /缺口/);
-  assert.match(n('verification').textContent, /此前/);
+  assert.equal(n('planCount').textContent, '已完成 0 / 1');
+  assert.doesNotMatch(n('alerts').textContent, /缺口/);
+  assert.equal(n('warning').hidden, true);
+  assert.equal(n('planStatus').hidden, true);
+  assert.doesNotMatch(n('planLabel').textContent, /步骤待核实/);
+  assert.equal(n('verificationSection').hidden, true);
   for (const flags of [{ activeTurnVerified: false }, { planStale: true }, { notices: ['gap', 'eventMore'] },
-    { notices: ['gap', 'eventTruncated'] }, { stepsRecovered: undefined }, { stepSequence: 2 }]) {
+    { notices: ['gap', 'eventTruncated'] }, { stepsRecovered: undefined, reportPrefixVerified: true, historyGapExcluded: true },
+    { planPartial: true }, { stepSequence: 2 }]) {
     const data = { ...facts, ...flags };
     if (data.stepsRecovered === undefined) delete data.stepsRecovered;
     await refreshProgressCard(host, data);
     assert.equal(n('planCount').hidden, true);
     assert.doesNotMatch(n('stage').textContent, /Review/);
+    assert.match(n('planLabel').textContent, /步骤待核实|部分列表/);
+    assert.doesNotMatch(n('alerts').textContent, /缺口|截断/);
+    if (flags.activeTurnVerified === false) {
+      assert.equal(n('status').textContent, '状态待核实');
+      assert.match(n('noReplay').textContent, /请勿重复派发/);
+    } else assert.equal(n('warning').hidden, true);
   }
 });
 
+test('default progress leaves command evidence and acceptance out of running and terminal views', async t => {
+  const host = await openProgress(t, undefined, progressResult({ verification: { exitCode: 1 } }));
+  assert.equal(host.nodes.get('verificationSection').hidden, true);
+  assert.doesNotMatch(host.html, /id="(?:acceptance|details|autoRefresh|readAgeWarning)"|任务验收尚未确认|另行核实提交与发布|Execution details and verification evidence/);
+  await refreshProgressCard(host, { status: 'completed', verification: { exitCode: 0 } });
+  assert.equal(host.nodes.get('status').textContent, '已完成');
+  assert.equal(host.nodes.get('verificationSection').hidden, true);
+  assert.equal(host.nodes.get('warning').hidden, true);
+});
 test('live step evidence ages command results independently of task acceptance and actions', async t => {
   const host = await openProgress(t, undefined, progressResult({ plan: progressIntentPlan,
-    verification: { exitCode: 0 } }), noticeCapabilities);
+    verification: { exitCode: 0 } }), chatCapabilities);
   const n = id => host.nodes.get(id);
   assert.match(n('verification').textContent, /命令退出码 0/);
-  assert.match(n('acceptance').textContent, /验收尚未确认/);
   host.advanceTime(121_000);
   host.expireTimer(1000);
   assert.match(n('verification').textContent, /此前观察到/);
@@ -3625,7 +4332,7 @@ test('live step evidence ages command results independently of task acceptance a
 test('terminal replay cannot restore active actions across late replies, remounts or a successor Turn', async t => {
   const terminal = progressResult({ status: 'completed', durationMs: 3100, durationSource: 'native' });
   const running = progressResult({ plan: progressIntentPlan });
-  const host = await openProgress(t, undefined, terminal, noticeCapabilities);
+  const host = await openProgress(t, undefined, terminal, chatCapabilities);
   const firstId = latestRequest(host).id;
   const reading = host.click('refresh');
   host.receive({ id: firstId, result: running });
@@ -3633,19 +4340,19 @@ test('terminal replay cannot restore active actions across late replies, remount
   await reading;
   assert.equal(host.nodes.get('status').textContent, '已完成');
   await refreshProgressCard(host, running.structuredContent);
-  assert.equal(host.nodes.get('status').textContent, '状态未知');
+  assert.equal(host.nodes.get('status').textContent, '状态待核实');
   assert.match(host.nodes.get('elapsedLabel').textContent, /历史耗时.*已完成/);
   assert.equal(host.nodes.get('elapsed').textContent, '3.1 秒');
   assert.equal(host.nodes.get('interrupt').hidden, true);
   assert.equal(host.timerCount(60_000), 0);
-  const remount = await mountProgress(t, terminal, noticeCapabilities);
+  const remount = await mountProgress(t, terminal, chatCapabilities);
   await respondToCard(remount, running);
-  assert.equal(remount.nodes.get('status').textContent, '状态未知');
+  assert.equal(remount.nodes.get('status').textContent, '状态待核实');
   assert.equal(remount.nodes.get('supplement').hidden, true);
   const successor = progressResult({ scope: { ...progressScope, turnId: 'new-turn' } });
   await refreshProgressCard(host, successor.structuredContent);
   assert.equal(host.nodes.get('status').textContent, '卡片已失效');
-  const next = await openProgress(t, undefined, successor, noticeCapabilities);
+  const next = await openProgress(t, undefined, successor, chatCapabilities);
   assert.equal(next.nodes.get('status').textContent, '执行中');
   assert.equal(next.nodes.get('terminalHistory').hidden, true);
   for (const card of [host, remount, next]) assert.equal(messagesSent(card).length, 0);
@@ -3665,7 +4372,8 @@ test('H03-P retains native plan steps after any terminal outcome and only counts
     assert.match(nodes.get('plan').children[1].textContent, /此前进行/);
     assert.doesNotMatch(nodes.get('plan').textContent, /执行中/);
     assert.match(nodes.get('plan').children[2].textContent, /待开始/);
-    if (status === 'failed' || status === 'interrupted') assert.equal(nodes.get('advice').hidden, false);
+    if (status === 'failed') assert.match(nodes.get('alerts').textContent, /Codex 执行出错/);
+    if (status === 'interrupted') assert.equal(nodes.get('advice').hidden, false);
     assert.equal(nodes.get('stageSection').hidden, true);
     assert.equal(nodes.get('completedSection').hidden, true);
     assert.equal(nodes.get('nextSection').hidden, true);
@@ -3676,7 +4384,7 @@ test('H03-P retains native plan steps after any terminal outcome and only counts
       assert.match(nodes.get('planCount').textContent, /1 \/ 3/);
     }
     if (flags.planPartial) assert.match(nodes.get('planLabel').textContent, /部分列表/);
-    if (flags.planStale || status === 'unknown') assert.match(nodes.get('planLabel').textContent, /可能已过时/);
+    if (flags.planStale || status === 'unknown') assert.match(nodes.get('planLabel').textContent, /步骤待核实/);
   }
   const host = await openProgress(t, undefined, progressResult({ status: 'completed' }));
   assert.equal(host.nodes.get('planSection').hidden, true);
@@ -3699,14 +4407,14 @@ test('H03-P local clocks keep a successful absolute time, age active facts and f
   assert.equal(readCount(), 1);
 
   const failed = host.click('refresh');
-  host.receive({ id: host.sent.at(-1).message.id, result: { isError: true } });
+  host.receive({ id: host.sent.at(-1).message.id, error: { code: -32603 } });
   await failed;
   host.advanceTime(119000);
   host.expireTimer(1000);
-  assert.equal(n.get('readAgeWarning').hidden, true);
+  assert.equal(n.has('readAgeWarning'), false);
   host.advanceTime(1000);
   host.expireTimer(1000);
-  assert.equal(n.get('readAgeWarning').hidden, false);
+  assert.match(n.get('planLabel').textContent, /步骤待核实/);
   assert.match(n.get('lastRead').textContent, /2\s*分钟/);
   assert.equal(successfulTime(host), first);
   assert.equal(n.get('planProgress').hidden, true);
@@ -3728,7 +4436,7 @@ test('H03-P local clocks keep a successful absolute time, age active facts and f
   assert.equal(n.get('elapsed').textContent, '4.55 秒');
   assert.equal(successfulTime(host), terminalRead);
   assert.match(n.get('lastRead').textContent, /3\s*分钟/);
-  assert.equal(n.get('readAgeWarning').hidden, true);
+  assert.equal(n.has('readAgeWarning'), false);
   assert.equal(readCount(), 3);
   assert.equal(host.timerCount(60000), 0);
   host.hide();
@@ -3850,6 +4558,77 @@ async function refreshProgressCard(host, data) {
   host.receive({ id: host.sent.at(-1).message.id, result: progressResult(data) });
   await done;
 }
+
+test('long progress renders all stages, keeps commands separate and shows a stage reopened for repair', async t => {
+  for (const source of ['native', 'executor']) {
+    const steps = Array.from({ length: 16 }, (_, i) => 'Review stage ' + (i + 1));
+    const messages = [];
+    const event = (method, details) => messages.push({ sequence: messages.length + 1,
+      message: { method, params: { ...progressScope, ...details } } });
+    const update = (count, active) => {
+      const names = count === 17 ? [...steps, 'Excess stage'] : steps.slice(0, count);
+      const plan = names.map((step, i) => ({ step, status: i < active ? 'completed' : i === active ? 'inProgress' : 'pending' }));
+      if (source === 'native') event('turn/plan/updated', { plan });
+      else event('item/completed', { item: { type: 'agentMessage', phase: 'commentary', id: 'report-' + messages.length,
+        text: ['CB_STEPS_V1', ...plan.map(({ step, status }) =>
+          ({ completed: '[x] ', inProgress: '[>] ', pending: '[ ] ' })[status] + step)].join('\n') } });
+    };
+    const facts = async () => boundProgressFacts(await readProgress(progressScope, undefined, {
+      receive: () => ({ messages, nextCursor: 'position' }),
+      active: () => true, pending: () => [], supports: () => false, itemKey: id => id
+    }));
+    update(10, 8);
+    const host = await openProgress(t, undefined, progressResult(await facts()));
+    const n = id => host.nodes.get(id);
+    const refresh = async () => { const result = await facts(); await refreshProgressCard(host, result); return result; };
+    const check = (done, count) => {
+      assert.equal(n('plan').children.length, count);
+      assert.match(n('plan').children.at(-1).textContent, new RegExp('Review stage ' + count + '\\b'));
+      assert.equal(n('planCount').textContent, '已完成 ' + done + ' / ' + count);
+      assert.equal(n('stage').textContent, steps[done]);
+    };
+    check(8, 10);
+    update(12, 9);
+    await refresh();
+    check(9, 12);
+    update(16, 10);
+    await refresh();
+    check(10, 16);
+    const command = (method, id, status, exitCode) =>
+      event(method, { item: { type: 'commandExecution', id, status, exitCode } });
+    for (const id of ['read', 'compare']) {
+      command('item/started', id, 'inProgress');
+      const running = await refresh();
+      assert.equal(running.activity.kind, 'commandExecution');
+      assert.equal(running.activity.state, 'current');
+      check(10, 16);
+      command('item/completed', id, id === 'compare' ? 'failed' : 'completed', id === 'compare' ? 7 : 0);
+      const result = await refresh();
+      assert.equal(result.verification.exitCode, id === 'compare' ? 7 : 0);
+      check(10, 16);
+    }
+    update(16, 9);
+    await refresh();
+    check(9, 16);
+    assert.match(n('verification').textContent, /7/);
+    command('item/completed', 'recheck', 'completed', 0);
+    update(16, 12);
+    await refresh();
+    check(12, 16);
+    assert.match(n('verification').textContent, /0/);
+    update(17, 12);
+    const overLimit = await refresh();
+    assert.equal(n('planCount').hidden, true);
+    if (source === 'executor') {
+      assert.equal(overLimit.reportedStepsOverLimit, true);
+      assert.match(n('planLabel').textContent, /步骤待核实/);
+    } else assert.match(n('planLabel').textContent, /部分列表/);
+    update(16, 13);
+    await refresh();
+    check(13, 16);
+    assert.doesNotMatch(n('planLabel').textContent, /步骤待核实|部分列表/);
+  }
+});
 
 function assertNoMachineText(host, forbidden = ['MACHINE_SAMPLE', 'CB_STEPS_V1']) {
   function check(node) {
@@ -4082,7 +4861,7 @@ for (const [first, second] of [[4550, 5000], [8250, 9660], [1230, 2400], [0, 550
     for (const data of [conflict, unknown, initial, unknown]) {
       await refreshProgressCard(host, data);
       const historical = data === unknown;
-      assert.equal(nodes.get('status').textContent, historical ? '状态未知' : '已完成');
+      assert.equal(nodes.get('status').textContent, historical ? '状态待核实' : '已完成');
       assert.match(nodes.get('alerts').textContent, /原生耗时记录不一致/);
       assert.equal(nodes.get('elapsedRow').hidden, true);
       assert.equal(nodes.get('elapsed').textContent, '不可用');
@@ -4110,11 +4889,11 @@ test('progress card retains equal native measurements as history until terminal 
       assert.equal(nodes.get('elapsed').textContent, durationMs / 1000 + ' 秒');
       assert.doesNotMatch(nodes.get('alerts').textContent, /耗时记录不一致/);
     }
-    assert.equal(nodes.get('status').textContent, '状态未知');
+    assert.equal(nodes.get('status').textContent, '状态待核实');
     assert.match(nodes.get('elapsedLabel').textContent, /历史耗时.*已完成/);
     for (const data of [{ status: 'failed' }, { status: 'unknown' }, native]) {
       await refreshProgressCard(host, data);
-      assert.equal(nodes.get('status').textContent, '状态未知');
+      assert.equal(nodes.get('status').textContent, '状态待核实');
       assert.match(nodes.get('alerts').textContent, /终态不一致/);
       assert.equal(nodes.get('elapsedRow').hidden, true);
       assert.equal(nodes.get('elapsed').textContent, '不可用');
@@ -4150,9 +4929,9 @@ test('V3 progress shows only a verified live plan and keeps its last successful 
   const { id } = host.sent.at(-1).message;
   host.receive({ id, result: { isError: true } });
   await pending;
-  assert.equal(host.nodes.get('status').textContent, '刷新失败');
+  assert.equal(host.nodes.get('status').textContent, '刷新失败，已暂停自动刷新');
   assert.equal(host.nodes.get('planSection').hidden, false);
-  assert.match(host.nodes.get('planLabel').textContent, /可能已过时/);
+  assert.match(host.nodes.get('planLabel').textContent, /步骤待核实/);
   assert.equal(host.nodes.get('lastRead').textContent, lastRead);
 });
 
@@ -4194,7 +4973,7 @@ test('progress first frame and existing refresh show terminal evidence with fixe
     }
     assert.equal(host.nodes.get('status').textContent, '已完成');
     assert.match(host.nodes.get('elapsed').textContent, /1\.25/);
-    assert.equal(host.timerCount(60000), 0);
+  assert.equal(host.timerCount(60000), 0);
     const calls = host.sent.length;
     host.advanceTime(120000);
     assert.match(host.nodes.get('elapsed').textContent, /1\.25/);
@@ -4227,7 +5006,7 @@ test('P0 progress auto refresh advances native evidence and stops at terminal wi
   const initial = await snapshot();
   const host = await openProgress(t, undefined, initial);
   assert.match(host.nodes.get('lastRead').textContent, /初始读取$/);
-  assert.equal(host.nodes.get('autoRefresh').textContent, '卡片可见且宿主支持时，计划每 60 秒检查一次。');
+  assert.equal(host.nodes.has('autoRefresh'), false);
   const requests = () => host.sent.map(({ message }) => message).filter(message => message.method === 'tools/call');
   const tick = () => {
     host.advanceTime(60_000);
@@ -4256,15 +5035,20 @@ test('P0 progress auto refresh advances native evidence and stops at terminal wi
   host.expireTimer(25_000);
   await uiTick();
   assert.equal(requests().length, 3);
-  assert.match(host.nodes.get('alerts').textContent, /超时/);
+  assert.equal(host.nodes.get('status').textContent, '刷新失败，已暂停自动刷新');
   assert.equal(successfulTime(host), checked);
   assert.match(host.nodes.get('lastRead').textContent, /自动读取$/);
-  assert.equal(host.timerCount(60_000), 1);
+  assert.equal(host.timerCount(60_000), 0);
 
   active = false;
-  const final = tick();
-  assert.deepEqual(final.args, timed.args);
-  host.receive({ id: final.message.id, result: await snapshot(final.args) });
+  host.setVisibility('hidden');
+  host.setVisibility('visible');
+  const final = requests().at(-1);
+  assert.notEqual(final.id, timed.message.id);
+  assert.equal(final.params.name, 'codex_progress_read');
+  const finalArgs = JSON.parse(JSON.stringify(final.params.arguments));
+  assert.deepEqual(finalArgs, timed.args);
+  host.receive({ id: final.id, result: await snapshot(finalArgs) });
   await uiTick();
   assert.equal(host.nodes.get('status').textContent, '已完成');
   assert.match(host.nodes.get('elapsed').textContent, /4\.2/);
@@ -4277,7 +5061,7 @@ test('P0 progress auto refresh advances native evidence and stops at terminal wi
 
 test('P0 progress auto refresh waits for an in-flight report message and reads once when it settles', async t => {
   const binding = { deviceId: 'a'.repeat(64), admissionGeneration: 'generation-1' };
-  const host = await openProgress(t, undefined, progressResult(binding), { message: { text: {} } });
+  const host = await openProgress(t, undefined, progressResult(binding), chatCapabilities);
   const messages = () => host.sent.slice(3).map(({ message }) => message);
   host.advanceTime(59_000);
   const report = host.click('messageRefresh');
@@ -4301,48 +5085,203 @@ test('P0 progress auto refresh waits for an in-flight report message and reads o
   assert.equal(messages().length, 2);
 });
 
-test('progress auto refresh is single-flight, retries on the next tick, pauses hidden and stops at terminal', async t => {
+test('progress auto refresh pauses after timeout, wakes once and leaves a failed recovery manual', async t => {
   const host = await openProgress(t);
   const readRequests = () => host.sent.filter(({ message }) => message.method === 'tools/call').map(({ message }) => message);
   assert.equal(host.timerCount(60000), 1);
-  assert.match(host.nodes.get('stage').textContent, /等待可核实的阶段/);
-  assert.match(host.nodes.get('autoRefresh').textContent, /60 秒/);
+  assert.equal(host.nodes.get('stageSection').hidden, true);
+  assert.equal(host.nodes.has('autoRefresh'), false);
   host.advanceTime(60000);
   host.expireTimer(60000);
   await host.click('refresh');
   assert.equal(readRequests().length, 2);
   const reply = result => host.receive({ id: readRequests().at(-1).id, result });
-  reply({ isError: true });
+  host.expireTimer(25_000);
   await uiTick();
-  assert.equal(host.nodes.get('status').textContent, '刷新失败');
+  assert.equal(host.nodes.get('status').textContent, '刷新失败，已暂停自动刷新');
+  assert.equal(host.nodes.get('refreshLabel').textContent, '重试刷新');
   assert.match(host.nodes.get('lastRead').textContent, /初始读取$/);
-  assert.equal(host.timerCount(60000), 1);
+  assert.equal(host.timerCount(60000), 0);
   host.setVisibility('hidden');
-  assert.equal(host.nodes.get('autoRefresh').textContent, '卡片隐藏时暂停自动检查。');
+  host.setOnline(false);
+  await host.click('refresh');
+  await host.click('messageRefresh');
   assert.equal(host.timerCount(60000), 0);
   host.advanceTime(60001);
   assert.equal(readRequests().length, 2);
+  host.setOnline(true);
+  assert.equal(readRequests().length, 2);
+  host.setVisibility('visible');
+  host.setOnline(true);
   host.setVisibility('visible');
   assert.equal(readRequests().length, 3);
-  reply(progressResult({ status: 'completed', verification: { exitCode: 0 } }));
+  host.expireTimer(25_000);
   await uiTick();
-  assert.equal(host.nodes.get('status').textContent, '已完成');
-  assert.match(host.nodes.get('verification').textContent, /退出码 0/);
-  assert.match(host.nodes.get('acceptance').textContent, /测试结果和最终证据/);
-  assert.equal(host.timerCount(60000), 0);
-  assert.equal(host.nodes.get('autoRefresh').hidden, true);
-  host.advanceTime(120000);
+  host.setVisibility('hidden');
+  host.setVisibility('visible');
+  host.setOnline(true);
   assert.equal(readRequests().length, 3);
+  assert.equal(host.nodes.get('refresh').disabled, false);
   const manual = host.click('refresh');
   assert.equal(readRequests().length, 4);
-  reply(progressResult({ status: 'completed' }));
+  reply(progressResult());
   await manual;
+  assert.equal(host.timerCount(60000), 1);
+  host.advanceTime(60_000);
+  host.expireTimer(60_000);
+  reply(progressResult({ status: 'completed', verification: { exitCode: 0 } }));
+  await uiTick();
+  assert.equal(readRequests().length, 5);
+  assert.equal(host.nodes.get('status').textContent, '已完成');
+  assert.match(host.nodes.get('verification').textContent, /退出码 0/);
   assert.equal(host.timerCount(60000), 0);
+  assert.equal(host.nodes.has('autoRefresh'), false);
+  host.advanceTime(120000);
+  assert.equal(readRequests().length, 5);
+  assert.equal(messagesSent(host).length, 0);
   for (const read of readRequests()) {
     assert.equal(read.params.name, 'codex_progress_read');
     assert.equal(read.params.arguments.threadId, progressScope.threadId);
     assert.equal(read.params.arguments.turnId, progressScope.turnId);
     assert.equal(read.params.arguments.epoch, progressScope.epoch);
+  }
+});
+
+test('progress offline startup and unsupported or invalid reads cannot wake from unverified scope', async t => {
+  const offlineHost = await approvalHost(t, 'https://fixture.invalid', { resource: 'progress' });
+  await respondToCard(offlineHost, { ...uiInit, hostCapabilities: chatCapabilities });
+  offlineHost.setOnline(false);
+  offlineHost.receive(progressNotification(progressResult()));
+  await offlineHost.click('refresh');
+  await offlineHost.click('messageRefresh');
+  assert.equal(offlineHost.sent.length, 2);
+  offlineHost.setOnline(true);
+  assert.equal(offlineHost.sent.length, 2);
+  assert.equal(offlineHost.nodes.get('refresh').disabled, false);
+  assert.equal(offlineHost.nodes.get('messageRefresh').disabled, true);
+  await refreshProgressCard(offlineHost, {});
+  assert.equal(offlineHost.timerCount(60_000), 1);
+
+  const unverified = await mountProgress(t, noticeOpening(), chatCapabilities, false, undefined, true);
+  unverified.expireTimer(25_000);
+  await uiTick();
+  unverified.setVisibility('hidden');
+  unverified.setVisibility('visible');
+  unverified.setOnline(true);
+  await unverified.click('messageRefresh');
+  assert.equal(unverified.sent.length, 3);
+  assert.equal(noticeCalls(unverified).length, 0);
+
+  for (const response of [{ error: { code: -32601 } }, { error: { code: -32602 } }, { result: {} },
+    { result: progressResult({ admissionGeneration: 'retired' }) }]) {
+    const host = await openProgress(t, undefined, progressResult(), chatCapabilities);
+    const read = host.click('refresh');
+    host.receive({ id: latestRequest(host).id, ...response });
+    await read;
+    const count = host.sent.length;
+    host.setOnline(false);
+    host.setOnline(true);
+    host.setVisibility('visible');
+    await host.click('messageRefresh');
+    assert.equal(host.sent.length, count);
+    assert.equal(host.timerCount(60_000), 0);
+    assert.equal(host.nodes.get('messageRefresh').disabled, true);
+  }
+  const replaced = await openProgress(t, undefined, progressResult(), chatCapabilities);
+  const pending = replaced.click('refresh');
+  const id = latestRequest(replaced).id;
+  replaced.setOnline(false);
+  replaced.setOnline(true);
+  replaced.receive({ id, result: progressResult({ admissionGeneration: 'new-admission' }) });
+  await pending;
+  assert.equal(replaced.nodes.get('status').textContent, '卡片已失效');
+  assert.equal(replaced.nodes.get('messageRefresh').disabled, true);
+  assert.equal(latestRequest(replaced).id, id);
+});
+
+test('progress recovery offers a single scoped read-only chat request after a verified bound read', async t => {
+  const task = { projectId: 'fixture', taskKey: 'progress', bindingRevision: 1 };
+  for (const [checked, ack] of [[true, {}], [true, { requiresConfirmation: true }], [false, {}]]) {
+    const host = await mountProgress(t, progressResult({ task }), chatCapabilities);
+    await respondToCard(host, progressResult(checked ? { task } : {}));
+    const checking = host.click('refresh');
+    host.expireTimer(25_000);
+    await checking;
+    assert.equal(host.nodes.get('messageRefreshLabel').textContent, '在对话中核对进度');
+    assert.equal(host.nodes.get('messageRefresh').disabled, !checked);
+    await host.click('supplement');
+    await host.click('interrupt');
+    assert.equal(messagesSent(host).length, 0);
+    if (!checked) { await host.click('messageRefresh'); assert.equal(messagesSent(host).length, 0); continue; }
+    const inspect = host.click('messageRefresh');
+    assertChatMessage(latestRequest(host), '请查看这项任务的历史。',
+      { version: 1, action: 'inspect', scope: boundProgressScope, task });
+    await host.click('messageRefresh');
+    await respondToCard(host, ack);
+    await inspect;
+    await host.click('messageRefresh');
+    assert.equal(messagesSent(host).length, 1);
+    assert.equal(host.nodes.get('refresh').disabled, false);
+    assert.match(host.nodes.get('messageRefreshStatus').textContent, ack.requiresConfirmation ? /送达状态未知/ : /已请求汇报/);
+  }
+});
+
+test('progress recovery reuses only a live original offer or armed lease and never repeats a claim', async t => {
+  for (const outcome of ['recover', 'manual first', 'expired lease', 'claim timed out']) {
+    const host = await registeredCard(t);
+    if (outcome === 'claim timed out') {
+      await noticeCycle(host, { status: 'completed' });
+      host.expireTimer(25_000);
+      await uiTick();
+    }
+    host.setOnline(false);
+    if (outcome === 'expired lease') host.advanceTime(Number(noticeOffer.split('.')[0]) - Date.now() + 1_000);
+    if (outcome === 'manual first') host.setVisibility('hidden');
+    host.setOnline(true);
+    if (outcome === 'manual first') {
+      await refreshProgressCard(host, { status: 'completed' });
+      assert.equal(noticeCalls(host).length, 1);
+      host.setVisibility('visible');
+      host.advanceTime(250);
+      host.expireTimer(250);
+    }
+    assert.equal(latestRequest(host).params.name, 'codex_progress_read');
+    await respondToCard(host, noticeFacts({ status: 'completed' }));
+    const shouldClaim = outcome === 'recover' || outcome === 'manual first';
+    assert.deepEqual(noticeCalls(host).map(call => call.params.arguments.operation),
+      shouldClaim || outcome === 'claim timed out' ? ['arm', 'claim'] : ['arm']);
+    if (shouldClaim) {
+      const { version, ref, mountId, attemptId, lease } = latestRequest(host).params.arguments;
+      assert.equal(lease, noticeLease);
+      await respondToCard(host, controlReply({ version, ref, mountId, attemptId, state: 'granted', terminal: 'completed' }));
+      assertChatMessage(latestRequest(host), '请汇报这项任务的执行结果。',
+        { version: 1, action: 'reportCompletedTurn', scope: boundProgressScope, ref: noticeRef }, '任务关联');
+      await respondToCard(host, {});
+    }
+    host.setVisibility('hidden');
+    host.setVisibility('visible');
+    host.setOnline(true);
+    assert.equal(messagesSent(host).length, Number(shouldClaim));
+    assert.equal(host.nodes.get('viewResult').hidden, outcome !== 'expired lease');
+  }
+  for (const outcome of ['unattempted', 'expired offer', 'arm timed out']) {
+    const opening = noticeOpening();
+    opening._meta['codexBridge/reportOffer'].offer = String(Date.now() + 10_000) + '.' + 'O'.repeat(43);
+    const host = await mountProgress(t, opening, chatCapabilities, false, undefined, true);
+    if (outcome !== 'arm timed out') host.setVisibility('hidden');
+    await respondToCard(host, noticeFacts());
+    if (outcome === 'arm timed out') {
+      assert.equal(noticeCalls(host).length, 1);
+      host.expireTimer(25_000);
+      await uiTick();
+    }
+    host.setOnline(false);
+    if (outcome === 'expired offer') host.advanceTime(10_001);
+    host.setOnline(true);
+    host.setVisibility('visible');
+    await respondToCard(host, noticeFacts());
+    assert.deepEqual(noticeCalls(host).map(call => call.params.arguments.operation), outcome === 'expired offer' ? [] : ['arm']);
+    assert.equal(messagesSent(host).length, 0);
   }
 });
 
@@ -4387,13 +5326,13 @@ test('progress keeps scanning for a fourth-page terminal conflict and stops on w
   assert.match(provisional.cursor, /^progress:/);
   assert.equal(typeof provisional.continuation, 'string');
   assert.equal(provisional.terminalUnconfirmed, true);
-  assert.equal(host.nodes.get('status').textContent, '状态未知');
+  assert.equal(host.nodes.get('status').textContent, '状态待核实');
   host.advanceTime(60000);
   host.expireTimer(60000);
   const reconciled = await deliver();
   assert.ok(reconciled.notices.includes('conflictingStatus'));
   assert.equal(host.timerCount(60000), 0);
-  assert.equal(host.nodes.get('status').textContent, '状态未知');
+  assert.equal(host.nodes.get('status').textContent, '状态待核实');
   assert.match(host.nodes.get('lastRead').textContent, /初始读取$/);
   assert.match(host.nodes.get('alerts').textContent, /终态不一致/);
   const wrong = host.click('refresh');
@@ -4459,7 +5398,7 @@ for (const automatic of [false, true]) {
       await refreshProgressCard(host, { status: 'unknown', cursor: facts.cursor, continuation: facts.continuation });
       host.setVisibility('hidden');
     }
-    assert.equal(host.nodes.get('status').textContent, '状态未知');
+    assert.equal(host.nodes.get('status').textContent, '状态待核实');
     assert.equal(host.nodes.get('terminalHistory').hidden, true);
     now += 1_800_001;
     host.advanceTime(1_800_001);
@@ -4634,9 +5573,9 @@ test('progress keeps an old plan marked stale after a gap until a new verified p
   await refresh({ notices: ['gap'], planStale: true, waiting: 'url', pendingApprovals: 0 });
   assert.equal(host.nodes.get('status').textContent, '等待授权');
   assert.equal(host.nodes.get('warning').hidden, true);
-  assert.match(host.nodes.get('planLabel').textContent, /可能已过时/);
+  assert.match(host.nodes.get('planLabel').textContent, /步骤待核实/);
   await refresh({});
-  assert.match(host.nodes.get('planLabel').textContent, /可能已过时/);
+  assert.match(host.nodes.get('planLabel').textContent, /步骤待核实/);
   await refresh({ plan: [{ step: 'Replacement', status: 'completed' }] });
   assert.equal(host.nodes.get('planLabel').textContent, '本轮步骤');
   assert.match(host.nodes.get('plan').textContent, /Replacement已完成/);
@@ -4667,7 +5606,7 @@ test('V3 native question card maps the selected label to the original request an
   await done;
   await host.click('accept');
   assert.deepEqual(uiToolNames(host), ['codex_interaction_answer']);
-  assert.match(host.nodes.get('status').textContent, /Submission outcome unknown/);
+  assert.match(host.nodes.get('status').textContent, /Submission status unknown/);
 });
 
 test('CUI04 question controls preserve native choices, descriptions and scoped receipt reads', async t => {
@@ -4728,7 +5667,7 @@ test('CUI04 question controls preserve native choices, descriptions and scoped r
     assertUiActionsDisabled(host);
     await host.click('accept');
   }
-  assert.match(host.nodes.get('status').textContent, /已转发给 Codex（回答）.*核对原生状态/);
+  assert.match(host.nodes.get('status').textContent, /^回复已转发$/);
   assert.equal(host.nodes.get('title').textContent, '原生问答状态');
   assert.deepEqual(uiToolNames(host), ['codex_interaction_answer', ...Array(4).fill('codex_interaction_read')]);
 });
@@ -4798,7 +5737,7 @@ test('R08 separates native questions from application authorization and exposes 
   assert.equal(tools.some(tool => tool.name === 'codex_approval_pair'), false);
   assert.equal((await client.callTool({ name: 'codex_approval_pair',
     arguments: { epoch, threadId, requestHandle: 'file' } })).isError, true);
-  assert.equal(tools.find(tool => tool.name === 'codex_interaction_card')._meta.ui.resourceUri, 'ui://codex-bridge/approval-v4.html');
+  assert.equal(tools.find(tool => tool.name === 'codex_interaction_card')._meta.ui.resourceUri, 'ui://codex-bridge/approval-v7.html');
   const readTool = tools.find(tool => tool.name === 'codex_interaction_read');
   assert.equal(readTool.annotations.readOnlyHint, true);
   assert.deepEqual(readTool._meta.ui.visibility, ['app']);
@@ -4882,7 +5821,7 @@ for (const kind of ['plan', 'reportedSteps', 'clear']) test('progress UI fences 
       request = host.sent.at(-1).message;
       assert.equal(request.params.arguments.continuation, undefined);
       assert.equal(n('planCount').hidden, true);
-      if (latest) assert.match(n('planLabel').textContent, /可能已过时/);
+      if (latest) assert.match(n('planLabel').textContent, /步骤待核实/);
     }
     host.receive({ id: request.id, result: progressResult(data) });
     await done;
@@ -4892,7 +5831,7 @@ for (const kind of ['plan', 'reportedSteps', 'clear']) test('progress UI fences 
   assert.deepEqual(Array.from(n('plan').children, row => row.children[1].textContent), latest ? ['B'] : []);
   assert.equal(n('planCount').hidden, true);
   assert.equal(n('stageSection').hidden || !['A', 'B'].includes(n('stage').textContent), true);
-  if (latest) assert.match(n('planLabel').textContent, /可能已过时/);
+  if (latest) assert.match(n('planLabel').textContent, /步骤待核实/);
   await refresh(steps(latest, 98));
   assert.equal(n('planCount').hidden, !latest);
   await refresh(steps('C', 99));
@@ -4909,7 +5848,7 @@ test('progress UI drops fallback history on a truncated native plan', async t =>
   await done;
   assert.equal(host.nodes.get('planSection').hidden, true);
   assert.equal(host.nodes.get('planCount').hidden, true);
-  assert.match(host.nodes.get('noSteps').textContent, /截断/);
+  assert.equal(host.nodes.get('planStatus').textContent, '步骤待核实');
 });
 
 test('overall progress localizes explicit pending stage labels without changing other names or actions', async t => {
@@ -4939,7 +5878,7 @@ test('overall progress keeps reported stages separate from native waiting, actio
     todo: ['核对结果'], groups: [1, 2].map(session => ({ session, role: 'reviewer', scope: 'Layout', kinds: ['received', 'accepted'] })) };
   const data = { deviceId: 'a'.repeat(64), admissionGeneration: 'first', task, overall, plan: progressIntentPlan,
     waiting: 'approval', components: ['status', 'waiting', 'plan'] };
-  const host = await openProgress(t, undefined, progressResult(data), { message: { text: {} } });
+  const host = await openProgress(t, undefined, progressResult(data), chatCapabilities);
   const n = id => host.nodes.get(id);
   assert.equal(n('overall').hidden, true);
   assert.equal(n('views').hidden, false);
@@ -4951,7 +5890,7 @@ test('overall progress keeps reported stages separate from native waiting, actio
   assert.equal(n('handlePending').hidden, false);
   assert.equal(n('overallTask').getAttribute('aria-pressed'), 'true');
   assert.match(n('overallGoal').textContent, /宿主上报.*检查布局/);
-  assert.match(n('overallNote').textContent, /验收未核实/);
+  assert.match(n('overallNote').textContent, /^卡片操作仅针对本轮。$/);
   assert.match(n('overallState').textContent, /阻塞.*复核.*待对账/);
   assert.equal(n('overallCount').textContent, '已完成 1 / 5');
   assert.equal(n('overallSteps').children[1].children[1].textContent.length, 180);
@@ -4967,10 +5906,10 @@ test('overall progress keeps reported stages separate from native waiting, actio
   assert.equal(n('plan').children.length, 3);
   await host.click('overallTask');
   const send = host.click('handlePending');
-  const { id, params } = host.sent.at(-1).message;
-  assert.deepEqual(JSON.parse(params.content[0].text.split('\n').at(-1)), { action: 'handlePending',
-    scope: { ...progressScope, expectedDeviceId: data.deviceId, expectedAdmissionGeneration: 'first' } });
-  host.receive({ id, result: {} });
+  const message = latestRequest(host);
+  assertChatMessage(message, 'Please check what needs my attention.', { version: 1, action: 'handlePending',
+    scope: { ...progressScope, expectedDeviceId: data.deviceId, expectedAdmissionGeneration: 'first' }, task });
+  host.receive({ id: message.id, result: {} });
   await send;
   const done = host.click('refresh');
   host.receive({ id: host.sent.at(-1).message.id, result: progressResult({ deviceId: data.deviceId,
@@ -4980,7 +5919,6 @@ test('overall progress keeps reported stages separate from native waiting, actio
   assert.equal(n('overall').hidden, false);
   assert.match(n('overallState').textContent, /Waiting/);
   assert.equal(n('status').textContent, 'Completed');
-  assert.equal(n('acceptance').hidden, false);
   assert.equal(n('nextStep').hidden, true);
   assert.equal(n('interrupt').hidden, true);
 });
@@ -4999,7 +5937,6 @@ test('overall progress freezes the task through signed and expired reads and cle
     host.receive({ id: latest().id, result: progressResult(JSON.parse(JSON.stringify({ ...data, ...patch }))) });
     await done;
   };
-  n('details').open = true;
   await host.click('overallTask');
   host.advanceTime(60000);
   host.expireTimer(60000);
@@ -5018,7 +5955,7 @@ test('overall progress freezes the task through signed and expired reads and cle
   await uiTick();
   host.receive({ id: first.id, result: progressResult(data) });
   assert.match(n('overallGoal').textContent, /New/);
-  assert.equal(n('details').open, true);
+  assert.equal(n('overall').hidden, false);
   for (const patch of [{ overall }, { task: { ...task, taskKey: 'two' }, overall: { ...overall, revision: 4 } },
     { overall: { revision: 5 } }, { overall: { ...overall, revision: 4 } }, { overall: undefined }]) {
     await refresh(patch);
@@ -5053,7 +5990,7 @@ test('overall progress fences a lost association across cursor-free reads but ac
       }
       return data;
     };
-    const host = await openProgress(t, undefined, result(report(5), mode !== 'absent'), { message: { text: {} } });
+    const host = await openProgress(t, undefined, result(report(5), mode !== 'absent'), chatCapabilities);
     const n = id => host.nodes.get(id);
     await host.click('overallTask');
     const refresh = async (fields, expire = false, signed = true) => {

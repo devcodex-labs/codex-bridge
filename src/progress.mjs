@@ -7,11 +7,14 @@ const turns = 'thread/turns/list', items = 'thread/items/list';
 const itemKinds = new Set(['agentMessage', 'commandExecution', 'fileChange', 'mcpToolCall', 'dynamicToolCall']);
 const itemStatuses = new Set(['inProgress', 'completed', 'failed', 'declined']);
 const planStatuses = new Set(['pending', 'inProgress', 'completed']);
+export const progressStepLimit = 16;
+const stepNameLimit = 180;
 const activeItemLimit = 8;
 const own = (value, key) => Object.hasOwn(value, key);
 const clip = (value, limit) => value.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/gu, '').slice(0, limit);
 const time = value => Number.isSafeInteger(value) && value >= 0;
 export const progressContinuationLimit = 16 * 1024;
+export const progressEventPageBytes = 24 * 1024;
 const progressContinuationTtlMs = 1_800_000;
 export const progressComponents = Object.freeze([
   'status', 'stage', 'plan', 'completed', 'next', 'waiting', 'verification', 'updated'
@@ -20,28 +23,28 @@ export const progressComponents = Object.freeze([
 // Project only complete, already sanitized events. Reports are display data, never native plans.
 export function stepSnapshot({ method, params }) {
   if (method === 'turn/plan/updated' && Array.isArray(params.plan)) {
-    const steps = params.plan.slice(0, 8).filter(step => typeof step?.step === 'string' && planStatuses.has(step.status));
-    return { plan: steps.map(step => ({ step: clip(step.step, 180), status: step.status })),
-      planPartial: steps.length !== params.plan.length || steps.some(step => step.step.length > 180) };
+    const steps = params.plan.slice(0, progressStepLimit).filter(step => typeof step?.step === 'string' && planStatuses.has(step.status));
+    return { plan: steps.map(step => ({ step: clip(step.step, stepNameLimit), status: step.status })),
+      planPartial: steps.length !== params.plan.length || steps.some(step => step.step.length > stepNameLimit) };
   }
   if (method !== 'item/completed' || params.truncated) return;
-  const reportedSteps = reportedList(params.item);
-  if (reportedSteps) return { reportedSteps };
+  return reportedSnapshot(params.item);
 }
 
-function reportedList(item) {
+function reportedSnapshot(item) {
   if (item?.type !== 'agentMessage' || item.phase !== 'commentary' ||
-      item.truncated || typeof item.text !== 'string' || item.text.length > 1500 ||
-      !item.text.startsWith('CB_STEPS_V1\n')) return;
+      item.truncated || typeof item.text !== 'string' || !item.text.startsWith('CB_STEPS_V1\n') ||
+      item.text.length > progressEventPageBytes || Buffer.byteLength(item.text) > progressEventPageBytes) return;
   const lines = item.text.split('\n').slice(1);
-  if (lines.length > 8) return;
+  const overLimit = lines.length > progressStepLimit;
   const reportedSteps = [];
   for (const line of lines) {
     const match = /^\[([x> ])\] ([\p{L}\p{N}][\p{L}\p{N} ._(),，。、“”（）-]*)$/u.exec(line);
-    if (!match || match[2].length > 180 || match[2].endsWith(' ')) return;
-    reportedSteps.push({ step: match[2], status: match[1] === 'x' ? 'completed' : match[1] === '>' ? 'inProgress' : 'pending' });
+    if (!match || match[2].length > stepNameLimit || match[2].endsWith(' ')) return;
+    if (!overLimit) reportedSteps.push({ step: match[2], status: match[1] === 'x' ? 'completed' : match[1] === '>' ? 'inProgress' : 'pending' });
   }
-  return reportedSteps;
+  // Recognize a whole over-limit update without projecting any of its rows.
+  return overLimit ? { reportedStepsOverLimit: true } : { reportedSteps };
 }
 
 function applySteps(view, snapshot, sequence) {
@@ -54,15 +57,17 @@ function applySteps(view, snapshot, sequence) {
     Object.assign(view, snapshot);
   } else {
     if (view.plan || view.planTruncated) return;
-    view.reportedSteps = snapshot.reportedSteps;
+    if (snapshot.reportedSteps) view.reportedSteps = snapshot.reportedSteps;
   }
+  if (snapshot.reportedStepsOverLimit) view.reportedStepsOverLimit = true;
+  else delete view.reportedStepsOverLimit;
   view.stepSequence = sequence;
 }
 
 // Keep internal history and diagnostics out of the model-facing progress payload.
 export function progressFacts(view) {
   const facts = {};
-  for (const key of ['state', 'scope', 'status', 'pendingApprovals', 'waiting', 'plan', 'reportedSteps', 'historicalReportedSteps', 'historyGapExcluded',
+  for (const key of ['state', 'scope', 'status', 'pendingApprovals', 'waiting', 'plan', 'reportedSteps', 'reportedStepsOverLimit', 'historicalReportedSteps', 'historyGapExcluded',
     'deviceId', 'admissionGeneration', 'activeTurnVerified', 'pageRequest', 'reportPrefixVerified', 'task', 'overall',
     'stepSequence', 'stepsRecovered', 'planTruncated', 'planStale', 'planPartial', 'activity', 'verification', 'cursor', 'continuation',
     'nativeError', 'nativeErrorDetails', 'terminalUnconfirmed']) {
@@ -124,16 +129,17 @@ export function progressContinuations() {
   };
 }
 
-// An offer is a short-lived observation, never an owner or a send permit.
+const reportLifetimeMs = 86_400_000;
+// An offer expires on its original signed deadline, including after registration.
 // Bind the opaque MAC to the v2 template, admission-local source and exact task.
 export function reportOffers() {
   const key = randomBytes(32);
   const sign = (source, scope, ref, expires) => createHmac('sha256', key)
-    .update('codex-progress-report-offer-v1\0')
+    .update('codex-progress-report-offer-v2\0')
     .update(JSON.stringify(['progress-v2', source, scope, ref, expires])).digest('base64url');
   return {
     issue(source, scope) {
-      const ref = randomUUID(), expires = String(Date.now() + 60_000);
+      const ref = randomUUID(), expires = String(Date.now() + reportLifetimeMs);
       return { version: 1, ref, offer: expires + '.' + sign(source, scope, ref, expires) };
     },
     verify(source, scope, ref, token) {
@@ -276,6 +282,7 @@ function eventEvidence(page, scope, view, notices, activity, { itemKey, nativeBe
       else if (!view.plan && !view.planTruncated) {
         // An evicted replacement cannot lend its sequence to an older native list.
         delete view.reportedSteps;
+        delete view.reportedStepsOverLimit;
         view.stepSequence = prior.sequence;
       }
       planUncertain = true;
@@ -285,7 +292,7 @@ function eventEvidence(page, scope, view, notices, activity, { itemKey, nativeBe
     if (!snapshot) return;
     applySteps(view, snapshot, entry.sequence);
     const afterGap = page.windowGap === true && time(page.window?.first) && entry.sequence >= page.window.first;
-    if (!snapshot.planPartial && (!windowGap || afterGap)) planUncertain = false;
+    if (!snapshot.planPartial && !snapshot.reportedStepsOverLimit && (!windowGap || afterGap)) planUncertain = false;
   }
   const windowTerminalGap = terminal.has(view.status) && page.windowGap === true;
   let terminalGap = terminal.has(view.status) && windowGap && !windowTerminalGap;
@@ -305,7 +312,7 @@ function eventEvidence(page, scope, view, notices, activity, { itemKey, nativeBe
         notices.add('eventTruncated');
         planUncertain = true;
         loseActivityContinuity(activity);
-        terminalGap ||= terminal.has(view.status);
+        terminalGap ||= !entry.displayOnly && terminal.has(view.status);
       }
       continue;
     }
@@ -432,7 +439,7 @@ function historicalEvidence(entries, turnId, status) {
     const stamp = completedAtMs ?? startedAtMs;
     if (time(newer) && time(stamp) && stamp >= newer) return;
     if (time(stamp)) newer = stamp;
-    const report = reportedList(item);
+    const report = reportedSnapshot(item)?.reportedSteps;
     if (!report) return;
     latest ??= report;
   }
@@ -495,6 +502,7 @@ export async function readProgress(scope, cursor, reads, resume) {
     view.plan = resume.plan;
     view.planPartial = resume.planPartial === true;
   } else if (resume?.reportedSteps) view.reportedSteps = resume.reportedSteps;
+  if (resume?.reportedStepsOverLimit) view.reportedStepsOverLimit = true;
   if (resume?.planTruncated) view.planTruncated = true;
   if (time(resume?.stepSequence)) view.stepSequence = resume.stepSequence;
   let verified = !!resume?.terminal || resume?.conflict === true;
@@ -544,6 +552,7 @@ export async function readProgress(scope, cursor, reads, resume) {
     view.planStale = true;
     if (view.verification) view.verification.prior = true;
   }
+  if (view.reportedStepsOverLimit) view.planStale = true;
   let pending, collecting = resume;
   const history = { supports: reads.supports, async query(method, params, remaining) {
     const continuing = collecting?.method === method ? collecting : undefined;
@@ -648,20 +657,21 @@ export async function readProgress(scope, cursor, reads, resume) {
     else if (view.reportedSteps) Object.assign(checkpoint, { reportedSteps: view.reportedSteps, planUncertain });
     else if (planUncertain && time(view.stepSequence)) checkpoint.planUncertain = true;
     if (view.planTruncated) checkpoint.planTruncated = true;
+    if (view.reportedStepsOverLimit) checkpoint.reportedStepsOverLimit = true;
     if (time(view.stepSequence)) checkpoint.stepSequence = view.stepSequence;
     if (provisional || conflict) Object.assign(checkpoint, { provisional, conflict, terminalGap, ...(historyGap && { historyGap }) });
     if (activity) checkpoint.activity = { open: [...activity.open], last: activity.last, incomplete: activity.incomplete };
     // Keep the existing terminal, history and plan checkpoint if the optional activity facts do not fit.
     let position = sealCheckpoint(reads, scope, checkpoint);
-    if (!position && checkpoint.reportedSteps) {
-      delete checkpoint.reportedSteps;
-      delete checkpoint.stepSequence;
-      position = sealCheckpoint(reads, scope, checkpoint);
-    }
     if (!position && activity) {
       delete checkpoint.activity;
       position = sealCheckpoint(reads, scope, checkpoint);
       currentActivity = undefined;
+    }
+    if (!position && checkpoint.reportedSteps) {
+      delete checkpoint.reportedSteps;
+      if (!checkpoint.reportedStepsOverLimit) delete checkpoint.stepSequence;
+      position = sealCheckpoint(reads, scope, checkpoint);
     }
     if (position) Object.assign(view, position);
     else {

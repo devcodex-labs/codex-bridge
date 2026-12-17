@@ -56,6 +56,10 @@
   html, body, main { width: 100%; max-width: 100%; min-width: 0; box-sizing: border-box; margin-inline: 0; }
   main { overflow-wrap: anywhere; }
   body { margin: 0; padding: 0; color: var(--fg); overflow-wrap: anywhere; }
+  :root[data-host-mobile="true"] body {
+    padding-left: min(25%, max(16px, var(--host-safe-left, 0px), env(safe-area-inset-left, 0px)));
+    padding-right: min(25%, max(16px, var(--host-safe-right, 0px), env(safe-area-inset-right, 0px)));
+  }
   main { padding: 18px; border: 1px solid var(--line);
     border-radius: 16px; background: var(--card); }
   h1, p, dl, dd, ul { margin: 0; }
@@ -106,6 +110,8 @@
   #changes, #changes li, fieldset, .choice, #restriction, #actions { min-width: 0; max-width: 100%; box-sizing: border-box; }
   #fields { margin-top: 12px; }
   #status[data-notice] { padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--warn-bg); }
+  #status:empty { position: absolute; }
+  #status:empty::before { display: none; }
   fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
   .field { padding: 8px 0; border-bottom: 1px solid var(--line); }
   .field legend { padding: 0; font-size: var(--section-size); line-height: var(--section-leading); font-weight: var(--normal); unicode-bidi: plaintext; }
@@ -157,7 +163,7 @@
       <button id="refresh" class="refresh" type="button" aria-label="Refresh" hidden><svg class="icon" aria-hidden="true"><use href="#icon-refresh"></use></svg></button>
     </div>
   </header>
-  <p id="status" class="status" role="status">Loading the pending request.</p>
+  <p id="status" class="status" role="status">Loading request…</p>
   <p id="handoff-status" role="status" hidden></p>
   <p id="deadline" hidden></p>
   <div id="request" hidden>
@@ -188,7 +194,7 @@
   const requests = new Map();
   const hostWindow = window.parent;
   const protocolVersion = '2026-01-26';
-  let hostOrigin, hostCapabilities, handoffStatus;
+  let hostOrigin, canMessage = false, handoffStatus;
   let initialized = false;
   let sequence = 0;
   let card;
@@ -215,7 +221,7 @@
     fileCount: ['Files affected: {0}','涉及 {0} 个文件变更'],
     opQuestion: ['Your answer is needed','需要你确认'],
     opQuestionStatus: ['Native question status','原生问答状态'],
-    confirmQuestion: ['Review the native question and provide your answer.','请核对原生问题并给出你的回答。'],
+    confirmQuestion: ['', ''],
     submitAnswer: ['Send answer','提交回答'],
     submitForm: ['Submit','提交'],
     questionFields: ['Native questions','原生问题'],
@@ -223,7 +229,7 @@
     deadline: ['Time remaining: {0} s','剩余时间：{0} 秒'],
     title: ["Codex Bridge approval request","Codex Bridge 授权请求"],
     language: ["Language","语言"],
-    loading: ["Loading the pending request.","正在读取待确认的操作。"],
+    loading: ['Loading request…','正在加载请求…'],
     cwd: ["Operation location","操作位置"],
     form: ["Approval form","授权表单"],
     accept: ["Approve","批准"],
@@ -261,30 +267,27 @@
     unsafeUrl: ["No verified authorization handoff is available. Decline or cancel.","当前没有可验证的授权交接。请选择拒绝或取消。"],
     credentialHandoff: ["This form cannot receive credentials. Cancel and use the trusted authorization channel.","此表单无法接收凭据。请取消并使用可信授权渠道。"],
     unsupportedForm: ["This form is outside the supported range. You can decline or cancel.","此表单超出支持范围。可以拒绝或取消。"],
-    detailUnavailable: ["Approval details could not be loaded. No decision was submitted. Check the ChatGPT connection and try again.","未加载审批详情，本次尚未提交批准或拒绝。检查 ChatGPT 连接后重新查询。"],
-    questionDetailUnavailable: ['Could not load question details. Check the ChatGPT connection and refresh the status.', '未能加载问答详情。请检查 ChatGPT 连接后重新查询状态。'],
-    questionStatusUnavailable: ['Could not check answer status. Do not submit again. Check the ChatGPT connection and refresh the status.', '未能查询回答状态。禁止重复提交。请检查 ChatGPT 连接后重新查询状态。'],
-    checkUnknown: ["Could not check submission status. The write is unconfirmed. Do not submit again. Check the ChatGPT connection and try again.","未能查询提交状态。未确认是否写入，禁止重复提交。检查 ChatGPT 连接后重新查询。"],
-    submitUnknown: ["Submission outcome unknown. The write is unconfirmed. Do not submit again. Check the status or return to the conversation to check native state.","提交结果未知。未确认是否写入，禁止重复提交。请重新查询状态，或回到会话查询原生状态。"],
-    outcomeAnswer: ['Answer','回答'],
-    outcomeAccept: ["Approval reply","批准回复"],
-    outcomeDecline: ["Decline reply","拒绝回复"],
-    outcomeCancel: ["Cancellation reply","取消回复"],
-    handledOutcome: ["Forwarded to Codex ({0}). Check native state for the operation outcome.","已转发给 Codex（{0}）。请核对原生状态以确认操作结果。"],
-    handled: ["Reply forwarded to Codex. Check native state for the operation outcome.","回复已转发给 Codex。请核对原生状态以确认操作结果。"],
-    handoffChecking: ['Requesting a read-only status update in this conversation.', '正在请求在此会话中只读查询原生状态。'],
-    handoffReceived: ['The host acknowledged the status request. Check the conversation for its reply.', '宿主已接收状态查询请求。请在会话中查看回复。'],
-    handoffRejected: ['The host declined the status request. You can ask here to check the original Codex turn.', '宿主未接受状态查询请求。你可以在此会话中请宿主查询原 Codex 轮次。'],
-    handoffUnknown: ['Delivery of the status request is unconfirmed. You can ask here to check the original Codex turn.', '尚未确认状态查询请求是否送达。你可以在此会话中请宿主查询原 Codex 轮次。'],
-    handoffUnavailable: ['You can ask in this conversation for a read-only check of the original Codex turn.', '你可以在此会话中请宿主只读查询原 Codex 轮次。'],
+    detailUnavailable: ['Approval details unavailable. No decision was submitted.', '审批详情不可用，尚未提交决定。'],
+    questionDetailUnavailable: ['Question details unavailable. Check status again.', '问答详情不可用，请重新查询状态。'],
+    questionStatusUnavailable: ['Answer unconfirmed. Check status before resubmitting.', '回答状态待核实，请先查询状态。'],
+    checkUnknown: ['Status check failed. Submission is still unconfirmed.', '查询失败，提交状态仍未知。'],
+    submitUnknown: ['Submission status unknown. Check status first.', '提交状态未知，请先查询状态'],
+    handled: ['Reply forwarded.', '回复已转发'],
+    handoffMessage: ['Please check the status after my reply.', '请查询我回复后的任务状态。'],
+    handoffContextTitle: ['Task context', '任务关联'],
+    handoffChecking: ['Requesting status check…', '正在请求查询状态…'],
+    handoffReceived: ['Status check requested.', '已请求查询状态'],
+    handoffRejected: ['Status request rejected. Check the original turn in chat.', '查询请求被拒绝，请在对话中核对原轮次。'],
+    handoffUnknown: ['Status request delivery unknown. Check the original turn in chat.', '查询请求送达状态未知，请在对话中核对原轮次。'],
+    handoffUnavailable: ['Check the original turn in chat.', '可在对话中核对原轮次。'],
     noRetainedReceipt: ["No retained reply evidence for this request. Check native state in the conversation before acting.","此请求无留存的回复证据。请先在会话里核对原生状态。"],
-    pendingUnknown: ["The request is being handled. The write is unconfirmed. Do not submit again. Check the status.","请求正在处理。未确认是否写入，禁止重复提交。请重新查询状态。"],
-    pending: ["The request is being handled. Check the status.","请求正在处理。请重新查询状态。"],
+    pendingUnknown: ['Submission status unknown. Check status first.', '提交状态未知，请先查询状态'],
+    pending: ['Request pending.', '请求待处理。'],
     expired: ["This request has expired. Check again in the conversation.","已过期。请在会话里重新查询。"],
     stale: ["This request is no longer valid. Check again in the conversation.","此请求已失效。请在会话里重新查询。"],
-    waitingLocal: ['Waiting for confirmation in the local Bridge console.','正在等待本机 Bridge 窗口确认。'],
+    waitingLocal: ['Waiting for local confirmation.', '等待本机确认。'],
     localNotConfirmed: ['Local approval was not confirmed. Check status before trying again.','未获本机确认。请先查询状态。'],
-    confirm: ["Review the request and choose a decision.","请核对请求内容后选择决定。"],
+    confirm: ['', ''],
     restricted: ["Approval restricted. Review the available actions.","审批受限。请核对可用操作。"],
     submitting: ["Submitting the reply.","正在提交回复。"],
     invalidContent: ["The form does not meet the requirements or exceeds the size limit. Fix the input before submitting again.","表单内容不符合要求或超出大小限制，请修改后再提交。"],
@@ -294,12 +297,11 @@
     answerUnsent: ['No answer was submitted. Check the ChatGPT connection and refresh the status.', '本次回答尚未提交。请检查 ChatGPT 连接后重新查询状态。'],
     hostUnavailable: ["This conversation did not establish an approval view connection.","此会话未建立审批界面连接。"]
   };
-  const outcomes = { answered: 'outcomeAnswer', accept: 'outcomeAccept', decline: 'outcomeDecline', cancel: 'outcomeCancel' };
   const restrictionKeys = new Set(['credentialHandoff', 'missingPatch', 'closedPatch', 'fileGrantRoot', 'redacted', 'permissionPolicy',
     'networkPolicy', 'unsafeCommand', 'stdinUnavailable', 'humanApprovalCapability', 'unknownKind', 'unknownEnvironment', 'nativeDecisions']);
   const statusTones = {
     loading: 'active', submitting: 'active', waitingLocal: 'waiting', confirm: 'waiting', confirmQuestion: 'waiting', pending: 'waiting',
-    handledOutcome: 'complete', handled: 'complete', expired: 'waiting', stale: 'waiting', restricted: 'waiting', noRetainedReceipt: 'waiting',
+    handled: 'complete', expired: 'waiting', stale: 'waiting', restricted: 'waiting', noRetainedReceipt: 'waiting',
     hostUnavailable: 'danger', detailUnavailable: 'danger', questionDetailUnavailable: 'danger', invalidDecision: 'danger'
   };
   const unconfirmedStatuses = new Set(['submitUnknown', 'checkUnknown', 'pendingUnknown', 'questionStatusUnavailable']);
@@ -727,12 +729,11 @@
   }
 
   function report(response, unavailable = detailUnavailable) {
-    const { state, decision, reason } = response ?? {};
+    const { state, reason } = response ?? {};
     switch (state) {
       case 'forwarded':
       case 'alreadyResponded':
-        return Object.hasOwn(outcomes, decision)
-          ? showStatus('handledOutcome', false, () => translate(outcomes[decision])) : showStatus('handled');
+        return showStatus('handled');
       case 'pending':
         return showStatus(submitUnconfirmed ? 'pendingUnknown' : 'pending', true);
       case 'stale':
@@ -757,19 +758,21 @@
     if (tornDown || handoffStatus || response?.state !== 'forwarded' || response.error !== undefined) return;
     const forwarded = response.continuationScope;
     const keys = ['epoch', 'deviceId', 'threadId', 'turnId', 'admissionGeneration', 'requestHandle'];
-    if (!record(hostCapabilities?.message?.text) || !record(original) || !record(forwarded) ||
-        !keys.every(key => typeof original[key] === 'string' && original[key].length > 0 &&
-          original[key].length <= 512 && original[key] === forwarded[key] &&
+    if (!canMessage || !record(original) || !record(forwarded) || !/^[a-f0-9]{64}$/.test(original.deviceId) ||
+        !keys.every(key => typeof original[key] === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,511}$/.test(original[key]) &&
+          original[key] === forwarded[key] &&
           (!Object.hasOwn(scope, key) || scope[key] === original[key]))) {
       return setHandoffStatus('handoffUnavailable');
     }
     setHandoffStatus('handoffChecking');
-    const intent = { action: 'interactionForwarded', state: 'forwarded',
+    const intent = { version: 1, action: 'interactionForwarded', state: 'forwarded',
       scope: Object.fromEntries(keys.map(key => [key, original[key]])) };
     try {
-      const result = await call('ui/message', { role: 'user', content: [{ type: 'text', text:
-        'A native interaction reply was forwarded to Codex. Verify the original Connector, device, epoch, Thread, Turn and admission generation using scoped read-only native state and history. The Bridge associated the handle with this original Turn when it forwarded the reply. Report the verified status in the user’s language. Forwarded does not mean executed or accepted. Report any different pending native request separately after verifying its own scope. Do not infer a new Turn or issue any write, including dispatch, resume, steer or reply again. If scope cannot be verified, report the limitation.\n' +
-        JSON.stringify(intent) }] });
+      const result = await call('ui/message', { role: 'user', content: [
+        { type: 'text', text: translate('handoffMessage') },
+        { type: 'text', text: JSON.stringify(intent), annotations: { audience: ['assistant'] },
+          _meta: { 'openai/title': translate('handoffContextTitle') } }
+      ] });
       setHandoffStatus(result?.isError === true ? 'handoffRejected' :
         record(result) && Object.keys(result).every(key => key === 'isError') &&
         (result.isError === undefined || result.isError === false) ? 'handoffReceived' : 'handoffUnknown');
@@ -839,6 +842,15 @@
   // Keep these roles in sync across the three standalone resources.
   function applyHostAppearance(context) {
     const root = document.documentElement;
+    if (context && Object.hasOwn(context, 'platform')) {
+      root.setAttribute('data-host-mobile', String(context.platform === 'mobile'));
+    }
+    if (context && Object.hasOwn(context, 'safeAreaInsets')) {
+      for (const side of ['left', 'right']) {
+        const inset = context.safeAreaInsets?.[side];
+        root.style.setProperty('--host-safe-' + side, (Number.isFinite(inset) && inset >= 0 ? inset : 0) + 'px');
+      }
+    }
     if (context?.theme === 'light' || context?.theme === 'dark') root.setAttribute('data-theme', context.theme);
     const variables = context?.styles?.variables;
     if (!variables || typeof variables !== 'object' || Array.isArray(variables)) return;
@@ -1024,11 +1036,12 @@
     }
   });
 
-  call('ui/initialize', { appInfo: { name: 'codex-approval', version: '4.0.0' }, appCapabilities: {},
+  call('ui/initialize', { appInfo: { name: 'codex-approval', version: '5.0.0' }, appCapabilities: {},
     protocolVersion })
     .then(result => {
       if (tornDown) return;
-      hostCapabilities = result.hostCapabilities;
+      const { hostCapabilities } = result;
+      canMessage = record(hostCapabilities.message?.text) && record(hostCapabilities.experimental?.['openai/message']);
       if (!languageOverride) {
         language = supportedLanguage(result.hostContext.locale) ?? language;
         applyLanguage();
