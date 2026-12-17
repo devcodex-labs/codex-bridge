@@ -36,6 +36,8 @@ function reportedSnapshot(item) {
       item.truncated || typeof item.text !== 'string' || !item.text.startsWith('CB_STEPS_V1\n') ||
       item.text.length > progressEventPageBytes || Buffer.byteLength(item.text) > progressEventPageBytes) return;
   const lines = item.text.split('\n').slice(1);
+  if (lines.at(-1) === '') lines.pop();
+  if (!lines.length) return;
   const overLimit = lines.length > progressStepLimit;
   const reportedSteps = [];
   for (const line of lines) {
@@ -70,7 +72,7 @@ export function progressFacts(view) {
   for (const key of ['state', 'scope', 'status', 'pendingApprovals', 'waiting', 'plan', 'reportedSteps', 'reportedStepsOverLimit', 'historicalReportedSteps', 'historyGapExcluded',
     'deviceId', 'admissionGeneration', 'activeTurnVerified', 'pageRequest', 'reportPrefixVerified', 'task', 'overall',
     'stepSequence', 'stepsRecovered', 'planTruncated', 'planStale', 'planPartial', 'activity', 'verification', 'cursor', 'continuation',
-    'nativeError', 'nativeErrorDetails', 'terminalUnconfirmed']) {
+    'nativeError', 'nativeErrorDetails', 'terminalUnconfirmed', 'resultRequest']) {
     if (own(view, key)) facts[key] = view[key];
   }
   if (['eventScope', 'eventPages', 'checkpoint', 'nativeItems', 'windowChanged', 'binding'].includes(view.historyBlocked)) {

@@ -225,6 +225,7 @@
     <div class="plan-head"><h2 id="planLabel">Turn steps</h2><p id="planCount" aria-live="polite" hidden></p></div>
     <progress id="planProgress" aria-labelledby="planCount" hidden></progress>
     <div id="segments" aria-hidden="true" hidden></div>
+    <p id="terminalPlanHint" hidden></p>
     <ol id="plan"></ol>
   </section>
   <section id="stageSection" hidden><h2 id="stageLabel"></h2><p id="stage"></p></section>
@@ -304,7 +305,7 @@ function createPanel(prefix = '') {
     'overallCount', 'overallSegments', 'overallSteps', 'overallTodo', 'overallGroups',
     'segments', 'planStatus', 'advice', 'timing', 'updated',
     'pendingLabel', 'pending', 'metrics', 'elapsedRow', 'pendingRow', 'waitHint', 'warning', 'alerts', 'noReplay',
-    'lastRead', 'terminalHistory', 'planSection', 'planLabel', 'plan', 'planCount', 'planProgress', 'components', 'statusRow',
+    'lastRead', 'terminalHistory', 'planSection', 'planLabel', 'plan', 'planCount', 'planProgress', 'terminalPlanHint', 'components', 'statusRow',
     'stageSection', 'stageLabel', 'stage', 'completedSection', 'completedLabel', 'completedSteps',
     'nextSection', 'nextLabel', 'nextSteps', 'verificationSection', 'verificationLabel', 'verification',
     'messageRefreshArea', 'messageRefresh', 'messageRefreshLabel', 'messageRefreshStatus', 'noticeStatus', 'closePanel']
@@ -316,7 +317,11 @@ function createPanel(prefix = '') {
     noticeAttempted: ['Requesting report…', '正在请求汇报…'],
     noticeRejected: ['Report request rejected.', '汇报请求被拒绝。'],
     noticeUnknown: ['Delivery unknown. Check without resending.', '送达状态未知，请只读核对。'],
-    reportUnverified: ['Report status unverified. Check without resending.', '汇报状态待核实，请只读核对。'],
+    resultClaimed: ['Report permission was claimed. Check the result in the original conversation.', '已领取发送许可，请在原对话核对结果。'],
+    resultOccupied: ['A result request may already have been sent. Check the original conversation without resending.',
+      '可能已请求汇报，请在原对话只读核对。'],
+    resultClaimUnknown: ['This page cannot verify the report status in other views. Check the original conversation without resending.',
+      '当前页面无法确认其他页面的汇报状态。请在原对话只读核对。'],
     title: ['Task progress', '任务进度'],
     language: ['Language', '语言'], refresh: ['Report in chat', '在对话中汇报'],
     refreshCard: ['Refresh Progress', '刷新进度'],
@@ -383,6 +388,7 @@ function createPanel(prefix = '') {
     activityFinished: ['Last observed end', '最近观察到的结束'],
     nextLabel: ['Pending plan steps', '待处理计划项'], planOutdated: ['Steps unverified', '步骤待核实'],
     planPartial: ['Partial list', '部分列表'],
+    terminalPlanHint: ['This Turn has ended. The steps below show their last recorded status.', '本轮已结束，以下为最后记录的步骤状态。'],
     planCount: ['Completed', '已完成'],
     verificationLabel: ['Verification evidence', '验证证据'],
     exitCode: ['Last observed command exit code', '最近观察到的命令退出码'],
@@ -526,6 +532,8 @@ function createPanel(prefix = '') {
   let recoveryScopeChecked = false;
   let interruptArmed = false, supplementOpen = false, actionStatus, lastIntent;
   let terminalRequestStatus, reportClaimed = false, claimUncertain = false;
+  let resultRetry, resultMount, resultCheckUnverified = false;
+  let trustedSteps, conflictingSteps;
   const actionNames = ['supplement', 'supplementSend', 'supplementCancel', 'interrupt', 'interruptConfirm', 'interruptCancel', 'handlePending', 'viewResult', 'nextStep', 'continueTask', 'inspectFailure', 'inspect'];
   const actionText = { refreshProgress: 'chatRefresh', viewResult: 'chatResult', reportCompletedTurn: 'chatTerminal',
     handlePending: 'chatPending', inspect: 'chatHistory', inspectFailure: 'chatFailure', supplement: 'chatSupplement',
@@ -800,6 +808,8 @@ function createPanel(prefix = '') {
     elements.planStatus.textContent = elements.planStatus.hidden ? '' : label('planOutdated');
     const shownPlan = elements.planSection.hidden ? [] : plan;
     const showCount = shownPlan.length > 0 && !stalePlan && !view.planPartial;
+    elements.terminalPlanHint.hidden = !(showCount && terminal.has(view.status) && shownPlan.some(step => step.status !== 'completed'));
+    elements.terminalPlanHint.textContent = elements.terminalPlanHint.hidden ? '' : label('terminalPlanHint');
     elements.planCount.hidden = elements.planProgress.hidden = elements.segments.hidden = !showCount;
     elements.segments.replaceChildren(...(showCount ? shownPlan.map(({ status }) => {
       const segment = document.createElement('span');
@@ -868,9 +878,13 @@ function createPanel(prefix = '') {
     if (!view?.terminalSeen) return;
     if (terminalRequestStatus) return terminalRequestStatus;
     if (['noticeGranted', 'noticeAttempted', 'noticeReceived', 'noticeUnknown'].includes(noticeStatus)) return noticeStatus;
-    if (noticeStatus !== 'noticeRejected' && reportClaimed) return 'resultClaimed';
-    if (claimUncertain) return 'resultClaimUnknown';
+    if (!resultRetry && reportClaimed) return 'resultClaimed';
+    if (claimUncertain || resultCheckUnverified) return 'resultClaimUnknown';
     if (controlStage || (noticeCanWait() && view.verified)) return 'resultScheduled';
+    if (!resultRetry && view.verified) {
+      if (view.resultRequest === 'occupied') return 'resultOccupied';
+      if (view.resultRequest !== 'available') return 'resultClaimUnknown';
+    }
   }
   function availableActions() {
     if (!scope || !view || closed || blocked) return [];
@@ -894,8 +908,7 @@ function createPanel(prefix = '') {
   }
   const reportFeedback = {
     noticeGranted: 'reportWorking', resultScheduled: 'reportWorking',
-    noticeReceived: 'reportRequested', resultAccepted: 'reportRequested',
-    resultClaimed: 'reportUnverified', resultClaimUnknown: 'reportUnverified'
+    noticeReceived: 'reportRequested', resultAccepted: 'reportRequested'
   };
   function renderActions() {
     if (!actionNodes.actionArea) return;
@@ -944,32 +957,54 @@ function createPanel(prefix = '') {
   }
   const received = ack => record(ack) && Object.keys(ack).every(key => key === 'isError') &&
     (ack.isError === undefined || ack.isError === false);
+  const refused = ack => equalJson(ack, { isError: true });
+  const refusalError = error => ['rpcUnavailable', 'rpcParameters'].includes(error.message);
   async function sendIntent(name, recovery = false) {
     if (recovery ? name !== 'inspect' || !canCheckInChat() :
         busy || closed || blocked || offline() || !canMessage || !messageScope || !messageScopeChecked ||
         actionStatus === 'actionUnknown' || !availableActions().includes(name)) return;
     const text = name === 'supplement' ? actionNodes.supplementText.value.trim() : undefined;
     if (name === 'supplement' && (!text || text.length > 2000)) { actionNodes.supplementText.focus?.(); return; }
+    const resultRequest = name === 'viewResult';
     interruptArmed = false;
     busy = true;
     lastIntent = name;
     actionStatus = 'actionSending';
-    if (name === 'viewResult') terminalRequestStatus = 'actionSending';
+    if (resultRequest) {
+      clearTimeout(refreshTimer);
+      terminalRequestStatus = 'actionSending';
+    }
     render();
+    let authorization;
     try {
+      if (resultRequest) {
+        authorization = await checkResultBeforeSend();
+        if (!authorization) {
+          actionStatus = undefined;
+          return;
+        }
+        resultRetry = undefined;
+      }
       const result = await noticeRequest('ui/message', conversationMessage(name, { text }));
-      actionStatus = result?.isError === true ? 'actionRejected' : received(result) ? 'actionAccepted' : 'actionUnknown';
+      const rejected = resultRequest ? refused(result) : result?.isError === true;
+      if (resultRequest && rejected) resultRetry = authorization.retry;
+      actionStatus = rejected ? 'actionRejected' : received(result) ? 'actionAccepted' : 'actionUnknown';
       if (name === 'supplement' && actionStatus === 'actionAccepted') {
         supplementOpen = false;
         actionNodes.supplementText.value = '';
       }
     } catch (error) {
-      actionStatus = ['rpcUnavailable', 'rpcParameters', 'hostUnavailable'].includes(error.message) ? 'actionRejected' : 'actionUnknown';
+      if (resultRequest && refusalError(error)) resultRetry = authorization?.retry;
+      actionStatus = (refusalError(error) || (!resultRequest && error.message === 'hostUnavailable')) ? 'actionRejected' : 'actionUnknown';
     } finally {
-      if (name === 'viewResult') terminalRequestStatus = actionStatus === 'actionAccepted' ? 'resultAccepted' :
-        actionStatus === 'actionUnknown' ? 'actionUnknown' : undefined;
+      if (resultRequest) terminalRequestStatus = actionStatus === 'actionAccepted' ? 'resultAccepted' :
+        actionStatus === 'actionUnknown' ? 'actionUnknown' :
+        actionStatus === 'actionRejected' && !resultRetry ? 'resultOccupied' : undefined;
       busy = false;
-      if (!closed) { render(); scheduleRefresh(); }
+      if (!closed) {
+        render();
+        if (!resultRequest) scheduleRefresh();
+      }
     }
   }
   for (const name of actionNames) actionNodes[name]?.addEventListener('click', event => {
@@ -1053,7 +1088,7 @@ function createPanel(prefix = '') {
     const provisional = data.terminalUnconfirmed === true || (terminal.has(data.status) && data.notices?.includes?.('eventMore'));
     const status = notices.has('conflictingStatus') || notices.has('threadFault') || provisional || data.state !== 'ready' ||
       (terminalSeen && !terminal.has(data.status)) ? 'unknown' : data.status;
-    const plan = Array.isArray(data.plan) ? data.plan.slice(0, stepLimit).filter(item => typeof item?.step === 'string' &&
+    let plan = Array.isArray(data.plan) ? data.plan.slice(0, stepLimit).filter(item => typeof item?.step === 'string' &&
       ['pending', 'inProgress', 'completed'].includes(item.status)).map(item => ({ step: item.step.slice(0, stepNameLimit), status: item.status })) : view?.plan;
     const validList = list => Array.isArray(list) && list.length > 0 && list.length <= stepLimit &&
       list.every(item => typeof item?.step === 'string' && item.step.length <= stepNameLimit &&
@@ -1061,7 +1096,8 @@ function createPanel(prefix = '') {
         ['pending', 'inProgress', 'completed'].includes(item.status));
     const validReport = validList(data.reportedSteps);
     const planTruncated = data.planTruncated === true;
-    const reportedSteps = plan === undefined && !planTruncated ? (validReport ? data.reportedSteps : view?.reportedSteps) : undefined;
+    let reportedSteps = plan === undefined && !planTruncated
+      ? (validReport ? data.reportedSteps.map(({ step, status }) => ({ step, status })) : view?.reportedSteps) : undefined;
     const reportedStepsOverLimit = plan === undefined && !planTruncated && data.reportedStepsOverLimit === true;
     const confirmed = data.state === 'ready' && data.status === status && status !== 'unknown' && !notices.has('threadFault');
     // Tool notifications can be replayed on every mount. Only a matching read can establish freshness.
@@ -1083,10 +1119,26 @@ function createPanel(prefix = '') {
     }
     const recovered = verified && data.stepsRecovered === true &&
       number(data.stepSequence) && equalJson(data.notices, ['gap']) && (Array.isArray(data.plan) || validReport);
-    const planStale = planTruncated || reportedStepsOverLimit || data.planStale === true || (data.plan === undefined && !!view?.plan) ||
+    let planStale = planTruncated || reportedStepsOverLimit || data.planStale === true || (data.plan === undefined && !!view?.plan) ||
       (!!reportedSteps && !validReport) || (!recovered && facts.some(n => activityEvidenceWarnings.has(n)));
-    const planPartial = Array.isArray(data.plan) ? data.planPartial === true || plan.length !== data.plan.length ||
+    let planPartial = Array.isArray(data.plan) ? data.planPartial === true || plan.length !== data.plan.length ||
       data.plan.some(item => typeof item?.step === 'string' && item.step.length > stepNameLimit) : validReport ? data.planPartial === true : view?.planPartial;
+    const source = Array.isArray(data.plan) ? 'plan' : validReport && reportedSteps ? 'reportedSteps' : undefined;
+    if (source && verified && !planStale && !planPartial && number(data.stepSequence)) {
+      const sequence = data.stepSequence, steps = source === 'plan' ? plan : reportedSteps;
+      if (!conflictingSteps && trustedSteps?.sequence === sequence && trustedSteps.source === source &&
+          !equalJson(trustedSteps.steps, steps)) conflictingSteps = trustedSteps;
+      if (!conflictingSteps || sequence > conflictingSteps.sequence) {
+        trustedSteps = { source, sequence, steps };
+        conflictingSteps = undefined;
+      }
+    }
+    if (conflictingSteps) {
+      plan = conflictingSteps.source === 'plan' ? conflictingSteps.steps : undefined;
+      reportedSteps = conflictingSteps.source === 'reportedSteps' ? conflictingSteps.steps : undefined;
+      planStale = true;
+      planPartial = false;
+    }
     const stepChange = continuous && verified && status === 'inProgress' && !planStale && !planPartial &&
       view?.verified && view.status === 'inProgress' && !view.planStale && !view.planPartial && !shownOutdated &&
       !issues.length && number(view.stepSequence) && number(data.stepSequence) && data.stepSequence > view.stepSequence
@@ -1128,6 +1180,7 @@ function createPanel(prefix = '') {
       nativeError: !succeeded && (view?.nativeError || data.nativeError === true),
       nativeErrorDetails: succeeded || status === 'interrupted'
         ? undefined : nativeErrorDetails ?? view?.nativeErrorDetails,
+      resultRequest: data.resultRequest,
       waiting: ['userInput', 'form', 'url'].includes(data.waiting) ||
         (data.waiting === 'approval' && number(data.pendingApprovals) && data.pendingApprovals > 0) ? data.waiting : undefined };
     issues = [];
@@ -1186,7 +1239,8 @@ function createPanel(prefix = '') {
         try { textData = JSON.parse(item.text); }
         catch { throw new Error(isError && structuredContent === undefined ? 'toolRejected' : 'invalidResponse'); }
         if (!record(textData) || !withinJsonBudget(textData, limit) ||
-            (structuredContent !== undefined && !equalJson(structuredContent, textData))) {
+            (structuredContent !== undefined && !equalJson(structuredContent, textData) &&
+              !(!opening && isError === true && equivalentExpiry(structuredContent, textData)))) {
           throw new Error('invalidResponse');
         }
       }
@@ -1210,6 +1264,10 @@ function createPanel(prefix = '') {
     if (!snapshot(data) || (Object.hasOwn(data, 'additionalTurns')
       ? !opening || groupVersion !== 1 : !withinJsonBudget(data))) throw new Error('invalidResponse');
     return data;
+  }
+  function equivalentExpiry(structured, text) {
+    const expired = { state: 'error', error: { code: 'scopeRejected', message: 'Progress continuation expired' } };
+    return equalJson(text, expired) && equalJson(structured, { ...expired, error_code: 'INVALID_ARGUMENT' });
   }
   function groupSnapshots(data, input) {
     const { additionalTurns, ...first } = data;
@@ -1249,6 +1307,71 @@ function createPanel(prefix = '') {
     if (!data.notices.includes('gap') || data.notices.some(key => key !== 'gap' && key !== 'eventTruncated')) return 'activityGate';
     if (data.reportPrefixVerified !== true) return data.notices.includes('eventTruncated') ? 'eventTruncated' : 'prefixUnknown';
   }
+
+  async function readSnapshot(position, verifyTask = !!groupIndex) {
+    return decodeResult(await ask('tools/call', { name: 'codex_progress_read', arguments: {
+      ...scope, ...binding, ...(task && { task, ...(verifyTask && { verifyTaskBinding: true }) }), ...position
+    } }));
+  }
+
+  function resultReadState(data) {
+    if (!binding || !sameScope(data.scope) || data.deviceId !== binding.expectedDeviceId ||
+        data.admissionGeneration !== binding.expectedAdmissionGeneration || !equalJson(task, data.task) ||
+        !terminal.has(view.verifiedTerminal) || data.state !== 'ready' || data.status !== view.verifiedTerminal ||
+        data.terminalUnconfirmed || (data.activeTurnVerified !== undefined && data.activeTurnVerified !== false) ||
+        data.waiting !== undefined || data.pendingApprovals !== 0 ||
+        (data.status === 'completed' && data.nativeError) || (data.status !== 'failed' && data.nativeErrorDetails) ||
+        (data.reportClaimed !== undefined && typeof data.reportClaimed !== 'boolean') ||
+        (data.durationSource === 'native' && view.durationSource === 'native' && number(data.durationMs) &&
+          data.durationMs !== view.durationMs)) return 'unverified';
+    const notices = (data.notices ?? []).filter(code => code !== 'nativeError' || data.status !== 'failed');
+    if (notices.some(code => code !== 'gap' && code !== 'eventTruncated')) return 'unverified';
+    if (data.reportClaimed === true && !resultRetry) return 'claimed';
+    if (data.resultRequest === 'occupied' && !resultRetry) return 'occupied';
+    return notices.length || !data.continuation ||
+      !(data.resultRequest === 'available' || (data.resultRequest === 'occupied' && resultRetry)) ? 'unverified' : 'clear';
+  }
+
+  async function checkResultBeforeSend() {
+    const start = Date.now(), tick = performance.now(), generation = visibilityChange;
+    resultCheckUnverified = true;
+    const current = () => !closed && !blocked && !offline() && generation === visibilityChange;
+    try {
+      const data = await readSnapshot(continuation && { cursor, continuation }, true);
+      if (!current() || !withinRequestTime(start, tick)) return;
+      const state = resultReadState(data);
+      if (state === 'claimed') reportClaimed = true;
+      resultCheckUnverified = state === 'unverified';
+      if (state === 'occupied') view.resultRequest = 'occupied';
+      if (state !== 'clear') return;
+      const { mountId = resultMount ??= window.crypto.randomUUID(), ...retry } = resultRetry ?? {};
+      const attemptId = window.crypto.randomUUID(), terminal = view.verifiedTerminal;
+      if (!uuid(mountId) || !uuid(attemptId) || mountId === attemptId || retry.attemptId === attemptId) {
+        resultCheckUnverified = true;
+        return;
+      }
+      const expected = { version: 1, mountId, attemptId, terminal, state: 'granted' };
+      resultCheckUnverified = true;
+      const result = await noticeRequest('tools/call', { name: 'codex_progress_report', arguments: {
+        ...scope, ...binding, ...(task && { task }), version: 1, mountId, attemptId, terminal, operation: 'manual',
+        cursor: data.cursor, continuation: data.continuation, ...(resultRetry && { retry })
+      } });
+      if (!current()) return;
+      const { reply, body } = controlPayload(result);
+      if (result.isError || !equalJson(reply, body)) return;
+      if (equalJson(reply, { version: 1, state: 'suppressed', reason: 'alreadyClaimed' })) {
+        view.resultRequest = 'occupied';
+        resultRetry = undefined;
+        resultCheckUnverified = false;
+        return;
+      }
+      if (!equalJson(reply, expected)) return;
+      view.resultRequest = 'occupied';
+      resultCheckUnverified = false;
+      return { retry: retryReceipt(result._meta, expected) };
+    } catch { return; }
+  }
+
   function prepareNotice(data, meta) {
     if (reportVersion !== 1) return;
     noticeStatus = 'noticeManual';
@@ -1306,17 +1429,26 @@ function createPanel(prefix = '') {
       unverifiedTerminal: 'terminalUnverified' },
     claim: { ...sharedSuppressions, unverifiedTerminal: 'terminalUnverified' }
   };
+  function controlPayload(result) {
+    const content = result?.content, reply = result?.structuredContent;
+    if (!record(result) || Object.hasOwn(result, 'error') || (result.isError !== undefined && typeof result.isError !== 'boolean') ||
+        !Array.isArray(content) || content.length !== 1 || content[0]?.type !== 'text' ||
+        typeof content[0].text !== 'string' || content[0].text.length > 2048) throw new Error('invalidResponse');
+    const body = JSON.parse(content[0].text);
+    return { reply, body };
+  }
+  function retryReceipt(meta, { mountId, attemptId }) {
+    const entry = meta?.['codexBridge/resultRetry'];
+    if (record(entry) && typeof entry.token === 'string' && /^[A-Za-z0-9_-]{43}$/.test(entry.token) &&
+        equalJson(entry, { version: 1, mountId, attemptId, token: entry.token })) return { mountId, attemptId, token: entry.token };
+  }
   async function control(operation, fields, expected) {
     controlStage = operation === 'arm' ? 'arming' : 'claiming';
     render();
     const result = await noticeRequest('tools/call', { name: 'codex_progress_report', arguments: {
       ...scope, ...binding, ...(task && { task }), ...notice.owner, operation, ...fields
     } });
-    const content = result?.content, reply = result?.structuredContent;
-    if (!record(result) || Object.hasOwn(result, 'error') || (result.isError !== undefined && typeof result.isError !== 'boolean') ||
-        !Array.isArray(content) || content.length !== 1 || content[0]?.type !== 'text' ||
-        typeof content[0].text !== 'string' || content[0].text.length > 2048) throw new Error('invalidResponse');
-    const body = JSON.parse(content[0].text);
+    const { reply, body } = controlPayload(result);
     if (result.isError || !equalJson(reply, expected) || !equalJson(body, expected)) {
       const denied = operation === 'arm' ? 'armDenied' : 'claimDenied';
       const labels = suppressionLabels[operation], reason = reply?.reason;
@@ -1335,17 +1467,20 @@ function createPanel(prefix = '') {
     }
     return result._meta;
   }
-  async function sendNotice(ref) {
+  async function sendNotice(ref, retry) {
     // Retire locally before posting. A timeout is never permission to try again.
     notice = undefined;
     noticeStatus = 'noticeAttempted';
     render();
     try {
       const ack = await noticeRequest('ui/message', conversationMessage('reportCompletedTurn', { ref }));
-      noticeStatus = ack?.isError === true ? 'noticeRejected' :
+      const rejected = refused(ack);
+      if (rejected) resultRetry = retry;
+      noticeStatus = rejected ? 'noticeRejected' :
         received(ack) ? 'noticeReceived' : 'noticeUnknown';
     } catch (error) {
-      noticeStatus = ['rpcUnavailable', 'rpcParameters', 'hostUnavailable'].includes(error.message) ? 'noticeRejected' : 'noticeUnknown';
+      if (refusalError(error)) resultRetry = retry;
+      noticeStatus = refusalError(error) ? 'noticeRejected' : 'noticeUnknown';
     }
   }
   async function checkNotice(data, automatic, generation, started, recheckPrefix) {
@@ -1438,14 +1573,14 @@ function createPanel(prefix = '') {
       const attemptId = window.crypto.randomUUID();
       if (!uuid(attemptId) || attemptId === owner.mountId) return stopNotice();
       noticeStatus = 'noticeChecking';
-      await control('claim', { attemptId, lease: current.lease, cursor, continuation },
-        { ...owner, attemptId, state: 'granted', terminal: status });
+      const expected = { ...owner, attemptId, state: 'granted', terminal: status };
+      const meta = await control('claim', { attemptId, lease: current.lease, cursor, continuation }, expected);
       reportClaimed = true;
       if (!uninterrupted()) return stopNotice();
       controlStage = undefined;
       noticeStatus = 'noticeGranted';
       render();
-      await sendNotice(owner.ref);
+      await sendNotice(owner.ref, retryReceipt(meta, expected));
     } catch { stopNotice(); }
   }
   function readFailure(key) {
@@ -1554,9 +1689,7 @@ function createPanel(prefix = '') {
     render();
     try {
       const initialPosition = continuation && { cursor, continuation };
-      const read = async (position = continuation && { cursor, continuation }) =>
-        decodeResult(await ask('tools/call', { name: 'codex_progress_read',
-          arguments: { ...scope, ...binding, ...(task && { task, ...(groupIndex && { verifyTaskBinding: true }) }), ...position } }));
+      const read = (position = continuation && { cursor, continuation }) => readSnapshot(position, !!groupIndex || resultCheckUnverified);
       let data;
       const readStart = Date.now(), readTick = performance.now();
       try { data = await read(); }
@@ -1564,6 +1697,7 @@ function createPanel(prefix = '') {
         if (firstAttempt) mountStage('first-read-failed');
         firstAttempt = false;
         if (closed || error.message !== 'continuationExpired' || !continuation ||
+            view?.status !== 'inProgress' ||
             view?.terminalSeen || view?.notices.includes('conflictingStatus') ||
             view?.notices.includes('conflictingDuration')) throw error;
         if (network !== offlineGeneration || offline()) throw new Error('offline');
@@ -1589,9 +1723,12 @@ function createPanel(prefix = '') {
         if (firstAttempt) mountStage('first-read-failed');
         readFailure('scopeChanged');
       } else {
-        if (messageScope && data.reportClaimed === true && data.state === 'ready' &&
+        const reconcileResult = !automatic && resultCheckUnverified;
+        const resultEvidence = reconcileResult && generation === visibilityChange && withinRequestTime(readStart, readTick)
+          ? resultReadState(data) : undefined;
+        if (resultEvidence === 'claimed' || (!reconcileResult && messageScope && data.reportClaimed === true && data.state === 'ready' &&
             terminal.has(data.status) && !data.terminalUnconfirmed &&
-            (!data.task || equalJson(task, data.task))) reportClaimed = true;
+            (!data.task || equalJson(task, data.task)))) reportClaimed = true;
         if (data.task !== undefined && !equalJson(task, data.task)) {
           // Keep the native read usable, but retire chat actions on a conflicting card binding.
           messageScope = undefined;
@@ -1600,6 +1737,7 @@ function createPanel(prefix = '') {
         }
         if (network !== offlineGeneration || offline()) throw new Error('offline');
         messageScopeChecked = true;
+        if (resultEvidence) resultCheckUnverified = resultEvidence === 'unverified';
         apply(data, source);
         if (messageScope && view.verified && (!task || equalJson(task, data.task))) recoveryScopeChecked = true;
         wakeRequested = wakeUsed = false;
@@ -1760,8 +1898,10 @@ function createPanel(prefix = '') {
         pending.reject(new Error('invalidResponse'));
       } else if (Object.hasOwn(data, 'error')) {
         const code = data.error?.code;
+        const invalidRefusal = pending.method === 'ui/message' && (!record(data.error) ||
+          typeof data.error.message !== 'string' || Object.keys(data.error).length !== 2);
         pending.reject(new Error(pending.method === 'ui/initialize' ? 'hostUnavailable' :
-          code === -32601 ? 'rpcUnavailable' : code === -32602 ? 'rpcParameters' : 'rpcFailed'));
+          invalidRefusal ? 'rpcFailed' : code === -32601 ? 'rpcUnavailable' : code === -32602 ? 'rpcParameters' : 'rpcFailed'));
       } else if (pending.method === 'ui/initialize' &&
           (!validInitialization(data.result) || !validOrigin(event.origin))) {
         pending.reject(new Error('hostUnavailable'));

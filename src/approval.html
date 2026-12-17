@@ -225,6 +225,9 @@
     submitAnswer: ['Send answer','提交回答'],
     submitForm: ['Submit','提交'],
     questionFields: ['Native questions','原生问题'],
+    cancelQuestionHint: ['To request cancellation, identify this question in the original conversation.', '如需取消，请在原对话中明确指定并请求取消本题。'],
+    cancelQuestionGroupHint: ['To request cancellation, ask in the original conversation to cancel this entire question group.', '如需取消，请在原对话中明确请求取消整组问题。'],
+    otherIsAnswer: [' Submitting “None of the above” sends an answer.', '提交「None of the above」（其他）会发送答案。'],
     localDetail: ['Check the original details in the local Codex session.','请在本机 Codex 会话中核对原始详情。'],
     deadline: ['Time remaining: {0} s','剩余时间：{0} 秒'],
     title: ["Codex Bridge approval request","Codex Bridge 授权请求"],
@@ -406,6 +409,7 @@
 
   function setActions(enabled) {
     actionsEnabled = enabled && !submitUnconfirmed;
+    if (questionCard) elements.message.hidden = !actionsEnabled;
     elements.fields.disabled = !actionsEnabled;
     for (const decision of decisions) elements[decision].disabled = !actionsEnabled || !card.decisions.includes(decision);
   }
@@ -663,6 +667,8 @@
     if (questionCard) {
       setHeading('opQuestion', 'form');
       renderQuestions(data.questions);
+      localize(elements.message, () => translate(data.questions.length === 1 ? 'cancelQuestionHint' : 'cancelQuestionGroupHint') +
+        (data.questions.some(question => question.isOther && question.options?.length) ? translate('otherIsAnswer') : ''));
     } else if (data.mode === 'url') {
       setHeading('opUrl', 'external');
       restriction('unsafeUrl');

@@ -176,7 +176,7 @@
     device: ['Device','设备'], fullId: ['Full ID','完整 ID'], noMatches: ['No matching Threads','没有匹配会话'],
     selected: ['selected','已选'], matching: ['All idle matches, exclusions: ','全部匹配空闲候选，排除：'], exact: ['Exact count in preview','准确数量见预览'],
     oldest: ['Oldest','最旧'], matches: ['Matches','匹配数'], threshold: ['Release suggested at threshold','已达到释放提醒阈值'],
-    remaining: ['Estimated remaining','预计剩余'], done: ['Processed','已处理'], unavailable: ['Admission changed; refresh to select','接入已变化，刷新后可选择'],
+    remaining: ['If all selected Threads are released, estimated remaining','若全部释放，预计剩余'], done: ['Processed','已处理'], unavailable: ['Admission changed; refresh to select','接入已变化，刷新后可选择'],
     selectionChanged: ['Selection changed. Review the list and select again.','所选接入已变化，请核对列表并重新选择。'],
     outsideFilter: ['No longer matches the filter','已不符合筛选'], activity: ['Last activity','最近活动'],
     success: ['Released','已释放'], skipped: ['Skipped','已跳过'], failed: ['Failed','失败'], unknown: ['Unknown','未知'], unsent: ['Unsent','未发送'], inFlight: ['In flight','在途'],
@@ -363,9 +363,10 @@
     $('stats').hidden = true;
     $('planTitle').textContent = label(data.confirmed ? (terminal ? 'releaseResults' : 'releasingBatch') : 'planTitle');
     const count = data.confirmed ? `${label('done')} ${data.next}/${data.selected}` : `${data.selected} ${label('selected')}`;
-    const outcomes = data.confirmed ? Object.entries(data.counts).filter(([, value]) => value > 0)
-      .map(([key, value]) => `${label(key)} ${value}`) : [];
-    $('summary').textContent = [count, `${label('remaining')} ${data.estimatedRemaining ?? '—'}`, ...outcomes].join(' · ');
+    const counts = data.confirmed ? ['success', 'skipped', 'failed', 'unknown', 'unsent', 'inFlight']
+      .map(key => `${label(key)} ${data.counts[key]}`) : confirmIssued ? [] :
+      [`${label('remaining')} ${data.estimatedRemaining ?? '—'}`];
+    $('summary').textContent = [count, ...counts].join(' · ');
     $('releaseProgress').hidden = !data.confirmed;
     $('releaseProgress').max = data.selected;
     $('releaseProgress').value = data.next;

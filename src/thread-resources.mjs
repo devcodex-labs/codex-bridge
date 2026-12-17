@@ -156,7 +156,8 @@ export class ThreadResources {
     const counts = { success: 0, skipped: 0, failed: 0, unknown: 0, unsent: 0, inFlight: 0 };
     for (const { state } of batch.steps) counts[state]++;
     return { preview: batch.id, selected: batch.steps.length, next: batch.next, counts, confirmed: !!batch.confirmed,
-      stopped: !!batch.stopped, closed: !!batch.closed, estimatedRemaining: batch.estimatedRemaining, expiresAt: batch.expires };
+      stopped: !!batch.stopped, closed: !!batch.closed,
+      ...(!batch.confirmed && { estimatedRemaining: batch.estimatedRemaining }), expiresAt: batch.expires };
   }
   disconnect(reason) {
     for (const batch of this.#previews.values()) { this.stop(batch); batch.ledger.disconnect(reason); }

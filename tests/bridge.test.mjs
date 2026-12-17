@@ -1393,9 +1393,9 @@ test('collaboration rules are a scoped local SDK read with the full initializati
   // Pin the complete public text to this revision, independently of the response digest.
   assert.equal(instructions.match(/Before ending each reply,/g)?.length, 1);
   assert.equal(reply.structuredContent.result.rules.match(/Before ending each reply,/g)?.length, 1);
-  assert.equal(Buffer.byteLength(instructions, 'utf8'), 43329);
-  assert.equal(digest, '299b7a47aec63f906f988dd456c771a8c7a64b487466aff938464a765eba6950');
-  const expected = { epoch: before.epoch, state: 'ok', result: { revision: '18', digest, rules: instructions } };
+  assert.equal(Buffer.byteLength(instructions, 'utf8'), 44275);
+  assert.equal(digest, '4f753a62384d3ee6d4aad33ebe2872fde19fc249998107a61b96ca0d4672c623');
+  const expected = { epoch: before.epoch, state: 'ok', result: { revision: '19', digest, rules: instructions } };
   assert.deepEqual(reply.structuredContent, expected);
   assert.deepEqual(JSON.parse(reply.content[0].text), expected);
   assert.deepEqual((await query({ ...scope, params: {} })).structuredContent, expected);
@@ -1585,8 +1585,8 @@ test('full MCP discovery retains tools and advertises the current progress and a
   const { resources } = await client.listResources();
   assert.deepEqual(resources.map(resource => resource.uri).sort(),
     ['approval-v4', 'approval-v5', 'approval-v6', 'approval-v7', 'progress', 'progress-v2', 'progress-v3', 'progress-v4',
-      'progress-v5', 'progress-v6', 'progress-v7', 'progress-v8', 'progress-v9', 'progress-v10', 'progress-v11', 'thread-admissions',
-      'thread-admissions-v2', 'thread-admissions-v3']
+      'progress-v5', 'progress-v6', 'progress-v7', 'progress-v8', 'progress-v9', 'progress-v10', 'progress-v11', 'progress-v12',
+      'thread-admissions', 'thread-admissions-v2', 'thread-admissions-v3', 'thread-admissions-v4']
       .map(name => 'ui://codex-bridge/' + name + '.html').sort());
   const appOnly = tools.filter(tool => tool._meta?.ui?.visibility?.join() === 'app');
   assert.deepEqual(appOnly.map(tool => tool.name).sort(), [
@@ -1641,6 +1641,62 @@ async function reportFixture(t, task, api = protocol, createPageSession) {
   const check = async () => (await sdk.read({ ...scope, reportCheck: report })).structuredContent.reportCheck;
   return { ...f, sdk, scope, arm, finish, open, check, startTurn, binding, handoffs };
 }
+
+test('manual and automatic terminal reports share one scoped permission before asynchronous validation', async t => {
+  const task = { projectId: 'fixture', taskKey: 'exclusive', bindingRevision: 1 };
+  for (const order of ['manual together', 'manual first', 'automatic first']) await t.test(order, async t => {
+    const f = await reportFixture(t, task);
+    const other = await progressSdk(t, f.bridge, undefined, async () => ({ state: 'found', binding: f.binding }), f.handoffs);
+    const automatic = await f.finish(await f.sdk.report(f.arm));
+    const before = (await other.read(f.scope)).structuredContent;
+    assert.equal(before.resultRequest, 'available');
+    const manual = { ...f.scope, ...progressPosition(before), version: 1, operation: 'manual',
+      mountId: randomUUID(), attemptId: randomUUID(), terminal: 'completed' };
+    const second = { ...manual, mountId: randomUUID(), attemptId: randomUUID() };
+    const entered = Promise.withResolvers(), release = Promise.withResolvers();
+    const callNative = f.connection.request.bind(f.connection);
+    const native = t.mock.method(f.connection, 'request', (method, ...args) => {
+      const request = callNative(method, ...args);
+      if (method !== 'thread/turns/list') return request;
+      entered.resolve();
+      return { ...request, promise: release.promise.then(() => request.promise) };
+    });
+    const firstRequest = f.sdk.report(order === 'automatic first' ? automatic : manual);
+    await entered.promise;
+    let competitor;
+    try {
+      competitor = await other.report(order === 'manual together' ? second : order === 'manual first' ? automatic : manual);
+    } finally {
+      release.resolve();
+      native.mock.restore();
+    }
+    const first = await firstRequest;
+    assert.equal(first.structuredContent.state, 'granted');
+    assert.equal(competitor.structuredContent.reason, 'alreadyClaimed');
+    const remount = (await other.open(f.scope)).structuredContent;
+    assert.equal(remount.resultRequest, 'occupied');
+    assert.equal(remount.reportClaimed, order === 'automatic first' ? true : undefined);
+    assert.equal((await f.check()).state, order === 'automatic first' ? 'claimed' : 'unverified');
+    assert.equal((await other.report(second)).structuredContent.reason, 'alreadyClaimed');
+
+    const { mountId, attemptId, token } = first._meta['codexBridge/resultRetry'];
+    assert.ok(!first.content[0].text.includes(token));
+    const retry = { ...manual, mountId, attemptId: randomUUID(), retry: { attemptId, token } };
+    assert.equal((await other.report({ ...retry, mountId: second.mountId })).structuredContent.reason, 'alreadyClaimed');
+    assert.equal((await other.report({ ...retry, ref: automatic.ref })).isError, true);
+    f.binding.revision++;
+    assert.equal((await other.report(retry)).structuredContent.error.code, 'scopeRejected');
+    f.binding.revision--;
+    const retried = await f.sdk.report(retry);
+    assert.equal(retried.structuredContent.state, 'granted');
+    assert.notEqual(retried._meta['codexBridge/resultRetry'].token, token);
+    assert.equal((await other.report({ ...retry, attemptId: randomUUID() })).structuredContent.reason, 'alreadyClaimed');
+    const successor = await f.call('turn/start', { threadId: f.scope.threadId, input: turnInput }, 'successor');
+    assert.equal(successor.state, 'ok');
+    assert.equal((await other.report(retry)).structuredContent.reason, 'unverifiedTerminal');
+    assert.equal((await other.read(f.scope)).structuredContent.resultRequest, 'unavailable');
+  });
+});
 
 test('report arms an original offer after a late first terminal read', async t => {
   let now = Date.now();
@@ -2341,11 +2397,17 @@ test('combined progress card scopes two explicit Turns and keeps verification an
 
 test('terminal remount projects only a verified original claim without exposing a reference or lease', async t => {
   const task = { projectId: 'demo', taskKey: 'remount', bindingRevision: 1 };
-  const { sdk, scope, arm, finish, binding, connection } = await reportFixture(t, task);
+  const { bridge, sdk, scope, arm, finish, binding, connection, handoffs } = await reportFixture(t, task);
+  const other = await progressSdk(t, bridge, undefined, async () => ({ state: 'found', binding }), handoffs, true);
   const claim = await finish(await sdk.report(arm), 'interrupted');
-  const unclaimed = await sdk.read(scope);
+  const unclaimed = await other.read({ ...scope, verifyTaskBinding: true });
+  assert.deepEqual(unclaimed.structuredContent.task, task);
   assert.equal(unclaimed.structuredContent.reportClaimed, undefined);
   assert.equal((await sdk.report(claim)).structuredContent.state, 'granted');
+  const checked = await other.read({ ...scope, verifyTaskBinding: true, ...progressPosition(unclaimed.structuredContent) });
+  assert.equal(checked.structuredContent.reportClaimed, true);
+  assert.equal(checked.structuredContent.status, 'interrupted');
+  assert.equal(checked._meta?.['codexBridge/reportLease'], undefined);
   const opening = await sdk.open(scope);
   const attached = await sdk.read(scope);
   for (const reply of [opening, attached]) {
@@ -2359,6 +2421,7 @@ test('terminal remount projects only a verified original claim without exposing 
   assert.equal((await sdk.read({ ...scope, expectedAdmissionGeneration: 'other' })).isError, true);
   binding.revision++;
   assert.equal((await sdk.read(scope)).structuredContent.reportClaimed, undefined);
+  assert.equal((await other.read({ ...scope, verifyTaskBinding: true })).structuredContent.error.code, 'scopeRejected');
   binding.revision--;
   connection.complete(scope.threadId, scope.turnId, 'failed');
   assert.equal((await sdk.read(scope)).structuredContent.reportClaimed, undefined);
@@ -2733,7 +2796,7 @@ test('progress SDK carries only whole sanitized executor snapshots until any nat
   const send = (item, method = 'item/completed', turnId = scope.turnId) =>
     connection.emit('notification', { method, params: { threadId, turnId, item } });
   const report = text => ({ type: 'agentMessage', phase: 'commentary', id: 'note', text });
-  const text = 'CB_STEPS_V1\n[x] 核对范围\n[>] Run tests\n[ ] Review';
+  const text = 'CB_STEPS_V1\n[x] 核对范围\n[>] Run tests\n[ ] Review\n';
   const item = report(text);
   send(item, 'item/started');
   send(item, 'item/completed', 'other');
@@ -2981,7 +3044,7 @@ test('progress SDK invalidates an over-limit executor revision across eviction a
   assert.equal(unchanged.reportedStepsOverLimit, undefined);
   assert.equal(unchanged.planStale, undefined);
 
-  report(17);
+  report(17, { extra: '\n' });
   const stale = await next(unchanged);
   assert.equal(stale.reportedStepsOverLimit, true);
   assert.equal(stale.planStale, true);
@@ -4091,6 +4154,7 @@ test('historical prefix proof is bounded and never forgets an evicted Turn', asy
 test('historical executor steps use only the latest scoped report on re-admission', async t => {
   for (const status of ['completed', 'interrupted']) {
     const { open, read, bridge, call, scope, reads, connection, page } = await historicalCard(t, status);
+    page.data[1].item.text += '\n';
     const snapshots = [{ step: 'Check', status: 'completed' }, { step: 'Review', status: 'completed' },
       { step: 'Verify', status: 'completed' }];
     const initial = (await open(scope)).structuredContent;
@@ -4116,6 +4180,8 @@ test('historical executor steps use only the latest scoped report on re-admissio
     assert.deepEqual((await bridge.progress(bound, link)).historicalReportedSteps, snapshots);
     link.read = async () => ({ revision: 2, detached: true });
     assert.equal((await bridge.progress(bound, link)).historicalReportedSteps, undefined);
+    page.data[1].item.text += '\n';
+    assert.equal((await open(scope)).structuredContent.historicalReportedSteps, undefined);
     page.data = [];
     assert.equal((await read({ ...scope, ...progressPosition(initial) })).structuredContent.historicalReportedSteps, undefined);
     assert.equal(connection.history.some(h => h.method === 'turn/start'), false);
@@ -4184,7 +4250,7 @@ test('historical executor steps reject ambiguous order, disguised messages and s
   const text = latest.item.text;
   for (const data of [
     [old, latest], [latest, latest], [latest, { ...old, completedAtMs: 20 }],
-    [entry(21, { text: text + '\n' }), old], [entry(21, { text, truncated: true }), old],
+    [entry(21, { text: text + '\n\n' }), old], [entry(21, { text, truncated: true }), old],
     [entry(21, { text: 'CB_STEPS_V1\n[x] <script>' }), old],
     [entry(21, { text: 'CB_STEPS_V1\n[x] private-test-secret' }), old],
     [entry(21, { text, type: 'userMessage' })], [entry(21, { text, phase: 'final_answer' })],

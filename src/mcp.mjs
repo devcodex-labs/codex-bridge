@@ -37,22 +37,30 @@ const approvalUi = 'ui://codex-bridge/approval-v7.html';
 const progressUi = 'ui://codex-bridge/progress.html';
 const progressV10 = 'ui://codex-bridge/progress-v10.html';
 const progressV11 = 'ui://codex-bridge/progress-v11.html';
+const progressV12 = 'ui://codex-bridge/progress-v12.html';
 const reportVersion = { version: z.literal(1) };
 const reportRef = { ...reportVersion, ref: z.uuidv4() };
-const reportOwner = { ...progressScope, expectedDeviceId: deviceIdentifier, expectedAdmissionGeneration: id,
-  task: progressTask.optional(), ...reportRef, mountId: z.uuidv4() };
+const reportScope = { ...progressScope, expectedDeviceId: deviceIdentifier, expectedAdmissionGeneration: id,
+  task: progressTask.optional(), ...reportVersion, mountId: z.uuidv4() };
+const reportOwner = { ...reportScope, ref: reportRef.ref };
 const offerFields = { offer: z.string().min(1).max(2048) };
 const reportPosition = { cursor: id, continuation: z.string().min(1).max(progressContinuationLimit) };
-const claimFields = { attemptId: z.uuidv4(), lease: z.string().regex(/^[A-Za-z0-9_-]{43}$/), ...reportPosition };
-// MCP discovery needs an object root. Validate the exact two alternatives
+const reportToken = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
+const claimFields = { attemptId: z.uuidv4(), lease: reportToken, ...reportPosition };
+const manualFields = { attemptId: claimFields.attemptId, ...reportPosition,
+  terminal: z.enum(['completed', 'failed', 'interrupted']),
+  retry: z.strictObject({ attemptId: claimFields.attemptId, token: reportToken }).optional() };
+// MCP discovery needs an object root. Validate the exact alternatives
 // again before handing any capability to Bridge.
-const reportInput = z.strictObject({ ...reportOwner, operation: z.enum(['arm', 'claim']),
-  ...z.strictObject({ ...offerFields, ...claimFields }).partial().shape }, { error: 'Invalid report fields' });
+const reportInput = z.strictObject({ ...reportScope, operation: z.enum(['arm', 'claim', 'manual']),
+  ...z.strictObject({ ref: reportRef.ref, ...offerFields, ...claimFields, ...manualFields }).partial().shape },
+  { error: 'Invalid report fields' });
 const reportOperation = z.discriminatedUnion('operation', [
   z.strictObject({ ...reportOwner, operation: z.literal('arm'), ...offerFields,
     cursor: reportPosition.cursor.optional(), continuation: reportPosition.continuation.optional() })
     .refine(({ cursor, continuation }) => (cursor === undefined) === (continuation === undefined)),
-  z.strictObject({ ...reportOwner, operation: z.literal('claim'), ...claimFields })
+  z.strictObject({ ...reportOwner, operation: z.literal('claim'), ...claimFields }),
+  z.strictObject({ ...reportScope, operation: z.literal('manual'), ...manualFields })
 ]);
 const progressOpenFields = { ...progressScope, ...progressBinding, components: progressLayout.optional(),
   autoReport: z.strictObject(reportVersion, { error: 'Invalid automatic report fields' }).optional() };
@@ -196,9 +204,10 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
   }
   const exposedTools = [...tools];
   if (admissionsHtml && deviceRouting) {
-    const resourceUri = 'ui://codex-bridge/thread-admissions-v3.html';
+    const resourceUri = 'ui://codex-bridge/thread-admissions-v4.html';
     for (const [name, uri] of [
-      ['codex-thread-admissions-v3', resourceUri],
+      ['codex-thread-admissions-v4', resourceUri],
+      ['codex-thread-admissions-v3', 'ui://codex-bridge/thread-admissions-v3.html'],
       ['codex-thread-admissions-v2', 'ui://codex-bridge/thread-admissions-v2.html'],
       ['codex-thread-admissions', 'ui://codex-bridge/thread-admissions.html']
     ]) {
@@ -286,23 +295,29 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
         contents: [{ uri, mimeType: appMimeType, text: upgraded }]
       }));
     }
-    if (grouped) mcp.registerResource('codex-progress-card-v11', progressV11, { mimeType: appMimeType }, async () => ({
-      contents: [{ uri: progressV11, mimeType: appMimeType, text: grouped }]
-    }));
+    if (grouped) for (const [name, uri] of [['codex-progress-card-v11', progressV11], ['codex-progress-card-v12', progressV12]]) {
+      mcp.registerResource(name, uri, { mimeType: appMimeType }, async () => ({
+        contents: [{ uri, mimeType: appMimeType, text: grouped }]
+      }));
+    }
     mcp.registerTool('codex_progress_report', {
-      description: 'Progress v2 app only. Arm once with the original offer and current signed position. Claim once with attemptId, lease and a new signed position. ' +
-        'Changes a temporary notice permission only. Never retry or use for native actions.',
+      description: 'Progress app only. Arm with the original offer and signed position. Claim with attemptId, lease and a fresh signed position, or request manual permission with the original terminal state and fresh signed position. ' +
+        'Manual and automatic sends share one permission. Only the original mount may request manual permission again after an explicit host refusal. Never replay or use for native actions.',
       inputSchema: reportInput, _meta: { ui: { visibility: ['app'] } },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }
     }, async args => {
       try {
         checkDevice(args.expectedDeviceId);
         const input = reportOperation.safeParse(args);
-        if (!input.success || args.mountId === args.ref || args.attemptId === args.ref || args.attemptId === args.mountId) {
+        if (!input.success || args.mountId === args.ref || (args.ref !== undefined && args.attemptId === args.ref) ||
+            args.attemptId === args.mountId || (args.retry && args.retry.attemptId === args.attemptId)) {
           throw new BridgeRequestError('Invalid progress report operation');
         }
-        const { lease, ...result } = await bridge.progressReport(input.data, reportStores);
-        return { ...envelope(result), ...(lease && { _meta: { 'codexBridge/reportLease': { ...result, lease } } }) };
+        const { lease, retryToken, ...result } = await bridge.progressReport(input.data, reportStores);
+        return { ...envelope(result), ...(lease && { _meta: { 'codexBridge/reportLease': { ...result, lease } } }),
+          ...(retryToken && { _meta: { 'codexBridge/resultRetry': {
+            version: result.version, mountId: result.mountId, attemptId: result.attemptId, token: retryToken
+          } } }) };
       } catch (e) { return rejected(e); }
     });
     exposedTools.push(
@@ -317,7 +332,7 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
         stepEvidence + ' Refresh an existing card with codex_progress_read. The bottom message refresh is read-only text; it never calls this tool.',
         z.strictObject({ ...progressOpenFields,
           ...(grouped && { additionalTurns: z.array(additionalProgressTurn).length(1).optional() }) },
-          { error: 'Invalid progress fields' }), { ui: { resourceUri: grouped ? progressV11 : progressV10 } }],
+          { error: 'Invalid progress fields' }), { ui: { resourceUri: grouped ? progressV12 : progressV10 } }],
       ['codex_progress_read', 'progress', true,
         'Read a bounded snapshot for the exact native Turn without opening a card or dispatching work. ' + turnTiming + ' ' +
         overallGuidance + 'For an automatic card decision verify activeTurnVerified: true on the exact original Connector, epoch, Thread, Turn, device and admission. Use scoped text if evidence is missing. This fact is separate from acceptance and pending native requests. Event reads do not long-poll. ' +
