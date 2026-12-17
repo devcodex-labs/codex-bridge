@@ -1389,13 +1389,16 @@ test('collaboration rules are a scoped local SDK read with the full initializati
   assert.match(instructions, /codex_device_probe/);
   assert.match(instructions, /codex_task_registry/);
   assert.match(instructions, /bottom refresh message/);
+  assert.match(instructions, /delivery: "async".*native non-blocking question/);
+  assert.match(instructions, /Group only answers explicitly submitted together for the same original item and Turn/);
+  assert.match(instructions, /JSON\.stringify\(\["request_user_input_async", item\.id, index\]\)/);
   const digest = createHash('sha256').update(Buffer.from(instructions, 'utf8')).digest('hex');
   // Pin the complete public text to this revision, independently of the response digest.
   assert.equal(instructions.match(/Before ending each reply,/g)?.length, 1);
   assert.equal(reply.structuredContent.result.rules.match(/Before ending each reply,/g)?.length, 1);
-  assert.equal(Buffer.byteLength(instructions, 'utf8'), 44275);
-  assert.equal(digest, '4f753a62384d3ee6d4aad33ebe2872fde19fc249998107a61b96ca0d4672c623');
-  const expected = { epoch: before.epoch, state: 'ok', result: { revision: '19', digest, rules: instructions } };
+  assert.equal(Buffer.byteLength(instructions, 'utf8'), 47093);
+  assert.equal(digest, '3fd84695fc27c18c299a9448e2cf790e17253e642f0deeadacd7320ce522bdb3');
+  const expected = { epoch: before.epoch, state: 'ok', result: { revision: '21', digest, rules: instructions } };
   assert.deepEqual(reply.structuredContent, expected);
   assert.deepEqual(JSON.parse(reply.content[0].text), expected);
   assert.deepEqual((await query({ ...scope, params: {} })).structuredContent, expected);
@@ -4254,6 +4257,7 @@ test('historical executor steps reject ambiguous order, disguised messages and s
     [entry(21, { text: 'CB_STEPS_V1\n[x] <script>' }), old],
     [entry(21, { text: 'CB_STEPS_V1\n[x] private-test-secret' }), old],
     [entry(21, { text, type: 'userMessage' })], [entry(21, { text, phase: 'final_answer' })],
+    [entry(21, { text, delivery: 'async' })],
     [entry(21, { text, type: 'commandExecution', aggregatedOutput: text })],
     [entry(21, { text, type: 'mcpToolCall' })], [entry(21, { type: 'plan', text })],
     [{ ...latest, turnId: 'later' }], [{ ...latest, startedAtMs: 21 }],
@@ -4314,6 +4318,116 @@ test('progress can open late from bounded exact Turn history and preserves nativ
     ]);
   }
   assert.equal(connection.history.some(x => x.method === 'turn/start'), false);
+});
+
+test('native asynchronous questions stay scoped in SDK reads without becoming pending requests or progress results', async t => {
+  const { bridge, connection, a, b, start, call } = await fixture(t, {
+    nativeProtocol: inputProtocol, browserApprovals: true
+  });
+  const { receive, query } = await progressSdk(t, bridge, '<title>Question fixture</title>');
+  const threadId = await start(a), otherThread = await start(b);
+  const { result: { turn } } = await call('turn/start', { threadId, input: turnInput });
+  const scope = { threadId, turnId: turn.id };
+  const epoch = 'e';
+  const item = { type: 'agentMessage', id: 'call-fixture-question', phase: 'final_answer', delivery: 'async',
+    text: 'How should the events be sorted?', questions: [{ title: 'How should the events be sorted?', options: ['By time', 'By number'] }] };
+  const message = { method: 'item/completed', params: { ...scope, item, startedAtMs: 41, completedAtMs: 42 } };
+  connection.emit('notification', message);
+  connection.emit('notification', { method: 'item/completed', params: { ...scope, item: {
+    type: 'agentMessage', id: 'async-message', phase: 'commentary', delivery: 'async', text: 'CB_STEPS_V1\n[x] Wrong evidence'
+  } } });
+  const inbox = async (thread = threadId) => (await receive({ epoch, threadId: thread, waitMs: 0 })).structuredContent;
+  const live = await inbox();
+  assert.deepEqual(live.messages.find(row => row.message.params?.item?.id === item.id)?.message, message);
+  assert.deepEqual(live.pendingRequests, []);
+  assert.equal(live.cards?.length ?? 0, 0);
+  assert.equal((await inbox(otherThread)).messages.some(row => row.message.params?.item?.id === item.id), false);
+  const progress = () => bridge.progress({ epoch, ...scope });
+  const running = await progress();
+  assert.equal(running.status, 'inProgress');
+  assert.equal(running.waiting, undefined);
+  assert.equal(running.result, undefined);
+  assert.equal(running.reportedSteps, undefined);
+
+  connection.emit('request', inputNative(55, threadId, turn.id));
+  await new Promise(resolve => setImmediate(resolve));
+  const blocking = await inbox();
+  assert.deepEqual(blocking.pendingRequests.map(entry => [entry.method, entry.params.isBlocking]), [[userInput, true]]);
+  assert.deepEqual(blocking.cards.map(card => [card.tool, card.scope.requestHandle]), [
+    ['codex_interaction_card', blocking.pendingRequests[0].requestHandle]
+  ]);
+  assert.equal((await progress()).waiting, 'userInput');
+
+  connection.complete(threadId, turn.id);
+  const completed = await progress();
+  assert.equal(completed.status, 'completed');
+  assert.equal(completed.result, undefined);
+
+  const historical = { id: 'historical-turn', status: 'completed', items: [item] };
+  connection.threads.get(threadId).turns = [historical];
+  const oldScope = { threadId, turnId: historical.id };
+  const history = (await query({ method: 'thread/items/list', expectedEpoch: epoch, params: oldScope })).structuredContent;
+  assert.equal(history.state, 'ok');
+  assert.deepEqual(history.result.data, [{ turnId: historical.id, item, completedAtMs: 42 }]);
+  const oldProgress = () => bridge.progress({ epoch, ...oldScope });
+  const old = await oldProgress();
+  assert.equal(old.status, 'completed');
+  assert.equal(old.result, undefined);
+  historical.items.unshift({ type: 'agentMessage', id: 'real-result', phase: 'final_answer', text: 'Verified result.' });
+  assert.deepEqual((await oldProgress()).result, { text: 'Verified result.', truncated: false });
+  assert.equal(connection.history.filter(entry => entry.method === 'turn/steer').length, 0);
+});
+
+test('one native asynchronous answer group uses the original active Turn with one scoped steer receipt', async t => {
+  const deviceId = 'a'.repeat(64);
+  const { bridge, connection, a, start, call } = await fixture(t, { deviceId });
+  const { client, read, receive } = await progressSdk(t, bridge);
+  const threadId = await start(a);
+  const { result: { turn }, card } = await call('turn/start', { threadId, input: turnInput });
+  const epoch = 'e', scope = { threadId, turnId: turn.id };
+  const item = { type: 'agentMessage', id: 'call-fixture-answer', phase: 'final_answer', delivery: 'async',
+    text: '用哪个顺序和时区？', questions: [{ title: '按什么排序？', options: ['按时间', '按编号'] }, { title: '用哪个时区？' }] };
+  connection.emit('notification', { method: 'item/completed', params: { ...scope, item } });
+  const { structuredContent: inbox } = await receive({ epoch, threadId, waitMs: 0 });
+  const event = inbox.messages.find(row => row.message.params?.item?.id === item.id).message.params;
+  assert.deepEqual(event, { ...scope, item });
+  assert.deepEqual(inbox.pendingRequests, []);
+  const { activeTurnVerified, admissionGeneration, status } = (await read(card.scope)).structuredContent;
+  assert.equal(status, 'inProgress');
+  assert.equal(activeTurnVerified, true);
+
+  const answers = ['按时间\nKeep the original IDs.', 'UTC\nGarder le décalage. 時差も記録。'];
+  const reply = answers.map((answer, index) => ({ answer, question: event.item.questions[index].title,
+    questionItemId: JSON.stringify(['request_user_input_async', event.item.id, index]) }));
+  const text = '<send_user_message_question_reply>\n' + JSON.stringify(reply) + '\n</send_user_message_question_reply>';
+  const params = { threadId, expectedTurnId: turn.id, input: [{ type: 'text', text }] };
+  const submit = async (requestKey, input = params, generation = admissionGeneration) => (await client.callTool({
+    name: 'codex_call', arguments: { method: 'turn/steer', expectedEpoch: epoch, expectedDeviceId: deviceId,
+      expectedAdmissionGeneration: generation, requestKey, params: input }
+  })).structuredContent;
+  const writes = () => connection.history.filter(entry => entry.method === 'turn/steer');
+  assert.equal((await submit('wrong-turn', { ...params, expectedTurnId: 'another-turn' })).state, 'error');
+  assert.equal((await submit('wrong-admission', params, 'old-admission')).error.code, 'scopeRejected');
+  assert.equal(writes().length, 0);
+  const accepted = await submit('fixture-original-answer');
+  assert.equal(accepted.state, 'ok');
+  assert.equal(accepted.result.turnId, turn.id);
+  assert.deepEqual((await receive({ epoch, rpcId: accepted.rpcId, waitMs: 0 })).structuredContent, accepted);
+  assert.deepEqual(await submit('fixture-original-answer'), accepted);
+  assert.deepEqual(writes().map(entry => entry.p), [params]);
+  const [open, body, close] = writes()[0].p.input[0].text.split('\n');
+  assert.equal(open, '<send_user_message_question_reply>');
+  assert.equal(close, '</send_user_message_question_reply>');
+  const forwarded = JSON.parse(body);
+  assert.deepEqual(forwarded.map(entry => JSON.parse(entry.questionItemId)), [
+    ['request_user_input_async', item.id, 0], ['request_user_input_async', item.id, 1]
+  ]);
+  assert.deepEqual(forwarded.map(entry => entry.question), ['按什么排序？', '用哪个时区？']);
+  assert.deepEqual(forwarded.map(entry => entry.answer), answers);
+  connection.complete(threadId, turn.id);
+  assert.equal((await submit('ended-turn')).state, 'error');
+  assert.equal(writes().length, 1);
+  assert.deepEqual(connection.sent, []);
 });
 
 test('progress reports incremental windows, truncation, partial and pending reads without guessing completion', async t => {

@@ -32,7 +32,7 @@ export function stepSnapshot({ method, params }) {
 }
 
 function reportedSnapshot(item) {
-  if (item?.type !== 'agentMessage' || item.phase !== 'commentary' ||
+  if (item?.type !== 'agentMessage' || item.delivery === 'async' || item.phase !== 'commentary' ||
       item.truncated || typeof item.text !== 'string' || !item.text.startsWith('CB_STEPS_V1\n') ||
       item.text.length > progressEventPageBytes || Buffer.byteLength(item.text) > progressEventPageBytes) return;
   const lines = item.text.split('\n').slice(1);
@@ -206,7 +206,7 @@ function observeStart(view, startedAt) {
 }
 
 function finalMessage(item) {
-  if (item?.type !== 'agentMessage' || item.phase !== 'final_answer' ||
+  if (item?.type !== 'agentMessage' || item.delivery === 'async' || item.phase !== 'final_answer' ||
       typeof item.text !== 'string' || !item.text.trim()) return undefined;
   const text = clip(item.text, 1000);
   return text.trim() ? { text, truncated: text.length < item.text.length } : undefined;
@@ -424,7 +424,7 @@ function historicalEvidence(entries, turnId, status) {
     if (entry?.turnId !== turnId || !entry.item || entry.truncated) return;
     const { item, startedAtMs, completedAtMs } = entry;
     const isCommand = item.type === 'commandExecution';
-    if (!isCommand && (item.type !== 'agentMessage' || item.phase !== 'commentary')) continue;
+    if (!isCommand && (item.type !== 'agentMessage' || item.delivery === 'async' || item.phase !== 'commentary')) continue;
     if (item.truncated || (!isCommand && typeof item.text !== 'string')) return;
     if (!isCommand && !item.text.includes('CB_STEPS_V1')) continue;
     if (typeof item.id !== 'string' || !item.id || ids.has(item.id) ||

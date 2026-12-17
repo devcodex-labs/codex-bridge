@@ -352,9 +352,21 @@ H04 在本次 ChatGPT 宿主回答了原生问题，同一 Turn 正常完成。�
 
 `bridge/status.result.userInput` 为 `true` 时，`codex_receive` 可在 `pendingRequests` 中返回已核实 Turn 的 `item/tool/requestUserInput`。向用户展示原生问题与可选项，等用户明确回答每个问题。不要猜测答案、自动选择推荐项或索取凭据。需要授权时，走独立的原生审批流程。
 
+同一 Thread 和 Turn 的完整 `item/completed` 事件或 `thread/items/list` 精确记录中，带 `delivery: "async"` 和结构化 `questions` 的 `agentMessage` 是原生非阻塞问题。可安全展示时，用宿主选项或文字显示原题和选项。即使 `phase: "final_answer"`，该事件也不代表 Turn 结果，不进入 `pendingRequests`。原生问答卡和 `codex_respond` 只用于各自可操作的待处理请求。
+
+将每道题绑定到原生 item ID、从零开始的题目序号、原 Connector、设备、epoch、接入代次、Thread 和 Turn。仅将用户同一次明确提交、属于同一原生 item 和 Turn 的答案组成一组。回传前，在原作用域重新读取原题、进度和待处理请求，核对整组。须确认同一 Turn 的进度为 `activeTurnVerified: true`、原题和序号一致，且没有冲突的阻塞请求。略过未答题，排除重复、已提交或提交结果未明的题。若阻塞请求已接替原题或与其冲突，核实后走原待处理请求，只答一次。作用域变化、Turn 已结束或证据不足时，说明无法回传原轮。另起 Turn 需要单独授权。
+
+每组核实后，在原作用域用 `expectedTurnId` 调用一次 `turn/steer`，整组共用一个唯一的 `requestKey`。发送一项文本输入，其中的 JSON 数组为每条已提交的答案保留一个对象。`questionItemId` 取 `JSON.stringify(["request_user_input_async", item.id, index])`，须使用原生 item ID，编码后不得超过 512 个 UTF-8 字节。`question` 取原题开头不超过 512 个 UTF-8 字节的完整字符，再将 CR 和 LF 替换为空格。`answer` 使用用户明确提交的原答复。提交待定或结果未知时，只读核对原 RPC 回执，不重发。原生接受回执仅证实输入已转发到原轮，实际是否采纳需另行核实。
+
+```text
+<send_user_message_question_reply>
+[{"answer":"按时间","question":"事件按什么排序？","questionItemId":"[\"request_user_input_async\",\"call_example\",0]"},{"answer":"用 UTC\n在备注中保留原时区偏移。","question":"用哪个时区？","questionItemId":"[\"request_user_input_async\",\"call_example\",1]"}]
+</send_user_message_question_reply>
+```
+
 用同一 `epoch`、`threadId` 和 `requestHandle` 调用 `codex_respond`。例如问题 ID 为 `path`，用户选择标签 `Tests`，则发送 `result: {"answers":{"path":{"answers":["Tests"]}}}`。问题 ID 与选项标签须原样填写。可用第二个字符串 `"user_note: <文本>"` 追加说明。`isOther` 为真时可填 Codex 的额外选项 `"None of the above"`，可附说明；无选项时仅填一条 `"user_note: <文本>"`。Bridge 拒绝秘密问题、可识别凭据和无法原样传递的文本。不要在答案中填写凭据。
 
-用户明确要求或执行需要本人决定时，执行方应优先使用可用的原生阻塞提问。仅有文字不表示已待答。宿主分别核对原作用域可操作请求、本人回答、原生解决与原轮采纳。问答卡提示用户在原对话中提出取消请求。一个请求包含多题时，取消适用于整组问题。提交「None of the above」（其他）会发送答案。取消已核实的请求时，只在原作用域内传 `error: {"code":-32000,"message":"Cancelled by user"}`。已核实的阻塞式问答返回 `expiresAt: null`，等待明确回答、取消、原生请求解决、Turn 结束，或失去已核实的作用域或连接。非阻塞式问答和等待核实 Turn 回执的问答受 Bridge 两分钟限制。到期会返回原生错误，不发送空答案，也不模拟 Codex TUI 的倒计时。队列总容量 16 个，问答最多占 8 个。重连后先在当前 epoch 中读取待处理清单。新 epoch 会使旧句柄失效。回执为 unknown 时先核对状态再继续。
+用户明确要求或执行需要本人决定时，执行方应优先使用可用的原生阻塞提问。仅有文字不表示已待答。宿主分别核对原作用域可操作请求、本人回答、原生解决与原轮采纳。问答卡提示用户在原对话中提出取消请求。一个请求包含多题时，取消适用于整组问题。提交「None of the above」（其他）会发送答案。取消已核实的请求时，只在原作用域内传 `error: {"code":-32000,"message":"Cancelled by user"}`。已核实的阻塞式问答返回 `expiresAt: null`，等待明确回答、取消、原生请求解决、Turn 结束，或失去已核实的作用域或连接。非阻塞 RPC 请求和等待核实 Turn 回执的请求受 Bridge 两分钟限制。到期会返回原生错误，不发送空答案，也不模拟 Codex TUI 的倒计时。队列总容量 16 个，问答最多占 8 个。重连后先在当前 epoch 中读取待处理清单。新 epoch 会使旧句柄失效。回执为 unknown 时先核对状态再继续。
 
 作用域内的 `bridge/userInputUnavailable` 事件会报告 `unsafeQuestion`、`capacity` 或 `expired` 等原因。先向用户说明并核对原生 Turn 状态，事件不含题目和答案原文。凭据过滤为尽力处理。 [架构](architecture.zh-CN.md#thread事件和审批)
 
