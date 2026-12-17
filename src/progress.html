@@ -386,6 +386,7 @@ function createPanel(prefix = '') {
     activityCurrent: ['Current activity', '当前活动'],
     activityStarted: ['Last observed start', '最近观察到的开始'],
     activityFinished: ['Last observed end', '最近观察到的结束'],
+    noSteps: ['No verified steps or activity available.', '暂无可核实的步骤或活动。'],
     nextLabel: ['Pending plan steps', '待处理计划项'], planOutdated: ['Steps unverified', '步骤待核实'],
     planPartial: ['Partial list', '部分列表'],
     terminalPlanHint: ['This Turn has ended. The steps below show their last recorded status.', '本轮已结束，以下为最后记录的步骤状态。'],
@@ -830,18 +831,25 @@ function createPanel(prefix = '') {
     const activeSteps = plan?.filter(step => step.status === 'inProgress');
     const hasStage = live && activeSteps?.length > 0 && (!wait || layout !== defaultLayout) &&
       (!view.reportedSteps || layout.includes('plan'));
-    const activity = !blocked && !closed ? view?.activity : undefined;
-    elements.stageSection.hidden = !current || !layout.includes('stage') || view?.status !== 'inProgress' ||
-      (!hasStage && !stepsDone && !activity);
+    const proof = evidence?.verification;
+    const exitText = proof && label(!current || shownOutdated || proof.prior ? 'priorExitCode' : 'exitCode') + ' ' + proof.exitCode;
+    const terminalActivity = current && terminal.has(view.status) && (!plan?.length || stalePlan || view.planPartial);
+    const runningActivity = current && view.status === 'inProgress' && !shownOutdated;
+    const terminalExit = terminalActivity && exitText && !layout.includes('verification');
+    const activity = runningActivity || (terminalActivity && view.activity?.state === 'observed' &&
+      !view.notices.some(n => activityEvidenceWarnings.has(n))) ? view.activity : undefined;
+    const noSteps = layout === defaultLayout && (runningActivity || terminalActivity) && !plan?.length && elements.planStatus.hidden;
+    elements.stageSection.hidden = !layout.includes('stage') || !(hasStage || stepsDone || terminalExit || activity || noSteps);
     elements.stageSection.setAttribute('data-activity', String(!hasStage && layout === defaultLayout));
-    elements.stageLabel.textContent = hasStage || stepsDone ? label(wait ? 'onHold' : 'stageLabel') + source : label(activity ? 'activityLabel' : 'stageLabel');
-    let stageText = '';
+    elements.stageLabel.textContent = hasStage || stepsDone ? label(wait ? 'onHold' : 'stageLabel') + source : label('activityLabel');
+    let stageText = label('noSteps');
     if (activity) {
       const activityCurrent = activity.state === 'current' && current && activeView && !shownOutdated && !view.waiting &&
         !view.notices.some(n => activityEvidenceWarnings.has(n));
       const key = activityCurrent ? 'activityCurrent' : activity.phase === 'started' ? 'activityStarted' : 'activityFinished';
       stageText = label(key) + ' · ' + activityKinds[activity.kind][language === 'zh-CN' ? 1 : 0];
     }
+    if (terminalExit) stageText = activityKinds.commandExecution[language === 'zh-CN' ? 1 : 0] + ' · ' + exitText;
     if (hasStage) stageText = wait || activeSteps.length === 1 ? activeSteps.map(item => displayText(item.step)).join(' · ')
       : label('parallel') + ' · ' + activeSteps.length;
     if (stepsDone) stageText = label('stepsDone');
@@ -854,11 +862,9 @@ function createPanel(prefix = '') {
         (stalePlan || terminal.has(view?.status) ? ' · ' + label('planOutdated') : '') + partial;
       elements[key + 'Steps'].replaceChildren(...(elements[key + 'Section'].hidden ? [] : steps.map(({ step }) => row(displayText(step)))));
     }
-    const proof = evidence?.verification;
     elements.verificationSection.hidden = !layout.includes('verification') || !evidence;
     elements.verificationLabel.textContent = label('verificationLabel');
-    elements.verification.textContent = proof ? label(!current || shownOutdated || proof.prior ? 'priorExitCode' : 'exitCode') + ' ' + proof.exitCode
-      : label('noVerification');
+    elements.verification.textContent = exitText ?? label('noVerification');
     const readAlerts = pausedRead ? [] : [...issues, ...(historical ? ['notVerified'] : [])];
     const alerts = [...new Set([...readAlerts,
       ...(view?.notices ?? []).filter(n => caution.has(n)), ...(view?.nativeError ? ['nativeError'] : [])])];

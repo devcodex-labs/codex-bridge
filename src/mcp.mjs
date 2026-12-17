@@ -34,10 +34,12 @@ const progressLayout = z.array(z.enum(progressComponents)).min(1).max(progressCo
   .refine(components => new Set(components).size === components.length, 'Use each component at most once');
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const approvalUi = 'ui://codex-bridge/approval-v7.html';
+const questionResource = 'ui://codex-bridge/approval-v8.html';
 const progressUi = 'ui://codex-bridge/progress.html';
 const progressV10 = 'ui://codex-bridge/progress-v10.html';
 const progressV11 = 'ui://codex-bridge/progress-v11.html';
 const progressV12 = 'ui://codex-bridge/progress-v12.html';
+const progressV13 = 'ui://codex-bridge/progress-v13.html';
 const reportVersion = { version: z.literal(1) };
 const reportRef = { ...reportVersion, ref: z.uuidv4() };
 const reportScope = { ...progressScope, expectedDeviceId: deviceIdentifier, expectedAdmissionGeneration: id,
@@ -295,7 +297,9 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
         contents: [{ uri, mimeType: appMimeType, text: upgraded }]
       }));
     }
-    if (grouped) for (const [name, uri] of [['codex-progress-card-v11', progressV11], ['codex-progress-card-v12', progressV12]]) {
+    if (grouped) for (const [name, uri] of [
+      ['codex-progress-card-v11', progressV11], ['codex-progress-card-v12', progressV12], ['codex-progress-card-v13', progressV13]
+    ]) {
       mcp.registerResource(name, uri, { mimeType: appMimeType }, async () => ({
         contents: [{ uri, mimeType: appMimeType, text: grouped }]
       }));
@@ -324,7 +328,7 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
       ['codex_progress_card', 'progress', true,
         'Open a progress view for a verified Turn in an admitted Thread, including explicit historical viewing. ' +
         overallGuidance + progressDisplay + ' Choose component IDs for the user’s intent: status (Turn state and metrics), ' +
-        'stage (current native plan step with a fallback to current or last observed execution activity when no usable plan is available), ' +
+        'stage (current native plan step or observed execution activity, including verified terminal command evidence when no usable plan is available), ' +
         'plan (native steps or a labeled executor report), completed and next (native completed and pending plan steps), ' +
         'waiting (verified native request), verification (native execution evidence), updated (last successful check). ' +
         'Status and verified waiting stay first, and warnings stay above actions. Optional evidence keeps its requested order. ' +
@@ -332,7 +336,7 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
         stepEvidence + ' Refresh an existing card with codex_progress_read. The bottom message refresh is read-only text; it never calls this tool.',
         z.strictObject({ ...progressOpenFields,
           ...(grouped && { additionalTurns: z.array(additionalProgressTurn).length(1).optional() }) },
-          { error: 'Invalid progress fields' }), { ui: { resourceUri: grouped ? progressV12 : progressV10 } }],
+          { error: 'Invalid progress fields' }), { ui: { resourceUri: grouped ? progressV13 : progressV10 } }],
       ['codex_progress_read', 'progress', true,
         'Read a bounded snapshot for the exact native Turn without opening a card or dispatching work. ' + turnTiming + ' ' +
         overallGuidance + 'For an automatic card decision verify activeTurnVerified: true on the exact original Connector, epoch, Thread, Turn, device and admission. Use scoped text if evidence is missing. This fact is separate from acceptance and pending native requests. Event reads do not long-poll. ' +
@@ -356,7 +360,8 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
       ['codex-approval-card', approvalUi],
       ['codex-approval-card-v6', 'ui://codex-bridge/approval-v6.html'],
       ['codex-approval-card-v5', 'ui://codex-bridge/approval-v5.html'],
-      ['codex-approval-card-v4', 'ui://codex-bridge/approval-v4.html']
+      ['codex-approval-card-v4', 'ui://codex-bridge/approval-v4.html'],
+      ...(questionUi ? [['codex-interaction-card-v8', questionResource]] : [])
     ]) {
       mcp.registerResource(name, uri, { mimeType: appMimeType }, async () => ({
         contents: [{ uri, mimeType: appMimeType, text: approvalHtml }]
@@ -366,7 +371,7 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
   if (questionUi) {
     exposedTools.push(
       ['codex_interaction_card', 'userInputCard', true, 'Open the selected actionable native question using its exact request and Turn scope. Never request or disclose credentials in native questions or text fallback.',
-        z.object(questionScope).strict(), { ui: { resourceUri: approvalUi } }],
+        z.object(questionScope).strict(), { ui: { resourceUri: questionResource } }],
       ['codex_interaction_read', 'userInputRead', true, 'Read the current question or its retained reply status using the original scope.',
         z.object(questionScope).strict(), { ui: { visibility: ['app'] } }],
       ['codex_interaction_answer', 'userInputAnswer', false, 'Submit the answers selected by the user for this native question.',

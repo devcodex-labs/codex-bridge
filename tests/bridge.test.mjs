@@ -1391,14 +1391,15 @@ test('collaboration rules are a scoped local SDK read with the full initializati
   assert.match(instructions, /bottom refresh message/);
   assert.match(instructions, /delivery: "async".*native non-blocking question/);
   assert.match(instructions, /Group only answers explicitly submitted together for the same original item and Turn/);
+  assert.match(instructions, /no conflicting blocking request.*use its own pending request flow without answering both/);
   assert.match(instructions, /JSON\.stringify\(\["request_user_input_async", item\.id, index\]\)/);
   const digest = createHash('sha256').update(Buffer.from(instructions, 'utf8')).digest('hex');
   // Pin the complete public text to this revision, independently of the response digest.
   assert.equal(instructions.match(/Before ending each reply,/g)?.length, 1);
   assert.equal(reply.structuredContent.result.rules.match(/Before ending each reply,/g)?.length, 1);
-  assert.equal(Buffer.byteLength(instructions, 'utf8'), 47093);
-  assert.equal(digest, '3fd84695fc27c18c299a9448e2cf790e17253e642f0deeadacd7320ce522bdb3');
-  const expected = { epoch: before.epoch, state: 'ok', result: { revision: '21', digest, rules: instructions } };
+  assert.equal(Buffer.byteLength(instructions, 'utf8'), 47101);
+  assert.equal(digest, '2038a5cf127daf1ff3b90bf2f56ff0da8b0669659842ce8235ba53993f5ff07d');
+  const expected = { epoch: before.epoch, state: 'ok', result: { revision: '22', digest, rules: instructions } };
   assert.deepEqual(reply.structuredContent, expected);
   assert.deepEqual(JSON.parse(reply.content[0].text), expected);
   assert.deepEqual((await query({ ...scope, params: {} })).structuredContent, expected);
@@ -1587,9 +1588,9 @@ test('full MCP discovery retains tools and advertises the current progress and a
     /codex_task_registry lookup.*binding\.cwd verbatim.*Never infer notFound from blocked/);
   const { resources } = await client.listResources();
   assert.deepEqual(resources.map(resource => resource.uri).sort(),
-    ['approval-v4', 'approval-v5', 'approval-v6', 'approval-v7', 'progress', 'progress-v2', 'progress-v3', 'progress-v4',
+    ['approval-v4', 'approval-v5', 'approval-v6', 'approval-v7', 'approval-v8', 'progress', 'progress-v2', 'progress-v3', 'progress-v4',
       'progress-v5', 'progress-v6', 'progress-v7', 'progress-v8', 'progress-v9', 'progress-v10', 'progress-v11', 'progress-v12',
-      'thread-admissions', 'thread-admissions-v2', 'thread-admissions-v3', 'thread-admissions-v4']
+      'progress-v13', 'thread-admissions', 'thread-admissions-v2', 'thread-admissions-v3', 'thread-admissions-v4']
       .map(name => 'ui://codex-bridge/' + name + '.html').sort());
   const appOnly = tools.filter(tool => tool._meta?.ui?.visibility?.join() === 'app');
   assert.deepEqual(appOnly.map(tool => tool.name).sort(), [
@@ -4330,7 +4331,9 @@ test('native asynchronous questions stay scoped in SDK reads without becoming pe
   const scope = { threadId, turnId: turn.id };
   const epoch = 'e';
   const item = { type: 'agentMessage', id: 'call-fixture-question', phase: 'final_answer', delivery: 'async',
-    text: 'How should the events be sorted?', questions: [{ title: 'How should the events be sorted?', options: ['By time', 'By number'] }] };
+    text: 'How should the events be sorted?', questions: [
+      { title: 'How should the events be sorted?', options: ['By time', 'By number'] }, { title: 'Which time zone?' }
+    ] };
   const message = { method: 'item/completed', params: { ...scope, item, startedAtMs: 41, completedAtMs: 42 } };
   connection.emit('notification', message);
   connection.emit('notification', { method: 'item/completed', params: { ...scope, item: {
@@ -4357,6 +4360,12 @@ test('native asynchronous questions stay scoped in SDK reads without becoming pe
     ['codex_interaction_card', blocking.pendingRequests[0].requestHandle]
   ]);
   assert.equal((await progress()).waiting, 'userInput');
+  const answers = { answers: { path: { answers: ['Tests'] } } };
+  assert.deepEqual(await bridge.respond({ epoch, threadId, requestHandle: item.id, result: answers }), { state: 'stale' });
+  const original = { epoch, threadId, requestHandle: blocking.pendingRequests[0].requestHandle, result: answers };
+  assert.equal((await bridge.respond(original)).state, 'forwarded');
+  assert.equal((await bridge.respond(original)).state, 'alreadyResponded');
+  assert.deepEqual(connection.sent, [{ id: 55, payload: { result: answers } }]);
 
   connection.complete(threadId, turn.id);
   const completed = await progress();

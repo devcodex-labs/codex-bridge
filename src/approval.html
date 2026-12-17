@@ -201,6 +201,8 @@
   let scope;
   let questionCard = false;
   let questionAnswerSent = false;
+  let questionOrigin, questionVisible, questionReading, questionSubmitting, questionLocked;
+  let questionVisibilityRound = 0;
   const questionReaders = [];
   let expirationTimer, resizeObserver;
   let actionsEnabled = false;
@@ -272,6 +274,7 @@
     unsupportedForm: ["This form is outside the supported range. You can decline or cancel.","此表单超出支持范围。可以拒绝或取消。"],
     detailUnavailable: ['Approval details unavailable. No decision was submitted.', '审批详情不可用，尚未提交决定。'],
     questionDetailUnavailable: ['Question details unavailable. Check status again.', '问答详情不可用，请重新查询状态。'],
+    checkingQuestion: ['Checking the original question…', '正在核对原问答…'],
     questionStatusUnavailable: ['Answer unconfirmed. Check status before resubmitting.', '回答状态待核实，请先查询状态。'],
     checkUnknown: ['Status check failed. Submission is still unconfirmed.', '查询失败，提交状态仍未知。'],
     submitUnknown: ['Submission status unknown. Check status first.', '提交状态未知，请先查询状态'],
@@ -736,6 +739,7 @@
 
   function report(response, unavailable = detailUnavailable) {
     const { state, reason } = response ?? {};
+    if (questionCard && ['forwarded', 'alreadyResponded', 'stale', 'noRetainedReceipt'].includes(state)) questionLocked = true;
     switch (state) {
       case 'forwarded':
       case 'alreadyResponded':
@@ -808,13 +812,28 @@
   }
 
   async function openCard(summary) {
-    if (scope || !summary || tornDown) return;
+    if (!summary || tornDown) return;
+    if (scope) {
+      if (questionCard && summary.requestHandle) {
+        const topic = questionTopic((card ?? questionOrigin).questions);
+        if (!sameQuestionScope(summary) || summary.state === 'ready' && topic && questionTopic(summary.questions) !== topic) {
+          questionLocked = true;
+          questionVisibilityRound++;
+          detailUnavailable();
+        }
+      }
+      return;
+    }
     const { epoch, threadId, requestHandle } = summary;
     if (epoch && threadId && requestHandle) scope = { epoch, threadId, requestHandle };
     if (scope && summary.kind === 'userInput' && typeof summary.turnId === 'string') {
       questionCard = true;
       scope.turnId = summary.turnId;
-      return showQuestion(summary);
+      questionOrigin = summary;
+      questionVisible = document.visibilityState !== 'hidden';
+      if (summary.state !== 'ready') return report(summary);
+      if (questionVisible) return readQuestion(true);
+      return showStatus('checkingQuestion', true);
     }
     if (!scope || summary.state !== 'ready') return report(summary);
     show(summary);
@@ -895,7 +914,14 @@
     setActions(false);
     elements.refresh.disabled = true;
   }
-  window.addEventListener('pagehide', teardown);
+  window.addEventListener('pagehide', event => {
+    if (questionCard && event?.persisted) questionVisibility(false);
+    else teardown();
+  });
+  window.addEventListener('pageshow', event => {
+    if (event?.persisted && document.visibilityState !== 'hidden') questionVisibility(true);
+  });
+  document.addEventListener('visibilitychange', () => questionVisibility(document.visibilityState !== 'hidden'));
 
   window.addEventListener('message', event => {
     if (tornDown || hostWindow === window || event.source !== hostWindow || event.data?.jsonrpc !== '2.0' ||
@@ -931,18 +957,61 @@
     }
   });
 
+  const sameQuestionScope = data => ['epoch', 'threadId', 'turnId', 'requestHandle'].every(key => data[key] === scope[key]);
+  const questionTopic = questions => Array.isArray(questions) && questions.length ? JSON.stringify(questions.map(question => [
+    question?.id, question?.header, question?.question, question?.isOther === true,
+    Array.isArray(question?.options) ? question.options.map(option => [option?.label, option?.description]) : null
+  ])) : undefined;
+
   function showQuestion(data) {
     if (tornDown) return;
     if (data?.state !== 'ready') return report(data);
-    if (!['epoch', 'threadId', 'turnId', 'requestHandle'].every(key => data[key] === scope[key]) ||
-        !Array.isArray(data.questions) || !data.questions.length) return detailUnavailable();
+    const original = card ?? questionOrigin;
+    const topic = questionTopic(data.questions);
+    if (!sameQuestionScope(data) || data.kind !== 'userInput' || !topic ||
+        original.state === 'ready' && questionTopic(original.questions) !== topic) {
+      questionLocked = true;
+      return detailUnavailable();
+    }
+    if (questionLocked) return detailUnavailable();
+    if (submitUnconfirmed || questionAnswerSent) return showStatus('pendingUnknown', true);
     if (!card) {
-      card = { ...data, decisions: ['accept'] };
+      card = { ...data, continuationScope: questionOrigin.continuationScope, decisions: ['accept'] };
       renderCard(card);
     }
     elements.request.hidden = false;
-    if (submitUnconfirmed) return showStatus('pendingUnknown', true);
     resumeActions('confirmQuestion');
+  }
+
+  function questionVisibility(visible) {
+    if (tornDown || !questionCard || visible === questionVisible) return;
+    questionVisible = visible;
+    if (visible) void readQuestion(true);
+    else {
+      questionVisibilityRound++;
+      stopDeadline();
+      setActions(false);
+    }
+  }
+
+  async function readQuestion(automatic = false) {
+    if (tornDown || !questionVisible || questionReading || questionSubmitting ||
+        automatic && (questionLocked || questionAnswerSent)) return;
+    questionReading = true;
+    const round = questionVisibilityRound;
+    showStatus('checkingQuestion', true);
+    elements.refresh.disabled = true;
+    const current = () => !tornDown && questionVisible && questionVisibilityRound === round;
+    try {
+      const result = await call('tools/call', { name: 'codex_interaction_read', arguments: scope });
+      if (current()) showQuestion(result?.isError ? undefined : result?.structuredContent);
+    } catch { if (current()) detailUnavailable(); }
+    finally {
+      questionReading = false;
+      elements.refresh.disabled = tornDown;
+      // A hide/restore during an in-flight read needs one new read, after the old one settles.
+      if (round !== questionVisibilityRound && questionVisible) void readQuestion(true);
+    }
   }
 
   async function answerQuestion() {
@@ -960,6 +1029,7 @@
     }
     stopDeadline();
     setActions(false);
+    questionSubmitting = true;
     elements.refresh.hidden = true;
     setHeading('opQuestionStatus', 'form');
     setStatus('submitting');
@@ -968,13 +1038,13 @@
     try {
       const result = await call('tools/call', { name: 'codex_interaction_answer', arguments: { ...scope, answers } },
         () => { sent = true; questionAnswerSent = true; });
-      if (tornDown) return;
+      if (tornDown || questionLocked) return;
       const response = result && (result.isError === undefined || result.isError === false) ? result.structuredContent : undefined;
       report(response, submitUnknown);
       void notifyForwarded(response, original);
     } catch {
-      if (!tornDown) sent ? submitUnknown() : showStatus('answerUnsent', true);
-    }
+      if (!tornDown && !questionLocked) sent ? submitUnknown() : showStatus('answerUnsent', true);
+    } finally { questionSubmitting = false; }
   }
 
   async function decide(event, decision) {
@@ -1025,18 +1095,14 @@
   for (const decision of decisions) elements[decision].addEventListener('click', event => void decide(event, decision));
   elements.refresh.addEventListener('click', async event => {
     if (!event.isTrusted || tornDown || !scope || elements.refresh.hidden || elements.refresh.disabled) return;
+    if (questionCard) return readQuestion();
     if (card) {
       setActions(false);
       stopDeadline();
     }
     elements.refresh.disabled = true;
     try {
-      if (questionCard) {
-        try {
-          const result = await call('tools/call', { name: 'codex_interaction_read', arguments: scope });
-          if (!tornDown) showQuestion(result?.isError ? undefined : result?.structuredContent);
-        } catch { if (!tornDown) detailUnavailable(); }
-      } else await loadDetail();
+      await loadDetail();
     } finally {
       elements.refresh.disabled = tornDown;
     }
