@@ -1,35 +1,59 @@
 # Codex Bridge
 
-[简体中文](README.zh-CN.md) · [Install](#install) · [Get a Tunnel ID and key](#quick-start) · [First read-only task](#first-task) · [Support matrix](docs/support-matrix.md)
+[简体中文](README.zh-CN.md) · [Development example](#example-from-design-to-review) · [More use cases](#use-cases) · [Install](#install) · [Get a Tunnel ID and key](#quick-start) · [First read-only task](#first-task) · [Support matrix](docs/support-matrix.md)
 
-**Build on the files and decisions in ChatGPT. Put Codex to work on your own machines.**
+**Plan changes in ChatGPT. Build, review, and test them with Codex in your own repository.**
 
-Codex Bridge is an open-source collaboration tool that connects ChatGPT to Codex on your computer or server.
+Codex Bridge is an open-source tool that connects ChatGPT to Codex on your computer or server. Ask ChatGPT to turn available project files, screenshots, and prior decisions into acceptance criteria and send the task to Codex on the device you choose.
 
-Your requirements, screenshots and design decisions may be in ChatGPT while your repository and test environment live on another machine. Ask ChatGPT to draw on the files, conversations and memory available to it, spell out the goal, constraints and acceptance criteria, and send the task to Codex on the device you choose.
+Follow progress and answer questions in the conversation. Resume the original session to make changes or ask a separate session to review the same work. Check what passed, what failed, and what remains unverified against the original requirements.
 
-Follow progress, answer questions, handle supported approvals and adjust the task as it runs. Ask ChatGPT to check the actual changes and test results against your original requirements. Resume the same Codex session for follow-up work or use a separate session for an independent review.
+![ChatGPT prepares the requirements. Bridge connects to Codex sessions for implementation, testing, independent review, and verification of the same change. Review the results in chat.](docs/assets/codex-bridge-development.svg)
+
+Start with one device and one session. The diagram shows optional roles. You can also [check documents, reconcile reports, verify websites, and investigate logs](#use-cases).
 
 <a name="why-codex-bridge"></a>
 <a name="when-to-use-it"></a>
 
 ## Already using Codex?
 
-1. **Reuse earlier decisions.** Give development and review sessions the same requirements, including the exceptions you agreed on in ChatGPT.
-2. **Work in the right environment.** Choose the device and workspace that have the repository, dependencies and tools you need. Start with a read-only check if that is all you need.
-3. **Check the result against the goal.** See what changed, which tests failed and what remains unverified. Bring the findings back to the original session for follow-up work.
+A compatibility decision may exist only in a conversation. Have ChatGPT include it in the instructions for both the developer and the reviewer. Even if existing tests pass, you can return to the original discussion and check whether the change honors that decision.
+
+**Choose models and reasoning effort independently.** Discuss requirements and decisions in ChatGPT, and choose supported Codex models and reasoning settings for implementation, review, or verification sessions separately. Each session keeps its own native execution history. ChatGPT coordinates follow-up work using available project context and explicit task instructions, without having to switch roles or models repeatedly within a single execution session. Model availability and context handling depend on each client.
 
 <a name="example-from-design-to-review"></a>
+<a name="example--check-a-change-against-the-original-requirements"></a>
 
-## Example · Check a change against the original requirements
+## Development example · Add JSON export and keep CSV as the default
 
-The original spec calls for CSV exports. A later decision adds JSON while keeping CSV as the default. A tester has shared a screenshot of an error when the result is empty.
+Suppose the team agreed that exports default to CSV, an explicit JSON request returns JSON, and an empty JSON result returns `[]`. A tester shares a screenshot of an error on empty results.
 
-> Use the latest spec, the screenshot and our compatibility decision to outline the acceptance criteria. Ask Codex on Windows to check the default export, explicit JSON output and empty results. Report any differences before editing files.
+**Inspect the current behavior**
 
-After the scope is confirmed, continue in the same conversation.
+> Turn those three rules and the error in the screenshot into a checklist. Ask Codex on Ubuntu to inspect the implementation and tests in the selected repository. Compare current and expected behavior for each rule. Leave files unchanged.
 
-> Have the original session fix empty results and run the relevant tests. Ask a separate session to review the same changes against all three criteria. Tell me what passed, what failed and what remains unverified. Stop before committing.
+**Make the agreed changes**
+
+> Resume the original session. Fix only the confirmed export issues and add regression tests. Run the relevant tests. Report changed files, test commands, exit codes, and coverage gaps. Stop before committing.
+
+**Review the same changes independently**
+
+> Give a separate Codex session the same three rules. Confirm it can see the same code, including uncommitted changes. Ask for a read-only review of the implementation and tests, especially compatibility with existing CSV callers. Separate review findings from tests actually run.
+
+For additional verification on Windows, first make the same changes available on both devices and compare their commits and working trees. Bridge does not sync code. Only count checks actually run on Windows as Windows verification.
+
+<a name="use-cases"></a>
+
+## More use cases
+
+| Area | Try asking ChatGPT |
+| --- | --- |
+| Files and documents | Check the Markdown guides in the authorized folder against our glossary. List conflicts by file and line and suggest edits. Leave the originals unchanged. |
+| Data and reports | Use our exclusion and deduplication rules to reconcile local order records with the monthly report. Return differences by channel and counts of conflicting records. Omit personal data. |
+| Website checks | Use the test environment configured with Chrome DevTools MCP to check guest checkout against our criteria. Record observed behavior and stop before placing an order. |
+| Log analysis | Read redacted server logs for the specified period. Rank endpoints by timeout count. Leave services running. |
+
+Codex uses the tools and permissions available on the device. If it needs an original file, provide an authorized path on that device.
 
 <a name="how-it-fits-with-other-codex-tools"></a>
 <a name="how-it-works"></a>
@@ -119,7 +143,7 @@ Name the device, project directory, permitted actions and stopping point. Reques
 | Check changes | “Review git diff, staged changes and new files. List test commands, exit codes and uncovered scenarios.” |
 | Pick up work in a new chat | “List unfinished tasks for the demo project on the original device. Let me choose one, then check its original session and results. Stop before editing.” |
 
-Task handoffs, host-reported overall progress and automatic read-only reports are source candidate capabilities. Check your installed build and client coverage. [Support matrix](docs/support-matrix.md#candidate)
+With supported installations and clients, you can save task handoff summaries and view steps and progress. An eligible progress card can request one read-only report after verifying that the task has ended. Message delivery depends on the client. A report cannot start another Turn. [Support matrix](docs/support-matrix.md#candidate)
 
 - **Progress and results.** Supported clients check visible cards every 60 seconds until a terminal state is verified. Closing a card leaves the task running. When no checklist exists, look for verified activity. A `completed` Turn can include failed commands. Cards omit full patches.
 - **Questions and approvals.** Answer native questions, supply further instructions or request an interruption. When personal approval is required, follow the local window or foreground terminal prompt. Check the native receipt after using a card.
@@ -128,7 +152,7 @@ Task handoffs, host-reported overall progress and automatic read-only reports ar
 
 ### Use multiple devices
 
-Name each private plugin clearly, for example **Windows Bridge** and **Ubuntu Bridge**. In a chat with access to both, ask Codex on Ubuntu to implement a change and a separate session on Windows to verify it. Check both copies of the code, including uncommitted changes. Bridge does not sync workspaces or migrate sessions. Resume the original task when its device is back online. [Multi-device dispatch](docs/architecture.md#multi-device-dispatch)
+Name each private plugin clearly, for example **Windows Bridge** and **Ubuntu Bridge**. In a chat with access to both, follow the [development example](#example-from-design-to-review) to check the same changes on both devices. Sessions stay on their original device. Resume the original task when its device is back online. [Multi-device dispatch](docs/architecture.md#multi-device-dispatch)
 
 <a name="use-chrome-devtools-mcp-for-browser-tasks"></a>
 
