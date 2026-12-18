@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+## 1.2.2
+
+### Progress card reporting
+
+- Keep the original signed automatic reporting offer when a verified running turn first opens with unread events. The v14 progress card reads up to eight distinct unread positions and requires a fresh signed position at the end of the events before registering. If a gap was observed, Bridge must verify the event prefix.
+- Let the original card offer a manual retry after an explicit host refusal tied to its send attempt. Before obtaining a new send permission, the card rechecks the same terminal turn and original permission, including when Bridge can verify display clipping or event-window eviction.
+- Distinguish host refusal, unavailable messaging, rejected message parameters, acknowledgement, and unknown delivery. Direct users to the original conversation to check for a reply.
+- In the Ubuntu web host check, a card that opened with unread events requested a final report. The report appeared in the original conversation without a manual refresh or reopening the card.
+
 ## 1.2.1
 
 ### Progress card recovery
