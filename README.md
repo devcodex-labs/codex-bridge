@@ -29,7 +29,27 @@ Bridge does not directly access or synchronize ChatGPT memories, conversation hi
 
 **Independent models and execution environments.** ChatGPT and Codex can use the same model when both clients support it, but their available context, tools, and execution environments differ. Model and reasoning settings can be selected independently. ([Official model documentation](https://learn.chatgpt.com/docs/whats-new/gpt-62-astra-sol) · [ChatGPT and Codex product experience](https://learn.chatgpt.com/docs/whats-new/chat-and-work))
 
-If your entire workflow from requirements to acceptance already takes place in Codex, use Codex directly. **Bridge is useful when you want to keep project decisions and acceptance in ChatGPT while native Codex carries out the work on your chosen device.**
+### How does Codex Bridge differ from Codex Cloud?
+
+[Codex Cloud](https://learn.chatgpt.com/docs/cloud) provides OpenAI-managed development environments for isolated coding tasks that can continue without keeping your own computer online.
+
+Codex Bridge is designed for users who want control over their execution environments, reuse existing projects and infrastructure, and coordinate ongoing software development from ChatGPT.
+
+| Dimension | Codex Cloud | Codex Bridge |
+| --- | --- | --- |
+| Execution environment | OpenAI-managed cloud virtual machines | User-managed computers or servers |
+| Workspace and lifecycle | Separate workspaces for new tasks, with a limited recovery period for saved VM state | Existing workspaces on selected devices, with user-managed lifecycles |
+| Tools and computing resources | Dependencies, tools, services, and compute configured for cloud environments | Existing development tools, dependencies, MCP servers, skills, and device resources |
+| Network and browser | Subject to cloud networking, browser capabilities, and website access conditions | Authorized device networks and configured dedicated or headless browsers |
+| Development and verification | Build and verify within the cloud task environment | Build, review, test, and verify on selected devices and target runtime environments |
+| Multiple sessions and devices | Coordinate and resume separate cloud tasks | Coordinate native Codex sessions across selected devices from the original ChatGPT conversation |
+| Availability | Tasks can continue while your computer is offline | The target device, native Codex, Bridge, and Tunnel connection must remain available |
+
+According to the official [cloud environment documentation](https://learn.chatgpt.com/docs/environments/cloud-environments), Codex Cloud supports saving and recovering task state, but this does not guarantee a permanent execution instance. Browser and Computer Use availability also varies by task. The [ChatGPT cloud browser](https://learn.chatgpt.com/docs/browser) uses a separate browser environment, does not automatically inherit local sign-in sessions, and may face website restrictions on automated access.
+
+Codex Bridge lets you reuse execution environments you already manage, including uncommitted code, running development services, internal test environments, and device-side browser tools. Available capabilities depend on device configuration, permissions, sandbox settings, and tool support. See [browser support](docs/support-matrix.md#browser).
+
+**Which should you use?** If native Codex, Codex Cloud, or official [remote connections](https://learn.chatgpt.com/docs/remote-connections) already meet your needs, use them directly. Bridge is particularly useful when you want to continue project discussions and technical decisions in ChatGPT while native Codex sessions on your chosen devices carry out implementation, review, and verification.
 
 <a name="example-from-design-to-review"></a>
 <a name="example--check-a-change-against-the-original-requirements"></a>

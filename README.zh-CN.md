@@ -28,7 +28,27 @@ Bridge 不直接读取或同步 ChatGPT 的记忆、聊天记录或附件。在�
 
 **独立的模型与执行环境。** ChatGPT 和 Codex 可以在双方支持的情况下使用同一个模型，但可用上下文、工具与执行环境不同。两边的模型与推理设置可以分别选择。（[官方模型说明](https://learn.chatgpt.com/docs/whats-new/gpt-62-astra-sol) · [ChatGPT 与 Codex 的产品入口说明](https://learn.chatgpt.com/docs/whats-new/chat-and-work)）
 
-如果你的需求讨论、开发和验收都能在 Codex 中完成，直接使用 Codex 就足够了。**Bridge 尤其适合希望在 ChatGPT 中延续项目决策与验收，并由指定设备上的原生 Codex 执行的用户。**
+### 与 Codex Cloud 有什么区别？
+
+[Codex Cloud](https://learn.chatgpt.com/docs/cloud) 提供由 OpenAI 管理的云端开发环境，适合独立开发任务和无需本地设备持续在线的工作。
+
+Codex Bridge 则面向希望自主掌控执行环境、复用现有项目及基础设施，并在 ChatGPT 中持续组织软件开发协作的用户。
+
+| 对比维度 | Codex Cloud | Codex Bridge |
+| --- | --- | --- |
+| 执行环境 | OpenAI 托管的云端虚拟机 | 用户自行管理的电脑或服务器 |
+| 工作区与生命周期 | 新任务使用独立工作区，已保存的虚拟机状态存在恢复期限 | 使用指定设备上的现有工作区，其生命周期由用户管理 |
+| 工具与计算资源 | 按云端环境配置依赖、工具、服务及计算资源 | 复用设备已有的开发工具、依赖、MCP、Skills 和硬件资源 |
+| 网络与浏览器 | 受云端网络配置、浏览器能力及网站访问条件约束 | 使用设备已有的授权网络环境，以及已配置的专用或无头浏览器 |
+| 开发与验收 | 在云端任务环境中开发和验证 | 在指定设备与目标运行环境中开发、审查、测试和验收 |
+| 多会话与多设备 | 组织和续接独立的云端任务 | 在原有 ChatGPT 对话中按需组织不同设备上的原生 Codex 会话 |
+| 运行条件 | 用户电脑离线后仍可继续执行 | 目标设备、原生 Codex、Bridge 及 Tunnel 连接需要保持可用 |
+
+根据官方[云端环境说明](https://learn.chatgpt.com/docs/environments/cloud-environments)，Codex Cloud 支持保存和恢复任务状态，但不等同于永久保留同一个运行实例，浏览器及 Computer Use 的可用性也因任务而异。[ChatGPT 云端浏览器](https://learn.chatgpt.com/docs/browser) 使用独立的浏览器环境，不会自动继承本机登录会话，部分网站可能限制自动化访问。
+
+Codex Bridge 允许你复用自己管理的执行环境，例如尚未提交的代码、正在运行的开发服务、企业内部测试环境以及设备端浏览器工具。实际执行能力仍取决于设备配置、访问权限、沙箱及相关工具支持情况。参见[浏览器支持范围](docs/support-matrix.zh-CN.md#browser)。
+
+**如何选择？** 如果原生 Codex、Codex Cloud 或官方[远程连接](https://learn.chatgpt.com/docs/remote-connections)已经满足你的需求，直接使用官方能力即可。Bridge 尤其适合希望在 ChatGPT 中延续项目讨论和技术决策，并由指定设备上的原生 Codex 执行、审查与验证的用户。
 
 <a name="示例从设计到审查"></a>
 <a name="示例--对照原始需求验收一次改动"></a>
