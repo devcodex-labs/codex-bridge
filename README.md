@@ -1,25 +1,28 @@
 # Codex Bridge
 
-[简体中文](README.zh-CN.md) · [Development example](#example-from-design-to-review) · [More use cases](#use-cases) · [Install](#install) · [Get a Tunnel ID and key](#quick-start) · [First read-only task](#first-task) · [Support matrix](docs/support-matrix.md)
+[简体中文](README.zh-CN.md) · [Why Bridge?](#why-codex-bridge) · [Development example](#example-from-design-to-review) · [More use cases](#use-cases) · [Before you install](#requirements) · [Install](#install) · [Get a Tunnel ID and key](#quick-start) · [First read-only task](#first-task) · [Support matrix](docs/support-matrix.md)
 
 **Plan changes in ChatGPT. Build, review, and test them with Codex in your own repository.**
 
-Codex Bridge is an open-source tool that connects ChatGPT to Codex on your computer or server. Ask ChatGPT to turn available project files, screenshots, and prior decisions into acceptance criteria and send the task to Codex on the device you choose.
+Codex Bridge is an open-source collaboration tool connecting ChatGPT to native Codex sessions on your computer or server. ChatGPT uses available project material, prior decisions, and user requirements to organize analysis, technical design, task roles, and result review. Codex executes with local tools in the authorized workspace.
 
-Follow progress and answer questions in the conversation. Resume the original session to make changes or ask a separate session to review the same work. Check what passed, what failed, and what remains unverified against the original requirements.
+Coordinate implementation, independent review, and target-environment verification from the same conversation. Check actual changes, test results, and verification gaps. The same approach also works for documents, data, business checks, and log analysis.
 
-![ChatGPT prepares the requirements. Bridge connects to Codex sessions for implementation, testing, independent review, and verification of the same change. Review the results in chat.](docs/assets/codex-bridge-development.svg)
+![ChatGPT organizes requirements and tasks. Independent private MCP connections and Codex Bridge manage native Codex sessions. Execution evidence from implementation, testing, independent review, functional checks, and other tasks returns to ChatGPT for review and follow-up decisions.](docs/assets/codex-bridge-development.svg)
 
-Start with one device and one session. The diagram shows optional roles. You can also [check documents, reconcile reports, verify websites, and investigate logs](#use-cases).
+**Start with one device and one session.** The diagram shows optional workflows and roles; add devices and sessions as needed. Interaction, progress, and reporting depend on the installed build and client support.
 
 <a name="why-codex-bridge"></a>
 <a name="when-to-use-it"></a>
 
 ## Already using Codex?
 
-A compatibility decision may exist only in a conversation. Have ChatGPT include it in the instructions for both the developer and the reviewer. Even if existing tests pass, you can return to the original discussion and check whether the change honors that decision.
-
-**Choose models and reasoning effort independently.** Discuss requirements and decisions in ChatGPT, and choose supported Codex models and reasoning settings for implementation, review, or verification sessions separately. Each session keeps its own native execution history. ChatGPT coordinates follow-up work using available project context and explicit task instructions, without having to switch roles or models repeatedly within a single execution session. Model availability and context handling depend on each client.
+- **Project context and consistent requirements.** Have ChatGPT turn available project material, previous discussions, memory, and agreed acceptance criteria into explicit instructions for each participating session.
+- **Execution on your own devices.** Connect to signed-in native Codex through a private MCP connection and work with actual repositories, files, dependencies, and tools in authorized directories.
+- **Multi-device and multi-session collaboration.** Arrange implementation, testing, independent review, and verification as needed. Specify the target device, role, workspace, and session; coordinate independent tasks in parallel when useful.
+- **Independent model and reasoning choices.** Discuss requirements and evaluate designs in ChatGPT while selecting supported Codex models, reasoning effort, and collaboration modes for individual device sessions. Each session keeps its native execution history; there is no need to repeatedly switch roles or models within one execution session. Changing ChatGPT's reasoning setting does not automatically change the device session's Codex model, effort, or collaboration mode. Model availability and context handling depend on each client.
+- **Live interaction and session continuity.** Where supported, follow progress, answer native questions, handle approvals, provide follow-up instructions, or request interruption. Recover results on the original device and session, then resume within your authorization.
+- **Evidence-based verification.** Check code changes, command exit codes, test results, and verification gaps against the original requirements. A completed native turn is not acceptance; the user and ChatGPT decide whether to fix, continue, or stop.
 
 <a name="example-from-design-to-review"></a>
 <a name="example--check-a-change-against-the-original-requirements"></a>
@@ -30,7 +33,7 @@ Suppose the team agreed that exports default to CSV, an explicit JSON request re
 
 **Inspect the current behavior**
 
-> Turn those three rules and the error in the screenshot into a checklist. Ask Codex on Ubuntu to inspect the implementation and tests in the selected repository. Compare current and expected behavior for each rule. Leave files unchanged.
+> Turn those three rules and the error in the screenshot into a checklist. Ask Codex on the selected device to inspect the implementation and tests in the selected repository. Compare current and expected behavior for each rule. Leave files unchanged.
 
 **Make the agreed changes**
 
@@ -40,7 +43,7 @@ Suppose the team agreed that exports default to CSV, an explicit JSON request re
 
 > Give a separate Codex session the same three rules. Confirm it can see the same code, including uncommitted changes. Ask for a read-only review of the implementation and tests, especially compatibility with existing CSV callers. Separate review findings from tests actually run.
 
-For additional verification on Windows, first make the same changes available on both devices and compare their commits and working trees. Bridge does not sync code. Only count checks actually run on Windows as Windows verification.
+For additional verification on another device or runtime environment, first confirm that the verification session can access the same changes, then compare the commits and working trees. Bridge does not sync code. Count only checks actually run in the target environment as verification of that environment.
 
 <a name="use-cases"></a>
 
@@ -197,6 +200,10 @@ Use the same explicit configuration path throughout, for example `codex-bridge s
 See the platform guides for background operation and optional login startup. For `codex-bridge start --foreground`, keep the terminal open and press Ctrl+C there to stop. Check the user, installation, configuration path and pending work before stopping or restarting a managed instance.
 
 ## FAQ
+
+**Do I need multiple devices or sessions?** No. One device and one session are enough. Add sessions or devices when independent review, a different execution environment, or separate tasks make them useful.
+
+**Where are generated files or reports?** Codex saves files at the device-side path specified in the task, subject to write permissions. Ask for the actual path, summary, and relevant evidence. Bridge does not automatically transfer the original file to ChatGPT or another device.
 
 **Can't find a Tunnel in ChatGPT, or seeing HTTP 403?** Check the organization, workspace association and permissions for both the user and key identity. Check outbound access to `api.openai.com:443` and review local status, logs and diagnostics.
 
