@@ -9,7 +9,7 @@ import { nativeCardKind, validApprovalContent } from './elicitation.mjs';
 import { userInputRequest } from './user-input.mjs';
 import { NativeCapacityError, NativeWriteSkipped } from './app-server.mjs';
 import { nativeErrorDetails, nativeFault } from './diagnostics.mjs';
-import { progressContinuations, progressEventPageBytes as receiveBytes, readProgress, reportOffers, reportTaskMatches, stepSnapshot } from './progress.mjs';
+import { progressContinuations, progressEventPageBytes as receiveBytes, readProgress, reportOffers, reportTaskMatches, reportTaskNumber, stepSnapshot } from './progress.mjs';
 import { goalNotifications } from './protocol.mjs';
 import { admissionList, matchesAdmission, releaseAction, resourceInput, ThreadResources } from './thread-resources.mjs';
 
@@ -1414,6 +1414,10 @@ export class Bridge {
     const prefix = this.events.reportPrefix(threadId, turnId);
     if (!matches || r.fault || t.starting || this.#reportPending(threadId) || prefix === 'unknown') return fallback;
     if (reportCheck) {
+      // A number-bearing notice must still have its original, unexpired automatic permit.
+      if (reportCheck.reportTaskNumber !== undefined &&
+          (reportCheck.reportTaskNumber !== reportTaskNumber(reportCheck.ref) ||
+            !(Date.now() < r.noticeUntil) || t.resultTurn?.permit !== r.permit)) return fallback;
       return r.state === 'claimed' && r.ref === reportCheck.ref && r.tag === context.tag &&
         this.#reportTerminal(t, r) && view.status === r.terminal
         ? { reportCheck: { ...reportCheck, state: 'claimed' } } : fallback;
@@ -1646,7 +1650,7 @@ export class Bridge {
         return suppress('verificationPending');
       }
       const retryToken = this.#grantResult(permit);
-      t.report = { state: 'claimed', ref, turnId, tag: r.tag, terminal: r.terminal, duration: r.duration,
+      t.report = { state: 'claimed', ref, turnId, tag: r.tag, terminal: r.terminal, duration: r.duration, noticeUntil: deadline, permit,
         ...(r.holdUntil && { mountId, attemptId, digest: r.digest, grantUntil: Math.min(deadline, now + reportGrantMs) }) };
       return { ...owner, state: 'granted', attemptId, terminal: r.terminal, retryToken };
     } finally {

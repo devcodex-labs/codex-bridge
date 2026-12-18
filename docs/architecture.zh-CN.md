@@ -44,7 +44,8 @@ flowchart TD
 | --- | ---: | ---: | ---: |
 | v1.1.2 标签 | 17 | 4 | 3 |
 | 1.2.0 发行候选 | 20 | 5 | 23 |
-| 显式组装页面接管的测试 | 22 | 6 | 24 |
+| 当前源码 | 20 | 5 | 24 |
+| 当前源码显式组装页面接管的测试 | 22 | 6 | 25 |
 
 1.2.0 新增 `codex_handoff_read`、`codex_handoff_save`、仅 App 可用的 `codex_progress_report` 及版本化进度资源。实际清单取决于设备路由、登记与交接能力、卡片模板、原生提问支持和本机审批条件。客户端还能限制调用。用 `codex_query` 成功查询 `bridge/status` 可验证读取，启动任务还需 `codex_call` 权限。原生事件为范围内的回查提供数据。Bridge 没有提供 MCP Events 订阅或自动派发后继轮次的能力。
 
@@ -102,7 +103,7 @@ Chrome MCP 工具由原生 Codex 发现和执行。Bridge 为 Dedicated 和 Head
 
 底部 **在对话中汇报** 在完成一次原作用域读回后发送一条 `ui/message`。宿主须在初始化时声明 `hostCapabilities.message.text` 和 `hostCapabilities.experimental["openai/message"]`。同一条消息包含简短的本地化正文，以及标记 `annotations.audience: ["assistant"]` 的文本块，后者携带版本、动作和精确作用域。若开卡指定了任务，文本块携带其标识和修订，宿主仍须核对当前绑定。其他进度动作和原生交互状态消息采用相同格式。用户输入的补充正文只出现在可见消息中。该路径不发独立的模型上下文更新，也不创建可编辑草稿。见 [OpenAI MCP Extensions](https://github.com/openai/mcp-extensions/blob/main/docs/spec.md#uimessage-extensions)。
 
-宿主须核实两部分来自同一条消息和当前对话中的原卡调用，并核对原 Connector、设备、epoch、Thread、Turn、接入代次、适用的任务和原生请求回执。复制、伪造、过期、不匹配或无法关联的内容不能用于路由。汇报使用正文或表格，包含已核实的待处理请求。回执只证明收到消息，已有 iframe 通过原读取路径更新。缺少能力或无法核实时，保留卡内只读刷新，或请用户在对话中指明原任务后手动查询。送达未知仅手动核对，不自动重发。
+手动及其他卡片动作中，宿主须核实两部分来自同一条消息和当前对话中的原卡调用，并核对原 Connector、设备、epoch、Thread、Turn、接入代次、适用的任务和原生请求回执。复制、伪造、过期、不匹配或无法关联的内容不能用于路由。汇报使用正文或表格，包含已核实的待处理请求。回执只证明收到消息，已有 iframe 通过原读取路径更新。缺少能力或无法核实时，保留卡内只读刷新，或请用户在对话中指明原任务后手动查询。送达未知仅手动核对，不自动重发。
 
 受众标注是宿主呈现提示。动作块不携带凭证或私密数据。当前候选继续在一条消息内配对。OpenAI 描述的模型上下文回执标识某个应用实例的上下文更新，消息参数没有绑定该更新与特定发送的已知字段。本候选不使用独立更新替代原卡关联。ChatGPT Web、iOS 和 Android 须用新卡核对可见正文、精确原卡归属和原对话中的新助手答复。若新卡仍展示模型块，在有可核实关联的宿主机制前使用原作用域手动补查。
 
@@ -128,7 +129,7 @@ Chrome MCP 工具由原生 Codex 发现和执行。Bridge 为 Dedicated 和 Head
 
 ### 自动请求汇报结果
 
-1.2.0 候选最多注册 20 个工具和 23 个资源。页面接管延期，仅在隔离测试中组装。新进度卡使用 `ui://codex-bridge/progress-v14.html`，新审批和表单卡使用 `ui://codex-bridge/approval-v7.html`，新原生问答卡使用 `ui://codex-bridge/approval-v8.html`，新会话资源卡使用 `ui://codex-bridge/thread-admissions-v4.html`。进度 v2–v10 继续提供单 Turn 卡片，v11–v13 继续提供组合卡。审批 v4–v6 和旧会话资源地址在同等权限和功能条件下仍提供对应新版 HTML。原 `ui://codex-bridge/progress.html` 仍为手动模式。已挂载旧卡及历史消息保留原行为。版本化进度资源使用通知协议 1。卡片缺少已核实的作用域、消息能力或发送许可时，使用同作用域文字回查。
+当前源码最多注册 20 个工具和 24 个资源。页面接管延期，仅在隔离测试中组装。新进度卡使用 `ui://codex-bridge/progress-v15.html`，新审批和表单卡使用 `ui://codex-bridge/approval-v7.html`，新原生问答卡使用 `ui://codex-bridge/approval-v8.html`，新会话资源卡使用 `ui://codex-bridge/thread-admissions-v4.html`。进度 v2–v10 继续提供单 Turn 卡片，v11–v14 继续提供组合卡。审批 v4–v6 和旧会话资源地址在同等权限和功能条件下仍提供对应新版 HTML。原 `ui://codex-bridge/progress.html` 仍为手动模式。已挂载旧卡及历史消息保留原行为。版本化进度资源使用通知协议 1。卡片缺少已核实的作用域、消息能力或发送许可时，使用同作用域文字回查。
 
 终态卡片的手动和自动请求共用一次临时发送许可，限原接入最近已核实的 Turn。发放前 Bridge 核对当前签名位置、原作用域、适用的任务绑定修订、终态证据和待答请求。刷新与重挂载不授予发送权限。宿主重挂原卡并转发同一签名 offer 时，原卡可以恢复登记。只有收到可关联的宿主明确拒绝，原视图才可再次主动申请手动许可。发送结果未知时许可保持占用。有效的宿主回执确认收到请求，实际汇报以原对话中单独观测到的答复为准。旧缓存卡、历史 Turn 或结果未知时使用同作用域文字回查。用户主动文字查询和运行中进度查询仍可用。
 
@@ -155,7 +156,9 @@ Bridge 从派发起跟踪本轮，在有限事件窗口之外独立核对原生�
 
 中断后，只有已收到精确许可且能用内存状态证明尚未调用发送的同一挂载才可恢复一次首次发送。前台的新自动读取携带原 `reportCheck` 引用，以便 Bridge 在原许可仍有效时证明完整命令记录只在展示层截断。随后 App 用现有控制工具执行 `verifyGrant`。Bridge 复查原许可仍被占用、原生终态证据、事件位置、当前作用域、绑定及待处理请求，验证不另发许可。恢复窗口最多 60 秒，且受原签名截止时间限制。复查失败时提示只读核对。已尝试发送、许可不明或送达不明（包括 ACK 丢失）时结束自动发送。
 
-取得发送许可后，卡片最多尝试一次 `ui/message`。可见正文只请求汇报结果。供模型处理的 `reportCompletedTurn` 块包含版本、引用、原生作用域和适用的任务标识，排除任务正文、结果、开卡凭证、租约和签名续接。自动汇报要求 `hostCapabilities.message.text` 和 `hostCapabilities.experimental["openai/message"]` 均为对象。同一消息内的助手专用块带简短的本地化 `openai/title`。手动请求结果、核对进度及原生回复转发后的状态查询沿用同一附件格式。任一能力缺失或无效时，自动汇报保持关闭，仍可使用原有只读核对路径。宿主验收仍需确认内容保持私有并随原消息到达。先核实原卡消息关联、原对话、披露权限、Connector 和 `bridge/status`。从可信上下文取得原作用域和任务，调用 `codex_progress_read` 并携带 `reportCheck: {version: 1, ref}`。须取得匹配的 `claimed`。关联未核实、范围变化或撤权时停止披露。
+取得发送许可后，卡片最多尝试一次 `ui/message`。每个符合条件的开卡工具结果返回本面板的 `reportTaskNumber`（`CB-…`）和原 `report.ref`。Web 和手机使用同一格式，把编号放在第一块本地化正文里。第二块保留原助手专用 `reportCompletedTurn` 和短标题，为完整传递保留原关联方式。可见正文只含请求和公开编号。编号是原引用的哈希别名，无法单独查询或授权。正文和动作块均不携带任务结果、offer、租约或签名续接。自动汇报仍要求宿主同时声明 `hostCapabilities.message.text` 和 `hostCapabilities.experimental["openai/message"]`，两者均须为对象。手动及其他卡片动作仍需原专用块及原关联。
+
+只有宿主独立标明当前消息来自本对话中原 Connector 的真实 Bridge 进度卡时，才可在专用块整个缺失的情况下，用可见编号匹配本对话中唯一的可信原开卡工具回执及面板。专用块若存在，须核对其关联、动作、作用域、任务及 ref，无效或冲突时停止。先核实披露权限及原 Connector、设备、epoch、Thread、Turn、接入代次和适用的任务绑定。用可信回执中的原作用域、任务、ref 和编号调用 `codex_progress_read` 的 `reportCheck`，要求返回相同的 ref、编号和 `claimed`。Bridge 核对签名截止前的原自动许可及当前作用域。宿主独立回读原生最近 Turn 的终态和待决请求，并检查本对话中是否已经接收或处理过这项汇报。来源、原回执或上下文缺失、过期、撤权、重复、待决和冲突均停止披露。保留原有同 Turn 只读查询。
 
 用 `codex_receive` 独立核对待处理请求，再核实最新原生 Turn 及其条目。证据最多六页、128 KiB，部分结果在原位置恢复，遇重复游标停止。用用户语言区分核实状态、最终正文、文件证据、命令退出码、测试、耗时、证据缺口和验收。通知不允许派发、恢复、答复请求、审批、更改绑定、开卡或执行命令。汇报即停。
 
@@ -387,9 +390,9 @@ MCP Apps 宿主上下文声明 `platform: "mobile"` 时，卡片外侧默认每�
 
 每次 `codex_progress_read` 最多扫描三页事件。`eventMore` 表示还有未读事件，单凭该标记无法判定失败或事件丢失。需要核实终态时，在同一 Connector、设备、epoch、Thread、Turn 和接入代次内有界只读续读。成对使用同一个 `codex_progress_card` 或 `codex_progress_read` 响应签发的 `cursor` 和 `continuation`，不得混用 `codex_receive` 的事件游标。作用域不符时停止。遇到缺口或截断时核对原生历史。仍无法核实时报告未知，不重派。分别报告 Turn 状态、命令退出码和验收结果。已完成的 Turn 也可能包含非零退出码，退出 0 本身不能证明验收通过。
 
-同一回复要跟踪同一 Connector 上两个已独立核实且分属不同 Thread 的 Turn 时，先确认发现结果中的 `codex_progress_card` 支持 `additionalTurns`，且引用 v12 资源（兼容旧 Connector 可用 v11）。只调用一次，保留主任务字段，`additionalTurns` 恰好包含一项。两项都提供各自的 `epoch`、`threadId`、`turnId`、`expectedDeviceId`、`expectedAdmissionGeneration` 和适用的 `task`，设备和 epoch 须相同。逐项选择 `autoReport`，并在可见回复里按面板顺序标明任务。一个 App 共用一个宿主通道，各面板独立读取原作用域。已跟踪的组内任务刷新时传 `verifyTaskBinding: true`，绑定核验失败时停止对应面板。附加面板的汇报凭证仅随 `_meta["codexBridge/additionalReportOffer"]` 返回，租约与认领取用原有的单 Turn 协议。
+同一回复要跟踪同一 Connector 上两个已独立核实且分属不同 Thread 的 Turn 时，先确认发现结果中的 `codex_progress_card` 支持 `additionalTurns`，且引用 v15 资源（兼容此前的 v11 至 v14）。只调用一次，保留主任务字段，`additionalTurns` 恰好包含一项。两项都提供各自的 `epoch`、`threadId`、`turnId`、`expectedDeviceId`、`expectedAdmissionGeneration` 和适用的 `task`，设备和 epoch 须相同。逐项选择 `autoReport`，并在可见回复里按面板顺序标明任务。一个 App 共用一个宿主通道，各面板独立读取原作用域。已跟踪的组内任务刷新时传 `verifyTaskBinding: true`，绑定核验失败时停止对应面板。附加面板的公开编号在该面板的工具结果里。该面板的汇报凭证仅随 `_meta["codexBridge/additionalReportOffer"]` 返回，租约与领取使用原有的单 Turn 协议。
 
-各面板显示自己的证据，支持只读刷新和本地关闭。每条汇报消息只对应一个原 Turn。会改变任务的操作继续在原任务的对话流程中确认。合组、渲染或消息能力不可用时，保留两个原任务各自带名称的文字回查入口，不补开卡。验收时刷新工具 schema 并加载 v12 资源。隔离测试核实作用域及消息行为，目标宿主的实际双面板可见性和两条汇报送达仍需独立核实。
+各面板显示自己的证据，支持只读刷新和本地关闭。每条汇报消息只对应一个原 Turn。会改变任务的操作继续在原任务的对话流程中确认。合组、渲染或消息能力不可用时，保留两个原任务各自带名称的文字回查入口，不补开卡。验收时刷新工具 schema 并加载 v15 资源。隔离测试核实作用域及消息行为，目标宿主的实际双面板可见性和两条汇报送达仍需独立核实。
 
 续读凭证缺失或过期时，保留已观察到的终态证据或冲突，并核对历史。同一作用域内，即使只有 `terminalUnconfirmed: true`，卡片也会跨刷新记住这项证据。Thread 故障可能遮蔽具体终态，核实前保持未知。凭证过期时，只有未观察到此类证据的卡片才可在原作用域内不带凭证重读一次。签名凭证与原作用域匹配但已过期，且终态证据或冲突不允许这样重读时，卡片将可用的状态、计划、可靠耗时和验证证据标为历史，当前状态仍未核实。卡片操作与刷新保持禁用，请在对话中只读核对原轮次。作用域不匹配时继续隐藏快照。`planPartial: true` 表示计划列表不完整，即使计划本身是当前的，也不能据此确定唯一当前阶段或完整的已完成和待处理事项。
 

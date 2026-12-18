@@ -12,7 +12,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { TextContentSchema } from '@modelcontextprotocol/sdk/types.js';
 import { buildMcp, startMcp } from '../src/mcp.mjs';
 import { packageFiles, readDeployment } from '../src/deployment.mjs';
-import { progressContinuations, progressEventPageBytes, progressFacts, readProgress, stepSnapshot } from '../src/progress.mjs';
+import { progressContinuations, progressEventPageBytes, progressFacts, readProgress, reportTaskNumber, stepSnapshot } from '../src/progress.mjs';
 import { handoffSaveInput } from '../src/task-handoff.mjs';
 import { loadProtocol } from '../src/protocol.mjs';
 import { canonicalJson } from '../src/browser-approval.mjs';
@@ -52,25 +52,25 @@ test('progress and approval cards fill their iframe and wrap long content at nar
 function assertCollaborationGuidance(instructions) {
   // Exercise short previews separately from the full initialization response.
   const short = instructions.slice(0, 256);
-  assert.match(short, /^Host alone judges need\/owner\/specs\/architecture\/acceptance\./);
+  assert.match(short, /^Host (?:alone )?judges need\/owner\/specs\/(?:architecture|design)\/acceptance\./);
   assert.match(short, /Codex runs\. Bridge checks scope\./);
-  assert.match(short, /Read-only refresh\. Authorized writes only\. No unknown write replay\./);
+  assert.match(short, /Read-only refresh\. Authorized writes only\. No unknown (?:write )?replay\./);
   assert.match(short, /One writer\./);
   assert.match(short, /"Report later" is async even for 1 step\. No card request needed\./);
-  const shared = instructions.slice(0, 384);
-  assert.match(shared, /User sets flow\/order\/#reviews\/serial\/parallel\/stops\./);
-  assert.match(shared, /Match spec version\/candidate\./);
-  assert.match(shared, /Check real input\/code\/diff\./);
   const preview = instructions.slice(0, 512);
   assert.match(preview, /^[ -~]{512}$/);
-  assert.equal(instructions.indexOf(' For discovery first read'), 511);
-  assert.match(preview, /Set roles\/scope\/exclusions\/counterexamples\./);
+  assert.match(preview, /User sets flow\/order\/#?reviews\/(?:serial\/)?parallel\/stops\./);
+  assert.match(preview, /(?:Match spec|Check) version\/candidate/);
+  assert.match(preview, /input\/(?:code\/)?diff\./);
+  assert.match(preview, /roles\/scope\/exclusions\/counterexamples\./i);
   assert.match(preview, /Readback != acceptance\./);
   assert.match(preview, /On change pause\/recheck\/reject stale\./);
-  assert.match(preview, /Contracts first\. codex_query bridge\/collaboration_rules\./);
+  assert.match(preview, /Contracts first\./);
+  assert.match(preview, /First collaboration\/rule changes?\/uncertain context\? codex_query bridge\/collaboration_rules\./);
   assert.match(instructions, /host independently analyzes requirements and architecture and judges acceptance/);
   assert.match(instructions, /Readback cannot prove acceptance\./);
-  assert.match(instructions, /first collaboration, after changes or when context is uncertain.*older builds report missing support/);
+  assert.match(instructions, /Read the full rules before first collaboration, after rule changes, or when context is uncertain\./);
+  assert.match(instructions, /Reuse verified context for ordinary reads and single steps.*older builds report missing support/);
   assert.match(instructions, /neither authority nor compliance\.\n\nBefore ending each reply,.*\n\nBefore proposing a solution/);
   assert.match(instructions, /root cause.*who decides.*severity, ownership, blocking impact and authority separately.*external P1/);
   assert.match(instructions, /omit stages and documents by risk.*permissions change.*contracts before dependent design and implementation/);
@@ -94,12 +94,20 @@ function assertCollaborationGuidance(instructions) {
   assert.match(instructions, /Readers return evidence only.*Send changes to affected participants and verify again/);
 }
 
+function assertRuleReadPreview(preview) {
+  assert.match(preview, /^[ -~]{512}$/);
+  assert.match(preview, /^Host checks intent, need, owner(?:ship)?, authori(?:ty|zation), actual input and evidence\./);
+  assert.match(preview, /Contracts first\. Scale to risk\. Codex (?:runs|executes)\. Bridge checks scope\./);
+  assert.match(preview, /Read full rules via codex_query bridge\/collaboration_rules[^.]*before first collaboration[^.]*(?:on|after) rule changes?[^.]*(?:if unsure|when context is uncertain)\./);
+  assert.match(preview, /Reuse verified context for ordinary reads (?:and|or) single steps\./);
+}
+
 function assertAsyncDispatch(description) {
-  assert.equal(description.indexOf(' "Start, end this reply'), 235);
-  assert.match(description.slice(0, 256), /codex_query bridge\/collaboration_rules\. "Start,/);
-  assert.match(description.slice(0, 384), /end this reply with an update, report when done" means async tracking even for one command with no binding\. No explicit card request needed\./);
-  assert.match(description.slice(0, 512), /^[ -~]{512}$/);
-  assert.match(description.slice(0, 512), /Check acceptance, live activity and pending requests\. Open one eligible v2 card if permitted\. Request autoReport if allowed\./);
+  const preview = description.slice(0, 512);
+  assertRuleReadPreview(preview);
+  assert.match(preview, /"Report later" (?:means|is) async even for one unbound step\. No (?:explicit )?card request needed\./);
+  assert.match(preview, /(?:Check|Verify) acceptance, live activity and pending requests\./);
+  assert.match(preview, /Open one eligible v2 card if (?:allowed|permitted)\. Request autoReport if allowed\./);
   assert.match(description, /Avoid redundant confirmation.*neither Plan mode nor project registration\. Async progress rules still apply/);
 }
 
@@ -157,10 +165,10 @@ test('official MCP HTTP discovery, auth, four tools and reconnect', async t => {
   assert.match(advisory, /Reconcile unknown or expired writes read-only in the original scope/);
   assert.match(advisory, /interactionForwarded card message reports a native reply forwarded for the original request/);
   assert.match(advisory, /Never dispatch, resume, steer, or repeat a reply from this message/);
-  assert.match(advisory, /chrome_dedicated by default/);
-  assert.match(advisory, /chrome_headless for explicitly requested isolated work without human interaction/);
-  assert.match(advisory, /Honor the selected profile.*get authorization before switching/);
-  assert.match(advisory, /Native Codex selects browser tools/);
+  assert.match(advisory, /authorized browser work on the target device.*native Codex selects an available tool for the authorized profile/);
+  assert.match(advisory, /Prefer chrome_dedicated when available and no browser has been selected/);
+  assert.match(advisory, /chrome_headless for explicitly requested isolated work without human interaction.*same availability and authorization checks/);
+  assert.match(advisory, /Honor the selected browser and profile.*get authorization before switching/);
   assert.equal(b.getInstructions(), advisory);
   const { tools } = await a.listTools();
   assert.deepEqual(tools.map(x => x.name).sort(), ['codex_call', 'codex_query', 'codex_receive', 'codex_respond']);
@@ -174,13 +182,13 @@ test('official MCP HTTP discovery, auth, four tools and reconnect', async t => {
     assert.match(text, /cloud browser.*embedded browser.*device CLI.*Chrome extension needs separate authorization/);
     assert.ok(/browser location.*configuration.*running instance.*verified page action.*site restrictions/.test(text));
   }
-  for (const name of ['codex_query', 'codex_call']) {
-    const prefix = description(name).slice(0, 256);
-    assert.match(prefix, /^Host checks intent, need, ownership, authorization, actual input and evidence\./);
-    assert.match(prefix, /Apply relevant contracts first and scale work to risk\. Codex executes\. Bridge checks scope\./);
-    assert.match(prefix, /codex_query bridge\/collaboration_rules\./);
-  }
-  assert.match(description('codex_query').slice(0, 512), /bridge\/status.*localMethods.*expectedEpoch.*expectedDeviceId.*Omit params or pass \{\}.*report the limit and use existing guidance/);
+  const queryPreview = description('codex_query').slice(0, 512);
+  assertRuleReadPreview(queryPreview);
+  assert.match(queryPreview, /bridge\/status.*localMethods.*current expectedEpoch.*if available, expectedDeviceId.*Omit params or pass \{\}/);
+  assert.match(description('codex_query'), /If unlisted report the limit and use existing guidance/);
+  assert.match(description('codex_query'), /Plan or Default check required by the user’s workflow.*collaborationMode\/list with empty params if advertised/);
+  assert.match(description('codex_query'), /When the task requires Goal metadata.*thread\/goal\/get if advertised.*admitted threadId and the current epoch/);
+  assert.match(description('codex_call'), /authorized workflow calls for Plan.*collaborationMode\/list is available.*set turn\/start collaborationMode/);
   for (const text of [advisory, description('codex_call')]) {
     assert.match(text, /host selects the device.*supported native model and effort parameters.*routing instructions out of the executor task/);
     assert.match(text, /role, scope and stopping point.*already on the target machine.*permitted local tools directly.*Unless explicitly authorized.*dispatch through Bridge, start another Thread or delegate to agents/);
@@ -189,7 +197,8 @@ test('official MCP HTTP discovery, auth, four tools and reconnect', async t => {
     assert.match(text, /Bind the submitted intent.*project and task or proposal.*confirmed version.*exact action, authorized scope and stop.*bare continue, defer or cancel/);
     assert.match(text, /original device, epoch, admission, Thread, Turn, receipt.*Never create tasks or invent IDs.*proposal-only decision grants no implementation rights/);
     assert.match(text, /resolve the original object first.*current intent, version, state and authorization.*Reject cancelled, superseded, expired or ambiguous choices.*Never apply an old choice to new work/);
-    assert.match(text, /Continue authorized work without another prompt.*agreed limit.*native host controls last/);
+    assert.match(text, /Continue authorized work without another prompt.*agreed limit/);
+    assert.match(text, /pending action, decision or blocker, give the facts first\. Offer one set of applicable host controls before any required final progress card calls/);
     assert.match(text, /specific button.*single choice for alternatives.*multi-select only for independent compatible actions.*adjustment, deferral or cancellation/);
     assert.match(text, /Require explicit submission for single and multiple choices.*only on selected options.*Clicking a single action button submits that action.*independent choices before making any required final card calls/);
     assert.match(text, /Only a separate host action may pair a read with a named, already authorized step on the same task.*stopping point.*Recheck scope, authority, state and receipts first.*Never infer continuation from refreshProgress/);
@@ -232,7 +241,7 @@ test('official MCP HTTP discovery, auth, four tools and reconnect', async t => {
     assert.match(text, /Never send an empty Turn.*turn\/steer nor progress reads change settings/);
   }
   for (const text of [advisory, description('codex_query'), description('codex_call')]) {
-    assert.match(text, /target device and current epoch.*defaultModel and defaultReasoningEffort.*every model\/list page using nextCursor as cursor.*native catalog default/);
+    assert.match(text, /When selecting or validating a native model or reasoning effort.*defaultModel and defaultReasoningEffort.*every model\/list page on the target device and current epoch.*nextCursor as cursor.*native catalog default/);
     assert.match(text, /supportedReasoningEfforts\[\]\.reasoningEffort without a fixed list.*hight suggest high without autocorrecting/);
     assert.match(text, /full plan\.text or complete proposal message.*thread\/items\/list.*nextCursor.*original position.*Stop on missing/);
     assert.match(text, /Progress steps and native completion cannot replace.*requirements, necessity, scope, compatibility, failure recovery and acceptance criteria/);
@@ -382,7 +391,7 @@ test('MCP progress resource opens and refreshes only through read-only tools', a
   for (const text of [client.getInstructions(), refresh.description]) {
     assert.match(text, /durationMs is total Turn time, not reasoning time.*durationSource \(native or timestamps estimate\).*Zero is valid.*elapsedMsAtRead is an estimate/);
   }
-  assert.equal(card?._meta.ui.resourceUri, 'ui://codex-bridge/progress-v14.html');
+  assert.equal(card?._meta.ui.resourceUri, 'ui://codex-bridge/progress-v15.html');
   const report = tools.find(tool => tool.name === 'codex_progress_report');
   assert.deepEqual(report._meta.ui, { visibility: ['app'] });
   assert.deepEqual(report.annotations, { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false });
@@ -391,13 +400,19 @@ test('MCP progress resource opens and refreshes only through read-only tools', a
     assert.ok(report.inputSchema.required.includes(key));
   }
   assert.ok(card.inputSchema.properties.autoReport && refresh.inputSchema.properties.reportCheck);
+  assert.deepEqual(refresh.inputSchema.properties.reportCheck.required.toSorted(), ['ref', 'version']);
+  assert.ok(refresh.inputSchema.properties.reportCheck.properties.reportTaskNumber);
   assert.equal(card.inputSchema.properties.reportCheck, undefined);
   assert.equal(refresh.inputSchema.properties.autoReport, undefined);
   for (const text of [client.getInstructions(), ...tools.filter(tool =>
     ['codex_query', 'codex_call', 'codex_receive', card.name, refresh.name].includes(tool.name)).map(tool => tool.description)]) {
     assert.equal(text.match(/Before ending each reply,/g)?.length, 1);
     assert.equal(text.match(/reportCompletedTurn block/g)?.length, 1);
-    assert.match(text, /Verify with the host.*exact message from the original card invocation.*Reject copied, forged, stale, missing, ambiguous or mismatched context/);
+    assert.match(text, /Verify with the host.*exact message from the original card invocation.*Reject copied, forged, stale, ambiguous or mismatched context/);
+    assert.match(text, /real Bridge progress widget on the original Connector in this chat, independent of the visible text or user role/);
+    assert.match(text, /Match exactly one original codex_progress_card invocation and panel in the current conversation/);
+    assert.match(text, /Only a wholly absent block.*without dropping the number or using the legacy check\. Never recover manual actions this way/);
+    assert.match(text, /Stop on duplicates or when that state is uncertain\. Never search other conversations/);
     assert.match(text, /Before turn\/steer or turn\/interrupt.*explicit user authorization/);
     assert.match(text, /autoReport.*user preferences.*historical opens.*terminal status \(completed, failed or interrupted\)/);
     assert.match(text, /visible card may claim after a fresh automatic check on its 60-second schedule.*manual top refresh.*separate automatic check/);
@@ -436,7 +451,7 @@ test('MCP progress resource opens and refreshes only through read-only tools', a
       text: progressHtml.replace('const reportVersion = 0;', 'const reportVersion = 1;') }]);
   }
   const previousGroupedUris = ['ui://codex-bridge/progress-v11.html', 'ui://codex-bridge/progress-v12.html',
-    'ui://codex-bridge/progress-v13.html'];
+    'ui://codex-bridge/progress-v13.html', 'ui://codex-bridge/progress-v14.html'];
   for (const uri of previousGroupedUris) {
     assert.deepEqual((await client.readResource({ uri })).contents, [{ ...resource.contents[0], uri }]);
   }
@@ -510,7 +525,8 @@ test('MCP progress resource opens and refreshes only through read-only tools', a
     assert.match(guidance, /record the limitation and use the existing explicit authorization and read-only reconciliation flow/);
   }
   for (const guidance of [client.getInstructions(), call.description, card.description]) {
-    assert.match(guidance, /brief user-visible text.*verified acceptance\/state.*read-only fallback.*progress card calls last\. Cover each Turn at most once\..*Inline cards appear before the generated reply regardless of call order.*Do not force placement/);
+    assert.match(guidance, /brief user-visible text.*verified acceptance\/state.*read-only fallback.*progress card calls last\. Cover each Turn at most once\./);
+    assert.match(guidance, /host controls inline placement\. Verify rendering\. Do not force placement/);
     assert.doesNotMatch(guidance, /as the final content of that reply|rendering, placement or reuse/);
     assert.match(guidance, /Reuse a working card for the exact Turn.*copyable text request.*Check only the progress of this Turn.*Do not continue/);
     assert.match(guidance, /zero automatic cards for a verified terminal result.*explicit historical card viewing.*user permits cards.*no native interaction blocks it.*no card already covers that scope/);
@@ -518,11 +534,14 @@ test('MCP progress resource opens and refreshes only through read-only tools', a
     assert.match(guidance, /Require activeTurnVerified: true with ready inProgress status and an exact scope, device and admission match/);
     assert.match(guidance, /Use scoped text if the field is missing or the evidence is uncertain/);
     assert.match(guidance, /A version, historical hint or response from another Connector cannot supply that evidence/);
-    assert.match(guidance, /use one codex_progress_card call.*advertises additionalTurns.*progress-v14\.html.*v11, v12 or v13 predecessors.*exactly one additionalTurns entry.*Name the tasks in panel order.*without issuing replacement card calls/);
+    assert.match(guidance, /use one codex_progress_card call.*advertises additionalTurns.*progress-v15\.html.*v11 through v14 predecessors.*exactly one additionalTurns entry.*Name the tasks in panel order.*without issuing replacement card calls/);
   }
   assert.match(refresh.description, /verify activeTurnVerified: true on the exact original Connector/);
-  assert.match(client.getInstructions(), /bottom refresh message requests text or a table.*Do not call codex_progress_card/);
-  assert.match(client.getInstructions(), /A refresh does not authorize further work/);
+  for (const guidance of [client.getInstructions(), call.description, receive.description, card.description, refresh.description]) {
+    assert.match(guidance, /For a progress refresh, read only the original scope\. The bottom refresh message requests the original Turn’s verified state or wait in text or a table/);
+    assert.match(guidance, /Do not call codex_progress_card, open another card, launch a Turn, or write anything for that message/);
+    assert.match(guidance, /A refresh does not authorize further work/);
+  }
   assertProgressReportGuidance(client.getInstructions());
   assert.match(client.getInstructions(), /After browser close or upstream reconnect, use list_pages and fresh page\/element IDs/);
   assert.match(client.getInstructions(), /each encoded stdio message at 8 MiB/);
@@ -840,6 +859,7 @@ test('first visible progress read can arm an original offer after completion', a
   const task = { projectId: 'fixture', taskKey: 'late', bindingRevision: 1 };
   const opening = noticeOpening();
   opening.structuredContent.task = task;
+  const number = opening.structuredContent.reportTaskNumber = reportTaskNumber(noticeRef);
   const host = await mountProgress(t, opening, chatCapabilities, true, undefined, true);
   host.advanceTime(180_000);
   host.setVisibility('visible');
@@ -864,7 +884,7 @@ test('first visible progress read can arm an original offer after completion', a
   assert.equal(claim.mountId, mountId);
   assert.equal(messagesSent(host).length, 0);
   await respondToCard(host, controlReply({ version, ref, mountId, attemptId: claim.attemptId, state: 'granted', terminal: 'completed' }));
-  assertChatMessage(latestRequest(host), '请汇报这项任务的执行结果。',
+  assertChatMessage(latestRequest(host), '请汇报这项任务的执行结果。 [' + number + ']',
     { version, action: 'reportCompletedTurn', ref, scope: boundProgressScope, task }, '任务关联');
   await respondToCard(host, {});
   await host.click('viewResult');
@@ -1099,12 +1119,13 @@ test('one combined progress app independently reads, refreshes and reports two T
   t.after(async () => { await client.close(); await server.close(); });
   const { tools } = await client.listTools();
   const uri = tools.find(tool => tool.name === 'codex_progress_card')._meta.ui.resourceUri;
-  assert.equal(uri, 'ui://codex-bridge/progress-v14.html');
+  assert.equal(uri, 'ui://codex-bridge/progress-v15.html');
   const resourceHtml = (await client.readResource({ uri })).contents[0].text;
   const origin = 'https://fixture.invalid';
   const otherScope = { ...progressScope, threadId: 'second-thread', turnId: 'second-turn' };
   const otherGeneration = 'second-admission';
   const otherRef = 'a4361c93-fcec-4457-b11b-3cc7d257c2ac';
+  const numbers = [noticeRef, otherRef].map(reportTaskNumber);
   const otherOffer = '1800000000000.' + 'P'.repeat(43);
   const otherLease = 'M'.repeat(43);
   const tasks = ['primary', 'secondary'].map(taskKey => ({ projectId: 'fixture', taskKey, bindingRevision: 1 }));
@@ -1117,8 +1138,9 @@ test('one combined progress app independently reads, refreshes and reports two T
   const initial = eligible => {
     const opening = noticeOpening();
     const secondReport = { version: 1, ref: otherRef };
-    const first = fresh(0, 'inProgress', { report: opening.structuredContent.report }).structuredContent;
-    const second = fresh(1, 'inProgress', eligible ? { report: secondReport } : { autoReportRequested: true }).structuredContent;
+    const first = fresh(0, 'inProgress', { report: opening.structuredContent.report, reportTaskNumber: numbers[0] }).structuredContent;
+    const second = fresh(1, 'inProgress', eligible ? { report: secondReport, reportTaskNumber: numbers[1] }
+      : { autoReportRequested: true }).structuredContent;
     return controlReply({ ...first, additionalTurns: [second] }, { ...opening._meta,
       ...(eligible && { 'codexBridge/additionalReportOffer': { ...secondReport, offer: otherOffer } }) });
   };
@@ -1148,6 +1170,21 @@ test('one combined progress app independently reads, refreshes and reports two T
   const grantReply = query => {
     const { mountId, ref, attemptId } = query.params.arguments;
     return controlReply({ version: 1, ref, mountId, attemptId, state: 'granted', terminal: 'completed' });
+  };
+  const verifyDelivery = (host, index) => {
+    const message = latestRequest(host);
+    const { additionalTurns, ...first } = initial(true).structuredContent;
+    const panels = [first, ...additionalTurns];
+    const receipt = panels[index];
+    const { task, ...expectedScope } = scopes[index];
+    // A complete Web delivery must keep the original context. An Android-style
+    // first-block projection must keep only enough to match the trusted panel.
+    assertChatMessage(message, `Task ${index + 1} · Please report how this task ended. [${numbers[index]}]`,
+      { version: 1, action: 'reportCompletedTurn', scope: expectedScope, task, ref: receipt.report.ref }, 'Task context');
+    const android = message.params.content.slice(0, 1);
+    const number = android[0].text.match(/\[(CB-[A-Za-z0-9_-]{16})\]$/)?.[1];
+    assert.deepEqual(panels.filter(panel => panel.reportTaskNumber === number), [receipt]);
+    assert.ok(!android[0].text.includes(receipt.report.ref));
   };
 
   for (const mode of ['both', 'manual secondary', 'wrong owner', 'closed secondary', 'without messaging']) {
@@ -1216,8 +1253,7 @@ test('one combined progress app independently reads, refreshes and reports two T
             assert.equal(messagesSent(host).length, 0);
           } else {
             await answer(host, claim, grant);
-            assertChatMessage(latestRequest(host), 'Task 2 · Please report how this task ended.',
-              { version: 1, action: 'reportCompletedTurn', scope: otherBoundScope, task: tasks[1], ref: otherRef }, 'Task context');
+            verifyDelivery(host, 1);
             await respondToCard(host, {});
             await answer(host, claim, grant);
             assert.equal(messagesSent(host).length, 1);
@@ -1246,8 +1282,7 @@ test('one combined progress app independently reads, refreshes and reports two T
       const claim = match(noticeCalls(host), 0);
       assert.equal(claim.params.arguments.lease, noticeLease);
       await answer(host, claim, grantReply(claim));
-      assertChatMessage(latestRequest(host), 'Task 1 · Please report how this task ended.',
-        { version: 1, action: 'reportCompletedTurn', scope: boundProgressScope, task: tasks[0], ref: noticeRef }, 'Task context');
+      verifyDelivery(host, 0);
       await respondToCard(host, {});
       await answer(host, claim, grantReply(claim));
       assert.equal(messagesSent(host).length, mode === 'both' ? 2 : 1);
@@ -1258,10 +1293,11 @@ test('one combined progress app independently reads, refreshes and reports two T
       assert.equal(host.waiterCount, 0);
     });
   }
-  for (const mode of ['wrong task', 'old resource', 'missing member']) {
+  for (const mode of ['wrong task', 'old resource', 'missing member', 'repeated number']) {
     const opening = initial(true);
     if (mode === 'wrong task') opening.structuredContent.additionalTurns[0].task = tasks[0];
     if (mode === 'missing member') opening.structuredContent.additionalTurns = [];
+    if (mode === 'repeated number') opening.structuredContent.additionalTurns[0].reportTaskNumber = numbers[0];
     opening.content[0].text = JSON.stringify(opening.structuredContent);
     const host = await mount(t, opening, mode === 'old resource' ? { html: html.replace('const reportVersion = 0;', 'const reportVersion = 1;') } : {});
     assert.equal(reads(host).length, 0, mode);
@@ -1311,8 +1347,7 @@ test('one combined progress app independently reads, refreshes and reports two T
   const extraClaim = latestRequest(returning);
   assert.equal(extraClaim.params.arguments.lease, otherLease);
   await answer(returning, extraClaim, grantReply(extraClaim));
-  assertChatMessage(latestRequest(returning), 'Task 2 · Please report how this task ended.',
-    { version: 1, action: 'reportCompletedTurn', scope: otherBoundScope, task: tasks[1], ref: otherRef }, 'Task context');
+  verifyDelivery(returning, 1);
   await respondToCard(returning, {});
   assert.equal(messagesSent(returning).length, 1);
 });

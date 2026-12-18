@@ -2,13 +2,13 @@ import { createServer } from 'node:http';
 import { timingSafeEqual } from 'node:crypto';
 import {
   actions, automaticReport, browserScope, cardMessageScope, collaborationInstructions, connectionScope, deviceGuidance, interruption, modelCatalog, modelChoice, modelDispatch,
-  nativePending, planReview, progressActions, progressDisplay, progressFollowUp, reportGuidance, rulesMethod, stepDispatch, stepEvidence,
+  nativePending, planReview, progressActions, progressDisplay, progressFollowUp, reportCheckGuidance, reportGuidance, rulesMethod, stepDispatch, stepEvidence,
   taskRouting, timingReport, toolIntro, turnAcceptance, turnDisplay, turnTiming, workflowGuidance, writeConfirmation
 } from './collaboration-rules.mjs';
 import { bridgeVersion } from './deployment.mjs';
 import { BridgeRequestError } from './boundary.mjs';
 import { nativeCardKind } from './elicitation.mjs';
-import { progressComponents, progressContinuationLimit, progressFacts } from './progress.mjs';
+import { progressComponents, progressContinuationLimit, progressFacts, reportTaskNumber } from './progress.mjs';
 import { deviceIdentifier, taskRegistryActionFields, taskRegistryInput } from './task-registry.mjs';
 import { handoffReadInput, handoffSaveInput, progressTask } from './task-handoff.mjs';
 import { deviceProbeInput, deviceSelectInput, probeDevice, selectDevice } from './device-routing.mjs';
@@ -41,6 +41,7 @@ const progressV11 = 'ui://codex-bridge/progress-v11.html';
 const progressV12 = 'ui://codex-bridge/progress-v12.html';
 const progressV13 = 'ui://codex-bridge/progress-v13.html';
 const progressV14 = 'ui://codex-bridge/progress-v14.html';
+const progressV15 = 'ui://codex-bridge/progress-v15.html';
 const reportVersion = { version: z.literal(1) };
 const reportRef = { ...reportVersion, ref: z.uuidv4() };
 const reportScope = { ...progressScope, expectedDeviceId: deviceIdentifier, expectedAdmissionGeneration: id,
@@ -95,8 +96,8 @@ const tools = [
     'Check localMethods for rules. Send current expectedEpoch and, if available, expectedDeviceId. Omit params or pass {}. If unlisted report the limit and use existing guidance. ' +
     connectionScope + ' Read native scoped state. ' +
     modelCatalog + ' ' +
-    'If bridge/status lists collaborationMode/list, query it with empty params for the native Plan and Default presets. ' +
-    'If thread/goal/get is listed, read Goal metadata using an admitted threadId and current epoch. ' +
+    'For a Plan or Default check required by the user’s workflow, use collaborationMode/list with empty params if advertised by bridge/status. ' +
+    'When the task requires Goal metadata, read thread/goal/get if advertised by bridge/status, using an admitted threadId and the current epoch. ' +
     'thread/read defaults to metadata only and can include the read-only artifactDirectory. ' +
     'Page native history with thread/turns/list or thread/items/list. For a partial result, follow recovery using the original native page position. ' + planReview + ' ' + timingReport,
     z.object({ method: id, params: queryParams.optional(), expectedEpoch: id.optional(), expectedDeviceId: deviceIdentifier.optional() }).strict()],
@@ -107,7 +108,7 @@ const tools = [
     'Use thread/unsubscribe with threadId only when the person explicitly asks to release the idle Thread for all Chats on this Bridge connection. ' +
     'Successful thread/start and thread/resume RPC envelopes can include the read-only artifactDirectory when configured. ' +
     'Set model and effort in turn/start params or omit them to inherit Thread settings. ' + modelChoice + ' ' + modelCatalog + ' ' + modelDispatch + ' ' +
-    'Plan is a collaboration mode. If collaborationMode/list is available, set turn/start collaborationMode to {mode: "plan", settings: {model, reasoning_effort}}. ' +
+    'When the authorized workflow calls for Plan and collaborationMode/list is available, set turn/start collaborationMode to {mode: "plan", settings: {model, reasoning_effort}}. ' +
     'Top-level model and effort fill missing settings. Values supplied in both places must match. Explicit mode "default" resets Plan. Omit developer_instructions or set it to null for built-in instructions. ' +
     interruption + ' For temporary files, specify the user’s destination or use artifactDirectory in the task itself. Existing write permissions apply. ' +
     workflowGuidance,
@@ -157,7 +158,7 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
   }
   if (taskRegistry) {
     mcp.registerTool('codex_task_registry', {
-      description: 'Before dispatch use the exact cwd, for example {"action":"lookup","projectId":"demo","taskKey":"check","cwd":"/workspace/project"}. Omit expectedEpoch on lookup. Bind requires the current expectedEpoch. ' + taskRouting + ' ' +
+      description: 'Before dispatching a tracked task, look up the exact projectId, taskKey and cwd on the selected device, for example {"action":"lookup","projectId":"demo","taskKey":"check","cwd":"/workspace/project"}. A lookup without cwd is for discovery. Omit expectedEpoch on lookup. Bind requires the current expectedEpoch. ' + taskRouting + ' ' +
         Object.values(taskRegistryActionFields).join(' ') + ' expectedDeviceId is optional for all four actions and is checked by MCP. ' +
         'Send only the fields listed for the selected action. Bind is create-only and requires current admission. Archive retains the binding. Never include secrets.',
       inputSchema: taskRegistryInput,
@@ -200,10 +201,10 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }
     }, handoff(false));
     mcp.registerTool('codex_handoff_save', {
-      description: 'Save authorized handoffs only. Skip ordinary queries. No originals, logs, code or secrets. ' +
-        'Use expectedRevision 0 after exact notFound, else the read revision. Start with hostReport null. Use returned basis for report and evidence. ' +
-        'On changes pause affected work, reconcile, reset and reverify. For stale send request {resetBinding:true}. Keep unresolved references. ' +
-        'Report failure or uncertainty. Offer a minimal private handoff. Check exact record and original receipts in scope. Never replay.',
+      description: 'Save authorized handoffs. Skip routine reads. No originals/logs/code/secrets. ' +
+        'Set expectedRevision to read revision (stale for repair, 0 on exact notFound). Start hostReport null. Returned basis only for report/evidence. ' +
+        'On change pause affected work, reconcile, reset and reverify. Authorized stale repair uses current bindingRevision and request {resetBinding:true}. Keep unresolved refs. Read back. ' +
+        'Report errors/unknowns. Offer private handoff. Check exact record and scoped original receipts. Never replay.',
       inputSchema: handoffSaveInput,
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }
     }, handoff(true));
@@ -237,7 +238,7 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
       inputSchema: z.strictObject(scope), annotations: { readOnlyHint: true }, _meta: { ui: { resourceUri } }
     }, wrap(epoch => list(epoch, {})));
     mcp.registerTool('codex_thread_resources', {
-      description: 'List scoped admissions or manage a fixed release preview. Confirm once after explaining the selection and its effects on other Chats. Release preserves history, task bindings and files. Send one index at a time. Stop further sends on request and inspect the outstanding item. After a terminal result, close it to free its execution slot. After a timeout inspect the original preview before continuing. If the card is unavailable, present the same preview, confirmation and receipts in text.',
+      description: 'List scoped admissions or manage a fixed release preview. Confirm once after explaining the selection and its effects on other Chats. Release preserves history, task bindings and files. Send one index at a time. Stop further sends on request and inspect the outstanding item. Once the fixed release preview is terminal and any outstanding receipt has been checked, call close on that original preview to free its execution slot. After a timeout inspect the original preview before continuing. If the card is unavailable, present the same preview, confirmation and receipts in text.',
       inputSchema: z.strictObject({ ...scope, request: z.union([admissionList.extend({ action: z.literal('list') }), releaseAction]) }),
       _meta: { ui: { visibility: ['model', 'app'] } }
     }, wrap((epoch, { action, ...request }) => action === 'list' ? list(epoch, request) : bridge.releaseResource({ epoch, action, ...request })));
@@ -303,7 +304,8 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
     }
     if (grouped) for (const [name, uri] of [
       ['codex-progress-card-v11', progressV11], ['codex-progress-card-v12', progressV12],
-      ['codex-progress-card-v13', progressV13], ['codex-progress-card-v14', progressV14]
+      ['codex-progress-card-v13', progressV13], ['codex-progress-card-v14', progressV14],
+      ['codex-progress-card-v15', progressV15]
     ]) {
       mcp.registerResource(name, uri, { mimeType: appMimeType }, async () => ({
         contents: [{ uri, mimeType: appMimeType, text: grouped }]
@@ -339,12 +341,12 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
         'waiting (verified native request), verification (native execution evidence), updated (last successful check). ' +
         'Status and verified waiting stay first, and warnings stay above actions. Optional evidence keeps its requested order. ' +
         (grouped ? 'Optional additionalTurns accepts exactly one fully scoped Turn on another Thread with the same device and epoch. Both panels require an explicit admission and may request autoReport independently. ' : '') +
-        stepEvidence + ' Refresh an existing card with codex_progress_read. The bottom message refresh is read-only text; it never calls this tool.',
+        stepEvidence + ' Refresh an existing card with codex_progress_read. An eligible opening returns reportTaskNumber with report.ref in each panel’s tool result.',
         z.strictObject({ ...progressOpenFields,
           ...(grouped && { additionalTurns: z.array(additionalProgressTurn).length(1).optional() }) },
-          { error: 'Invalid progress fields' }), { ui: { resourceUri: grouped ? progressV14 : progressV10 } }],
+          { error: 'Invalid progress fields' }), { ui: { resourceUri: grouped ? progressV15 : progressV10 } }],
       ['codex_progress_read', 'progress', true,
-        'Read a bounded snapshot for the exact native Turn without opening a card or dispatching work. ' + turnTiming + ' ' +
+        'Read a bounded snapshot for the exact native Turn without opening a card or dispatching work. ' + reportCheckGuidance + ' ' + turnTiming + ' ' +
         overallGuidance + 'For an automatic card decision verify activeTurnVerified: true on the exact original Connector, epoch, Thread, Turn, device and admission. Use scoped text if evidence is missing. This fact is separate from acceptance and pending native requests. Event reads do not long-poll. ' +
         'A provisional terminal state, stale plan, or missing evidence does not establish a current fact. ' +
         stepEvidence + ' ' +
@@ -354,7 +356,8 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
         progressFollowUp + ' ' + interruption + ' Use text when cards are unsupported.',
         z.strictObject({ ...progressScope, ...progressBinding, cursor: id.optional(),
           ...(grouped && { verifyTaskBinding: z.literal(true).optional() }),
-          reportCheck: z.strictObject(reportRef, { error: 'Invalid report check fields' }).optional(),
+          reportCheck: z.strictObject({ ...reportRef, reportTaskNumber: z.string().regex(/^CB-[A-Za-z0-9_-]{16}$/).optional() },
+            { error: 'Invalid report check fields' }).optional(),
           continuation: z.string().min(1).max(progressContinuationLimit).optional() },
           { error: 'Invalid progress fields' }), { ui: { visibility: ['model', 'app'] } }]
     );
@@ -388,7 +391,7 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
   if (bridge.browserApprovals) {
     exposedTools.push(
       ['codex_approval_card', 'browserApprovalCard', true,
-        'Open the existing approval or MCP form card for one pending native request. Verify the original Connector, Thread, Turn and handle from codex_receive. Local confirmation still applies.',
+        'Open the existing card for one verified pending native approval or supported MCP elicitation. Match the original Connector, Thread, Turn and request handle from codex_receive. Review the available actions. Allow requires independent local confirmation.',
         z.object(approvalScope).strict(), { ui: { resourceUri: approvalUi } }],
       ['codex_approval_read', 'browserApprovalCard', true,
         'Read a bounded preview or status for the existing approval card.',
@@ -423,7 +426,7 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
     const facts = { ...progressFacts(result), ...(components && { components }),
       ...(task && (isCard || verifyBinding) && { task }),
       ...(autoReport && !offer && { autoReportRequested: true }),
-      ...(offer && { report: { version: offer.version, ref: offer.ref } }),
+      ...(offer && { report: { version: offer.version, ref: offer.ref }, reportTaskNumber: reportTaskNumber(offer.ref) }),
       ...(info.reportCheck && { reportCheck: info.reportCheck }),
       ...(info.claimed === true && { reportClaimed: true }) };
     return { facts, offer };

@@ -132,6 +132,11 @@ export function progressContinuations() {
 }
 
 const reportLifetimeMs = 86_400_000;
+// Public correlation label only. The original ref and scope are still required.
+export function reportTaskNumber(ref) {
+  return 'CB-' + createHash('sha256').update('codex-progress-task-number-v1\0').update(ref).digest('base64url').slice(0, 16);
+}
+
 // An offer expires on its original signed deadline, including after registration.
 // Bind the opaque MAC to the v2 template, admission-local source and exact task.
 export function reportOffers() {

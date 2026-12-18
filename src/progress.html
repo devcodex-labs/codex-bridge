@@ -566,12 +566,13 @@ function createPanel(prefix = '') {
     /^[A-Za-z0-9][A-Za-z0-9._-]*(?:\/[A-Za-z0-9][A-Za-z0-9._-]*)?$/.test(value.projectId) &&
     messageId(value.taskKey) && value.taskKey.length <= 128 && number(value.bindingRevision) && value.bindingRevision > 0;
   const taskLabel = () => (language === 'zh-CN' ? '任务 ' : 'Task ') + groupIndex;
-  function conversationMessage(action, { ref, text } = {}) {
+  function conversationMessage(action, { ref, reportTaskNumber, text } = {}) {
     const intent = { version: 1, action: action === 'viewResult' ? 'refreshProgress' : action, scope: messageScope,
       ...(task && { task }), ...(ref && { ref }) };
     const titled = ['reportCompletedTurn', 'refreshProgress', 'viewResult', 'inspect', 'inspectFailure', 'handlePending'].includes(action);
     return { role: 'user', content: [
-      { type: 'text', text: (groupIndex ? taskLabel() + ' · ' : '') + label(actionText[action]) + (text ? '\n' + text : '') },
+      { type: 'text', text: (groupIndex ? taskLabel() + ' · ' : '') + label(actionText[action]) +
+        (reportTaskNumber ? ' [' + reportTaskNumber + ']' : '') + (text ? '\n' + text : '') },
       { type: 'text', text: JSON.stringify(intent), annotations: { audience: ['assistant'] },
         ...(titled && canMessage && { _meta: { 'openai/title': label('reportContextTitle') } }) }
     ] };
@@ -1316,7 +1317,8 @@ function createPanel(prefix = '') {
         first.deviceId !== second.deviceId || first.scope.epoch !== second.scope.epoch ||
         first.scope.threadId === second.scope.threadId || first.scope.turnId === second.scope.turnId ||
         (first.task && first.task.projectId === second.task?.projectId && first.task.taskKey === second.task.taskKey) ||
-        (first.report && first.report.ref === second.report?.ref)) throw new Error('invalidResponse');
+        (first.report && first.report.ref === second.report?.ref) ||
+        (first.reportTaskNumber && first.reportTaskNumber === second.reportTaskNumber)) throw new Error('invalidResponse');
     // When the host also forwards the original grouped input, require the same ordering and bindings.
     if (input && (!Array.isArray(input.additionalTurns) || input.additionalTurns.length !== 1 ||
       ![input, input.additionalTurns[0]].every((turn, index) => {
@@ -1424,8 +1426,11 @@ function createPanel(prefix = '') {
     }
     noticeStatus = 'noticeDisabled';
     const { ref } = data.report;
+    const { reportTaskNumber } = data;
     const offer = meta?.['codexBridge/reportOffer'];
     if (!uuid(ref) || !equalJson(data.report, { version: 1, ref })) return;
+    if (reportTaskNumber !== undefined &&
+        (typeof reportTaskNumber !== 'string' || !/^CB-[A-Za-z0-9_-]{16}$/.test(reportTaskNumber))) return;
     if (!record(offer) || !equalJson(offer, { version: 1, ref, offer: offer.offer }) ||
         typeof offer.offer !== 'string' || !/^\d{13}\.[A-Za-z0-9_-]{43}$/.test(offer.offer)) return;
     const blocker = registrationBlocker(data);
@@ -1439,7 +1444,7 @@ function createPanel(prefix = '') {
     recoverReport = recovery;
     const relativeHold = recoverReport && meta['codexBridge/reportRelativeHold'] === true;
     if (!relativeHold && Date.now() >= expires) return;
-    notice = { owner: { version: 1, ref, mountId }, offer: offer.offer, expires, recover: recoverReport, relativeHold, armRetries: 0,
+    notice = { owner: { version: 1, ref, mountId }, reportTaskNumber, offer: offer.offer, expires, recover: recoverReport, relativeHold, armRetries: 0,
       unreadOffer, prefixPending: unreadOffer && data.notices.includes('gap') };
     noticeStatus = 'noticeChecking';
   }
@@ -1525,12 +1530,13 @@ function createPanel(prefix = '') {
   }
   async function sendNotice(ref, retry) {
     if (closed || blocked || !visible() || offline() || !noticeValid()) return stopNotice();
+    const { reportTaskNumber } = notice;
     // Retire locally before posting. A timeout is never permission to try again.
     notice = undefined;
     noticeStatus = 'noticeAttempted';
     render();
     try {
-      const ack = await noticeRequest('ui/message', conversationMessage('reportCompletedTurn', { ref }));
+      const ack = await noticeRequest('ui/message', conversationMessage('reportCompletedTurn', { ref, reportTaskNumber }));
       const rejected = refused(ack);
       if (rejected) resultRetry = retry;
       noticeStatus = rejected ? 'noticeRejected' :
