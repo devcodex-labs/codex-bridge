@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+## 1.2.3
+
+Released on 2026-12-18.
+
+### Progress card reporting
+
+- Include a short reference in the visible automatic result request. When the host omits the separate card context, it can still correlate the request with the original card and turn in the same conversation if it can verify where the message came from. An Android host check confirmed automatic report delivery.
+- Preserve reporting eligibility when complete command output or input is clipped for display. Let a verified card wait for pending native history checks before requesting its one automatic report.
+- Improve the manual result check when the host reports that messaging is unavailable. Keep the original turn available for a read-only check.
+
+### Collaboration guidance and documentation
+
+- Clarify when to read the full collaboration rules, check native Plan or model settings, look up tracked tasks, and offer controls for decisions and approvals.
+- Add a comparison with Codex Cloud to the English and Chinese guides.
+
+### Release verification
+
+- Recheck the newly created GitHub release draft against the verified tag and frozen assets before publishing it.
+
 ## 1.2.2
 
 ### Progress card reporting
