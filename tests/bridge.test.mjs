@@ -2016,6 +2016,50 @@ test('AR01-R2 report terminal arm retries only an idle native history query that
   });
 });
 
+test('AR06 pending claim verification releases the reservation and rechecks the original terminal', async t => {
+  for (const outcome of ['confirmed', 'active', 'duration conflict', 'unknown', 'hold expired']) await t.test(outcome, async t => {
+    const f = await reportFixture(t);
+    const { sdk, scope, arm, connection, bridge } = f;
+    const position = async () => progressPosition((await sdk.read(scope)).structuredContent);
+    const registration = { ...arm, recover: true, ...await position() };
+    const armed = await sdk.report(registration);
+    const claim = await f.finish(armed);
+    const thread = connection.threads.get(scope.threadId);
+    thread.turns[0].durationMs = 123;
+    connection.emit('notification', { method: 'turn/completed', params: { threadId: scope.threadId,
+      turn: { id: scope.turnId, status: 'completed', durationMs: 123 } } });
+    Object.assign(claim, await position());
+    const query = bridge.query.bind(bridge);
+    const pending = t.mock.method(bridge, 'query', async (args, options) => {
+      const receipt = await query(args, options);
+      if (args.method !== 'thread/turns/list' || !options?.reportPreflight) return receipt;
+      assert.equal(options.reportPreflight.status, 'idle');
+      return { state: 'pending', rpcId: receipt.rpcId };
+    });
+    const first = await sdk.report(claim);
+    pending.mock.restore();
+    assert.equal(first.structuredContent.reason, 'verificationPending');
+    assert.equal(first._meta?.['codexBridge/resultRetry'], undefined);
+    assert.equal((await f.check()).state, 'unverified');
+    assert.equal((await sdk.read(scope)).structuredContent.resultRequest, 'available');
+    const other = { ...registration, ...await position(), mountId: randomUUID() };
+    assert.equal((await sdk.report(other)).structuredContent.reason, 'ownerBusy');
+    if (outcome === 'active') thread.status = { type: 'active' };
+    if (outcome === 'duration conflict') thread.turns[0].durationMs++;
+    if (outcome === 'unknown') t.mock.method(bridge, 'query', async (args, options) =>
+      options?.reportPreflight ? { state: 'unknown' } : query(args, options));
+    if (outcome === 'hold expired') t.mock.method(Date, 'now', () => armed._meta['codexBridge/reportLease'].holdUntil);
+    const next = await sdk.report({ ...claim, ...await position(), attemptId: randomUUID() });
+    assert.equal(next.structuredContent.state, outcome === 'confirmed' ? 'granted' : 'suppressed');
+    if (outcome === 'hold expired') {
+      assert.equal(next.structuredContent.reason, 'expired');
+      assert.equal((await sdk.report({ ...other, ...await position() })).structuredContent.state, 'armed');
+    } else if (outcome !== 'confirmed') assert.equal(next.structuredContent.reason, 'unverifiedTerminal');
+    assert.equal((await f.check()).state, outcome === 'confirmed' ? 'claimed' : 'unverified');
+    assert.deepEqual(connection.sent, []);
+  });
+});
+
 test('AR01-R4 report exposes relative hold timing alongside the original lease shape', async t => {
   let now = Date.now();
   t.mock.method(Date, 'now', () => now);
@@ -4272,6 +4316,100 @@ async function denseOwnTurn(t, live = false) {
   };
   return { ...f, scope, notify, complete };
 }
+
+test('AR04 resumed Turn separates a clipped input echo from genuinely incomplete event evidence', async t => {
+  const modes = ['short', 'clipped input', 'early input', 'unverified steps', 'manual', 'native truncation', 'foreign Turn', 'explicit gap'];
+  for (const mode of modes) await t.test(mode, async t => {
+    const f = await historicalCard(t);
+    const { bridge, connection, call, open, read, report } = f;
+    const { threadId, epoch } = f.scope;
+    function emitInputEcho(turnId) {
+      const content = [{ type: 'text', text: mode === 'short' ? 'Fixture input' : 'x'.repeat(89_000) }];
+      for (const method of ['item/started', 'item/completed']) connection.emit('notification', {
+        method, params: { threadId, turnId: mode === 'foreign Turn' ? f.scope.turnId : turnId,
+          item: { type: 'userMessage', id: 'native-input', content, ...(mode === 'native truncation' && { truncated: true }) } }
+      });
+    }
+    if (mode === 'early input') connection.once('notification', ({ method, params }) => {
+      assert.equal(method, 'turn/started');
+      emitInputEcho(params.turn.id);
+    });
+    const { card: { scope } } = await call('turn/start', { threadId, input: turnInput });
+    const { turnId } = scope;
+    const opening = await open({ ...scope, autoReport: { version: 1 } });
+    const { ref } = opening.structuredContent.report;
+    const owner = { version: 1, ref, mountId: randomUUID() };
+    const armed = await report({ ...scope, ...owner, ...opening._meta['codexBridge/reportOffer'],
+      operation: 'arm', recover: true, ...progressPosition(opening.structuredContent) });
+    assert.equal(armed.structuredContent.state, 'armed');
+    const { lease } = armed._meta['codexBridge/reportLease'];
+    function notify(method, params) {
+      connection.emit('notification', { method, params: { threadId, turnId, ...params } });
+    }
+    if (mode !== 'early input') emitInputEcho(turnId);
+    if (mode === 'explicit gap') bridge.events.append({ method: 'bridge/eventGap', params: scope }, { gap: true });
+    for (let done = 0; done <= 5; done++) {
+      const item = { type: 'agentMessage', phase: 'commentary', id: 'steps-' + done,
+        text: ['CB_STEPS_V1', ...Array.from({ length: 5 }, (_, index) =>
+          `[${index < done ? 'x' : index === done ? '>' : ' '}] Step ${index + 1}`)].join('\n') };
+      notify('item/completed', { item });
+      if (mode !== 'short') for (let index = 0; index < 482; index++) {
+        notify('item/agentMessage/delta', { itemId: item.id, delta: 'a' });
+      }
+    }
+    if (mode === 'unverified steps') notify('item/completed', { item: {
+      type: 'agentMessage', phase: 'commentary', id: 'incomplete-update', text: 'CB_STEPS_V1\n[x] Step 1\n['
+    } });
+    const terminal = { id: turnId, status: 'completed', durationMs: 1_226_540, items: [] };
+    f.page.data = [{ turnId, item: { type: 'agentMessage', id: 'result', phase: 'final_answer', text: 'Fixture complete' } }];
+    const thread = connection.threads.get(threadId);
+    thread.status = { type: 'idle' };
+    thread.turns.unshift(terminal);
+    const request = connection.request.bind(connection);
+    connection.request = (method, params, ...rest) => method === 'thread/turns/list' && params.limit === 1 &&
+      params.sortDirection === 'desc' ? { promise: Promise.resolve({ result: { data: thread.turns.slice(0, 1) } }) }
+      : request(method, params, ...rest);
+    notify('turn/completed', { turn: terminal });
+    const window = (await bridge.receive({ epoch, threadId, waitMs: 0 })).window;
+    if (mode !== 'short') {
+      assert.ok(window.last >= 2900);
+      assert.equal(window.last - window.first + 1, 256);
+    }
+    const clipped = ['clipped input', 'early input', 'unverified steps', 'manual'].includes(mode);
+    const eligible = mode === 'short' || clipped;
+    const direct = (await read(scope)).structuredContent;
+    const end = (await read({ ...scope, ...progressPosition(opening.structuredContent) })).structuredContent;
+    for (const view of [direct, end]) {
+      assert.equal(view.state, 'ready');
+      assert.equal(view.status, 'completed');
+      assert.equal(view.durationMs, terminal.durationMs);
+      assert.equal(view.pendingApprovals, 0);
+      assert.deepEqual(view.notices, mode === 'short' ? [] : ['gap']);
+      assert.equal(view.reportedSteps?.filter(step => step.status === 'completed').length, 5);
+    }
+    assert.equal(bridge.events.reportPrefix(threadId, turnId), mode === 'short' ? 'intact' : eligible ? 'evicted' : 'unknown');
+    assert.equal(direct.resultRequest, eligible ? 'available' : 'unavailable');
+    assert.equal(end.resultRequest, direct.resultRequest);
+    assert.equal(end.reportPrefixVerified, clipped ? true : undefined);
+    if (mode === 'unverified steps') {
+      assert.equal(end.planStale, true);
+      assert.equal(end.stepsRecovered, undefined);
+    }
+    const claim = { ...scope, ...owner, lease, operation: 'claim', attemptId: randomUUID(), ...progressPosition(end) };
+    if (mode === 'manual') {
+      const manual = { ...scope, version: 1, mountId: randomUUID(), attemptId: randomUUID(),
+        operation: 'manual', terminal: 'completed', ...progressPosition(end) };
+      assert.equal((await report(manual)).structuredContent.state, 'granted');
+      assert.equal((await report(claim)).structuredContent.reason, 'alreadyClaimed');
+      assert.equal((await report({ ...manual, attemptId: randomUUID() })).structuredContent.reason, 'alreadyClaimed');
+      return;
+    }
+    assert.equal((await report(claim)).structuredContent.state, eligible ? 'granted' : 'suppressed');
+    const check = (await read({ ...scope, reportCheck: { version: 1, ref } })).structuredContent;
+    assert.equal(check.reportCheck.state, eligible ? 'claimed' : 'unverified');
+    if (eligible) assert.equal((await report({ ...claim, attemptId: randomUUID() })).structuredContent.reason, 'alreadyClaimed');
+  });
+});
 
 test('dense own Turn keeps a live executor snapshot after eviction without replacing it from history', async t => {
   for (const explicitGap of [false, true]) {

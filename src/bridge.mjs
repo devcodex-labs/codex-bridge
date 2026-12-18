@@ -510,16 +510,19 @@ export class Bridge {
     }
     // Public item projections can omit native truncation flags.
     const incomplete = p.truncated || p.item?.truncated || p.turn?.truncated || p.turn?.items?.some(item => item.truncated);
-    const commandId = m.method === 'item/commandExecution/outputDelta' ? p.itemId : p.item?.id;
-    const commandPayload = (m.method === 'item/commandExecution/outputDelta' && typeof p.delta === 'string') ||
-      (['item/started', 'item/completed'].includes(m.method) && p.item?.type === 'commandExecution' &&
-        typeof p.item.aggregatedOutput === 'string');
-    // Only a complete native command record with intact scope can explain
-    // a clipped display entry. A public placeholder cannot supply that proof.
-    const displayOnly = !incomplete && commandPayload && !!p.turnId &&
-      typeof commandId === 'string' && commandId.length > 0 && commandId.length <= 512 &&
-      commandId === (m.method === 'item/commandExecution/outputDelta' ? message.params.itemId : message.params.item?.id) &&
-      (p.turnId === t?.verifiedTurn || p.turnId === t?.completedTurn) &&
+    const outputDelta = m.method === 'item/commandExecution/outputDelta';
+    const itemLifecycle = m.method === 'item/started' || m.method === 'item/completed';
+    const itemId = outputDelta ? p.itemId : p.item?.id;
+    const commandPayload = (outputDelta && typeof p.delta === 'string') ||
+      (itemLifecycle && p.item?.type === 'commandExecution' && typeof p.item.aggregatedOutput === 'string');
+    const inputEcho = itemLifecycle && p.item?.type === 'userMessage' && Array.isArray(p.item.content) &&
+      !p.item.content.some(part => part?.truncated);
+    // Complete input echoes and command output can exceed the display budget.
+    // Use the validated native item and identity before any window clipping.
+    const displayOnly = !incomplete && (commandPayload || inputEcho) && !!p.turnId &&
+      typeof itemId === 'string' && itemId.length > 0 && itemId.length <= 512 &&
+      itemId === (outputDelta ? message.params.itemId : message.params.item?.id) &&
+      (p.turnId === t?.verifiedTurn || p.turnId === t?.completedTurn || (inputEcho && t?.starting && p.turnId === t.active)) &&
       message.params.threadId === id && message.params.turnId === p.turnId;
     if (!this.events.append(message, { incomplete, displayOnly }) || !t || t.uncertain || !p.turnId || t.active !== p.turnId ||
         message.params.threadId !== id || message.params.turnId !== p.turnId) return;
@@ -1579,8 +1582,10 @@ export class Bridge {
       r.state = 'checking';
     }
     // Serialize arm validation without replacing a holder until it succeeds.
-    // Retire a failed claim unless a verified short-hold expiry permits a new mount.
+    // Retire a failed claim unless read-only verification is still pending or
+    // a verified short-hold expiry permits a new mount.
     const deadline = registration?.deadline ?? r.deadline;
+    const canWaitForHistory = arm ? args.recover : !!r.holdUntil;
     let tail = this.events.lastSequence(threadId);
     try {
       if (Date.now() >= deadline) return suppress('expired');
@@ -1592,7 +1597,7 @@ export class Bridge {
         if (!terminalScope() || (arm && !checkpoint)) return suppress('unverifiedTerminal');
         position = arm ? await this.#lateReportPosition(args, checkpoint, r) : args;
         verification = position && await this.#latestReportTerminal(position, context, r, !arm);
-        if (!verification || (verification === 'pending' && (!arm || !args.recover))) return suppress('unverifiedTerminal');
+        if (!verification || (verification === 'pending' && !canWaitForHistory)) return suppress('unverifiedTerminal');
       }
       if (!await reportTaskMatches(args, t.cwd, stores)) throw scopeError('Automatic report task binding changed');
       if (arm && !position && r.terminal) {
@@ -1635,6 +1640,10 @@ export class Bridge {
         (r.retired ??= new Set()).add(mountId);
         r.state = 'armed';
         return suppress('expired');
+      }
+      if (verification === 'pending') {
+        r.state = 'armed';
+        return suppress('verificationPending');
       }
       const retryToken = this.#grantResult(permit);
       t.report = { state: 'claimed', ref, turnId, tag: r.tag, terminal: r.terminal, duration: r.duration,
@@ -1802,12 +1811,14 @@ export class Bridge {
       const turn = admission.resultTurn;
       const verified = taskMatches && eligible() && tag === taskTag && (!reportRequest.args.task || task) &&
         !view.terminalUnconfirmed && view.state === 'ready' && view.continuation &&
+        eventTail === this.events.lastSequence(threadId) &&
         view.notices.every(code => code === 'gap' || code === 'eventTruncated') &&
         turn?.turnId === turnId && turn.terminal === view.status && this.#reportTerminal(admission, turn) &&
         this.events.reportPrefix(threadId, turnId) !== 'unknown' &&
         !view.waiting && view.pendingApprovals === 0 && !this.#reportPending(threadId);
       const checking = r?.state === 'checking' && r.holdUntil && r.tag === taskTag;
       result.resultRequest = !verified ? 'unavailable' : !turn.permit ? 'available' : checking ? 'checking' : 'occupied';
+      if (result.resultRequest === 'available' && args.continuation && view.notices.length) result.reportPrefixVerified = true;
     }
     // The signed position may still describe a lost interval. Compare the
     // independent snapshot with the latest steps actually read, whether

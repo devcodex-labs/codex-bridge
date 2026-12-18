@@ -317,7 +317,8 @@ function createPanel(prefix = '') {
     reportWorking: ['Preparing report request…', '正在准备汇报请求…'],
     noticeAttempted: ['Requesting report…', '正在请求汇报…'],
     noticeRejected: ['The host rejected the report request.', '宿主明确拒绝了汇报请求。'],
-    noticeMethodUnavailable: ['The host reported that messaging is unavailable.', '宿主明确返回消息方法不可用。'],
+    noticeMethodUnavailable: ['The host reported that messaging is unavailable. Check this Turn in the original conversation.',
+      '宿主明确返回消息方法不可用。请在原对话只读核对本轮。'],
     noticeParametersRejected: ['The host rejected the report message parameters.', '宿主明确拒绝了汇报消息参数。'],
     noticeReceived: ['The host acknowledged the request. Check the original conversation for a reply.',
       '宿主已确认收到请求，请在原对话查看是否有答复。'],
@@ -328,6 +329,8 @@ function createPanel(prefix = '') {
     resultClaimed: ['Report permission was claimed. Check the result in the original conversation.', '已领取发送许可，请在原对话核对结果。'],
     resultOccupied: ['The send permission is occupied. Check the original conversation without resending.',
       '发送资格已被占用，请在原对话只读核对。'],
+    resultUnavailable: ['Result request eligibility for this Turn is unverified. Refresh or check this Turn in the original conversation.',
+      '本轮结果请求的资格未核实。请刷新或在原对话只读核对本轮。'],
     resultClaimUnknown: ['This card cannot verify the result scope or send permission. Check the original conversation without resending.',
       '此卡片无法确认结果范围或发送资格，请在原对话只读核对。'],
     title: ['Task progress', '任务进度'],
@@ -903,6 +906,7 @@ function createPanel(prefix = '') {
     if (controlStage || (noticeCanWait() && view.verified)) return 'resultScheduled';
     if (!resultRetry && view.verified) {
       if (view.resultRequest === 'occupied') return 'resultOccupied';
+      if (view.resultRequest === 'unavailable') return 'resultUnavailable';
       if (view.resultRequest !== 'available') return 'resultClaimUnknown';
     }
   }
@@ -991,6 +995,7 @@ function createPanel(prefix = '') {
     const text = name === 'supplement' ? actionNodes.supplementText.value.trim() : undefined;
     if (name === 'supplement' && (!text || text.length > 2000)) { actionNodes.supplementText.focus?.(); return; }
     const resultRequest = name === 'viewResult';
+    const retryingUnavailableMethod = resultRequest && terminalReportStatus() === 'noticeMethodUnavailable';
     interruptArmed = false;
     busy = true;
     lastIntent = name;
@@ -1024,7 +1029,7 @@ function createPanel(prefix = '') {
     } catch (error) {
       const refusal = refusalLabel(error);
       if (resultRequest && refusal) {
-        resultRetry = authorization?.retry;
+        if (!(retryingUnavailableMethod && refusal === 'noticeMethodUnavailable')) resultRetry = authorization?.retry;
         resultRefusal = refusal;
       }
       actionStatus = (refusal || (!resultRequest && error.message === 'hostUnavailable')) ? 'actionRejected' : 'actionUnknown';
@@ -1360,10 +1365,10 @@ function createPanel(prefix = '') {
     if (notices.some(code => code !== 'gap' && code !== 'eventTruncated')) return 'unverified';
     if (data.reportClaimed === true && !resultRetry) return 'claimed';
     if (data.resultRequest === 'occupied' && !resultRetry) return 'occupied';
-    // Bridge projects "occupied" only for a verified latest result. The
-    // original mount still needs to prove its prior grant in manual control.
+    // Display loss on a new manual request needs Bridge's independent proof.
+    // A retry instead proves its original occupied grant in manual control.
     const eligible = resultRetry ? data.resultRequest === 'occupied' :
-      data.resultRequest === 'available' && !notices.length;
+      data.resultRequest === 'available' && (!notices.length || data.reportPrefixVerified === true);
     return eligible && data.continuation ? 'clear' : 'unverified';
   }
 
@@ -1503,8 +1508,8 @@ function createPanel(prefix = '') {
       const labels = suppressionLabels[operation], reason = reply?.reason;
       if (!result.isError && typeof reason === 'string' &&
           equalJson(reply, { version: 1, state: 'suppressed', reason }) && equalJson(body, reply)) {
-        if (operation === 'arm' && notice?.recover &&
-            ['ownerBusy', 'pendingInteraction', 'verificationPending'].includes(reason)) throw new Error(reason);
+        if (notice?.recover && ((operation === 'arm' && ['ownerBusy', 'pendingInteraction'].includes(reason)) ||
+            ((operation === 'arm' || operation === 'claim') && reason === 'verificationPending'))) throw new Error(reason);
         if (Object.hasOwn(labels, reason)) stopNotice(denied, labels[reason]);
       } else if (result.isError && record(reply?.error)) {
         const { code, message } = reply.error;
@@ -1707,6 +1712,16 @@ function createPanel(prefix = '') {
       noticeStatus = 'noticeGranted';
       await sendNotice(owner.ref, retry);
     } catch (error) {
+      if (notice === current && current.recover && controlStage === 'claiming' && error.message === 'verificationPending') {
+        controlStage = undefined;
+        const retries = current.claimRetries ?? 0;
+        if (noticeValid() && retries < retryDelays.length) {
+          current.claimRetries = retries + 1;
+          retryDelay = retryDelays[retries];
+          return;
+        }
+        return stopNotice('claimDenied');
+      }
       if (notice === current && current.recover && controlStage === 'arming' && noticeValid()) {
         controlStage = undefined;
         if (['ownerBusy', 'pendingInteraction'].includes(error.message)) {
@@ -1834,7 +1849,7 @@ function createPanel(prefix = '') {
     let deferred = false, followup;
     render();
     try {
-      const verifyTask = !!groupIndex || resultCheckUnverified || (!!task && !!notice?.recover);
+      let verifyTask = !!groupIndex || resultCheckUnverified || (!!task && !!notice?.recover);
       let prefixPosition = continuation && { cursor, continuation };
       let data, reportCheck;
       const read = position => {
@@ -1847,10 +1862,11 @@ function createPanel(prefix = '') {
       let readStart = Date.now(), readTick = performance.now();
       try { data = await read(prefixPosition); }
       catch (error) {
+        const terminalRead = !automatic && !notice && binding && view?.verified && terminal.has(view.status);
         if (firstAttempt) mountStage('first-read-failed');
         firstAttempt = false;
         if (closed || error.message !== 'continuationExpired' || !continuation ||
-            ((!notice?.recover || notice.grant) && (view?.status !== 'inProgress' || view?.terminalSeen)) ||
+            (!terminalRead && (!notice?.recover || notice.grant) && (view?.status !== 'inProgress' || view?.terminalSeen)) ||
             view?.notices.includes('conflictingStatus') ||
             view?.notices.includes('conflictingDuration')) throw error;
         const interruptedNetwork = network !== offlineGeneration || offline();
@@ -1858,6 +1874,7 @@ function createPanel(prefix = '') {
         // Re-read the original scope. The recovered position must independently
         // prove continuity before it can be used for report control.
         if (!notice?.recover && (!automatic || source !== 'initialRead' || notice?.lease || view?.notices.length || !noticeCanWait())) stopNotice();
+        if (terminalRead && task) verifyTask = true;
         prefixPosition = undefined;
         cursor = undefined;
         continuation = undefined;
@@ -1877,7 +1894,7 @@ function createPanel(prefix = '') {
       if (closed) return;
       if (!sameScope(data.scope) || (binding && (binding.expectedDeviceId !== data.deviceId ||
           binding.expectedAdmissionGeneration !== data.admissionGeneration)) ||
-          ((groupIndex || notice?.recover) && !equalJson(task, data.task))) {
+          ((verifyTask || notice?.recover) && !equalJson(task, data.task))) {
         if (firstAttempt) mountStage('first-read-failed');
         readFailure('scopeChanged');
       } else {

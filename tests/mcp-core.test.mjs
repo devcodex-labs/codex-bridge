@@ -1775,6 +1775,51 @@ test('AR01-R2 automatic terminal arm pending has bounded fresh reads and discard
   });
 });
 
+test('AR06 automatic claim resumes only after an explicit preflight-pending receipt', async t => {
+  for (const mode of ['verified', 'exhausted', 'timeout']) await t.test(mode, async t => {
+    const host = await mountProgress(t, recoveryOpening(), chatCapabilities, false, undefined, true);
+    await respondToCard(host, noticeFacts());
+    await respondToCard(host, recoveryArmed(host));
+    await noticeCycle(host, { status: 'completed', cursor: 'terminal-0' });
+    const first = latestRequest(host);
+    assert.equal(first.params.arguments.operation, 'claim');
+    const grant = request => resultGrant({ ...request.params.arguments, terminal: 'completed' });
+    const pending = controlReply({ version: 1, state: 'suppressed', reason: 'verificationPending' });
+    if (mode === 'timeout') {
+      host.expireTimer(25_000);
+      host.receive({ id: first.id, result: grant(first) });
+      await uiTick();
+      assert.equal(noticeCalls(host).length, 2);
+      assert.equal(host.timerCount(60_000), 0);
+      assert.equal(messagesSent(host).length, 0);
+      return;
+    }
+    await respondToCard(host, pending);
+    host.receive({ id: first.id, result: grant(first) });
+    const delays = mode === 'verified' ? [1_000] : [1_000, 3_000, 10_000];
+    for (const [index, delay] of delays.entries()) {
+      const cursor = 'terminal-' + (index + 1);
+      host.advanceTime(delay);
+      host.expireTimer(delay, delay === 1_000 ? 2 : 1);
+      assert.equal(latestRequest(host).params.name, 'codex_progress_read');
+      await respondToCard(host, noticeFacts({ status: 'completed', cursor }));
+      const next = latestRequest(host);
+      const { operation, cursor: checked, mountId, ref, lease, attemptId } = next.params.arguments;
+      const original = first.params.arguments;
+      assert.deepEqual({ operation, checked, mountId, ref, lease }, {
+        operation: 'claim', checked: cursor, mountId: original.mountId, ref: original.ref, lease: original.lease
+      });
+      assert.notEqual(attemptId, original.attemptId);
+      assert.equal(messagesSent(host).length, 0);
+      await respondToCard(host, mode === 'verified' ? grant(next) : pending);
+    }
+    if (mode === 'verified') await respondToCard(host, {});
+    assert.equal(noticeCalls(host).length, delays.length + 2);
+    assert.equal(host.timerCount(60_000), 0);
+    assert.equal(messagesSent(host).length, Number(mode === 'verified'));
+  });
+});
+
 test('AR01-R4 automatic report drains a gap and unread suffix after continuation expiry', async t => {
   for (const mode of ['verified', 'unproved', 'repeated cursor', 'read limit']) await t.test(mode, async t => {
     const host = await mountProgress(t, recoveryOpening(), chatCapabilities, false, undefined, true);
@@ -3206,6 +3251,18 @@ test('result click preserves manual reporting of verified failed and interrupted
   }
 });
 
+test('AR05 manual result accepts an independently verified display gap', async t => {
+  const opening = noticeFacts({ status: 'completed', notices: ['gap'], planStale: true });
+  const host = await openProgress(t, undefined, opening, chatCapabilities);
+  const sending = host.click('viewResult');
+  await confirmManualResultRead(host, 'completed', { notices: ['gap'], reportPrefixVerified: true });
+  assert.equal(manualCalls(host).length, 1);
+  assert.equal(latestRequest(host).method, 'ui/message');
+  await respondToCard(host, {});
+  await sending;
+  assert.equal(messagesSent(host).length, 1);
+});
+
 test('terminal result sends from two views require one grant and stay occupied on a new mount', async t => {
   for (const outcome of ['received', 'timeout', 'ambiguous refusal']) {
     const opening = noticeFacts({ status: 'completed' });
@@ -3391,6 +3448,36 @@ test('AR01 and AR03 original mount retries only a correlated refusal after a ver
   });
 });
 
+test('AR08 a second method-unavailable refusal leaves scoped read-only recovery', async t => {
+  const { host, grant } = await requestGrant(t);
+  await respondToCard(host, grant);
+  const rejectMethod = async () => {
+    const request = latestRequest(host);
+    assert.equal(request.method, 'ui/message');
+    host.receive({ id: request.id, error: { code: -32601, message: 'private host detail' } });
+    await uiTick();
+  };
+  await rejectMethod();
+  assert.equal(host.nodes.get('viewResult').hidden, false);
+  const retry = host.click('viewResult');
+  await confirmManualResultRead(host, 'completed', { reportClaimed: true, resultRequest: 'occupied', notices: ['gap'] });
+  const control = manualCalls(host)[0].params.arguments;
+  assert.equal(control.mountId, noticeCalls(host)[1].params.arguments.mountId);
+  assert.equal(control.retry.token, resultRetryToken);
+  await rejectMethod();
+  await retry;
+  assert.match(host.nodes.get('actionStatus').textContent, /消息方法不可用.*原对话只读核对/);
+  assert.equal(host.nodes.get('viewResult').hidden, true);
+  await host.click('viewResult');
+  const check = host.click('refresh');
+  assert.equal(latestRequest(host).params.name, 'codex_progress_read');
+  await respondToCard(host, noticeFacts({ status: 'completed', resultRequest: 'occupied', reportClaimed: true }));
+  await check;
+  assert.equal(host.nodes.get('viewResult').hidden, true);
+  assert.equal(messagesSent(host).length, 2);
+  assert.equal(manualCalls(host).length, 1);
+});
+
 test('bottom progress refresh sends one scoped read-only request while top and timer only read the card', async t => {
   const deviceId = 'a'.repeat(64), admissionGeneration = 'generation-original';
   const facts = progressResult({ deviceId, admissionGeneration });
@@ -3491,12 +3578,17 @@ test('bottom progress refresh fails closed without support, binding or valid car
     const host = await openProgress(t, undefined, progressResult({ ...scope, status: 'completed' }), supported);
     const refresh = host.click('refresh');
     host.receive({ id: host.sent.at(-1).message.id, result: reply });
+    const expired = reply.structuredContent?.error?.message === 'Progress continuation expired';
+    if (expired) {
+      await uiTick();
+      await respondToCard(host, reply);
+    }
     await refresh;
     assert.equal(host.nodes.get('messageRefresh').disabled, true);
     assert.equal(host.nodes.get('viewResult').hidden, true);
     await host.click('messageRefresh');
     await host.click('viewResult');
-    assert.deepEqual(host.sent.slice(2).map(({ message }) => message.method), ['tools/call', 'tools/call']);
+    assert.deepEqual(host.sent.slice(2).map(({ message }) => message.method), Array(expired ? 3 : 2).fill('tools/call'));
   }
 });
 
@@ -6683,7 +6775,6 @@ test('progress keeps scanning for a fourth-page terminal conflict and stops on w
 
 for (const evidence of [
   { status: 'unknown', terminalUnconfirmed: true, provisionalTerminal: 'completed' },
-  { status: 'completed' },
   { status: 'unknown', notices: ['conflictingStatus'] }
 ]) test('V4-R01 progress UI stops on an expired required checkpoint for ' +
     (evidence.provisionalTerminal ? 'provisional' : evidence.status), async t => {
@@ -6703,6 +6794,26 @@ for (const evidence of [
   assert.equal(host.sent.filter(({ message }) => message.method === 'tools/call').length, 2);
   assert.equal(host.nodes.get('refresh').disabled, true);
   assert.equal(host.timerCount(60000), 0);
+});
+
+test('AR07 manual terminal refresh recovers one expired checkpoint in the same scope', async t => {
+  const task = { projectId: 'fixture', taskKey: 'read-only', bindingRevision: 1 };
+  const facts = noticeFacts({ status: 'completed', task, resultRequest: 'occupied' });
+  const host = await openProgress(t, undefined, facts, chatCapabilities);
+  const refresh = host.click('refresh');
+  assert.equal(latestRequest(host).params.arguments.continuation, fixtureContinuation);
+  await respondToCard(host, { ...controlReply({ state: 'error', error: { code: 'scopeRejected',
+    message: 'Progress continuation expired' } }), isError: true });
+  const { name, arguments: args } = latestRequest(host).params;
+  assert.equal(name, 'codex_progress_read');
+  assert.deepEqual(JSON.parse(JSON.stringify(args)), { ...boundProgressScope, task, verifyTaskBinding: true });
+  await respondToCard(host, facts);
+  await refresh;
+  assert.equal(host.nodes.get('status').textContent, '已完成');
+  assert.equal(host.nodes.get('viewResult').hidden, true);
+  assert.equal(host.nodes.get('refresh').disabled, false);
+  assert.equal(messagesSent(host).length, 0);
+  assert.equal(noticeCalls(host).length, 0);
 });
 
 for (const automatic of [false, true]) {
