@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+## 1.2.1
+
+### Progress card recovery
+
+- Recover an eligible automatic report after the original card remounts. A new mount can take over after the prior hold expires, within the original signed deadline.
+- Use the Bridge's remaining hold and offer durations to schedule renewal on the card's monotonic clock. A different browser clock no longer prevents a valid registration.
+- Continue through signed event pages after an expired continuation. Require independent proof of event eviction before registering or claiming.
+- Recheck the same unused send permission after an interruption when complete command output was clipped for display. Keep a single send attempt and use read-only reconciliation for unknown outcomes.
+- In Ubuntu host checks, the foreground and two-page scenarios passed. The first remount check failed. Remount and two-page checks passed after refreshing the host's MCP tools. Forced disconnection was outside those checks. Delivery depends on the host.
+
 ## 1.2.0
 
 ### Session handoff and progress
