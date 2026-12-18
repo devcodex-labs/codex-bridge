@@ -4,9 +4,11 @@
 
 **Plan changes in ChatGPT. Build, review, and test them with Codex in your own repository.**
 
-Codex Bridge is an open-source collaboration tool that connects ChatGPT to native Codex sessions on your computer or server. Through a private MCP connection, ChatGPT can turn agreed requirements, project decisions, engineering preferences, and acceptance criteria into explicit tasks for Codex on a selected device, then review the actual results in the original conversation.
+Codex Bridge is an open-source collaboration tool that connects ChatGPT to native Codex sessions on your computer or server over a private MCP connection. Turn the requirements, project decisions, engineering preferences and acceptance criteria already agreed in ChatGPT into explicit tasks for Codex on a device you choose — without starting the project discussion over.
 
-The same approach also works for document processing, data analysis, business verification, and log investigation.
+Bridge keeps tasks tied to their device and native session, so you can follow progress, resume work and review execution evidence in the original conversation. Use separate sessions for development, independent review and verification when needed.
+
+The same approach also works for document processing, data analysis, business verification and log investigation. Before connecting, check the [workspace and Secure MCP Tunnel permissions](#requirements).
 
 ![ChatGPT organizes requirements and tasks. Independent private MCP connections and Codex Bridge manage native Codex sessions. Execution evidence from implementation, testing, independent review, functional checks, and other tasks returns to ChatGPT for review and follow-up decisions.](docs/assets/codex-bridge-development.svg)
 
@@ -15,19 +17,19 @@ The same approach also works for document processing, data analysis, business ve
 <a name="why-codex-bridge"></a>
 <a name="when-to-use-it"></a>
 
-## Already using Codex?
+<a name="already-using-codex"></a>
 
-I built Codex Bridge because I use ChatGPT to review requirements and make architectural trade-offs, and have accumulated project decisions and long-term engineering preferences there. Once a design is settled, I want Codex on a device I choose to inspect the repository, change code, and run tests without having to move to another conversation and explain the context, constraints, and acceptance criteria all over again. With Bridge, I can follow progress, address questions, and review execution evidence in the original conversation against the criteria we agreed on.
+## Why use Bridge if you already use Codex?
+
+I built Codex Bridge because I prefer to work through requirements and architectural trade-offs in ChatGPT, where I have accumulated project decisions and long-term engineering preferences. Once a design is settled, I want to put Codex to work in the actual repository, not move to another conversation and explain the same background and constraints all over again. I can then judge the results against the criteria we originally agreed on.
 
 **Project context and long-term memory.** When settings and context allow, [ChatGPT memory](https://help.openai.com/en/articles/8590148-memory-in-chatgpt) can reference relevant past preferences, while [Projects](https://help.openai.com/en/articles/10169521-projects-in-chatgpt) can provide project materials and previous discussions. [Local Codex clients](https://learn.chatgpt.com/docs/customization/memories) use a separate memory store and controls.
 
-Bridge does not directly access or synchronize ChatGPT memories, conversation history, or attachments. It passes only the requirements and applicable preferences that ChatGPT explicitly includes in the current task. Current explicit requirements take precedence over remembered preferences.
+Bridge does not directly access or synchronize ChatGPT memories, conversation history, or attachments. For context handoff, it passes only the relevant background, requirements and applicable preferences that ChatGPT explicitly includes in the current task. Current explicit requirements take precedence over remembered preferences.
 
 **Independent models and execution environments.** ChatGPT and Codex can use the same model when both clients support it, but their available context, tools, and execution environments differ. Model and reasoning settings can be selected independently. ([Official model documentation](https://learn.chatgpt.com/docs/whats-new/gpt-62-astra-sol) · [ChatGPT and Codex product experience](https://learn.chatgpt.com/docs/whats-new/chat-and-work))
 
-If Codex already covers your entire workflow from requirements discussion through implementation and acceptance, you do not need Bridge.
-
-**Codex Bridge is for users who have established their requirements in ChatGPT, want native Codex on a selected device to perform the work, and want to return to the original conversation to review and verify the results.**
+If your entire workflow from requirements to acceptance already takes place in Codex, use Codex directly. **Bridge is useful when you want to keep project decisions and acceptance in ChatGPT while native Codex carries out the work on your chosen device.**
 
 <a name="example-from-design-to-review"></a>
 <a name="example--check-a-change-against-the-original-requirements"></a>
@@ -61,7 +63,7 @@ For additional verification on another device or runtime environment, first conf
 | Website checks | Use the test environment configured with Chrome DevTools MCP to check guest checkout against our criteria. Record observed behavior and stop before placing an order. |
 | Log analysis | Read redacted server logs for the specified period. Rank endpoints by timeout count. Leave services running. |
 
-Codex uses the tools and permissions available on the device. If it needs an original file, provide an authorized path on that device.
+Codex uses the tools and permissions available on the device.
 
 <a name="how-it-fits-with-other-codex-tools"></a>
 <a name="how-it-works"></a>
@@ -74,7 +76,7 @@ Codex uses the tools and permissions available on the device. If it needs an ori
 | Codex Bridge | Device and directory, task and session bindings, progress, receipts and optional handoff summaries | Look up records on the original device and session. Give each new session its own instructions and acceptance criteria. |
 | Codex on your device | Native sessions, repository, dependencies, tools and command output | Compare the actual changes and test results with the requirements. Identify anything still unverified. |
 
-Bridge passes authorized task text and results over a private MCP connection. It does not fetch ChatGPT memory, sync conversations or copy attachments. If Codex needs an original file, provide an authorized path on the device. If only a filename or an old summary is available, check the source first.
+The private MCP connection carries authorized task text and execution results. It does not automatically transfer original materials (see [project context and memory](#why-codex-bridge)). If Codex needs an original file, provide an authorized path on the device. If only a filename or an old summary is available, check the source first.
 
 <a name="before-you-connect"></a>
 <a name="requirements"></a>
