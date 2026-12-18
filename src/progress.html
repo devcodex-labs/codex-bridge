@@ -312,19 +312,24 @@ function createPanel(prefix = '') {
     'messageRefreshArea', 'messageRefresh', 'messageRefreshLabel', 'messageRefreshStatus', 'noticeStatus', 'closePanel']
     .map(id => [id, getNode(id)]));
   const strings = {
-    noticeDisabled: ['Automatic reporting unavailable.', '自动汇报不可用。'],
+    noticeDisabled: ['Automatic reporting eligibility is unavailable on this card.', '此卡片没有可用的自动汇报资格。'],
     reportRequested: ['Report requested.', '已请求汇报'],
     reportWorking: ['Preparing report request…', '正在准备汇报请求…'],
     noticeAttempted: ['Requesting report…', '正在请求汇报…'],
-    noticeRejected: ['Report request rejected.', '汇报请求被拒绝。'],
+    noticeRejected: ['The host rejected the report request.', '宿主明确拒绝了汇报请求。'],
+    noticeMethodUnavailable: ['The host reported that messaging is unavailable.', '宿主明确返回消息方法不可用。'],
+    noticeParametersRejected: ['The host rejected the report message parameters.', '宿主明确拒绝了汇报消息参数。'],
+    noticeReceived: ['The host acknowledged the request. Check the original conversation for a reply.',
+      '宿主已确认收到请求，请在原对话查看是否有答复。'],
+    retryResult: ['Retry result request in chat', '在原对话重试请求结果'],
     noticeUnknown: ['Delivery unknown. Check without resending.', '送达状态未知，请只读核对。'],
     noticeWithheld: ['The card received permission. Verification after the interruption was unsuccessful. Check the result in the original conversation.',
       '自动汇报已获许可。中断后无法重新核实首次发送条件，请在原对话只读核对。'],
     resultClaimed: ['Report permission was claimed. Check the result in the original conversation.', '已领取发送许可，请在原对话核对结果。'],
-    resultOccupied: ['A result request may already have been sent. Check the original conversation without resending.',
-      '可能已请求汇报，请在原对话只读核对。'],
-    resultClaimUnknown: ['This page cannot verify the report status in other views. Check the original conversation without resending.',
-      '当前页面无法确认其他页面的汇报状态。请在原对话只读核对。'],
+    resultOccupied: ['The send permission is occupied. Check the original conversation without resending.',
+      '发送资格已被占用，请在原对话只读核对。'],
+    resultClaimUnknown: ['This card cannot verify the result scope or send permission. Check the original conversation without resending.',
+      '此卡片无法确认结果范围或发送资格，请在原对话只读核对。'],
     title: ['Task progress', '任务进度'],
     language: ['Language', '语言'], refresh: ['Report in chat', '在对话中汇报'],
     refreshCard: ['Refresh Progress', '刷新进度'],
@@ -889,10 +894,12 @@ function createPanel(prefix = '') {
   }
   function terminalReportStatus() {
     if (!view?.terminalSeen) return;
-    if (terminalRequestStatus) return terminalRequestStatus;
-    if (['noticeGranted', 'noticeAttempted', 'noticeReceived', 'noticeUnknown', 'noticeWithheld'].includes(noticeStatus)) return noticeStatus;
-    if (!resultRetry && reportClaimed) return 'resultClaimed';
+    if (terminalRequestStatus && !reportRefusals.has(terminalRequestStatus)) return terminalRequestStatus;
     if (claimUncertain || resultCheckUnverified) return 'resultClaimUnknown';
+    if (terminalRequestStatus) return terminalRequestStatus;
+    if (['noticeGranted', 'noticeAttempted', 'noticeReceived', 'noticeUnknown', 'noticeWithheld'].includes(noticeStatus) ||
+        reportRefusals.has(noticeStatus)) return noticeStatus;
+    if (reportClaimed) return 'resultClaimed';
     if (controlStage || (noticeCanWait() && view.verified)) return 'resultScheduled';
     if (!resultRetry && view.verified) {
       if (view.resultRequest === 'occupied') return 'resultOccupied';
@@ -907,7 +914,11 @@ function createPanel(prefix = '') {
     if (view.status === 'inProgress' && view.waiting) return ['refreshProgress', 'handlePending'];
     if (view.status === 'inProgress') return groupIndex ? ['refreshProgress'] : ['refreshProgress', 'supplement', 'interrupt'];
     if (!terminal.has(view.status)) return ['inspectFailure'];
-    const result = terminalReportStatus() ? [] : ['viewResult'];
+    const report = terminalReportStatus();
+    const retry = reportRefusals.has(report) && resultRetry && continuation &&
+      view.resultRequest === 'occupied' && !view.waiting && view.pendingApprovals === 0 &&
+      view.notices.every(code => code === 'gap' || code === 'eventTruncated');
+    const result = !report || retry ? ['viewResult'] : [];
     if (groupIndex) return result;
     if (view.status === 'completed' && view.plan?.some(step => step.status === 'pending') &&
         !view.planStale && !view.planPartial) result.push('nextStep');
@@ -921,8 +932,9 @@ function createPanel(prefix = '') {
   }
   const reportFeedback = {
     noticeGranted: 'reportWorking', resultScheduled: 'reportWorking',
-    noticeReceived: 'reportRequested', resultAccepted: 'reportRequested'
+    resultAccepted: 'noticeReceived'
   };
+  const reportRefusals = new Set(['noticeRejected', 'noticeMethodUnavailable', 'noticeParametersRejected']);
   function renderActions() {
     if (!actionNodes.actionArea) return;
     const actions = availableActions();
@@ -930,11 +942,10 @@ function createPanel(prefix = '') {
     if (!actions.includes('interrupt')) interruptArmed = false;
     if (!actions.includes('supplement')) supplementOpen = false;
     const report = terminalReportStatus();
-    const status = report === noticeStatus ? undefined : report;
+    const status = !terminalRequestStatus && report === noticeStatus ? undefined : report;
     const canReportManually = supported && actions.includes('viewResult');
-    const automaticFeedback = !terminalRequestStatus && (
-      ['noticeGranted', 'noticeAttempted', 'noticeReceived', 'noticeRejected', 'noticeUnknown', 'noticeWithheld'].includes(noticeStatus) ||
-      (noticeStatus === 'noticeDisabled' && canReportManually)) ? noticeStatus : undefined;
+    const automaticFeedback = !terminalRequestStatus && (report === noticeStatus ||
+      (!report && noticeStatus === 'noticeDisabled' && canReportManually)) ? noticeStatus : undefined;
     elements.noticeStatus.hidden = closed || !automaticFeedback;
     elements.noticeStatus.textContent = automaticFeedback ? label(reportFeedback[automaticFeedback] ?? automaticFeedback) : '';
     const acceptedWrite = actionStatus === 'actionAccepted' &&
@@ -946,7 +957,7 @@ function createPanel(prefix = '') {
     actionNodes.actionStatus.textContent = feedback ? label(reportFeedback[feedback] ?? feedback) : supported ? '' : label('actionFallback');
     for (const name of actionNames) {
       const button = actionNodes[name];
-      button.textContent = label(name);
+      button.textContent = label(name === 'viewResult' && resultRetry ? 'retryResult' : name);
       const visible = ['interruptConfirm', 'interruptCancel'].includes(name) ? interruptArmed :
         ['supplementSend', 'supplementCancel'].includes(name) ? supplementOpen :
         actions.includes(name) && (name !== 'supplement' || !supplementOpen) && (name !== 'interrupt' || !interruptArmed);
@@ -971,7 +982,8 @@ function createPanel(prefix = '') {
   const received = ack => record(ack) && Object.keys(ack).every(key => key === 'isError') &&
     (ack.isError === undefined || ack.isError === false);
   const refused = ack => equalJson(ack, { isError: true });
-  const refusalError = error => ['rpcUnavailable', 'rpcParameters'].includes(error.message);
+  const refusalLabel = error => error.message === 'rpcUnavailable' ? 'noticeMethodUnavailable' :
+    error.message === 'rpcParameters' ? 'noticeParametersRejected' : undefined;
   async function sendIntent(name, recovery = false) {
     if (recovery ? name !== 'inspect' || !canCheckInChat() :
         busy || closed || blocked || offline() || !canMessage || !messageScope || !messageScopeChecked ||
@@ -988,7 +1000,7 @@ function createPanel(prefix = '') {
       terminalRequestStatus = 'actionSending';
     }
     render();
-    let authorization;
+    let authorization, resultRefusal;
     try {
       if (resultRequest) {
         authorization = await checkResultBeforeSend();
@@ -1000,19 +1012,25 @@ function createPanel(prefix = '') {
       }
       const result = await noticeRequest('ui/message', conversationMessage(name, { text }));
       const rejected = resultRequest ? refused(result) : result?.isError === true;
-      if (resultRequest && rejected) resultRetry = authorization.retry;
+      if (resultRequest && rejected) {
+        resultRetry = authorization.retry;
+        resultRefusal = 'noticeRejected';
+      }
       actionStatus = rejected ? 'actionRejected' : received(result) ? 'actionAccepted' : 'actionUnknown';
       if (name === 'supplement' && actionStatus === 'actionAccepted') {
         supplementOpen = false;
         actionNodes.supplementText.value = '';
       }
     } catch (error) {
-      if (resultRequest && refusalError(error)) resultRetry = authorization?.retry;
-      actionStatus = (refusalError(error) || (!resultRequest && error.message === 'hostUnavailable')) ? 'actionRejected' : 'actionUnknown';
+      const refusal = refusalLabel(error);
+      if (resultRequest && refusal) {
+        resultRetry = authorization?.retry;
+        resultRefusal = refusal;
+      }
+      actionStatus = (refusal || (!resultRequest && error.message === 'hostUnavailable')) ? 'actionRejected' : 'actionUnknown';
     } finally {
       if (resultRequest) terminalRequestStatus = actionStatus === 'actionAccepted' ? 'resultAccepted' :
-        actionStatus === 'actionUnknown' ? 'actionUnknown' :
-        actionStatus === 'actionRejected' && !resultRetry ? 'resultOccupied' : undefined;
+        actionStatus === 'actionUnknown' ? 'actionUnknown' : resultRefusal;
       busy = false;
       if (!closed) {
         render();
@@ -1342,8 +1360,11 @@ function createPanel(prefix = '') {
     if (notices.some(code => code !== 'gap' && code !== 'eventTruncated')) return 'unverified';
     if (data.reportClaimed === true && !resultRetry) return 'claimed';
     if (data.resultRequest === 'occupied' && !resultRetry) return 'occupied';
-    return notices.length || !data.continuation ||
-      !(data.resultRequest === 'available' || (data.resultRequest === 'occupied' && resultRetry)) ? 'unverified' : 'clear';
+    // Bridge projects "occupied" only for a verified latest result. The
+    // original mount still needs to prove its prior grant in manual control.
+    const eligible = resultRetry ? data.resultRequest === 'occupied' :
+      data.resultRequest === 'available' && !notices.length;
+    return eligible && data.continuation ? 'clear' : 'unverified';
   }
 
   async function checkResultBeforeSend() {
@@ -1351,6 +1372,7 @@ function createPanel(prefix = '') {
     resultCheckUnverified = true;
     const current = () => !closed && !blocked && !offline() && generation === visibilityChange;
     try {
+      if (resultRetry && !continuation) return;
       const data = await readSnapshot(continuation && { cursor, continuation }, true);
       if (!current() || !withinRequestTime(start, tick)) return;
       const state = resultReadState(data);
@@ -1366,9 +1388,11 @@ function createPanel(prefix = '') {
       }
       const expected = { version: 1, mountId, attemptId, terminal, state: 'granted' };
       resultCheckUnverified = true;
+      // A lost control reply may have consumed the previous permission.
+      resultRetry = undefined;
       const result = await noticeRequest('tools/call', { name: 'codex_progress_report', arguments: {
         ...scope, ...binding, ...(task && { task }), version: 1, mountId, attemptId, terminal, operation: 'manual',
-        cursor: data.cursor, continuation: data.continuation, ...(resultRetry && { retry })
+        cursor: data.cursor, continuation: data.continuation, ...(retry.token && { retry })
       } });
       if (!current()) return;
       const { reply, body } = controlPayload(result);
@@ -1399,14 +1423,19 @@ function createPanel(prefix = '') {
     if (!uuid(ref) || !equalJson(data.report, { version: 1, ref })) return;
     if (!record(offer) || !equalJson(offer, { version: 1, ref, offer: offer.offer }) ||
         typeof offer.offer !== 'string' || !/^\d{13}\.[A-Za-z0-9_-]{43}$/.test(offer.offer)) return;
-    if (!messageScope || registrationBlocker(data) || !canMessage) return;
+    const blocker = registrationBlocker(data);
+    const recovery = meta['codexBridge/reportRecovery'] === true;
+    const unreadOffer = recovery && blocker === 'eventMore' &&
+      data.notices.every(code => ['gap', 'eventTruncated', 'eventMore'].includes(code));
+    if (!messageScope || (blocker && !unreadOffer) || !canMessage) return;
     const mountId = window.crypto?.randomUUID?.();
     if (!uuid(mountId)) return;
     const expires = Number(offer.offer.slice(0, 13));
-    recoverReport = meta['codexBridge/reportRecovery'] === true;
+    recoverReport = recovery;
     const relativeHold = recoverReport && meta['codexBridge/reportRelativeHold'] === true;
     if (!relativeHold && Date.now() >= expires) return;
-    notice = { owner: { version: 1, ref, mountId }, offer: offer.offer, expires, recover: recoverReport, relativeHold, armRetries: 0 };
+    notice = { owner: { version: 1, ref, mountId }, offer: offer.offer, expires, recover: recoverReport, relativeHold, armRetries: 0,
+      unreadOffer, prefixPending: unreadOffer && data.notices.includes('gap') };
     noticeStatus = 'noticeChecking';
   }
   function stopNotice(...detail) {
@@ -1502,8 +1531,9 @@ function createPanel(prefix = '') {
       noticeStatus = rejected ? 'noticeRejected' :
         received(ack) ? 'noticeReceived' : 'noticeUnknown';
     } catch (error) {
-      if (refusalError(error)) resultRetry = retry;
-      noticeStatus = refusalError(error) ? 'noticeRejected' : 'noticeUnknown';
+      const refusal = refusalLabel(error);
+      if (refusal) resultRetry = retry;
+      noticeStatus = refusal ?? 'noticeUnknown';
     }
   }
   async function checkNotice(data, automatic, generation, started, previousCursor, recheckPrefix) {
@@ -1542,8 +1572,8 @@ function createPanel(prefix = '') {
       return;
     }
     if (data.notices?.includes('eventMore')) {
-      // A signed unread suffix can preserve permission for another read.
-      // An unarmed offer needs separate gap proof, which Bridge withholds here.
+      // These positions can only advance reads. Registration requires a
+      // drained suffix and independent proof for any observed gap.
       const allowed = initial && !current.recover ? ['eventMore'] : ['gap', 'eventTruncated', 'eventMore'];
       if (data.notices.some(code => !allowed.includes(code)) || conflicting || actionConflict() ||
           !messageScope || !messageScopeChecked || !continuation) return stopNotice();
@@ -1560,7 +1590,9 @@ function createPanel(prefix = '') {
       }
       if (initial && (data.nativeError || data.nativeErrorDetails) &&
           !(data.terminalUnconfirmed === true && data.provisionalTerminal === 'failed')) return stopNotice();
-      if (!initial || !automatic || !uninterrupted() || current.rolloverChecked) return;
+      if (!initial || !automatic || !uninterrupted()) return;
+      if (current.unreadOffer) return terminalCheckDelay;
+      if (current.rolloverChecked) return;
       current.rolloverChecked = true;
       return terminalCheckDelay;
     }
@@ -1662,6 +1694,7 @@ function createPanel(prefix = '') {
       const start = Date.now(), tick = performance.now();
       const meta = await control('claim', { attemptId, lease: current.lease, cursor, continuation }, expected);
       reportClaimed = true;
+      view.resultRequest = 'occupied';
       const retry = retryReceipt(meta, expected);
       if (current.recover) current.grant = { expected, retry, start, tick };
       controlStage = undefined;

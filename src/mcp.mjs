@@ -40,6 +40,7 @@ const progressV10 = 'ui://codex-bridge/progress-v10.html';
 const progressV11 = 'ui://codex-bridge/progress-v11.html';
 const progressV12 = 'ui://codex-bridge/progress-v12.html';
 const progressV13 = 'ui://codex-bridge/progress-v13.html';
+const progressV14 = 'ui://codex-bridge/progress-v14.html';
 const reportVersion = { version: z.literal(1) };
 const reportRef = { ...reportVersion, ref: z.uuidv4() };
 const reportScope = { ...progressScope, expectedDeviceId: deviceIdentifier, expectedAdmissionGeneration: id,
@@ -301,7 +302,8 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
       }));
     }
     if (grouped) for (const [name, uri] of [
-      ['codex-progress-card-v11', progressV11], ['codex-progress-card-v12', progressV12], ['codex-progress-card-v13', progressV13]
+      ['codex-progress-card-v11', progressV11], ['codex-progress-card-v12', progressV12],
+      ['codex-progress-card-v13', progressV13], ['codex-progress-card-v14', progressV14]
     ]) {
       mcp.registerResource(name, uri, { mimeType: appMimeType }, async () => ({
         contents: [{ uri, mimeType: appMimeType, text: grouped }]
@@ -340,7 +342,7 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
         stepEvidence + ' Refresh an existing card with codex_progress_read. The bottom message refresh is read-only text; it never calls this tool.',
         z.strictObject({ ...progressOpenFields,
           ...(grouped && { additionalTurns: z.array(additionalProgressTurn).length(1).optional() }) },
-          { error: 'Invalid progress fields' }), { ui: { resourceUri: grouped ? progressV13 : progressV10 } }],
+          { error: 'Invalid progress fields' }), { ui: { resourceUri: grouped ? progressV14 : progressV10 } }],
       ['codex_progress_read', 'progress', true,
         'Read a bounded snapshot for the exact native Turn without opening a card or dispatching work. ' + turnTiming + ' ' +
         overallGuidance + 'For an automatic card decision verify activeTurnVerified: true on the exact original Connector, epoch, Thread, Turn, device and admission. Use scoped text if evidence is missing. This fact is separate from acceptance and pending native requests. Event reads do not long-poll. ' +

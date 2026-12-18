@@ -1397,9 +1397,9 @@ test('collaboration rules are a scoped local SDK read with the full initializati
   // Pin the complete public text to this revision, independently of the response digest.
   assert.equal(instructions.match(/Before ending each reply,/g)?.length, 1);
   assert.equal(reply.structuredContent.result.rules.match(/Before ending each reply,/g)?.length, 1);
-  assert.equal(Buffer.byteLength(instructions, 'utf8'), 47101);
-  assert.equal(digest, '2038a5cf127daf1ff3b90bf2f56ff0da8b0669659842ce8235ba53993f5ff07d');
-  const expected = { epoch: before.epoch, state: 'ok', result: { revision: '22', digest, rules: instructions } };
+  assert.equal(Buffer.byteLength(instructions, 'utf8'), 47106);
+  assert.equal(digest, 'c696c25db2383c8dc03b55ad269340ce9ccf609f12eb3b184e59bd55f575c93c');
+  const expected = { epoch: before.epoch, state: 'ok', result: { revision: '23', digest, rules: instructions } };
   assert.deepEqual(reply.structuredContent, expected);
   assert.deepEqual(JSON.parse(reply.content[0].text), expected);
   assert.deepEqual((await query({ ...scope, params: {} })).structuredContent, expected);
@@ -1590,7 +1590,7 @@ test('full MCP discovery retains tools and advertises the current progress and a
   assert.deepEqual(resources.map(resource => resource.uri).sort(),
     ['approval-v4', 'approval-v5', 'approval-v6', 'approval-v7', 'approval-v8', 'progress', 'progress-v2', 'progress-v3', 'progress-v4',
       'progress-v5', 'progress-v6', 'progress-v7', 'progress-v8', 'progress-v9', 'progress-v10', 'progress-v11', 'progress-v12',
-      'progress-v13', 'thread-admissions', 'thread-admissions-v2', 'thread-admissions-v3', 'thread-admissions-v4']
+      'progress-v13', 'progress-v14', 'thread-admissions', 'thread-admissions-v2', 'thread-admissions-v3', 'thread-admissions-v4']
       .map(name => 'ui://codex-bridge/' + name + '.html').sort());
   const appOnly = tools.filter(tool => tool._meta?.ui?.visibility?.join() === 'app');
   assert.deepEqual(appOnly.map(tool => tool.name).sort(), [
@@ -1602,7 +1602,7 @@ test('full MCP discovery retains tools and advertises the current progress and a
   }
 });
 
-async function reportFixture(t, task, api = protocol, createPageSession) {
+async function reportFixture(t, task, api = protocol, createPageSession, beforeOpen) {
   const deviceId = 'a'.repeat(64);
   const extra = ['item/agentMessage/delta', 'turn/plan/updated'];
   const f = await fixture(t, { deviceId, createPageSession, nativeProtocol: { ...api, events: [...api.events, ...extra],
@@ -1619,6 +1619,7 @@ async function reportFixture(t, task, api = protocol, createPageSession) {
   const handoffs = { read: async () => ({ state: 'notFound' }), discover() {}, save() {}, progress() {} };
   const sdk = await progressSdk(t, bridge, undefined, registry, handoffs);
   const open = () => sdk.open({ ...scope, autoReport: { version: 1 } });
+  beforeOpen?.({ connection, scope });
   const initial = await open();
   const { report } = initial.structuredContent;
   assert.equal(report.version, 1);
@@ -1643,7 +1644,7 @@ async function reportFixture(t, task, api = protocol, createPageSession) {
     return { ...owner, operation: 'claim', attemptId: randomUUID(), lease, ...progressPosition(end) };
   };
   const check = async () => (await sdk.read({ ...scope, reportCheck: report })).structuredContent.reportCheck;
-  return { ...f, sdk, scope, arm, finish, open, check, startTurn, binding, handoffs };
+  return { ...f, sdk, scope, arm, finish, open, check, startTurn, binding, handoffs, initial };
 }
 
 test('manual and automatic terminal reports share one scoped permission before asynchronous validation', async t => {
@@ -2279,6 +2280,184 @@ function rollReportWindow({ connection, scope }) {
   for (let i = 0; i < 270; i++) connection.emit('notification', { method: 'item/agentMessage/delta',
     params: { threadId, turnId, itemId: 'output', delta: 'a' } });
 }
+
+function reportCommandBurst({ connection, scope }, count, bytes) {
+  for (let i = 0; i < count; i++) connection.emit('notification', { method: 'item/completed', params: {
+    ...scope, item: { type: 'commandExecution', id: 'burst-' + bytes + '-' + i, status: 'completed',
+      exitCode: 0, aggregatedOutput: 'x'.repeat(bytes) }
+  } });
+}
+
+test('AR01 manual control rechecks the original permit across verified clipping, eviction and real loss', async t => {
+  for (const mode of ['clipping', 'eviction', 'unknown prefix']) await t.test(mode, async t => {
+    const f = await reportFixture(t);
+    const { sdk, scope, arm, finish, bridge } = f;
+    const claim = await finish(await sdk.report(arm));
+    const grant = await sdk.report(claim);
+    assert.equal(grant.structuredContent.state, 'granted');
+    const { mountId, attemptId, token } = grant._meta['codexBridge/resultRetry'];
+    if (mode === 'clipping') reportCommandBurst(f, 1, 29_700);
+    else rollReportWindow(f);
+    if (mode === 'unknown prefix') bridge.events.append({ method: 'bridge/eventGap', params: scope }, { gap: true });
+    const { version, ref } = grant.structuredContent;
+    const terminal = (await sdk.read({ ...scope, ...progressPosition(claim), reportCheck: { version, ref } })).structuredContent;
+    assert.ok(terminal.notices.includes('gap'));
+    assert.equal(terminal.notices.includes('eventTruncated'), mode === 'clipping');
+    const manual = { ...scope, ...progressPosition(terminal), version, terminal: 'completed', operation: 'manual',
+      mountId, attemptId: randomUUID(), retry: { attemptId, token } };
+    assert.equal(terminal.resultRequest, mode === 'unknown prefix' ? 'unavailable' : 'occupied');
+    const { retry, ...withoutReceipt } = manual;
+    const expected = mode === 'unknown prefix' ? 'unverifiedTerminal' : 'alreadyClaimed';
+    assert.equal((await sdk.report(withoutReceipt)).structuredContent.reason, expected);
+    assert.equal((await sdk.report({ ...manual, mountId: randomUUID() })).structuredContent.reason, expected);
+    assert.equal((await sdk.report({ ...manual, retry: { ...retry, token: 'a'.repeat(43) } })).structuredContent.reason, expected);
+    if (mode !== 'unknown prefix') {
+      const blocked = t.mock.method(bridge.pending, 'hasOutstanding', () => true);
+      assert.equal((await sdk.report(manual)).structuredContent.reason, 'pendingInteraction');
+      blocked.mock.restore();
+    }
+    const result = await sdk.report(manual);
+    assert.equal(result.structuredContent.state, mode === 'unknown prefix' ? 'suppressed' : 'granted');
+    assert.equal((await sdk.report({ ...manual, attemptId: randomUUID() })).structuredContent.reason, expected);
+    assert.equal((await sdk.report(claim)).structuredContent.reason, 'alreadyClaimed');
+  });
+});
+
+test('AR02 first running open keeps a read-only offer through bounded output pages', async t => {
+  for (const [mode, count] of [['unread', 6], ['clipped', 6], ['evicted', 18]]) {
+    await t.test(mode, async t => {
+      const f = await reportFixture(t, undefined, undefined, undefined, setup => {
+        if (mode === 'clipped') reportCommandBurst(setup, 1, 29_700);
+        reportCommandBurst(setup, count, 16_000);
+      });
+      const { initial, arm, sdk, scope, connection, open } = f;
+      const complete = () => {
+        connection.threads.get(scope.threadId).turns = [{ id: scope.turnId, status: 'completed', items: [] }];
+        connection.complete(scope.threadId, scope.turnId);
+      };
+      const first = initial.structuredContent;
+      const reportCheck = { version: 1, ref: arm.ref };
+      const next = async position => (await sdk.read({ ...scope, reportCheck, ...progressPosition(position) })).structuredContent;
+      const register = (position, extra) => sdk.report({ ...arm, recover: true, ...progressPosition(position), ...extra });
+      assert.equal(first.activeTurnVerified, true);
+      assert.ok(first.notices.includes('eventMore'));
+      assert.equal(first.notices.includes('gap'), mode !== 'unread');
+      assert.equal(first.notices.includes('eventTruncated'), mode === 'clipped');
+      assert.equal(first.reportPrefixVerified, undefined);
+      assert.equal(first.autoReportRequested, undefined);
+      assert.equal((await sdk.report(arm)).structuredContent.reason, 'notEligible');
+      assert.equal((await register(first)).structuredContent.reason, 'notEligible');
+      if (mode === 'evicted') {
+        complete();
+        assert.equal((await open()).structuredContent.report, undefined);
+        assert.equal((await register(first)).structuredContent.state, 'suppressed');
+      }
+      let end = first, reads = 0;
+      while (end.notices.includes('eventMore') && reads++ < 8) {
+        end = await next(end);
+        assert.equal(end.report, undefined);
+        if (end.notices.includes('eventMore')) {
+          assert.equal(end.reportPrefixVerified, undefined);
+          assert.equal((await register(end)).structuredContent.state, 'suppressed');
+        }
+      }
+      assert.ok(reads > 0 && reads <= 8);
+      assert.equal(end.terminalUnconfirmed, undefined);
+      assert.equal(end.reportPrefixVerified, mode !== 'unread' ? true : undefined);
+      assert.equal((await register(end, { expectedAdmissionGeneration: 'later' })).structuredContent.error.code, 'scopeRejected');
+      assert.equal((await register(end, { continuation: first.continuation })).structuredContent.error.code, 'scopeRejected');
+
+      const pending = t.mock.method(f.bridge.pending, 'hasOutstanding', () => true);
+      assert.equal((await register(end)).structuredContent.reason, 'pendingInteraction');
+      pending.mock.restore();
+      const armed = await register(end);
+      assert.equal(armed.structuredContent.state, 'armed');
+      assert.equal((await register(end, { mountId: randomUUID() })).structuredContent.reason, 'ownerBusy');
+      const { lease } = armed._meta['codexBridge/reportLease'];
+      const claim = position => sdk.report({ ...scope, ...reportCheck, ...progressPosition(position),
+        mountId: arm.mountId, attemptId: randomUUID(), operation: 'claim', lease });
+      if (mode !== 'evicted') complete();
+      const terminal = await next(end);
+      assert.equal(terminal.status, 'completed');
+      assert.equal((await claim(terminal)).structuredContent.state, 'granted');
+      assert.equal((await claim(terminal)).structuredContent.reason, 'alreadyClaimed');
+      assert.equal((await next(terminal)).reportCheck.state, 'claimed');
+      assert.deepEqual(connection.sent, []);
+    });
+  }
+});
+
+test('AR02 unread opening excludes real loss and rejects stale positions, pending requests and expired offers', async t => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  for (const mode of ['lost', 'pending', 'stale', 'expired']) await t.test(mode, async t => {
+    const f = await reportFixture(t);
+    const { bridge, sdk, scope, open, connection } = f;
+    if (mode === 'lost') bridge.events.append({ method: 'bridge/eventGap', params: scope }, { gap: true });
+    if (mode === 'pending') t.mock.method(bridge.pending, 'hasOutstanding', () => true);
+    reportCommandBurst(f, 18, 16_000);
+    const opening = await open();
+    let page = opening.structuredContent;
+    assert.ok(page.notices.includes('eventMore'));
+    if (mode === 'lost' || mode === 'pending') {
+      assert.equal(page.autoReportRequested, true);
+      assert.equal(page.report, undefined);
+      assert.equal(opening._meta?.['codexBridge/reportOffer'], undefined);
+      return;
+    }
+    const offer = opening._meta['codexBridge/reportOffer'];
+    for (let reads = 0; reads < 8 && page.notices.includes('eventMore'); reads++) {
+      page = (await sdk.read({ ...scope, reportCheck: { version: 1, ref: offer.ref },
+        ...progressPosition(page) })).structuredContent;
+    }
+    assert.equal(page.reportPrefixVerified, true);
+    if (mode === 'stale') connection.emit('notification', { method: 'turn/plan/updated',
+      params: { ...scope, plan: [{ step: 'New event', status: 'inProgress' }] } });
+    else now += 86_400_000;
+    const denied = await sdk.report({ ...scope, ...offer, ...progressPosition(page), operation: 'arm',
+      recover: true, mountId: randomUUID() });
+    assert.equal(denied.structuredContent.reason, mode === 'stale' ? 'verificationPending' : 'expired');
+    assert.equal(denied._meta?.['codexBridge/reportLease'], undefined);
+  });
+});
+
+test('AR02 a new event after the opening window read requires a newer signed position', async t => {
+  const { bridge, sdk, scope, connection, open } = await reportFixture(t);
+  const receive = bridge.receive.bind(bridge);
+  const intercept = t.mock.method(bridge, 'receive', async args => {
+    const page = await receive(args);
+    assert.equal(page.hasMore, false);
+    connection.emit('notification', { method: 'turn/plan/updated',
+      params: { ...scope, plan: [{ step: 'Arrived during open', status: 'inProgress' }] } });
+    return page;
+  });
+  const result = await open();
+  intercept.mock.restore();
+  const first = result.structuredContent;
+  assert.deepEqual(first.notices, ['eventMore']);
+  const offer = result._meta['codexBridge/reportOffer'];
+  assert.equal(first.report.ref, offer.ref);
+  const arm = { ...scope, ...offer, recover: true, operation: 'arm', mountId: randomUUID() };
+  assert.equal((await sdk.report({ ...arm, ...progressPosition(first) })).structuredContent.reason, 'verificationPending');
+  const latest = (await sdk.read({ ...scope, ...progressPosition(first) })).structuredContent;
+  assert.deepEqual(latest.notices, []);
+  assert.notEqual(latest.cursor, first.cursor);
+  assert.equal((await sdk.report({ ...arm, ...progressPosition(latest) })).structuredContent.state, 'armed');
+});
+
+test('AR02 a clean original offer still reports after twelve complete large command outputs', async t => {
+  const f = await reportFixture(t);
+  const { initial, sdk, scope, arm, finish } = f;
+  assert.deepEqual(initial.structuredContent.notices, []);
+  reportCommandBurst(f, 12, 29_700);
+  const active = (await sdk.read({ ...scope, ...progressPosition(initial.structuredContent) })).structuredContent;
+  assert.deepEqual(active.notices, ['gap', 'eventTruncated']);
+  assert.equal(active.reportPrefixVerified, true);
+  const armed = await sdk.report({ ...arm, recover: true, ...progressPosition(active) });
+  const claim = await finish(armed);
+  assert.equal((await sdk.report(claim)).structuredContent.state, 'granted');
+  assert.equal((await sdk.report(claim)).structuredContent.reason, 'alreadyClaimed');
+});
 
 test('v2 request intent distinguishes identical gaps without exposing an offer or registering', async t => {
   const f = await reportFixture(t);

@@ -1402,25 +1402,30 @@ export class Bridge {
     const t = this.#threads.get(threadId), r = t?.report;
     const fallback = reportCheck ? { reportCheck: { ...reportCheck, state: 'unverified' } } : {};
     if (!r || r.turnId !== turnId || view.state !== 'ready' || view.terminalUnconfirmed ||
-        view.notices.some(code => ['threadFault', 'eventMore', 'conflictingStatus', 'conflictingDuration'].includes(code))) return fallback;
+        view.notices.some(code => ['threadFault', 'conflictingStatus', 'conflictingDuration'].includes(code))) return fallback;
+    const unread = view.notices.includes('eventMore');
+    if (unread && reportCheck) return fallback;
     const context = this.#reportScope(args, t);
     if (!Object.values(context.scope).every(value =>
       /^[A-Za-z0-9][A-Za-z0-9._-]{0,511}$/.test(value) && this.sanitize(value) === value)) return fallback;
-    if (!matches || r.fault || t.starting || this.#reportPending(threadId) ||
-        this.events.reportPrefix(threadId, turnId) === 'unknown') return fallback;
+    const prefix = this.events.reportPrefix(threadId, turnId);
+    if (!matches || r.fault || t.starting || this.#reportPending(threadId) || prefix === 'unknown') return fallback;
     if (reportCheck) {
       return r.state === 'claimed' && r.ref === reportCheck.ref && r.tag === context.tag &&
         this.#reportTerminal(t, r) && view.status === r.terminal
         ? { reportCheck: { ...reportCheck, state: 'claimed' } } : fallback;
     }
-    if (r.state === 'claimed' && r.tag === context.tag && this.#reportTerminal(t, r) && view.status === r.terminal) {
+    if (!unread && r.state === 'claimed' && r.tag === context.tag && this.#reportTerminal(t, r) && view.status === r.terminal) {
       // A remount may suppress duplicate result requests. It gains no ref, lease or send authority.
       return { claimed: true };
     }
     if (r.state !== 'eligible' || r.registration || !view.activeTurnVerified || !view.continuation || view.nativeError || view.nativeErrorDetails ||
-        !this.#activeTurn(threadId, t, turnId)) return fallback;
-    if (view.notices.length && !view.reportPrefixVerified) return fallback;
-    return { offer: this.#offers.issue(r.source, context) };
+        view.waiting || view.pendingApprovals !== 0 || !this.#activeTurn(threadId, t, turnId)) return fallback;
+    if (unread) {
+      if (view.notices.some(code => !['eventMore', 'gap', 'eventTruncated'].includes(code)) ||
+          (view.notices.includes('gap') && prefix !== 'evicted' && !view.notices.includes('eventTruncated'))) return fallback;
+    } else if (view.notices.length && !view.reportPrefixVerified) return fallback;
+    return { offer: this.#offers.issue(r.source, context, unread) };
   }
   #reportSlot() {
     let used = 0;
@@ -1433,6 +1438,10 @@ export class Bridge {
     }
     return used < reportBudget;
   }
+  #reportAtTail({ epoch, threadId }, checkpoint) {
+    const page = this.events.read({ epoch, threadId, cursor: checkpoint.eventCursor, detail: 'all', limit: 1 });
+    return !page.gap && !page.hasMore && !page.messages.length && page.nextCursor === checkpoint.eventCursor;
+  }
   async #latestReportTerminal(args, context, r, requiresOwner = false) {
     const { epoch, threadId, turnId, continuation, cursor } = args;
     const checkpoint = this.#progressContinuations.open(continuation, context.scope, cursor);
@@ -1441,8 +1450,7 @@ export class Bridge {
     if ((requiresOwner && checkpoint.reportMount !== r.mountId) || end?.status !== r.terminal ||
         (end.status === 'completed' && (end.error || checkpoint.nativeErrorDetails)) ||
         checkpoint.provisional || checkpoint.conflict || checkpoint.nativeError || checkpoint.durationConflict || checkpoint.rpcId) return false;
-    const page = this.events.read({ epoch, threadId, cursor: checkpoint.eventCursor, detail: 'all', limit: 1 });
-    if (page.gap || page.hasMore || page.messages.length || page.nextCursor !== checkpoint.eventCursor) return false;
+    if (!this.#reportAtTail({ epoch, threadId }, checkpoint)) return false;
     const method = 'thread/turns/list', fields = this.protocol.fields.get(method);
     if (!this.boundary.methods.includes(method) || !fields?.has('limit') || !fields.has('sortDirection')) return false;
     const params = { threadId, limit: 1, sortDirection: 'desc', ...(fields.has('itemsView') && { itemsView: 'summary' }) };
@@ -1528,11 +1536,14 @@ export class Bridge {
     if (operation === 'verifyGrant') return this.#verifyReportGrant(args, stores, t, context, r, resultTurn);
     if (r.state === 'claimed' || (r.state === 'checking' && (!arm || !args.recover))) return suppress('alreadyClaimed');
     if (resultTurn.permit && r.state !== 'checking') return suppress('alreadyClaimed');
-    let permit, checkpoint, registration;
+    let permit, checkpoint, registration, unreadOffer;
     if (arm) {
-      const expires = this.#offers.verify(r.source, context, ref, args.offer);
-      if (!expires) throw scopeError('Invalid automatic report offer');
+      const offer = this.#offers.verify(r.source, context, ref, args.offer);
+      if (!offer) throw scopeError('Invalid automatic report offer');
+      const { expires, unread } = offer;
+      unreadOffer = unread;
       if (expires <= Date.now()) return suppress('expired');
+      if (unreadOffer && (!args.recover || !args.continuation)) return suppress('notEligible');
       const sameOffer = owner => owner.ref === ref && owner.tag === context.tag && owner.deadline === expires;
       if (r.state === 'checking') {
         return suppress(r.holdUntil && sameOffer(r) && r.mountId !== mountId && !r.retired?.has(mountId)
@@ -1553,6 +1564,7 @@ export class Bridge {
             (!r.terminal && (checkpoint.nativeError || checkpoint.nativeErrorDetails || checkpoint.terminal)))) {
           return suppress('notEligible');
         }
+        if (unreadOffer && !this.#reportAtTail(args, checkpoint)) return suppress('verificationPending');
       }
       if (!this.#activeTurn(threadId, t, turnId) && !checkpoint) return suppress('unverifiedTerminal');
       if (!r.deadline && !this.#reportSlot()) return suppress('unavailable');
@@ -1607,6 +1619,7 @@ export class Bridge {
             this.events.reportPrefix(threadId, turnId) === 'unknown') return suppress('notEligible');
         if (args.recover && !position &&
             !this.#progressContinuations.open(args.continuation, context.scope, args.cursor)) return suppress('notEligible');
+        if (unreadOffer && !position && !this.#reportAtTail(args, checkpoint)) return suppress('verificationPending');
         if (verification === 'pending') return suppress('verificationPending');
         const lease = args.recover ? this.#offers.lease(args.offer, mountId) : randomBytes(32).toString('base64url');
         const holdUntil = args.recover ? Math.min(deadline, now + reportHoldMs) : undefined;
@@ -1825,8 +1838,9 @@ export class Bridge {
     const checkRef = reportRequest?.args.reportCheck?.ref;
     const sameReport = !!checkRef && r?.ref === checkRef && r.tag === taskTag;
     // A read which drained the unread suffix may have a clean local window.
-    // Require explicit report reconciliation and the independent eviction witness.
-    const drainedPrefix = gapOnly && resume && checkRef && reportPrefix === 'evicted' &&
+    // Reconciliation still requires an independent witness for eviction or clipping.
+    const safeDisplayLoss = reportPrefix === 'intact' && (view.notices.includes('eventTruncated') || resume?.reportClipped);
+    const drainedPrefix = gapOnly && resume && checkRef && (reportPrefix === 'evicted' || safeDisplayLoss) &&
       (r?.state === 'eligible' || sameReport);
     const permit = admission.resultTurn?.permit;
     const activeGrant = r?.state === 'claimed' && sameReport && r.grantUntil > Date.now() &&
@@ -1835,7 +1849,7 @@ export class Bridge {
       (r.state === 'eligible' || (r.state === 'armed' && r.holdUntil && r.tag === taskTag) || activeGrant);
     if ((prefix || drainedPrefix) && reportMatches && (activeTurnVerified || verifiedReportTerminal) &&
         eventTail === this.events.lastSequence(threadId) &&
-        (reportPrefix === 'evicted' || (reportPrefix === 'intact' && view.notices.includes('eventTruncated'))) &&
+        (reportPrefix === 'evicted' || safeDisplayLoss) &&
         !view.notices.includes('eventMore') && view.continuation && reportCandidate &&
         !r.fault && !admission.starting &&
         (!view.nativeErrorDetails || r.terminal === 'failed') && !view.waiting && view.pendingApprovals === 0 && !this.#reportPending(threadId) &&

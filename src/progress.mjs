@@ -136,22 +136,26 @@ const reportLifetimeMs = 86_400_000;
 // Bind the opaque MAC to the v2 template, admission-local source and exact task.
 export function reportOffers() {
   const key = randomBytes(32);
-  const sign = (source, scope, ref, expires) => createHmac('sha256', key)
+  const sign = (source, scope, ref, expires, unread) => createHmac('sha256', key)
     .update('codex-progress-report-offer-v2\0')
-    .update(JSON.stringify(['progress-v2', source, scope, ref, expires])).digest('base64url');
+    .update(JSON.stringify(['progress-v2', source, scope, ref, expires, unread])).digest('base64url');
   return {
     lease(offer, mountId) {
       return createHmac('sha256', key).update('codex-progress-report-lease-v1\0')
         .update(JSON.stringify([offer, mountId])).digest('base64url');
     },
-    issue(source, scope) {
+    issue(source, scope, unread) {
       const ref = randomUUID(), expires = String(Date.now() + reportLifetimeMs);
-      return { version: 1, ref, offer: expires + '.' + sign(source, scope, ref, expires) };
+      return { version: 1, ref, offer: expires + '.' + sign(source, scope, ref, expires, unread) };
     },
     verify(source, scope, ref, token) {
       if (!/^\d{13}\.[A-Za-z0-9_-]{43}$/.test(token)) return;
       const [expires, tag] = token.split('.');
-      if (timingSafeEqual(Buffer.from(tag), Buffer.from(sign(source, scope, ref, expires)))) return Number(expires);
+      for (const unread of [false, true]) {
+        if (timingSafeEqual(Buffer.from(tag), Buffer.from(sign(source, scope, ref, expires, unread)))) {
+          return { expires: Number(expires), unread };
+        }
+      }
     }
   };
 }
@@ -650,6 +654,8 @@ export async function readProgress(scope, cursor, reads, resume) {
   if (reads.seal && typeof view.cursor === 'string') {
     const checkpoint = { eventCursor: view.cursor, ...pending };
     if (page.hasMore) checkpoint.reportUnread = true;
+    // Bridge checks its native witness before treating this loss as display-only.
+    if (notices.has('eventTruncated') || resume?.reportClipped) checkpoint.reportClipped = true;
     if (reads.historySteps && noSteps && !terminal.has(view.status) && (windowLoss || resume?.runningLoss)) {
       checkpoint.runningLoss = true;
     }
