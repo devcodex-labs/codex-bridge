@@ -4,9 +4,9 @@
 
 **Plan changes in ChatGPT. Build, review, and test them with Codex in your own repository.**
 
-Codex Bridge is an open-source collaboration tool connecting ChatGPT to native Codex sessions on your computer or server. ChatGPT uses available project material, prior decisions, and user requirements to organize analysis, technical design, task roles, and result review. Codex executes with local tools in the authorized workspace.
+Codex Bridge is an open-source collaboration tool that connects ChatGPT to native Codex sessions on your computer or server. Through a private MCP connection, ChatGPT can turn agreed requirements, project decisions, engineering preferences, and acceptance criteria into explicit tasks for Codex on a selected device, then review the actual results in the original conversation.
 
-Coordinate implementation, independent review, and target-environment verification from the same conversation. Check actual changes, test results, and verification gaps. The same approach also works for documents, data, business checks, and log analysis.
+The same approach also works for document processing, data analysis, business verification, and log investigation.
 
 ![ChatGPT organizes requirements and tasks. Independent private MCP connections and Codex Bridge manage native Codex sessions. Execution evidence from implementation, testing, independent review, functional checks, and other tasks returns to ChatGPT for review and follow-up decisions.](docs/assets/codex-bridge-development.svg)
 
@@ -17,12 +17,17 @@ Coordinate implementation, independent review, and target-environment verificati
 
 ## Already using Codex?
 
-- **Project context and consistent requirements.** Have ChatGPT turn available project material, previous discussions, memory, and agreed acceptance criteria into explicit instructions for each participating session.
-- **Execution on your own devices.** Connect to signed-in native Codex through a private MCP connection and work with actual repositories, files, dependencies, and tools in authorized directories.
-- **Multi-device and multi-session collaboration.** Arrange implementation, testing, independent review, and verification as needed. Specify the target device, role, workspace, and session; coordinate independent tasks in parallel when useful.
-- **Independent model and reasoning choices.** Discuss requirements and evaluate designs in ChatGPT while selecting supported Codex models, reasoning effort, and collaboration modes for individual device sessions. Each session keeps its native execution history; there is no need to repeatedly switch roles or models within one execution session. Changing ChatGPT's reasoning setting does not automatically change the device session's Codex model, effort, or collaboration mode. Model availability and context handling depend on each client.
-- **Live interaction and session continuity.** Where supported, follow progress, answer native questions, handle approvals, provide follow-up instructions, or request interruption. Recover results on the original device and session, then resume within your authorization.
-- **Evidence-based verification.** Check code changes, command exit codes, test results, and verification gaps against the original requirements. A completed native turn is not acceptance; the user and ChatGPT decide whether to fix, continue, or stop.
+I built Codex Bridge because I use ChatGPT to review requirements and make architectural trade-offs, and have accumulated project decisions and long-term engineering preferences there. Once a design is settled, I want Codex on a device I choose to inspect the repository, change code, and run tests without having to move to another conversation and explain the context, constraints, and acceptance criteria all over again. With Bridge, I can follow progress, address questions, and review execution evidence in the original conversation against the criteria we agreed on.
+
+**Project context and long-term memory.** When settings and context allow, [ChatGPT memory](https://help.openai.com/en/articles/8590148-memory-in-chatgpt) can reference relevant past preferences, while [Projects](https://help.openai.com/en/articles/10169521-projects-in-chatgpt) can provide project materials and previous discussions. [Local Codex clients](https://learn.chatgpt.com/docs/customization/memories) use a separate memory store and controls.
+
+Bridge does not directly access or synchronize ChatGPT memories, conversation history, or attachments. It passes only the requirements and applicable preferences that ChatGPT explicitly includes in the current task. Current explicit requirements take precedence over remembered preferences.
+
+**Independent models and execution environments.** ChatGPT and Codex can use the same model when both clients support it, but their available context, tools, and execution environments differ. Model and reasoning settings can be selected independently. ([Official model documentation](https://learn.chatgpt.com/docs/whats-new/gpt-62-astra-sol) · [ChatGPT and Codex product experience](https://learn.chatgpt.com/docs/whats-new/chat-and-work))
+
+If Codex already covers your entire workflow from requirements discussion through implementation and acceptance, you do not need Bridge.
+
+**Codex Bridge is for users who have established their requirements in ChatGPT, want native Codex on a selected device to perform the work, and want to return to the original conversation to review and verify the results.**
 
 <a name="example-from-design-to-review"></a>
 <a name="example--check-a-change-against-the-original-requirements"></a>
