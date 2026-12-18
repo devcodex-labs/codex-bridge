@@ -1734,6 +1734,387 @@ test('report arms an original offer after a late first terminal read', async t =
   assert.equal((await f.check()).state, 'claimed');
 });
 
+test('AR01 report registration recovers a lost response without rotating the holder or extending its offer', async t => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const f = await reportFixture(t, { projectId: 'fixture', taskKey: 'recover-arm', bindingRevision: 1 });
+  const { sdk, scope, arm } = f;
+  assert.equal((await f.open())._meta['codexBridge/reportRecovery'], true);
+  const position = async () => progressPosition((await sdk.read(scope)).structuredContent);
+  const input = { ...arm, ...await position(), recover: true };
+  const entered = Promise.withResolvers(), unblock = Promise.withResolvers();
+  const lookup = f.handoffs.read;
+  f.handoffs.read = async () => { entered.resolve(); await unblock.promise; return lookup(); };
+  const first = sdk.report(input);
+  await entered.promise;
+  try {
+    for (const mountId of [arm.mountId, randomUUID()]) {
+      assert.equal((await sdk.report({ ...input, mountId })).structuredContent.reason, 'ownerBusy');
+    }
+  } finally { unblock.resolve(); }
+  const dropped = (await first)._meta['codexBridge/reportLease'];
+  const deadline = Number(arm.offer.split('.')[0]);
+  assert.equal(dropped.holdUntil, now + 150_000);
+  now += 25_000;
+  const recovered = (await sdk.report({ ...input, ...await position() }))._meta['codexBridge/reportLease'];
+  assert.deepEqual(recovered, { ...dropped, holdUntil: now + 150_000 });
+  now += 60_000;
+  const renewed = (await sdk.report({ ...input, ...await position(), lease: dropped.lease }))._meta['codexBridge/reportLease'];
+  assert.deepEqual(renewed, { ...dropped, holdUntil: now + 150_000 });
+  for (const mutation of [{ expectedDeviceId: 'c'.repeat(64) }, { epoch: 'foreign' },
+    { expectedAdmissionGeneration: 'retired' }, { threadId: 'another' }, { task: undefined },
+    { task: { ...scope.task, bindingRevision: 2 } }, { ref: randomUUID() }, { lease: 'x'.repeat(43) }]) {
+    assert.equal((await sdk.report({ ...input, ...await position(), ...mutation })).structuredContent.error.code, 'scopeRejected');
+  }
+  assert.equal((await sdk.report({ ...input, turnId: 'other' })).structuredContent.reason, 'notEligible');
+  now = deadline - 1;
+  assert.equal((await sdk.report({ ...input, ...await position() }))._meta['codexBridge/reportLease'].holdUntil, deadline);
+  now++;
+  assert.equal((await sdk.report({ ...input, ...await position() })).structuredContent.reason, 'expired');
+  assert.equal((await f.check()).state, 'unverified');
+});
+
+test('AR01 report remount takes over only the original offer and fences the old holder', async t => {
+  for (const when of ['before terminal', 'after terminal']) await t.test(when, async t => {
+    let now = Date.now();
+    t.mock.method(Date, 'now', () => now);
+    const f = await reportFixture(t);
+    const { sdk, scope, arm } = f;
+    const position = async () => progressPosition((await sdk.read(scope)).structuredContent);
+    const foreign = (await f.open())._meta['codexBridge/reportOffer'];
+    const input = { ...arm, ...await position(), recover: true };
+    const first = await sdk.report(input);
+    const old = first._meta['codexBridge/reportLease'];
+    const mounted = { ...input, mountId: randomUUID() };
+    const rival = { ...input, mountId: randomUUID() };
+    const claim = when === 'after terminal' ? await f.finish(first) : undefined;
+    now = old.holdUntil - 1;
+    assert.equal((await sdk.report({ ...mounted, ...await position() })).structuredContent.reason, 'ownerBusy');
+    assert.equal((await f.check()).state, 'unverified');
+    assert.equal((await sdk.open(scope)).structuredContent.report, undefined);
+    now++;
+    assert.equal((await sdk.report({ ...mounted, ...await position(), ...foreign })).structuredContent.reason, 'alreadyArmed');
+    const fresh = await position();
+    const [next, blocked] = await Promise.all([sdk.report({ ...mounted, ...fresh }), sdk.report({ ...rival, ...fresh })]);
+    assert.equal(next.structuredContent.state, 'armed');
+    assert.equal(blocked.structuredContent.reason, 'ownerBusy');
+    const owner = next._meta['codexBridge/reportLease'];
+    assert.notEqual(owner.lease, old.lease);
+    const previous = { ...(claim ?? await f.finish(first)), ...await position() };
+    assert.equal((await sdk.report(previous)).structuredContent.error.code, 'scopeRejected');
+    assert.equal((await sdk.report({ ...input, ...await position() })).structuredContent.reason, 'alreadyArmed');
+    now = owner.holdUntil;
+    assert.equal((await sdk.report({ ...input, ...await position() })).structuredContent.reason, 'alreadyArmed');
+    assert.equal((await sdk.report({ ...previous, mountId: owner.mountId, lease: owner.lease })).structuredContent.reason, 'expired');
+    const renewed = await sdk.report({ ...mounted, ...await position(), lease: owner.lease });
+    assert.equal(renewed._meta['codexBridge/reportLease'].lease, owner.lease);
+    const nextClaim = { ...previous, ...await position(), mountId: owner.mountId, lease: owner.lease, attemptId: randomUUID() };
+    assert.equal((await sdk.report(nextClaim)).structuredContent.state, 'granted');
+    assert.equal((await sdk.report({ ...rival, ...await position() })).structuredContent.reason, 'alreadyClaimed');
+    assert.equal((await f.check()).state, 'claimed');
+  });
+});
+
+test('AR01 report grant verification checks the same permit without granting or reopening it', async t => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const f = await reportFixture(t, { projectId: 'fixture', taskKey: 'verify-grant', bindingRevision: 1 });
+  const { sdk, scope, arm, bridge, connection } = f;
+  const position = async () => progressPosition((await sdk.read(scope)).structuredContent);
+  const input = { ...arm, ...await position(), recover: true };
+  const pending = t.mock.method(bridge.pending, 'hasOutstanding', () => true);
+  assert.equal((await sdk.report(input)).structuredContent.reason, 'pendingInteraction');
+  pending.mock.restore();
+  const claim = await f.finish(await sdk.report({ ...input, ...await position() }));
+  assert.equal((await sdk.report(claim)).structuredContent.state, 'granted');
+  const verify = { ...claim, operation: 'verifyGrant', ...await position() };
+  for (const mutation of [{ ref: randomUUID() }, { mountId: randomUUID() }, { attemptId: randomUUID() },
+    { lease: 'x'.repeat(43) }, { task: undefined }]) {
+    assert.equal((await sdk.report({ ...verify, ...mutation })).structuredContent.error.code, 'scopeRejected');
+  }
+  const proof = await sdk.report(verify);
+  assert.deepEqual(proof.structuredContent, { version: 1, state: 'verified', ref: claim.ref, mountId: claim.mountId,
+    attemptId: claim.attemptId, terminal: 'completed' });
+  assert.equal(proof._meta, undefined);
+  assert.equal((await sdk.report(claim)).structuredContent.reason, 'alreadyClaimed');
+  const manual = { ...scope, ...await position(), version: 1, operation: 'manual',
+    mountId: randomUUID(), attemptId: randomUUID(), terminal: 'completed' };
+  assert.equal((await sdk.report(manual)).structuredContent.reason, 'alreadyClaimed');
+  const latePending = t.mock.method(bridge.pending, 'hasOutstanding', () => true);
+  assert.equal((await sdk.report(verify)).structuredContent.reason, 'pendingInteraction');
+  latePending.mock.restore();
+  f.binding.revision++;
+  assert.equal((await sdk.report(verify)).structuredContent.error.code, 'scopeRejected');
+  f.binding.revision--;
+  const thread = connection.threads.get(scope.threadId);
+  thread.status = { type: 'active', activeFlags: [] };
+  assert.equal((await sdk.report(verify)).structuredContent.reason, 'unverifiedTerminal');
+  thread.status = { type: 'idle' };
+  now += 60_000;
+  assert.equal((await sdk.report(verify)).structuredContent.reason, 'expired');
+  assert.equal((await f.check()).state, 'claimed');
+});
+
+test('AR01-R2 report takeovers distinguish an in-flight claim from a granted or rejected permit', async t => {
+  for (const outcome of ['read while checking', 'arm while checking', 'granted', 'offer expired', 'scope changed', 'unknown', 'manual checking']) {
+    await t.test(outcome, async t => {
+      let now = Date.now();
+      t.mock.method(Date, 'now', () => now);
+      const f = await reportFixture(t, { projectId: 'fixture', taskKey: 'claim-race', bindingRevision: 1 });
+      const { sdk, scope, arm, bridge } = f;
+      const other = await progressSdk(t, bridge, undefined, async () => ({ state: 'found', binding: f.binding }), f.handoffs);
+      const read = async () => (await other.read(scope)).structuredContent;
+      const input = { ...arm, recover: true, ...progressPosition(await read()) };
+      const first = await sdk.report(input);
+      const claim = await f.finish(first);
+      let hold = first._meta['codexBridge/reportLease'].holdUntil;
+      if (outcome === 'offer expired') {
+        const deadline = Number(arm.offer.split('.')[0]);
+        now = deadline - 149_999;
+        const renewed = await sdk.report({ ...input, ...progressPosition(await read()), lease: claim.lease });
+        hold = renewed._meta['codexBridge/reportLease'].holdUntil;
+        assert.equal(hold, deadline);
+        Object.assign(claim, progressPosition(await read()));
+      }
+      const newOwner = { ...input, mountId: randomUUID() };
+      const entered = Promise.withResolvers(), release = Promise.withResolvers();
+      const query = bridge.query.bind(bridge);
+      const control = t.mock.method(bridge, 'query', async (args, options) => {
+        const result = await query(args, options);
+        if (args.method !== 'thread/turns/list' || !options?.reportPreflight) return result;
+        entered.resolve();
+        await release.promise;
+        return outcome === 'unknown' ? { state: 'unknown' } : result;
+      });
+      now = hold - 1;
+      const manualChecking = outcome === 'manual checking';
+      const oldClaim = sdk.report(manualChecking
+        ? { ...scope, ...progressPosition(claim), operation: 'manual', version: 1, terminal: 'completed',
+          mountId: randomUUID(), attemptId: randomUUID() }
+        : claim);
+      await entered.promise;
+      let interim, competing;
+      try {
+        if (outcome !== 'granted') now = hold;
+        interim = await read();
+        assert.equal((await read()).resultRequest, interim.resultRequest);
+        assert.equal((await f.check()).state, 'unverified');
+        if (outcome === 'arm while checking' || manualChecking) {
+          competing = await other.report({ ...newOwner, ...progressPosition(interim) });
+        }
+        if (outcome === 'scope changed') f.binding.revision++;
+      } finally {
+        control.mock.restore();
+        release.resolve();
+      }
+      const decided = (await oldClaim).structuredContent;
+      if (outcome === 'scope changed') f.binding.revision--;
+      now = hold;
+      const canRecover = ['read while checking', 'arm while checking'].includes(outcome);
+      const nextRead = await read();
+      const oldRenewal = canRecover ? await sdk.report({ ...input, ...progressPosition(nextRead), lease: claim.lease }) : undefined;
+      const next = await other.report({ ...newOwner, ...progressPosition(nextRead) });
+      assert.deepEqual({
+        during: interim.resultRequest, contender: competing?.structuredContent.reason, next: next.structuredContent.state
+      }, { during: manualChecking ? 'occupied' : 'checking',
+        contender: manualChecking ? 'alreadyClaimed' : outcome === 'arm while checking' ? 'ownerBusy' : undefined,
+        next: canRecover ? 'armed' : 'suppressed' });
+      if (!canRecover) {
+        assert.equal(next.structuredContent.state, 'suppressed');
+        assert.equal(next.structuredContent.reason, outcome === 'granted' || manualChecking ? 'alreadyClaimed' : 'notEligible');
+        if (outcome === 'granted' || manualChecking) {
+          assert.equal(decided.state, 'granted');
+          assert.equal(nextRead.resultRequest, 'occupied');
+          assert.equal((await f.check()).state, manualChecking ? 'unverified' : 'claimed');
+        } else if (outcome === 'offer expired') {
+          assert.equal(decided.reason, 'expired');
+        } else if (outcome === 'scope changed') assert.equal(decided.error.code, 'scopeRejected');
+        else assert.equal(decided.reason, 'unverifiedTerminal');
+        return;
+      }
+      assert.equal(decided.reason, 'expired');
+      assert.equal(nextRead.resultRequest, 'available');
+      assert.equal(oldRenewal.structuredContent.reason, 'alreadyArmed');
+      const { lease } = next._meta['codexBridge/reportLease'];
+      const terminal = await read();
+      const position = progressPosition(terminal);
+      assert.equal((await sdk.report({ ...claim, ...position })).structuredContent.error.code, 'scopeRejected');
+      assert.equal((await sdk.report({ ...input, ...position })).structuredContent.reason, 'alreadyArmed');
+      const valid = { ...claim, ...position, lease, mountId: newOwner.mountId, attemptId: randomUUID() };
+      const manual = { ...scope, ...position, operation: 'manual', version: 1, terminal: 'completed',
+        mountId: randomUUID(), attemptId: randomUUID() };
+      const grants = await Promise.all([other.report(valid), sdk.report(manual)]);
+      assert.deepEqual(grants.map(reply => reply.structuredContent.state), ['granted', 'suppressed']);
+      assert.equal(grants[1].structuredContent.reason, 'alreadyClaimed');
+    });
+  }
+});
+
+test('AR01-R2 report on a new scoped position proves only witnessed eviction after continuation expiry', async t => {
+  for (const mode of ['running', 'terminal', 'missing', 'out of order']) await t.test(mode, async t => {
+    let now = Date.now();
+    t.mock.method(Date, 'now', () => now);
+    const f = await reportFixture(t);
+    const { sdk, scope, arm, bridge, connection } = f;
+    const original = progressPosition((await sdk.read(scope)).structuredContent);
+    if (mode === 'missing' || mode === 'out of order') bridge.events.append({
+      method: mode === 'missing' ? 'bridge/eventGap' : 'item/agentMessage/delta',
+      params: { ...scope, ...(mode === 'out of order' && { turnId: 'foreign-turn', itemId: 'output', delta: 'a' }) }
+    }, { gap: mode === 'missing' });
+    rollReportWindow(f);
+    if (mode === 'terminal') {
+      connection.threads.get(scope.threadId).turns = [{ id: scope.turnId, status: 'completed', items: [] }];
+      connection.complete(scope.threadId, scope.turnId, 'completed');
+    }
+    now += 1_800_001;
+    const expired = await sdk.read({ ...scope, ...original });
+    assert.equal(expired.structuredContent.error.message, 'Progress continuation expired');
+    assert.equal((await sdk.read(scope)).structuredContent.reportPrefixVerified, undefined);
+    const reportCheck = { version: 1, ref: arm.ref };
+    const fresh = (await sdk.read({ ...scope, reportCheck })).structuredContent;
+    assert.deepEqual(fresh.notices, ['gap']);
+    assert.notEqual(fresh.continuation, original.continuation);
+    assert.deepEqual(fresh.reportCheck, { ...reportCheck, state: 'unverified' });
+    assert.equal((await f.check()).state, 'unverified');
+    const eligible = mode === 'running' || mode === 'terminal';
+    assert.equal(fresh.reportPrefixVerified, eligible ? true : undefined);
+    const result = await sdk.report({ ...arm, recover: true, ...progressPosition(fresh) });
+    assert.equal(result.structuredContent.state, eligible ? 'armed' : 'suppressed');
+  });
+});
+
+test('AR01-R2 report terminal arm retries only an idle native history query that is still pending', async t => {
+  for (const mode of ['pending', 'active', 'error', 'wrong turn', 'binding changed']) await t.test(mode, async t => {
+    const f = await reportFixture(t, { projectId: 'fixture', taskKey: 'pending-preflight', bindingRevision: 1 });
+    const { sdk, scope, arm, bridge, connection } = f;
+    connection.threads.get(scope.threadId).turns = [{ id: scope.turnId, status: 'completed', items: [] }];
+    connection.complete(scope.threadId, scope.turnId, 'completed');
+    const position = async () => progressPosition((await sdk.read(scope)).structuredContent);
+    const input = { ...arm, recover: true, ...await position() };
+    const query = bridge.query.bind(bridge);
+    const native = t.mock.method(bridge, 'query', async (args, options) => {
+      const reply = await query(args, options);
+      if (args.method !== 'thread/turns/list' || !options?.reportPreflight) return reply;
+      assert.ok(options.waitMs > 0 && options.waitMs <= 1500);
+      assert.equal(options.reportPreflight.status, 'idle');
+      if (mode === 'active') options.reportPreflight.status = 'active';
+      if (mode === 'error') return { state: 'error' };
+      if (mode === 'wrong turn') return { state: 'ok', result: { data: [{ id: 'other', status: 'completed' }] } };
+      if (mode === 'binding changed') f.binding.revision++;
+      return { state: 'pending', rpcId: reply.rpcId };
+    });
+    const result = await sdk.report(input);
+    native.mock.restore();
+    assert.equal(result._meta?.['codexBridge/reportLease'], undefined);
+    assert.equal((await f.check()).state, 'unverified');
+    if (mode === 'binding changed') assert.equal(result.structuredContent.error.code, 'scopeRejected');
+    else assert.equal(result.structuredContent.reason, mode === 'pending' ? 'verificationPending' : 'unverifiedTerminal');
+    if (mode === 'pending') {
+      assert.equal((await sdk.report({ ...input, ...await position() })).structuredContent.state, 'armed');
+    }
+  });
+});
+
+test('AR01-R4 report exposes relative hold timing alongside the original lease shape', async t => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const { sdk, scope, arm, open } = await reportFixture(t);
+  const opening = await open();
+  const expires = Number(arm.offer.split('.')[0]);
+  const request = async () => sdk.report({ ...arm, recover: true, ...progressPosition((await sdk.read(scope)).structuredContent) });
+  const first = await request();
+  assert.equal(first.structuredContent.state, 'armed');
+  assert.equal(first.structuredContent.timing, undefined);
+  assert.equal(opening._meta['codexBridge/reportRelativeHold'], true);
+  assert.deepEqual(first._meta['codexBridge/reportTiming'], { holdMs: 150_000, offerMs: expires - now });
+  const oldLease = first._meta['codexBridge/reportLease'];
+  assert.deepEqual(Object.keys(oldLease).sort(), ['holdUntil', 'lease', 'mountId', 'ref', 'state', 'version']);
+  now += 60_000;
+  const renew = await request();
+  assert.deepEqual(renew._meta['codexBridge/reportTiming'], { holdMs: 150_000, offerMs: expires - now });
+  assert.equal(renew._meta['codexBridge/reportLease'].lease, oldLease.lease);
+  now = expires - 1;
+  assert.deepEqual((await request())._meta['codexBridge/reportTiming'], { holdMs: 1, offerMs: 1 });
+  now++;
+  const expired = await request();
+  assert.equal(expired.structuredContent.reason, 'expired');
+  assert.equal(expired._meta?.['codexBridge/reportTiming'], undefined);
+});
+
+test('AR01-R4 report proves paged eviction on a fresh signed suffix after continuation expiry', async t => {
+  for (const mode of ['verified', 'lost', 'wrong turn']) await t.test(mode, async t => {
+    let now = Date.now();
+    t.mock.method(Date, 'now', () => now);
+    const f = await reportFixture(t);
+    const { sdk, scope, arm, connection, bridge } = f;
+    const original = progressPosition((await sdk.read(scope)).structuredContent);
+    if (mode === 'lost') bridge.events.append({ method: 'bridge/eventGap', params: scope }, { gap: true });
+    if (mode === 'wrong turn') bridge.events.append({ method: 'turn/plan/updated',
+      params: { ...scope, turnId: 'wrong-turn', plan: [{ step: 'Wrong Turn', status: 'inProgress' }] } });
+    for (let index = 0; index < 270; index++) connection.emit('notification', { method: 'turn/plan/updated',
+      params: { ...scope, plan: [{ step: 'Step ' + index, status: 'inProgress' }] } });
+    now += 1_800_001;
+    assert.equal((await sdk.read({ ...scope, ...original })).structuredContent.error.message, 'Progress continuation expired');
+    const reportCheck = { version: 1, ref: arm.ref };
+    const next = async position => (await sdk.read({ ...scope, reportCheck, ...position })).structuredContent;
+    let page = await next();
+    assert.ok(page.notices.includes('gap') && page.notices.includes('eventMore'));
+    assert.equal(page.reportPrefixVerified, undefined);
+    assert.equal((await sdk.report({ ...arm, recover: true, ...progressPosition(page) })).structuredContent.state, 'suppressed');
+    let reads = 1;
+    for (; reads < 8 && page.notices.includes('eventMore'); reads++) {
+      const previous = page.cursor;
+      page = await next(progressPosition(page));
+      assert.notEqual(page.cursor, previous);
+      if (page.notices.includes('eventMore')) assert.equal(page.reportPrefixVerified, undefined);
+    }
+    assert.ok(reads >= 3);
+    assert.deepEqual(page.notices, []);
+    assert.equal(page.reportCheck.state, 'unverified');
+    assert.equal(page.reportPrefixVerified, mode === 'verified' ? true : undefined);
+    const result = await sdk.report({ ...arm, recover: true, ...progressPosition(page) });
+    assert.equal(result.structuredContent.state, mode === 'verified' ? 'armed' : 'suppressed');
+  });
+});
+
+test('AR01-R4 report proves display clipping for the same claimed permit only', async t => {
+  for (const mode of ['clipped', 'native loss', 'expired', 'other mount', 'pending']) await t.test(mode, async t => {
+    let now = Date.now();
+    t.mock.method(Date, 'now', () => now);
+    const f = await reportFixture(t);
+    const { sdk, scope, arm, bridge, connection } = f;
+    const active = (await sdk.read(scope)).structuredContent;
+    const claim = await f.finish(await sdk.report({ ...arm, recover: true, ...progressPosition(active) }));
+    assert.equal((await sdk.report(claim)).structuredContent.state, 'granted');
+    connection.emit('notification', { method: 'item/completed', params: { ...scope, item: {
+      type: 'commandExecution', id: 'display-only-test', status: 'completed', exitCode: 0, aggregatedOutput: 'x'.repeat(29_700),
+      ...(mode === 'native loss' && { truncated: true })
+    } } });
+    if (mode === 'expired') now += 60_000;
+    if (mode === 'pending') t.mock.method(bridge.pending, 'hasOutstanding', () => true);
+    const reportCheck = { version: 1, ref: claim.ref };
+    const read = async ref => (await sdk.read({ ...scope, reportCheck: { ...reportCheck, ref },
+      ...progressPosition(claim) })).structuredContent;
+    const end = await read(claim.ref);
+    const canProve = mode === 'clipped' || mode === 'other mount';
+    assert.equal((await read(randomUUID())).reportPrefixVerified, undefined);
+    assert.equal(end.reportPrefixVerified, canProve ? true : undefined);
+    if (canProve) {
+      assert.deepEqual(end.notices, ['gap', 'eventTruncated']);
+      assert.equal(end.resultRequest, 'occupied');
+      assert.equal(end.reportCheck.state, 'claimed');
+    }
+    const verify = await sdk.report({ ...claim, ...progressPosition(end), operation: 'verifyGrant',
+      ...(mode === 'other mount' && { mountId: randomUUID() }) });
+    if (mode === 'clipped') assert.equal(verify.structuredContent.state, 'verified');
+    if (mode === 'other mount') assert.equal(verify.structuredContent.error.code, 'scopeRejected');
+    if (mode === 'expired') assert.equal(verify.structuredContent.reason, 'expired');
+    if (mode === 'pending') assert.equal(verify.structuredContent.reason, 'pendingInteraction');
+    if (mode === 'native loss') assert.equal(verify.structuredContent.reason, 'unverifiedTerminal');
+    assert.equal((await sdk.report(claim)).structuredContent.reason, 'alreadyClaimed');
+  });
+});
+
 test('report preserves the offer deadline and never lets an expired contender clear a later offer', async t => {
   let now = Date.now();
   t.mock.method(Date, 'now', () => now);

@@ -270,7 +270,8 @@ const id = value => typeof value === 'string' && value.length > 0 && value.lengt
 const number = value => Number.isSafeInteger(value) && value >= 0;
 const offline = () => navigator.onLine === false;
 const requests = new Map();
-let sequence = 0, hostOrigin, initialized = false, hostClosed = false, observer;
+let sequence = 0, hostOrigin, initialized = false, hostClosed = false, pageSuspended = false, observer;
+const visible = () => !pageSuspended && document.visibilityState === 'visible';
 
 function post(message) {
   // An opaque sandbox origin requires '*' as the target, with Window and received origin still pinned.
@@ -317,6 +318,8 @@ function createPanel(prefix = '') {
     noticeAttempted: ['Requesting report…', '正在请求汇报…'],
     noticeRejected: ['Report request rejected.', '汇报请求被拒绝。'],
     noticeUnknown: ['Delivery unknown. Check without resending.', '送达状态未知，请只读核对。'],
+    noticeWithheld: ['The card received permission. Verification after the interruption was unsuccessful. Check the result in the original conversation.',
+      '自动汇报已获许可。中断后无法重新核实首次发送条件，请在原对话只读核对。'],
     resultClaimed: ['Report permission was claimed. Check the result in the original conversation.', '已领取发送许可，请在原对话核对结果。'],
     resultOccupied: ['A result request may already have been sent. Check the original conversation without resending.',
       '可能已请求汇报，请在原对话只读核对。'],
@@ -469,14 +472,18 @@ function createPanel(prefix = '') {
   const refreshInterval = 60_000;
   const prefixRecheckDelay = 250;
   const terminalCheckDelay = 250;
+  const reportReadLimit = 8;
+  const retryDelays = [1_000, 3_000, 10_000];
   const reportVersion = 0;
   const stepLimit = 16;
   const stepNameLimit = 180;
   let notice, noticeStatus, visibilityChange = 0, nextTick;
+  let wasVisible = visible();
   let controlStage;
   let refreshTimer, nextRefresh, clockTimer, shownOutdated = false;
   let firstCheck = true;
   let wakeRequested = false, wakeUsed = false, offlineGeneration = 0;
+  let recoverReport = false, resumeRequested = false, readRetries = 0, retryDelay;
   const tones = {
     inProgress: 'active', completed: 'complete', failed: 'danger', interrupted: 'waiting',
     unknown: 'waiting', expired: 'waiting', refreshFailed: 'danger', refreshPaused: 'danger', offline: 'waiting',
@@ -738,7 +745,7 @@ function createPanel(prefix = '') {
   }
   function scheduleClock() {
     clearTimeout(clockTimer);
-    if (closed || blocked || document.visibilityState === 'hidden' || lastReadTick === undefined ||
+    if (closed || blocked || !visible() || lastReadTick === undefined ||
         (elements.lastRead.hidden && (view?.status !== 'inProgress' || shownOutdated))) return;
     // Local display updates share one timer and never request a snapshot.
     clockTimer = setTimeout(() => {
@@ -883,7 +890,7 @@ function createPanel(prefix = '') {
   function terminalReportStatus() {
     if (!view?.terminalSeen) return;
     if (terminalRequestStatus) return terminalRequestStatus;
-    if (['noticeGranted', 'noticeAttempted', 'noticeReceived', 'noticeUnknown'].includes(noticeStatus)) return noticeStatus;
+    if (['noticeGranted', 'noticeAttempted', 'noticeReceived', 'noticeUnknown', 'noticeWithheld'].includes(noticeStatus)) return noticeStatus;
     if (!resultRetry && reportClaimed) return 'resultClaimed';
     if (claimUncertain || resultCheckUnverified) return 'resultClaimUnknown';
     if (controlStage || (noticeCanWait() && view.verified)) return 'resultScheduled';
@@ -926,7 +933,7 @@ function createPanel(prefix = '') {
     const status = report === noticeStatus ? undefined : report;
     const canReportManually = supported && actions.includes('viewResult');
     const automaticFeedback = !terminalRequestStatus && (
-      ['noticeGranted', 'noticeAttempted', 'noticeReceived', 'noticeRejected', 'noticeUnknown'].includes(noticeStatus) ||
+      ['noticeGranted', 'noticeAttempted', 'noticeReceived', 'noticeRejected', 'noticeUnknown', 'noticeWithheld'].includes(noticeStatus) ||
       (noticeStatus === 'noticeDisabled' && canReportManually)) ? noticeStatus : undefined;
     elements.noticeStatus.hidden = closed || !automaticFeedback;
     elements.noticeStatus.textContent = automaticFeedback ? label(reportFeedback[automaticFeedback] ?? automaticFeedback) : '';
@@ -1314,9 +1321,10 @@ function createPanel(prefix = '') {
     if (data.reportPrefixVerified !== true) return data.notices.includes('eventTruncated') ? 'eventTruncated' : 'prefixUnknown';
   }
 
-  async function readSnapshot(position, verifyTask = !!groupIndex) {
+  async function readSnapshot(position, verifyTask = !!groupIndex, reportCheck) {
     return decodeResult(await ask('tools/call', { name: 'codex_progress_read', arguments: {
-      ...scope, ...binding, ...(task && { task, ...(verifyTask && { verifyTaskBinding: true }) }), ...position
+      ...scope, ...binding, ...(task && { task, ...(verifyTask && { verifyTaskBinding: true }) }), ...position,
+      ...(reportCheck && { reportCheck })
     } }));
   }
 
@@ -1395,24 +1403,29 @@ function createPanel(prefix = '') {
     const mountId = window.crypto?.randomUUID?.();
     if (!uuid(mountId)) return;
     const expires = Number(offer.offer.slice(0, 13));
-    if (Date.now() >= expires) return;
-    notice = { owner: { version: 1, ref, mountId }, offer: offer.offer, expires };
+    recoverReport = meta['codexBridge/reportRecovery'] === true;
+    const relativeHold = recoverReport && meta['codexBridge/reportRelativeHold'] === true;
+    if (!relativeHold && Date.now() >= expires) return;
+    notice = { owner: { version: 1, ref, mountId }, offer: offer.offer, expires, recover: recoverReport, relativeHold, armRetries: 0 };
     noticeStatus = 'noticeChecking';
   }
   function stopNotice(...detail) {
     if (!notice) return;
     claimUncertain ||= detail.includes('armOccupied') || detail.includes('claimOccupied') ||
       (controlStage === 'claiming' && !detail.length);
-    noticeStatus = 'noticeDisabled';
+    noticeStatus = notice.grant ? 'noticeWithheld' : 'noticeDisabled';
     controlStage = undefined;
     notice = undefined;
   }
-  function noticeCanWait() {
-    if (!notice || controlStage || Date.now() >= notice.expires) return false;
+  function noticeValid() {
+    if (!notice || (!notice.relativeHold && Date.now() >= notice.expires)) return false;
     if (!notice.lease) return true;
+    const remaining = notice.relativeHold ? notice.offerMs : notice.expires - notice.armedAt;
     return [Date.now() - notice.armedAt, performance.now() - notice.armedTick]
-      .every(age => age >= 0 && age < notice.expires - notice.armedAt);
+      .every(age => age >= 0 && age < remaining);
   }
+  const noticeCanWait = () => !controlStage && noticeValid();
+  const retryable = key => transientReadErrors.has(key) && key !== 'rpcFailed';
   // A suspended page may resume with a response queued ahead of the timeout.
   function withinRequestTime(start, tick) {
     const elapsed = Date.now() - start, duration = performance.now() - tick;
@@ -1433,7 +1446,8 @@ function createPanel(prefix = '') {
   const suppressionLabels = {
     arm: { ...sharedSuppressions, alreadyArmed: 'armOccupied', unavailable: 'eligibilityUnavailable',
       unverifiedTerminal: 'terminalUnverified' },
-    claim: { ...sharedSuppressions, unverifiedTerminal: 'terminalUnverified' }
+    claim: { ...sharedSuppressions, unverifiedTerminal: 'terminalUnverified' },
+    verifyGrant: { ...sharedSuppressions, unverifiedTerminal: 'terminalUnverified' }
   };
   function controlPayload(result) {
     const content = result?.content, reply = result?.structuredContent;
@@ -1449,7 +1463,7 @@ function createPanel(prefix = '') {
         equalJson(entry, { version: 1, mountId, attemptId, token: entry.token })) return { mountId, attemptId, token: entry.token };
   }
   async function control(operation, fields, expected) {
-    controlStage = operation === 'arm' ? 'arming' : 'claiming';
+    controlStage = operation === 'arm' ? 'arming' : operation === 'claim' ? 'claiming' : 'verifying';
     render();
     const result = await noticeRequest('tools/call', { name: 'codex_progress_report', arguments: {
       ...scope, ...binding, ...(task && { task }), ...notice.owner, operation, ...fields
@@ -1458,9 +1472,11 @@ function createPanel(prefix = '') {
     if (result.isError || !equalJson(reply, expected) || !equalJson(body, expected)) {
       const denied = operation === 'arm' ? 'armDenied' : 'claimDenied';
       const labels = suppressionLabels[operation], reason = reply?.reason;
-      if (!result.isError && typeof reason === 'string' && Object.hasOwn(labels, reason) &&
+      if (!result.isError && typeof reason === 'string' &&
           equalJson(reply, { version: 1, state: 'suppressed', reason }) && equalJson(body, reply)) {
-        stopNotice(denied, labels[reason]);
+        if (operation === 'arm' && notice?.recover &&
+            ['ownerBusy', 'pendingInteraction', 'verificationPending'].includes(reason)) throw new Error(reason);
+        if (Object.hasOwn(labels, reason)) stopNotice(denied, labels[reason]);
       } else if (result.isError && record(reply?.error)) {
         const { code, message } = reply.error;
         if (typeof code === 'string' && typeof message === 'string' &&
@@ -1474,6 +1490,7 @@ function createPanel(prefix = '') {
     return result._meta;
   }
   async function sendNotice(ref, retry) {
+    if (closed || blocked || !visible() || offline() || !noticeValid()) return stopNotice();
     // Retire locally before posting. A timeout is never permission to try again.
     notice = undefined;
     noticeStatus = 'noticeAttempted';
@@ -1489,24 +1506,55 @@ function createPanel(prefix = '') {
       noticeStatus = refusalError(error) ? 'noticeRejected' : 'noticeUnknown';
     }
   }
-  async function checkNotice(data, automatic, generation, started, recheckPrefix) {
+  async function checkNotice(data, automatic, generation, started, previousCursor, recheckPrefix) {
     const current = notice;
-    if (!noticeCanWait() || reportClaimed) return stopNotice();
+    if (!noticeCanWait() || (reportClaimed && !current.grant)) return stopNotice();
     const initial = !current.lease;
-    const uninterrupted = () => !closed && !blocked && notice === current && document.visibilityState === 'visible' &&
+    const uninterrupted = () => !closed && !blocked && notice === current && visible() &&
       !offline() && generation === visibilityChange && Date.now() >= started && Date.now() - started < 50_000;
     const actionConflict = () => interruptArmed || supplementOpen || actionStatus === 'actionUnknown';
     const skipRegistration = reason => stopNotice('armSkipped', 'activityGate', ...(reason === 'activityGate' ? [] : [reason]));
+    if (current.grant) {
+      const { expected, retry, start, tick } = current.grant;
+      const grantFresh = () => [Date.now() - start, performance.now() - tick].every(age => age >= 0 && age < 60_000);
+      if (!grantFresh()) return stopNotice();
+      if (!automatic || !uninterrupted()) return;
+      if (actionConflict() || registrationBlocker(data, true) || view.verifiedTerminal !== expected.terminal ||
+          data.resultRequest !== 'occupied' || !messageScopeChecked || !messageScope || !canMessage) return stopNotice();
+      try {
+        await control('verifyGrant', { attemptId: expected.attemptId, lease: current.lease, cursor, continuation },
+          { ...expected, state: 'verified' });
+        if (!uninterrupted() || !noticeValid() || !grantFresh() || actionConflict()) return stopNotice();
+        controlStage = undefined;
+        await sendNotice(current.owner.ref, retry);
+      } catch { stopNotice(); }
+      return;
+    }
+    if (current.recover && data.resultRequest === 'occupied') {
+      // A manual grant also occupies the shared permission.
+      return stopNotice();
+    }
     if (initial && data.report !== undefined) return skipRegistration('activityGate');
     const conflicting = view.notices.some(code => ['conflictingStatus', 'conflictingDuration', 'threadFault'].includes(code));
+    if (current.recover && data.resultRequest === 'checking') {
+      if (conflicting || actionConflict() || !messageScope || !messageScopeChecked || !continuation) return stopNotice();
+      noticeStatus = 'noticePaused';
+      return;
+    }
     if (data.notices?.includes('eventMore')) {
       // A signed unread suffix can preserve permission for another read.
       // An unarmed offer needs separate gap proof, which Bridge withholds here.
-      const allowed = initial ? ['eventMore'] : ['gap', 'eventTruncated', 'eventMore'];
+      const allowed = initial && !current.recover ? ['eventMore'] : ['gap', 'eventTruncated', 'eventMore'];
       if (data.notices.some(code => !allowed.includes(code)) || conflicting || actionConflict() ||
           !messageScope || !messageScopeChecked || !continuation) return stopNotice();
+      if (current.recover) {
+        const seen = current.unreadCursors ??= new Set();
+        if (!id(cursor) || cursor === previousCursor || seen.has(cursor) || seen.size >= reportReadLimit) return stopNotice();
+        seen.add(cursor);
+        if (data.notices.includes('gap')) current.prefixPending = true;
+      }
       if (data.waiting || data.pendingApprovals > 0) {
-        if (initial) return skipRegistration('interactionPending');
+        if (initial && !current.recover) return skipRegistration('interactionPending');
         noticeStatus = 'noticePaused';
         return;
       }
@@ -1514,9 +1562,20 @@ function createPanel(prefix = '') {
           !(data.terminalUnconfirmed === true && data.provisionalTerminal === 'failed')) return stopNotice();
       if (!initial || !automatic || !uninterrupted() || current.rolloverChecked) return;
       current.rolloverChecked = true;
-      return true;
+      return terminalCheckDelay;
     }
-    const blocker = initial && registrationBlocker(data, true);
+    if (current.recover && (data.waiting || data.pendingApprovals > 0)) {
+      noticeStatus = 'noticePaused';
+      return;
+    }
+    current.unreadCursors = undefined;
+    if (current.prefixPending && data.reportPrefixVerified !== true) return stopNotice();
+    const holdNeedsRenewal = current.relativeHold
+      ? current.holdMs < current.offerMs && current.holdMs - (performance.now() - current.armedTick) <= requestTimeout
+      : current.holdUntil - Date.now() <= requestTimeout;
+    const renewing = current.recover && !initial &&
+      (data.status === 'inProgress' || holdNeedsRenewal);
+    const blocker = (initial || renewing) && registrationBlocker(data, true);
     if (blocker && (blocker !== 'prefixUnknown' || !recheckPrefix)) {
       return skipRegistration(blocker);
     }
@@ -1526,19 +1585,25 @@ function createPanel(prefix = '') {
     if (!automatic || !uninterrupted()) return;
     try {
       const { owner } = current;
-      if (initial) {
+      if (initial || renewing) {
         if (!view.verified || !messageScope || !messageScopeChecked || !canMessage || !current.offer) return stopNotice();
         let ended = terminal.has(view.status);
         let position = { cursor, continuation };
         if (blocker) {
-          const canRecheck = () => uninterrupted() && !controlStage && !current.lease && !actionConflict() &&
+          const canRecheck = () => uninterrupted() && !controlStage && !actionConflict() &&
             view.verified && !view.waiting && view.pendingApprovals === 0 && messageScope && messageScopeChecked && noticeCanWait();
           if (!canRecheck()) return skipRegistration(blocker);
           await new Promise(resolve => setTimeout(resolve, prefixRecheckDelay));
+          if (current.recover && !uninterrupted()) return;
           if (!canRecheck()) return skipRegistration(blocker);
           const readStart = Date.now(), readTick = performance.now();
           let proof;
-          try { proof = await recheckPrefix(); } catch { return skipRegistration(blocker); }
+          try { proof = await recheckPrefix(); }
+          catch {
+            if (current.recover && !uninterrupted()) return;
+            return skipRegistration(blocker);
+          }
+          if (current.recover && !uninterrupted()) return;
           // Keep the display and normal cursor from the first read. The replay
           // can authorize registration only with fresh proof of the same gap.
           if (!canRecheck() || !withinRequestTime(readStart, readTick) || !sameScope(proof.scope) ||
@@ -1556,15 +1621,28 @@ function createPanel(prefix = '') {
         const armed = { ...owner, state: 'armed' };
         if (!noticeCanWait()) return stopNotice();
         const armedAt = Date.now(), armedTick = performance.now();
-        const meta = await control('arm', { offer: current.offer, ...position }, armed);
+        const meta = await control('arm', { offer: current.offer, ...position,
+          ...(current.recover && { recover: true, ...(current.lease && { lease: current.lease }) }) }, armed);
         const value = meta?.['codexBridge/reportLease'];
-        if (!uninterrupted() || Date.now() >= current.expires) return stopNotice();
-        if (!record(value) || !equalJson(value, { ...armed, lease: value.lease }) ||
+        if (closed || blocked || notice !== current || !noticeValid() ||
+            (!current.recover && !uninterrupted())) return stopNotice();
+        const holdUntil = value?.holdUntil;
+        const { holdMs, offerMs } = meta?.['codexBridge/reportTiming'] ?? {};
+        const validTiming = number(holdMs) && holdMs > 0 && holdMs <= 150_000 &&
+          number(offerMs) && offerMs >= holdMs && offerMs <= 86_400_000 &&
+          holdUntil + (offerMs - holdMs) === current.expires;
+        if (!record(value) || !equalJson(value, { ...armed, lease: value.lease, ...(current.recover && { holdUntil }) }) ||
+            (current.recover && (!number(holdUntil) || holdUntil > current.expires ||
+              (current.relativeHold ? !validTiming : holdUntil <= armedAt) ||
+              (current.lease && current.lease !== value.lease))) ||
             typeof value.lease !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(value.lease)) return stopNotice('leaseInvalid');
         controlStage = undefined;
-        notice = { owner, lease: value.lease, armedAt, armedTick, expires: current.expires };
+        // Measure from request start so transport time counts against both limits.
+        Object.assign(current, { lease: value.lease, armedAt, armedTick, holdUntil, holdMs, offerMs, armRetries: 0,
+          prefixPending: false });
+        if (!noticeValid()) return stopNotice();
         noticeStatus = 'noticeArmed';
-        return ended;
+        return ended ? terminalCheckDelay : undefined;
       }
       if (!current.lease) return stopNotice();
       if (data.waiting || data.pendingApprovals > 0) {
@@ -1573,24 +1651,45 @@ function createPanel(prefix = '') {
       }
       noticeStatus = 'noticeArmed';
       if (data.status === 'inProgress') return;
-      if (!canMessage || !messageScope || !messageScopeChecked || !view.verified || data.terminalUnconfirmed) return stopNotice();
+      if (!canMessage || !messageScope || !messageScopeChecked || !view.verified || data.terminalUnconfirmed ||
+          (current.recover && registrationBlocker(data, true))) return stopNotice();
       if (!terminal.has(view.status)) return stopNotice();
       const status = view.status;
       const attemptId = window.crypto.randomUUID();
       if (!uuid(attemptId) || attemptId === owner.mountId) return stopNotice();
       noticeStatus = 'noticeChecking';
       const expected = { ...owner, attemptId, state: 'granted', terminal: status };
+      const start = Date.now(), tick = performance.now();
       const meta = await control('claim', { attemptId, lease: current.lease, cursor, continuation }, expected);
       reportClaimed = true;
-      if (!uninterrupted()) return stopNotice();
+      const retry = retryReceipt(meta, expected);
+      if (current.recover) current.grant = { expected, retry, start, tick };
       controlStage = undefined;
+      if (!noticeValid()) return stopNotice();
+      if (!uninterrupted() || actionConflict()) {
+        if (!current.recover || closed || blocked || actionConflict()) return stopNotice();
+        noticeStatus = 'noticeGranted';
+        return terminalCheckDelay;
+      }
       noticeStatus = 'noticeGranted';
-      render();
-      await sendNotice(owner.ref, retryReceipt(meta, expected));
-    } catch { stopNotice(); }
+      await sendNotice(owner.ref, retry);
+    } catch (error) {
+      if (notice === current && current.recover && controlStage === 'arming' && noticeValid()) {
+        controlStage = undefined;
+        if (['ownerBusy', 'pendingInteraction'].includes(error.message)) {
+          noticeStatus = 'noticePaused';
+          return;
+        }
+        if ((retryable(error.message) || error.message === 'verificationPending') && current.armRetries < retryDelays.length) {
+          retryDelay = retryDelays[current.armRetries++];
+          return;
+        }
+      }
+      stopNotice();
+    }
   }
   function readFailure(key) {
-    if (!transientReadErrors.has(key) || !noticeCanWait()) stopNotice();
+    if (notice?.recover ? !retryable(key) || !noticeValid() : !transientReadErrors.has(key) || !noticeCanWait()) stopNotice();
     messageScopeChecked = false;
     if (view) view.overall = undefined;
     blocked = ['cursorInvalid', 'stale', 'scopeChanged', 'continuationExpired'].includes(key);
@@ -1629,15 +1728,17 @@ function createPanel(prefix = '') {
       try { prepareNotice(data, meta); } catch { stopNotice(); }
       if (prefix) root.hidden = false;
       nextRefresh = 0;
-      if (offline()) readFailure('offline');
-      scheduleRefresh();
+      if (offline()) onOffline();
+      else scheduleRefresh();
     } catch (error) {
       return rejectOpening(error);
     }
     render();
   }
   function automaticRefreshEnabled() {
-    if (!initialized || !scope || closed || blocked || issues.length || offline()) return false;
+    if (!initialized || !scope || closed || blocked || offline()) return false;
+    if (issues.length) return notice?.recover && noticeValid() && recoveringRead() &&
+      (retryDelay !== undefined || (resumeRequested && issues[0] === 'offline' && readRetries < retryDelays.length));
     if (firstCheck) return true;
     // A terminal conflict persists across reads. Only unread event pages can justify another scheduled read.
     if (view?.notices.includes('conflictingStatus')) return view.notices.includes('eventMore');
@@ -1645,26 +1746,30 @@ function createPanel(prefix = '') {
     return !view?.terminalChecked && !terminal.has(view?.status);
   }
   function canRefreshAutomatically() {
-    return automaticRefreshEnabled() && document.visibilityState !== 'hidden';
+    return automaticRefreshEnabled() && visible();
   }
   function scheduleRefresh() {
     clearTimeout(refreshTimer);
-    if (wakeRequested && !wakeUsed && recoveryScopeChecked && recoveringRead() &&
-        !offline() && document.visibilityState === 'visible' && !busy && !closed && !blocked) {
+    if (notice?.recover && !noticeValid()) stopNotice();
+    if (!recoverReport && wakeRequested && !wakeUsed && recoveryScopeChecked && recoveringRead() &&
+        !offline() && visible() && !busy && !closed && !blocked) {
       wakeRequested = false;
       wakeUsed = true;
       return void refresh(true);
     }
     if (!canRefreshAutomatically() || busy) return;
+    if (notice?.recover && resumeRequested && retryDelay === undefined) return void refresh(true);
     const remaining = nextRefresh - Date.now();
-    const wait = notice?.lease ? Math.max(remaining, nextTick - performance.now()) : remaining;
+    const relative = notice?.lease && notice.relativeHold;
+    const monotonicRemaining = nextTick - performance.now();
+    const wait = relative ? monotonicRemaining : notice?.lease ? Math.max(remaining, monotonicRemaining) : remaining;
     if (firstCheck || wait <= 0) return void refresh(true);
     if (!Number.isFinite(wait)) stopNotice();
     refreshTimer = setTimeout(onTimer, Number.isFinite(wait) ? Math.ceil(wait) : refreshInterval);
     function onTimer(rechecked = false) {
       if (!canRefreshAutomatically() || busy) return;
-      const delay = Date.now() - nextRefresh;
       const drift = performance.now() - nextTick;
+      const delay = relative ? drift : Date.now() - nextRefresh;
       // One positive wait for sub-millisecond clock skew or timer rounding.
       // Keep the original deadlines so this cannot extend the late-wake window.
       const early = Math.max(-delay, -drift);
@@ -1683,7 +1788,7 @@ function createPanel(prefix = '') {
     }
   }
   async function refresh(automatic = false) {
-    if (!initialized || !scope || busy || blocked || closed || offline() || (firstCheck && document.visibilityState === 'hidden')) return;
+    if (!initialized || !scope || busy || blocked || closed || offline() || ((automatic || firstCheck) && !visible())) return;
     clearTimeout(refreshTimer);
     const source = !automatic ? 'manualRead' : firstCheck ? 'initialRead' : 'automaticRead';
     const generation = visibilityChange, network = offlineGeneration, started = Date.now();
@@ -1691,48 +1796,63 @@ function createPanel(prefix = '') {
     if (firstAttempt) mountStage('first-read');
     firstCheck = false;
     busy = true;
-    let deferred = false, terminalFollowup = false;
+    resumeRequested = false;
+    retryDelay = undefined;
+    let deferred = false, followup;
     render();
     try {
-      const initialPosition = continuation && { cursor, continuation };
-      const read = (position = continuation && { cursor, continuation }) => readSnapshot(position, !!groupIndex || resultCheckUnverified);
-      let data;
-      const readStart = Date.now(), readTick = performance.now();
-      try { data = await read(); }
+      const verifyTask = !!groupIndex || resultCheckUnverified || (!!task && !!notice?.recover);
+      let prefixPosition = continuation && { cursor, continuation };
+      let data, reportCheck;
+      const read = position => {
+        if (notice?.recover && (!position || notice.prefixPending || notice.grant)) {
+          const { version, ref } = notice.owner;
+          reportCheck = { version, ref };
+        }
+        return readSnapshot(position, verifyTask, reportCheck);
+      };
+      let readStart = Date.now(), readTick = performance.now();
+      try { data = await read(prefixPosition); }
       catch (error) {
         if (firstAttempt) mountStage('first-read-failed');
         firstAttempt = false;
         if (closed || error.message !== 'continuationExpired' || !continuation ||
-            view?.status !== 'inProgress' ||
-            view?.terminalSeen || view?.notices.includes('conflictingStatus') ||
+            ((!notice?.recover || notice.grant) && (view?.status !== 'inProgress' || view?.terminalSeen)) ||
+            view?.notices.includes('conflictingStatus') ||
             view?.notices.includes('conflictingDuration')) throw error;
-        if (network !== offlineGeneration || offline()) throw new Error('offline');
-        // Only an untouched original offer can survive a continuation expiring
-        // before the first read. Do not drop a prefix that still needs proof.
-        if (!automatic || source !== 'initialRead' || notice?.lease || view?.notices.length || !noticeCanWait()) stopNotice();
+        const interruptedNetwork = network !== offlineGeneration || offline();
+        if (interruptedNetwork && !notice?.recover) throw new Error('offline');
+        // Re-read the original scope. The recovered position must independently
+        // prove continuity before it can be used for report control.
+        if (!notice?.recover && (!automatic || source !== 'initialRead' || notice?.lease || view?.notices.length || !noticeCanWait())) stopNotice();
+        prefixPosition = undefined;
         cursor = undefined;
         continuation = undefined;
+        if (interruptedNetwork) throw new Error('offline');
         if (view) {
           view.overall = undefined;
           view.planStale = true;
         }
         render();
-        if (automatic && document.visibilityState === 'hidden') {
+        if (automatic && !visible()) {
           deferred = true;
           return;
         }
+        if (notice?.recover) { readStart = Date.now(); readTick = performance.now(); }
         data = await read();
       }
       if (closed) return;
       if (!sameScope(data.scope) || (binding && (binding.expectedDeviceId !== data.deviceId ||
-          binding.expectedAdmissionGeneration !== data.admissionGeneration)) || (groupIndex && !equalJson(task, data.task))) {
+          binding.expectedAdmissionGeneration !== data.admissionGeneration)) ||
+          ((groupIndex || notice?.recover) && !equalJson(task, data.task))) {
         if (firstAttempt) mountStage('first-read-failed');
         readFailure('scopeChanged');
       } else {
         const reconcileResult = !automatic && resultCheckUnverified;
         const resultEvidence = reconcileResult && generation === visibilityChange && withinRequestTime(readStart, readTick)
           ? resultReadState(data) : undefined;
-        if (resultEvidence === 'claimed' || (!reconcileResult && messageScope && data.reportClaimed === true && data.state === 'ready' &&
+        const claimed = data.reportClaimed === true || (reportCheck && equalJson(data.reportCheck, { ...reportCheck, state: 'claimed' }));
+        if (resultEvidence === 'claimed' || (!reconcileResult && messageScope && claimed && data.state === 'ready' &&
             terminal.has(data.status) && !data.terminalUnconfirmed &&
             (!data.task || equalJson(task, data.task)))) reportClaimed = true;
         if (data.task !== undefined && !equalJson(task, data.task)) {
@@ -1742,27 +1862,40 @@ function createPanel(prefix = '') {
           stopNotice();
         }
         if (network !== offlineGeneration || offline()) throw new Error('offline');
+        if (notice?.recover && !withinRequestTime(readStart, readTick)) throw new Error('timedOut');
         messageScopeChecked = true;
         if (resultEvidence) resultCheckUnverified = resultEvidence === 'unverified';
         apply(data, source);
         if (messageScope && view.verified && (!task || equalJson(task, data.task))) recoveryScopeChecked = true;
         wakeRequested = wakeUsed = false;
+        readRetries = 0;
         if (firstAttempt) mountStage('first-read-applied');
         firstAttempt = false;
         if (notice && !withinRequestTime(readStart, readTick)) stopNotice();
         if (notice) {
-          terminalFollowup = await checkNotice(data, automatic, generation, started,
-            automatic && initialPosition ? () => read(initialPosition) : undefined);
-          if (!automatic && terminal.has(view.status) && noticeCanWait()) terminalFollowup = true;
+          followup = await checkNotice(data, automatic, generation, started, prefixPosition?.cursor,
+            automatic && prefixPosition && (!notice.recover || !notice.prefixRechecked)
+              ? async () => {
+                const proof = await readSnapshot(prefixPosition, verifyTask);
+                if (notice?.recover && generation === visibilityChange) notice.prefixRechecked = true;
+                return proof;
+              } : undefined);
+          if (!automatic && terminal.has(view.status) && noticeCanWait()) followup = terminalCheckDelay;
         }
       }
     } catch (error) {
       if (firstAttempt) mountStage('first-read-failed');
-      if (!closed) readFailure(error.message);
+      if (!closed) {
+        readFailure(error.message);
+        if (notice?.recover && retryable(error.message)) {
+          if (readRetries < retryDelays.length) retryDelay = retryDelays[readRetries++];
+          else stopNotice();
+        }
+      }
     } finally {
       busy = false;
       if (!closed) {
-        const interval = deferred ? 0 : terminalFollowup ? terminalCheckDelay : refreshInterval;
+        const interval = deferred ? 0 : retryDelay ?? followup ?? refreshInterval;
         nextRefresh = Date.now() + interval;
         nextTick = performance.now() + interval;
         render();
@@ -1772,7 +1905,7 @@ function createPanel(prefix = '') {
   }
   elements.refresh.addEventListener('click', event => {
     if (!event.isTrusted || offline()) return;
-    if (busy && notice && !controlStage && !notice.lease) stopNotice();
+    if (busy && notice && !notice.recover && !controlStage && !notice.lease) stopNotice();
     return refresh();
   });
   elements.messageRefresh.addEventListener('click', event => {
@@ -1782,18 +1915,24 @@ function createPanel(prefix = '') {
     if (closed) return;
     offlineGeneration++;
     visibilityChange++;
+    if (notice?.recover) resumeRequested = true;
     if (scope && !blocked && (!issues.length || recoveringRead())) readFailure('offline');
     render();
     scheduleRefresh();
   }
   function onOnline() {
     if (closed) return;
-    if (document.visibilityState === 'visible' && recoveringRead()) wakeRequested = true;
+    if (visible() && recoveringRead()) wakeRequested = true;
     render();
     scheduleRefresh();
   }
   function onVisibility() {
-    visibilityChange++;
+    const current = visible();
+    if (wasVisible !== current) {
+      wasVisible = current;
+      visibilityChange++;
+      if (notice?.recover && !current) resumeRequested = true;
+    }
     onOnline();
   }
   return { open, decodeResult, groupSnapshots, rejectOpening, close, onVisibility, onOnline, onOffline,
@@ -1871,7 +2010,9 @@ function createPanel(prefix = '') {
         extra.start(initialization);
         opened = true;
         primary.open(first, result._meta, 1);
-        extra.open(second, { 'codexBridge/reportOffer': result._meta?.['codexBridge/additionalReportOffer'] }, 2);
+        extra.open(second, { 'codexBridge/reportOffer': result._meta?.['codexBridge/additionalReportOffer'],
+          'codexBridge/reportRecovery': result._meta?.['codexBridge/reportRecovery'],
+          'codexBridge/reportRelativeHold': result._meta?.['codexBridge/reportRelativeHold'] }, 2);
       } else {
         if (originalInput?.additionalTurns !== undefined) throw new Error('scopeChanged');
         opened = true;
@@ -1882,6 +2023,16 @@ function createPanel(prefix = '') {
   const onVisibility = () => panels.forEach(panel => panel.onVisibility());
   const onOnline = () => panels.forEach(panel => panel.onOnline());
   const onOffline = () => panels.forEach(panel => panel.onOffline());
+  function onPageHide(event) {
+    if (!event.persisted) return closeHost();
+    pageSuspended = true;
+    onVisibility();
+  }
+  function onPageShow() {
+    if (!pageSuspended) return;
+    pageSuspended = false;
+    onVisibility();
+  }
   function closeHost() {
     if (hostClosed) return;
     hostClosed = true;
@@ -1892,7 +2043,8 @@ function createPanel(prefix = '') {
     window.removeEventListener('online', onOnline);
     window.removeEventListener('offline', onOffline);
     window.removeEventListener('message', onMessage);
-    window.removeEventListener('pagehide', closeHost);
+    window.removeEventListener('pagehide', onPageHide);
+    window.removeEventListener('pageshow', onPageShow);
   }
   function onMessage(event) {
     const data = event.data;
@@ -1927,7 +2079,8 @@ function createPanel(prefix = '') {
     }
   }
   window.addEventListener('message', onMessage);
-  window.addEventListener('pagehide', closeHost);
+  window.addEventListener('pagehide', onPageHide);
+  window.addEventListener('pageshow', onPageShow);
   window.addEventListener('online', onOnline);
   window.addEventListener('offline', onOffline);
   document.addEventListener?.('visibilitychange', onVisibility);

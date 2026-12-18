@@ -21,6 +21,9 @@ const suppress = reason => ({ version: 1, state: 'suppressed', reason });
 const reportTerminals = new Set(['completed', 'failed', 'interrupted']);
 const leaseHash = lease => createHash('sha256').update(lease).digest();
 const reportBudget = 128;
+// Allow the 60-second cadence, up to three 25-second request legs and scheduling margin.
+const reportHoldMs = 150_000;
+const reportGrantMs = 60_000;
 const unsubscribeMethod = 'thread/unsubscribe';
 const rules = collaborationInstructions({ deviceRouting: true, taskRegistry: true, progressHtml: true });
 const rulesDigest = createHash('sha256').update(rules, 'utf8').digest('hex');
@@ -1414,7 +1417,7 @@ export class Bridge {
       // A remount may suppress duplicate result requests. It gains no ref, lease or send authority.
       return { claimed: true };
     }
-    if (r.state !== 'eligible' || !view.activeTurnVerified || !view.continuation || view.nativeError || view.nativeErrorDetails ||
+    if (r.state !== 'eligible' || r.registration || !view.activeTurnVerified || !view.continuation || view.nativeError || view.nativeErrorDetails ||
         !this.#activeTurn(threadId, t, turnId)) return fallback;
     if (view.notices.length && !view.reportPrefixVerified) return fallback;
     return { offer: this.#offers.issue(r.source, context) };
@@ -1423,8 +1426,9 @@ export class Bridge {
     let used = 0;
     for (const t of this.#threads.values()) {
       const r = t.report;
-      if (!r?.deadline) continue;
-      if (Date.now() >= r.deadline) t.report = undefined;
+      const deadline = r?.deadline ?? r?.registration?.deadline;
+      if (!deadline) continue;
+      if (Date.now() >= deadline) t.report = undefined;
       else used++;
     }
     return used < reportBudget;
@@ -1447,9 +1451,10 @@ export class Bridge {
     const reportPreflight = {};
     const receipt = await this.query({ method, expectedEpoch: epoch, params },
       { waitMs: Math.min(this.waitMs, 1500), reportPreflight });
-    if (reportPreflight.status !== 'idle') return false;
+    if (reportPreflight.status !== 'idle' || receipt.truncated || receipt.result?.truncated) return false;
+    if (receipt.state === 'pending') return 'pending';
     // Match progress history checks at the receipt, page and selected Turn only.
-    if (receipt.state !== 'ok' || receipt.truncated || receipt.result?.truncated) return false;
+    if (receipt.state !== 'ok') return false;
     const rows = receipt.result?.data;
     const latest = rows?.[0];
     if (rows?.length !== 1 || latest?.id !== turnId || latest.truncated ||
@@ -1480,7 +1485,7 @@ export class Bridge {
     if (!permit) return suppress('alreadyClaimed');
     const tail = this.events.lastSequence(threadId);
     try {
-      if (!await this.#latestReportTerminal(args, context, turn)) return suppress('unverifiedTerminal');
+      if (await this.#latestReportTerminal(args, context, turn) !== true) return suppress('unverifiedTerminal');
       if (!await reportTaskMatches(args, t.cwd, stores)) throw scopeError('Result request task binding changed');
       this.#reportScope(args, t);
       if (this.#reportPending(threadId)) return suppress('pendingInteraction');
@@ -1489,83 +1494,144 @@ export class Bridge {
       return { version: 1, mountId, attemptId, terminal, state: 'granted', retryToken: this.#grantResult(permit) };
     } finally { this.#releaseResult(turn, permit); }
   }
+  async #verifyReportGrant(args, stores, t, context, r, turn) {
+    const { threadId, turnId, ref, mountId, attemptId, lease } = args;
+    if (r.state !== 'claimed' || !r.grantUntil) return suppress('alreadyClaimed');
+    if (r.ref !== ref || r.mountId !== mountId || r.attemptId !== attemptId || r.tag !== context.tag ||
+        !timingSafeEqual(r.digest, leaseHash(lease))) throw scopeError('Invalid report grant');
+    const permit = turn.permit;
+    const current = () => permit?.retryDigest && permit === turn.permit && permit.mountId === mountId &&
+      permit.attemptId === attemptId && this.#reportTerminal(t, r) && this.#reportTerminal(t, turn) &&
+      this.events.reportPrefix(threadId, turnId) !== 'unknown';
+    if (Date.now() >= r.grantUntil) return suppress('expired');
+    if (!current()) return suppress('unverifiedTerminal');
+    if (this.#reportPending(threadId)) return suppress('pendingInteraction');
+    const tail = this.events.lastSequence(threadId);
+    if (await this.#latestReportTerminal(args, context, r) !== true) return suppress('unverifiedTerminal');
+    if (!await reportTaskMatches(args, t.cwd, stores)) throw scopeError('Automatic report task binding changed');
+    this.#reportScope(args, t);
+    if (Date.now() >= r.grantUntil) return suppress('expired');
+    if (this.#reportPending(threadId)) return suppress('pendingInteraction');
+    if (!current() || this.events.lastSequence(threadId) !== tail ||
+        !this.#progressContinuations.open(args.continuation, context.scope, args.cursor)) return suppress('unverifiedTerminal');
+    return { version: 1, ref, mountId, attemptId, terminal: r.terminal, state: 'verified' };
+  }
   async progressReport(args, stores) {
     const { threadId, turnId, ref, mountId, attemptId, operation } = args;
     const t = this.#threads.get(threadId), context = this.#reportScope(args, t);
     if (operation === 'manual') return this.#manualReport(args, stores, t, context);
     const r = t.report;
     if (!r || r.turnId !== turnId || t.starting) return suppress('notEligible');
-    if (r.state === 'claimed' || r.state === 'checking') return suppress('alreadyClaimed');
     const arm = operation === 'arm';
     const resultTurn = t.resultTurn;
     if (resultTurn?.turnId !== turnId) return suppress('notEligible');
-    if (resultTurn.permit) return suppress('alreadyClaimed');
-    let permit;
-    let checkpoint;
+    if (operation === 'verifyGrant') return this.#verifyReportGrant(args, stores, t, context, r, resultTurn);
+    if (r.state === 'claimed' || (r.state === 'checking' && (!arm || !args.recover))) return suppress('alreadyClaimed');
+    if (resultTurn.permit && r.state !== 'checking') return suppress('alreadyClaimed');
+    let permit, checkpoint, registration;
     if (arm) {
-      if (r.state !== 'eligible') return suppress('alreadyArmed');
       const expires = this.#offers.verify(r.source, context, ref, args.offer);
       if (!expires) throw scopeError('Invalid automatic report offer');
       if (expires <= Date.now()) return suppress('expired');
+      const sameOffer = owner => owner.ref === ref && owner.tag === context.tag && owner.deadline === expires;
+      if (r.state === 'checking') {
+        return suppress(r.holdUntil && sameOffer(r) && r.mountId !== mountId && !r.retired?.has(mountId)
+          ? 'ownerBusy' : 'alreadyClaimed');
+      }
+      if (r.registration) return suppress(args.recover && r.registration.recover && sameOffer(r.registration)
+        ? 'ownerBusy' : 'alreadyArmed');
+      if (r.state === 'armed') {
+        if (!args.recover || !r.holdUntil || !sameOffer(r) || r.retired?.has(mountId)) return suppress('alreadyArmed');
+        if (r.mountId !== mountId && Date.now() < r.holdUntil) return suppress('ownerBusy');
+      }
+      if (args.lease && (r.state !== 'armed' || r.mountId !== mountId ||
+          !timingSafeEqual(r.digest, leaseHash(args.lease)))) throw scopeError('Invalid report owner');
       if (args.continuation) {
         checkpoint = this.#progressContinuations.open(args.continuation, context.scope, args.cursor);
         if (!checkpoint?.eventCursor || checkpoint.taskTag !== context.tag) throw scopeError('Invalid report checkpoint');
+        if (args.recover && (checkpoint.reportUnread || checkpoint.conflict || checkpoint.provisional || checkpoint.durationConflict || checkpoint.rpcId ||
+            (!r.terminal && (checkpoint.nativeError || checkpoint.nativeErrorDetails || checkpoint.terminal)))) {
+          return suppress('notEligible');
+        }
       }
       if (!this.#activeTurn(threadId, t, turnId) && !checkpoint) return suppress('unverifiedTerminal');
-      if (!this.#reportSlot()) return suppress('unavailable');
-      Object.assign(r, { state: 'arming', ref, mountId, tag: context.tag, deadline: expires });
+      if (!r.deadline && !this.#reportSlot()) return suppress('unavailable');
+      registration = r.registration = { ref, tag: context.tag, deadline: expires, recover: args.recover };
     } else {
       if (operation !== 'claim' || r.state !== 'armed') return suppress('notEligible');
       if (r.ref !== ref || r.mountId !== mountId || r.tag !== context.tag ||
           !timingSafeEqual(r.digest, leaseHash(args.lease))) throw scopeError('Invalid report owner');
+      const now = Date.now();
+      if (r.retired?.has(mountId) || (now < r.deadline && r.holdUntil && now >= r.holdUntil)) return suppress('expired');
       permit = this.#reserveResult(resultTurn, context, args);
       r.state = 'checking';
     }
-    // Reserved before the first await. Every unsuccessful exit retires this
-    // reservation, without touching a newer admission or successor Turn.
+    // Serialize arm validation without replacing a holder until it succeeds.
+    // Retire a failed claim unless a verified short-hold expiry permits a new mount.
+    const deadline = registration?.deadline ?? r.deadline;
     let tail = this.events.lastSequence(threadId);
     try {
-      if (Date.now() >= r.deadline) return suppress('expired');
+      if (Date.now() >= deadline) return suppress('expired');
       if (this.#reportPending(threadId)) return suppress('pendingInteraction');
       const terminalScope = () => this.#reportTerminal(t, r) &&
         this.events.reportPrefix(threadId, turnId) !== 'unknown';
-      let position;
+      let position, verification;
       if (!arm || r.terminal) {
         if (!terminalScope() || (arm && !checkpoint)) return suppress('unverifiedTerminal');
         position = arm ? await this.#lateReportPosition(args, checkpoint, r) : args;
-        if (!position || !await this.#latestReportTerminal(position, context, r, !arm)) return suppress('unverifiedTerminal');
+        verification = position && await this.#latestReportTerminal(position, context, r, !arm);
+        if (!verification || (verification === 'pending' && (!arm || !args.recover))) return suppress('unverifiedTerminal');
       }
       if (!await reportTaskMatches(args, t.cwd, stores)) throw scopeError('Automatic report task binding changed');
       if (arm && !position && r.terminal) {
         if (!checkpoint || !terminalScope() || this.#reportPending(threadId)) return suppress('unverifiedTerminal');
         tail = this.events.lastSequence(threadId);
         position = await this.#lateReportPosition(args, checkpoint, r);
-        if (!position || !await this.#latestReportTerminal(position, context, r)) return suppress('unverifiedTerminal');
+        verification = position && await this.#latestReportTerminal(position, context, r);
+        if (!verification || (verification === 'pending' && !args.recover)) return suppress('unverifiedTerminal');
         if (!await reportTaskMatches(args, t.cwd, stores)) throw scopeError('Automatic report task binding changed');
       }
       this.#reportScope(args, t);
-      if (t.report !== r || t.starting || r.fault || r.state !== (arm ? 'arming' : 'checking') ||
-          r.ref !== ref || r.mountId !== mountId || r.tag !== context.tag) return suppress('notEligible');
-      if (Date.now() >= r.deadline) return suppress('expired');
+      if (t.report !== r || t.starting || r.fault ||
+          (arm ? r.registration !== registration || r.state === 'checking' : r.state !== 'checking')) return suppress('notEligible');
       if (this.#reportPending(threadId)) return suppress('pendingInteraction');
       if (position && (!terminalScope() || this.events.lastSequence(threadId) !== tail ||
           !this.#progressContinuations.open(position.continuation, context.scope, position.cursor))) return suppress('unverifiedTerminal');
+      const now = Date.now();
+      if (now >= deadline) return suppress('expired');
       const owner = { version: 1, ref, mountId };
       if (arm) {
         if (resultTurn.permit) return suppress('alreadyClaimed');
+        if (r.retired?.has(mountId)) return suppress('alreadyArmed');
         if ((!position && (!this.#activeTurn(threadId, t, turnId) || r.terminal)) ||
             this.events.reportPrefix(threadId, turnId) === 'unknown') return suppress('notEligible');
-        const lease = randomBytes(32).toString('base64url');
-        Object.assign(r, { state: 'armed', digest: leaseHash(lease) });
-        return { ...owner, state: 'armed', lease };
+        if (args.recover && !position &&
+            !this.#progressContinuations.open(args.continuation, context.scope, args.cursor)) return suppress('notEligible');
+        if (verification === 'pending') return suppress('verificationPending');
+        const lease = args.recover ? this.#offers.lease(args.offer, mountId) : randomBytes(32).toString('base64url');
+        const holdUntil = args.recover ? Math.min(deadline, now + reportHoldMs) : undefined;
+        if (r.mountId && r.mountId !== mountId) (r.retired ??= new Set()).add(r.mountId);
+        Object.assign(r, { state: 'armed', ref, mountId, tag: context.tag, deadline, holdUntil, digest: leaseHash(lease) });
+        return { ...owner, state: 'armed', lease, holdUntil,
+          ...(holdUntil && { timing: { holdMs: holdUntil - now, offerMs: deadline - now } }) };
       }
       if (resultTurn.permit !== permit || !this.#reportTerminal(t, resultTurn)) return suppress('unverifiedTerminal');
+      if (r.holdUntil && now >= r.holdUntil) {
+        // This claim finished verification and was never granted. Preserve the
+        // signed offer for another mount and release only this reservation.
+        (r.retired ??= new Set()).add(mountId);
+        r.state = 'armed';
+        return suppress('expired');
+      }
       const retryToken = this.#grantResult(permit);
-      t.report = { state: 'claimed', ref, turnId, tag: r.tag, terminal: r.terminal, duration: r.duration };
+      t.report = { state: 'claimed', ref, turnId, tag: r.tag, terminal: r.terminal, duration: r.duration,
+        ...(r.holdUntil && { mountId, attemptId, digest: r.digest, grantUntil: Math.min(deadline, now + reportGrantMs) }) };
       return { ...owner, state: 'granted', attemptId, terminal: r.terminal, retryToken };
     } finally {
       this.#releaseResult(resultTurn, permit);
-      if (t.report === r && r.state !== 'armed') t.report = undefined;
+      if (arm && r.registration === registration) delete r.registration;
+      if (t.report === r && ((!arm && r.state === 'checking') ||
+          (arm && !args.recover && r.state === 'eligible'))) t.report = undefined;
     }
   }
   async progress(args, link, reportRequest) {
@@ -1661,8 +1727,8 @@ export class Bridge {
       active: () => this.#activeTurn(threadId, admission, turnId)
     }, resume);
     // Recheck the admission and activity *after* any optional storage I/O.
-    const prefix = view.notices.includes('gap') &&
-      view.notices.every(code => code === 'gap' || code === 'eventTruncated') && tag === taskTag;
+    const gapOnly = view.notices.every(code => code === 'gap' || code === 'eventTruncated') && tag === taskTag;
+    const prefix = view.notices.includes('gap') && gapOnly;
     const observedClaim = admission.report?.state === 'claimed' && admission.report.turnId === turnId ? admission.report : undefined;
     const resultScope = reportRequest?.args.expectedDeviceId === this.deviceId && this.deviceId &&
       args.expectedAdmissionGeneration === admission.generation && reportTerminals.has(view.status);
@@ -1718,6 +1784,7 @@ export class Bridge {
       ...(overall && view.state === 'ready' && !view.terminalUnconfirmed && view.status !== 'unknown' &&
         !view.notices.includes('conflictingStatus') && !admission.isolation && { task, overall }),
       ...(activeTurnVerified && { activeTurnVerified: true }) };
+    const r = admission.report;
     if (resultScope) {
       const turn = admission.resultTurn;
       const verified = taskMatches && eligible() && tag === taskTag && (!reportRequest.args.task || task) &&
@@ -1726,13 +1793,13 @@ export class Bridge {
         turn?.turnId === turnId && turn.terminal === view.status && this.#reportTerminal(admission, turn) &&
         this.events.reportPrefix(threadId, turnId) !== 'unknown' &&
         !view.waiting && view.pendingApprovals === 0 && !this.#reportPending(threadId);
-      result.resultRequest = !verified ? 'unavailable' : turn.permit ? 'occupied' : 'available';
+      const checking = r?.state === 'checking' && r.holdUntil && r.tag === taskTag;
+      result.resultRequest = !verified ? 'unavailable' : !turn.permit ? 'available' : checking ? 'checking' : 'occupied';
     }
     // The signed position may still describe a lost interval. Compare the
     // independent snapshot with the latest steps actually read, whether
     // retained in the event window or recovered from the admission.
     const steps = admission.steps;
-    const r = admission.report;
     const reportPrefix = this.events.reportPrefix(threadId, turnId);
     const verifiedReportTerminal = this.deviceId && args.expectedAdmissionGeneration === admission.generation &&
       view.state === 'ready' && !view.terminalUnconfirmed && r?.turnId === turnId &&
@@ -1755,10 +1822,22 @@ export class Bridge {
       result.pageRequest = page.scope.requestId;
     }
     const reportMatches = needsReportMatch && taskMatches;
-    if (prefix && reportMatches && (activeTurnVerified || verifiedReportTerminal) && eventTail === this.events.lastSequence(threadId) &&
+    const checkRef = reportRequest?.args.reportCheck?.ref;
+    const sameReport = !!checkRef && r?.ref === checkRef && r.tag === taskTag;
+    // A read which drained the unread suffix may have a clean local window.
+    // Require explicit report reconciliation and the independent eviction witness.
+    const drainedPrefix = gapOnly && resume && checkRef && reportPrefix === 'evicted' &&
+      (r?.state === 'eligible' || sameReport);
+    const permit = admission.resultTurn?.permit;
+    const activeGrant = r?.state === 'claimed' && sameReport && r.grantUntil > Date.now() &&
+      result.resultRequest === 'occupied' && permit?.retryDigest && permit.mountId === r.mountId && permit.attemptId === r.attemptId;
+    const reportCandidate = r?.turnId === turnId &&
+      (r.state === 'eligible' || (r.state === 'armed' && r.holdUntil && r.tag === taskTag) || activeGrant);
+    if ((prefix || drainedPrefix) && reportMatches && (activeTurnVerified || verifiedReportTerminal) &&
+        eventTail === this.events.lastSequence(threadId) &&
         (reportPrefix === 'evicted' || (reportPrefix === 'intact' && view.notices.includes('eventTruncated'))) &&
-        !view.notices.includes('eventMore') && view.continuation &&
-        r?.turnId === turnId && r.state === 'eligible' && !r.fault && !admission.starting &&
+        !view.notices.includes('eventMore') && view.continuation && reportCandidate &&
+        !r.fault && !admission.starting &&
         (!view.nativeErrorDetails || r.terminal === 'failed') && !view.waiting && view.pendingApprovals === 0 && !this.#reportPending(threadId) &&
         reportRequest.args.expectedDeviceId === this.deviceId && (!reportRequest.args.task || task) && eligible()) {
       result.reportPrefixVerified = true;

@@ -140,6 +140,10 @@ export function reportOffers() {
     .update('codex-progress-report-offer-v2\0')
     .update(JSON.stringify(['progress-v2', source, scope, ref, expires])).digest('base64url');
   return {
+    lease(offer, mountId) {
+      return createHmac('sha256', key).update('codex-progress-report-lease-v1\0')
+        .update(JSON.stringify([offer, mountId])).digest('base64url');
+    },
     issue(source, scope) {
       const ref = randomUUID(), expires = String(Date.now() + reportLifetimeMs);
       return { version: 1, ref, offer: expires + '.' + sign(source, scope, ref, expires) };
@@ -645,6 +649,7 @@ export async function readProgress(scope, cursor, reads, resume) {
   }
   if (reads.seal && typeof view.cursor === 'string') {
     const checkpoint = { eventCursor: view.cursor, ...pending };
+    if (page.hasMore) checkpoint.reportUnread = true;
     if (reads.historySteps && noSteps && !terminal.has(view.status) && (windowLoss || resume?.runningLoss)) {
       checkpoint.runningLoss = true;
     }

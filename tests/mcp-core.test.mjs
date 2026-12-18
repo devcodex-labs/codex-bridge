@@ -790,8 +790,9 @@ function progressIntentFixture({ gap = false, plan = progressIntentPlan } = {}) 
   };
 }
 
-async function mountProgress(t, initial, hostCapabilities = {}, hidden = false, origin = 'https://fixture.invalid', v2 = false) {
+async function mountProgress(t, initial, hostCapabilities = {}, hidden = false, origin = 'https://fixture.invalid', v2 = false, clockOffset = 0) {
   const host = await approvalHost(t, origin, { language: 'en', resource: 'progress', v2 });
+  host.adjustWallTime(clockOffset);
   const init = host.sent[0].message;
   assert.equal(init.method, 'ui/initialize');
   host.receive(progressNotification(progressResult()));
@@ -1284,6 +1285,31 @@ test('one combined progress app independently reads, refreshes and reports two T
   assert.deepEqual(noticeCalls(closing).map(request => request.params.arguments.threadId), [progressScope.threadId]);
   assert.equal(closing.nodes.get('second-progressPanel').hidden, true);
   assert.equal(messagesSent(closing).length, 0);
+
+  const recovery = initial(true);
+  recovery._meta['codexBridge/reportRecovery'] = true;
+  const returning = await mount(t, recovery);
+  const recoveringReads = reads(returning);
+  await answer(returning, match(recoveringReads, 0), fresh(0, 'completed', { reportClaimed: true }));
+  await answer(returning, match(recoveringReads, 1), fresh(1, 'completed'));
+  const extraArm = latestRequest(returning);
+  assert.equal(extraArm.params.arguments.ref, otherRef);
+  assert.equal(extraArm.params.arguments.offer, otherOffer);
+  assert.equal(extraArm.params.arguments.recover, true);
+  const armed = armReply(extraArm, otherLease);
+  armed._meta['codexBridge/reportLease'].holdUntil = returning.now() + 150_000;
+  await answer(returning, extraArm, armed);
+  returning.advanceTime(250);
+  returning.expireTimer(250);
+  assert.equal(latestRequest(returning).params.arguments.threadId, otherScope.threadId);
+  await respondToCard(returning, fresh(1, 'completed'));
+  const extraClaim = latestRequest(returning);
+  assert.equal(extraClaim.params.arguments.lease, otherLease);
+  await answer(returning, extraClaim, grantReply(extraClaim));
+  assertChatMessage(latestRequest(returning), 'Task 2 · Please report how this task ended.',
+    { version: 1, action: 'reportCompletedTurn', scope: otherBoundScope, task: tasks[1], ref: otherRef }, 'Task context');
+  await respondToCard(returning, {});
+  assert.equal(messagesSent(returning).length, 1);
 });
 
 async function registeredCard(t, { task } = {}) {
@@ -1326,6 +1352,502 @@ async function requestGrant(t, options) {
     lease: noticeLease, cursor: 'end', continuation: fixtureContinuation });
   return { host, id, grant: resultGrant({ ...owner, terminal: 'completed' }) };
 }
+
+function recoveryOpening() {
+  const opening = noticeOpening();
+  opening._meta['codexBridge/reportRecovery'] = true;
+  return opening;
+}
+function recoveryArmed(host, request = latestRequest(host)) {
+  const { version, ref, mountId, operation, recover } = request.params.arguments;
+  assert.equal(operation, 'arm');
+  assert.equal(recover, true);
+  const armed = { version, ref, mountId, state: 'armed' };
+  return controlReply(armed, { 'codexBridge/reportLease': { ...armed, lease: noticeLease, holdUntil: host.now() + 150_000 } });
+}
+
+test('AR01-R4 automatic report uses relative hold timing across clock skew, renewal and delayed responses', async t => {
+  for (const [mode, skew] of [['ahead', 240_000], ['behind', -240_000], ['aligned', 0], ['delayed', 0],
+    ['near expiry', 240_000], ['expired', -240_000]]) await t.test(mode, async t => {
+    const opening = recoveryOpening();
+    const serverStart = Date.now();
+    const offerMs = mode === 'near expiry' || mode === 'expired' ? 5_000 : 86_400_000;
+    const deadline = serverStart + offerMs;
+    const offer = opening._meta['codexBridge/reportOffer'];
+    offer.offer = String(deadline) + '.' + 'O'.repeat(43);
+    opening._meta['codexBridge/reportRelativeHold'] = true;
+    const host = await mountProgress(t, opening, chatCapabilities, true, undefined, true, skew);
+    const armReply = (elapsed = 0) => {
+      const reply = recoveryArmed(host);
+      const remaining = offerMs - elapsed;
+      reply._meta['codexBridge/reportLease'].holdUntil = serverStart + elapsed + Math.min(remaining, 150_000);
+      reply._meta['codexBridge/reportTiming'] = { holdMs: Math.min(remaining, 150_000), offerMs: remaining };
+      return reply;
+    };
+    if (mode === 'expired') host.advanceTime(5_001);
+    host.setVisibility('visible');
+    const terminalAtRegistration = ['near expiry', 'expired'].includes(mode);
+    await respondToCard(host, noticeFacts(terminalAtRegistration ? { status: 'completed' } : {}));
+    assert.equal(latestRequest(host).params.arguments.operation, 'arm');
+    if (mode === 'expired') {
+      await respondToCard(host, controlReply({ version: 1, state: 'suppressed', reason: 'expired' }));
+      assert.equal(noticeCalls(host).length, 1);
+      assert.equal(host.timerCount(250), 0);
+      assert.equal(messagesSent(host).length, 0);
+      return;
+    }
+    const transport = mode === 'delayed' ? 20_000 : 0;
+    host.advanceTime(transport);
+    await respondToCard(host, armReply(transport));
+    if (mode === 'near expiry') {
+      await noticeCycle(host, { status: 'completed' }, 250, 250);
+    } else if (mode === 'aligned' || mode === 'ahead') {
+      await noticeCycle(host, {});
+      const firstRenewal = latestRequest(host).params.arguments;
+      assert.equal(firstRenewal.operation, 'arm');
+      assert.equal(firstRenewal.lease, noticeLease);
+      await respondToCard(host, armReply(60_000));
+      await noticeCycle(host, { status: 'completed' });
+    } else {
+      await noticeCycle(host, { status: 'completed' }, 140_000 - transport, 60_000);
+      const renewal = latestRequest(host).params.arguments;
+      assert.equal(renewal.operation, 'arm');
+      assert.equal(renewal.lease, noticeLease);
+      await respondToCard(host, armReply(140_000));
+      await noticeCycle(host, { status: 'completed' }, 250, 250);
+    }
+    const claim = latestRequest(host).params.arguments;
+    assert.equal(claim.operation, 'claim');
+    assert.equal(claim.lease, noticeLease);
+    if (mode === 'near expiry') host.advanceTime(5_000);
+    await respondToCard(host, resultGrant({ ...claim, terminal: 'completed' }));
+    assert.equal(messagesSent(host).length, mode === 'near expiry' ? 0 : 1);
+  });
+});
+
+test('AR01 automatic report keeps an arm across visibility, offline and persisted pagehide', async t => {
+  for (const mode of ['hidden', 'offline', 'persisted']) await t.test(mode, async t => {
+    const host = await mountProgress(t, recoveryOpening(), chatCapabilities, false, undefined, true);
+    await respondToCard(host, noticeFacts());
+    const arm = latestRequest(host);
+    if (mode === 'hidden') host.setVisibility('hidden');
+    if (mode === 'offline') host.setOnline(false);
+    if (mode === 'persisted') host.hide(true);
+    await respondToCard(host, recoveryArmed(host, arm));
+    assert.equal(latestRequest(host).id, arm.id);
+    assert.equal(host.timerCount(60_000), 0);
+    assert.equal(messagesSent(host).length, 0);
+    host.advanceTime(23_000);
+    if (mode === 'hidden') host.setVisibility('visible');
+    if (mode === 'offline') host.setOnline(true);
+    if (mode === 'persisted') host.restore();
+    assert.equal(latestRequest(host).params.name, 'codex_progress_read');
+    await respondToCard(host, noticeFacts({ status: 'completed', cursor: 'resumed' }));
+    const claim = latestRequest(host).params.arguments;
+    assert.equal(claim.operation, 'claim');
+    assert.equal(claim.mountId, arm.params.arguments.mountId);
+    assert.equal(claim.lease, noticeLease);
+    assert.equal(claim.cursor, 'resumed');
+    await respondToCard(host, resultGrant({ ...claim, terminal: 'completed' }));
+    assertChatMessage(latestRequest(host), '请汇报这项任务的执行结果。',
+      { version: 1, action: 'reportCompletedTurn', scope: boundProgressScope, ref: noticeRef }, '任务关联');
+    await respondToCard(host, {});
+    assert.equal(messagesSent(host).length, 1);
+  });
+});
+
+test('AR01 automatic report re-arms after a lost response and ignores the late reply', async t => {
+  const host = await mountProgress(t, recoveryOpening(), chatCapabilities, false, undefined, true);
+  await respondToCard(host, noticeFacts());
+  const first = latestRequest(host);
+  const late = recoveryArmed(host, first);
+  host.advanceTime(25_000);
+  host.expireTimer(25_000);
+  await uiTick();
+  assert.equal(noticeCalls(host).length, 1);
+  assert.equal(messagesSent(host).length, 0);
+  host.advanceTime(1_000);
+  // The local display clock and the one retry have the same interval here.
+  host.expireTimer(1_000, 2);
+  assert.equal(latestRequest(host).params.name, 'codex_progress_read');
+  await respondToCard(host, noticeFacts({ status: 'completed', cursor: 'retry-position' }));
+  const second = latestRequest(host);
+  assert.notEqual(second.id, first.id);
+  assert.deepEqual({ ...second.params.arguments }, { ...first.params.arguments, cursor: 'retry-position' });
+  host.receive({ id: first.id, result: late });
+  await uiTick();
+  assert.equal(latestRequest(host).id, second.id);
+  await respondToCard(host, recoveryArmed(host, second));
+  assert.deepEqual(noticeCalls(host).map(call => call.params.arguments.operation), ['arm', 'arm']);
+  await noticeCycle(host, { status: 'completed' }, 250, 250);
+  assert.equal(latestRequest(host).params.arguments.operation, 'claim');
+  assert.equal(messagesSent(host).length, 0);
+});
+
+test('AR01 original progress remount waits for the holder, drains pending input and claims only after a new read', async t => {
+  const opening = recoveryOpening();
+  const old = await mountProgress(t, opening, chatCapabilities, false, undefined, true);
+  await respondToCard(old, noticeFacts());
+  const oldArm = latestRequest(old);
+  await respondToCard(old, recoveryArmed(old));
+  old.advanceTime(23_000);
+  old.hide();
+  assert.equal(old.waiterCount, 0);
+
+  const remount = await mountProgress(t, opening, chatCapabilities, false, undefined, true);
+  remount.advanceTime(23_000);
+  await respondToCard(remount, noticeFacts({ status: 'inProgress', waiting: 'approval', pendingApprovals: 1 }));
+  assert.deepEqual(noticeCalls(remount), []);
+  await noticeCycle(remount, { status: 'completed' });
+  const lateArm = latestRequest(remount);
+  assert.notEqual(lateArm.params.arguments.mountId, oldArm.params.arguments.mountId);
+  assert.equal(lateArm.params.arguments.offer, oldArm.params.arguments.offer);
+  await respondToCard(remount, controlReply({ version: 1, state: 'suppressed', reason: 'ownerBusy' }));
+  assert.deepEqual(noticeCalls(remount).map(call => call.params.arguments.operation), ['arm']);
+  await noticeCycle(remount, { status: 'completed', cursor: 'terminal-after-hold' }, 70_000, 60_000);
+  await respondToCard(remount, recoveryArmed(remount));
+  const manual = remount.click('refresh');
+  await respondToCard(remount, noticeFacts({ status: 'completed', cursor: 'manual' }));
+  await manual;
+  assert.deepEqual(noticeCalls(remount).map(call => call.params.arguments.operation), ['arm', 'arm']);
+  await noticeCycle(remount, { status: 'completed', cursor: 'fresh' }, 250, 250);
+  const claim = latestRequest(remount).params.arguments;
+  assert.equal(claim.operation, 'claim');
+  assert.equal(claim.cursor, 'fresh');
+  await respondToCard(remount, resultGrant({ ...claim, terminal: 'completed' }));
+  await respondToCard(remount, {});
+  assert.equal(messagesSent(remount).length, 1);
+  assert.equal(messagesSent(old).length, 0);
+  const historical = await mountProgress(t, noticeFacts({ status: 'completed', reportClaimed: true }),
+    chatCapabilities, false, undefined, true);
+  await respondToCard(historical, noticeFacts({ status: 'completed', reportClaimed: true, resultRequest: 'occupied' }));
+  assert.deepEqual(noticeCalls(historical), []);
+  assert.equal(historical.nodes.get('viewResult').hidden, true);
+});
+
+test('AR01 interrupted automatic grant can send once with fresh verification and never replays uncertainty', async t => {
+  for (const mode of ['verified', 'pending', 'scope changed', 'expired', 'verification interrupted', 'claim lost', 'ACK lost']) {
+    await t.test(mode, async t => {
+      const host = await mountProgress(t, recoveryOpening(), chatCapabilities, false, undefined, true);
+      await respondToCard(host, noticeFacts());
+      await respondToCard(host, recoveryArmed(host));
+      await noticeCycle(host, { status: 'completed' });
+      const claim = latestRequest(host);
+      assert.equal(claim.params.arguments.operation, 'claim');
+      const grant = resultGrant({ ...claim.params.arguments, terminal: 'completed' });
+      host.setVisibility('hidden');
+      if (mode === 'claim lost') {
+        host.advanceTime(25_000);
+        host.expireTimer(25_000);
+        await uiTick();
+        host.receive({ id: claim.id, result: grant });
+        host.setVisibility('visible');
+        assert.deepEqual(noticeCalls(host).map(call => call.params.arguments.operation), ['arm', 'claim']);
+        assert.equal(messagesSent(host).length, 0);
+        assert.equal(host.nodes.get('viewResult').hidden, true);
+        return;
+      }
+      await respondToCard(host, grant);
+      assert.equal(messagesSent(host).length, 0);
+      if (mode === 'expired') host.advanceTime(60_000);
+      host.setVisibility('visible');
+      assert.equal(latestRequest(host).params.name, 'codex_progress_read');
+      await respondToCard(host, noticeFacts({ status: 'completed', reportClaimed: true, resultRequest: 'occupied',
+        cursor: 'revalidated', ...(mode === 'pending' && { pendingApprovals: 1 }),
+        ...(mode === 'scope changed' && { admissionGeneration: 'successor' }) }));
+      const verifies = !['pending', 'scope changed', 'expired'].includes(mode);
+      assert.deepEqual(noticeCalls(host).map(call => call.params.arguments.operation),
+        verifies ? ['arm', 'claim', 'verifyGrant'] : ['arm', 'claim']);
+      if (verifies) {
+        const request = latestRequest(host);
+        assert.deepEqual({ ...request.params.arguments }, { ...claim.params.arguments, operation: 'verifyGrant', cursor: 'revalidated' });
+        if (mode === 'verification interrupted') host.hide(true);
+        await respondToCard(host, controlReply({ ...grant.structuredContent, state: 'verified' }));
+        if (mode === 'verification interrupted') host.restore();
+      }
+      const sent = mode === 'verified' || mode === 'ACK lost';
+      assert.equal(messagesSent(host).length, Number(sent));
+      if (mode === 'verified') await respondToCard(host, {});
+      if (mode === 'ACK lost') {
+        host.advanceTime(25_000);
+        host.expireTimer(25_000);
+        await uiTick();
+        assert.match(noticeText(host), /送达状态未知/);
+      }
+      if (!sent) assert.match(noticeText(host), /无法重新核实首次发送条件/);
+      host.setOnline(false);
+      host.setOnline(true);
+      host.receive({ id: claim.id, result: grant });
+      assert.equal(messagesSent(host).length, Number(sent));
+      assert.equal(host.nodes.get('viewResult').hidden, true);
+    });
+  }
+});
+
+test('AR01 automatic first read and reconnect use bounded backoff and stop on refusal', async t => {
+  for (const mode of ['reconnect', 'exhausted', 'refused']) await t.test(mode, async t => {
+    const host = await mountProgress(t, recoveryOpening(), chatCapabilities, false, undefined, true);
+    const initial = latestRequest(host);
+    host.advanceTime(25_000);
+    host.expireTimer(25_000);
+    await uiTick();
+    assert.equal(host.nodes.get('status').attributes.get('data-mount-stage'), 'first-read-failed');
+    host.setOnline(false);
+    host.setVisibility('hidden');
+    host.advanceTime(20_000);
+    assert.equal(latestRequest(host).id, initial.id);
+    assert.equal(host.timerCount(1_000), 0);
+    host.setOnline(true);
+    assert.equal(latestRequest(host).id, initial.id);
+    host.setVisibility('visible');
+    assert.equal(latestRequest(host).params.name, 'codex_progress_read');
+    if (mode === 'reconnect') {
+      await respondToCard(host, noticeFacts());
+      await respondToCard(host, recoveryArmed(host));
+      await noticeCycle(host, {});
+      assert.equal(latestRequest(host).params.arguments.lease, noticeLease);
+      await respondToCard(host, recoveryArmed(host));
+      assert.deepEqual(noticeCalls(host).map(call => call.params.arguments.operation), ['arm', 'arm']);
+    } else if (mode === 'refused') {
+      host.receive({ id: latestRequest(host).id, error: { code: -32602 } });
+      await uiTick();
+      assert.equal(host.timerCount(3_000), 0);
+      assert.equal(host.timerCount(60_000), 0);
+    } else {
+      for (const ms of [3_000, 10_000]) {
+        host.advanceTime(25_000);
+        host.expireTimer(25_000);
+        await uiTick();
+        host.advanceTime(ms);
+        host.expireTimer(ms);
+      }
+      host.advanceTime(25_000);
+      host.expireTimer(25_000);
+      await uiTick();
+      const last = latestRequest(host);
+      host.setOnline(false);
+      host.setOnline(true);
+      host.setVisibility('hidden');
+      host.setVisibility('visible');
+      assert.equal(latestRequest(host).id, last.id);
+      assert.equal(host.waiterCount, 0);
+    }
+    assert.equal(messagesSent(host).length, 0);
+  });
+});
+
+test('AR01-R2 automatic progress first mounted offline wakes once when visible and online', async t => {
+  for (const order of ['visible first', 'online first']) await t.test(order, async t => {
+    const host = await approvalHost(t, 'https://fixture.invalid', { resource: 'progress', v2: true });
+    host.setOnline(false);
+    host.setVisibility('hidden');
+    await respondToCard(host, { ...uiInit, hostCapabilities: chatCapabilities });
+    host.receive(progressNotification(recoveryOpening()));
+    const before = host.sent.length;
+    if (order === 'visible first') host.setVisibility('visible');
+    else host.setOnline(true);
+    assert.equal(host.sent.length, before);
+    if (order === 'visible first') host.setOnline(true);
+    else host.setVisibility('visible');
+    assert.equal(host.sent.length, before + 1);
+    assert.equal(latestRequest(host).params.name, 'codex_progress_read');
+    host.setOnline(true);
+    host.setVisibility('visible');
+    host.setOnline(true);
+    assert.equal(host.sent.length, before + 1);
+    await respondToCard(host, noticeFacts());
+    assert.equal(noticeCalls(host).length, 1);
+    await respondToCard(host, recoveryArmed(host));
+    assert.equal(host.timerCount(60_000), 1);
+    assert.equal(messagesSent(host).length, 0);
+  });
+});
+
+test('AR01-R2 automatic progress waits out another mount checking and never retries its own expired claim', async t => {
+  const page = await mountProgress(t, recoveryOpening(), chatCapabilities, false, undefined, true);
+  await respondToCard(page, noticeFacts({ status: 'completed', resultRequest: 'checking' }));
+  assert.equal(noticeCalls(page).length, 0);
+  assert.equal(page.nodes.get('viewResult').hidden, true);
+  await noticeCycle(page, { status: 'completed', resultRequest: 'available' });
+  assert.deepEqual(noticeCalls(page).map(call => call.params.arguments.operation), ['arm']);
+  await respondToCard(page, controlReply({ version: 1, state: 'suppressed', reason: 'ownerBusy' }));
+  await noticeCycle(page, { status: 'completed', resultRequest: 'available' });
+  await respondToCard(page, recoveryArmed(page));
+  await noticeCycle(page, { status: 'completed', resultRequest: 'available' }, 250, 250);
+  const claim = latestRequest(page);
+  assert.equal(claim.params.arguments.operation, 'claim');
+  await respondToCard(page, controlReply({ version: 1, state: 'suppressed', reason: 'expired' }));
+  page.setVisibility('hidden');
+  page.setVisibility('visible');
+  page.setOnline(false);
+  page.setOnline(true);
+  page.receive({ id: claim.id, result: resultGrant({ ...claim.params.arguments, terminal: 'completed' }) });
+  await uiTick();
+  assert.deepEqual(noticeCalls(page).map(call => call.params.arguments.operation), ['arm', 'arm', 'claim']);
+  assert.equal(messagesSent(page).length, 0);
+});
+
+test('AR01-R2 automatic continuation expiry uses a fresh position and requires independent prefix proof', async t => {
+  for (const mode of ['eviction proved', 'loss unverified', 'hidden during expiry', 'recovery read timed out']) await t.test(mode, async t => {
+    const host = await mountProgress(t, recoveryOpening(), chatCapabilities, false, undefined, true);
+    const old = latestRequest(host);
+    assert.equal(old.params.arguments.continuation, fixtureContinuation);
+    const expired = controlReply({ state: 'error', error: { code: 'scopeRejected', message: 'Progress continuation expired' } });
+    if (mode === 'hidden during expiry') host.setVisibility('hidden');
+    await respondToCard(host, { ...expired, isError: true });
+    if (mode === 'hidden during expiry') {
+      assert.equal(latestRequest(host).id, old.id);
+      host.setVisibility('visible');
+    }
+    const recoveryRead = () => JSON.parse(JSON.stringify(latestRequest(host).params.arguments));
+    const expected = { ...boundProgressScope, reportCheck: { version: 1, ref: noticeRef } };
+    assert.deepEqual(recoveryRead(), expected);
+    if (mode === 'recovery read timed out') {
+      host.advanceTime(25_000);
+      host.expireTimer(25_000);
+      await uiTick();
+      host.advanceTime(1_000);
+      host.expireTimer(1_000);
+      assert.deepEqual(recoveryRead(), expected);
+    }
+    const proven = mode !== 'loss unverified';
+    const position = { cursor: 'fresh', continuation: 'fresh.' + 'a'.repeat(43) };
+    await respondToCard(host, noticeFacts({ ...position, notices: ['gap'], ...(proven && { reportPrefixVerified: true }) }));
+    if (proven) {
+      const arm = latestRequest(host).params.arguments;
+      assert.equal(arm.operation, 'arm');
+      assert.equal(arm.cursor, position.cursor);
+      assert.equal(arm.continuation, position.continuation);
+      await respondToCard(host, recoveryArmed(host));
+    } else {
+      assert.equal(noticeCalls(host).length, 0);
+      assert.equal(host.timerCount(250), 0);
+    }
+    assert.equal(host.sent.filter(({ message }) => message.params?.arguments?.continuation === fixtureContinuation).length, 1);
+    assert.equal(messagesSent(host).length, 0);
+  });
+});
+
+test('AR01-R2 automatic terminal arm pending has bounded fresh reads and discards late replies', async t => {
+  for (const mode of ['ready', 'exhausted', 'refused']) await t.test(mode, async t => {
+    const host = await mountProgress(t, recoveryOpening(), chatCapabilities, false, undefined, true);
+    await respondToCard(host, noticeFacts({ status: 'completed', cursor: 'terminal-0' }));
+    const first = latestRequest(host);
+    const late = recoveryArmed(host, first);
+    const pending = controlReply({ version: 1, state: 'suppressed', reason: 'verificationPending' });
+    if (mode === 'refused') {
+      await respondToCard(host, controlReply({ version: 1, state: 'suppressed', reason: 'unverifiedTerminal' }));
+      assert.equal(host.timerCount(1_000), 1); // Display clock only.
+      assert.equal(host.timerCount(60_000), 0);
+      assert.equal(noticeCalls(host).length, 1);
+      return;
+    }
+    await respondToCard(host, pending);
+    host.receive({ id: first.id, result: late });
+    await uiTick();
+    assert.equal(latestRequest(host).id, first.id);
+    host.setVisibility('hidden');
+    assert.equal(host.timerCount(1_000), 0);
+    host.setVisibility('visible');
+    assert.equal(latestRequest(host).id, first.id);
+    const delays = mode === 'ready' ? [1_000] : [1_000, 3_000, 10_000];
+    for (const [index, delay] of delays.entries()) {
+      host.advanceTime(delay);
+      host.expireTimer(delay, delay === 1_000 ? 2 : 1); // The display clock also runs at 1 second.
+      assert.equal(latestRequest(host).params.name, 'codex_progress_read');
+      await respondToCard(host, noticeFacts({ status: 'completed', cursor: 'terminal-' + (index + 1) }));
+      const arm = latestRequest(host).params.arguments;
+      assert.equal(arm.operation, 'arm');
+      assert.equal(arm.mountId, first.params.arguments.mountId);
+      assert.equal(arm.offer, first.params.arguments.offer);
+      assert.equal(arm.cursor, 'terminal-' + (index + 1));
+      await respondToCard(host, mode === 'ready' ? recoveryArmed(host) : pending);
+    }
+    assert.deepEqual(noticeCalls(host).map(call => call.params.arguments.operation), Array(delays.length + 1).fill('arm'));
+    assert.equal(host.timerCount(250), mode === 'ready' ? 1 : 0);
+    assert.equal(host.timerCount(60_000), 0);
+    assert.equal(messagesSent(host).length, 0);
+  });
+});
+
+test('AR01-R4 automatic report drains a gap and unread suffix after continuation expiry', async t => {
+  for (const mode of ['verified', 'unproved', 'repeated cursor', 'read limit']) await t.test(mode, async t => {
+    const host = await mountProgress(t, recoveryOpening(), chatCapabilities, false, undefined, true);
+    const expired = controlReply({ state: 'error', error: { code: 'scopeRejected', message: 'Progress continuation expired' } });
+    await respondToCard(host, { ...expired, isError: true });
+    const first = { cursor: 'gap-page', continuation: 'gap.' + 'a'.repeat(43) };
+    await respondToCard(host, noticeFacts({ ...first, notices: ['gap', 'eventMore'] }));
+    assert.equal(noticeCalls(host).length, 0);
+    assert.equal(host.timerCount(250), 1);
+    host.setVisibility('hidden');
+    host.setOnline(false);
+    const before = host.sent.length;
+    host.advanceTime(5_000);
+    host.setOnline(true);
+    assert.equal(host.sent.length, before);
+    host.setVisibility('visible');
+    const read = latestRequest(host);
+    assert.equal(read.params.name, 'codex_progress_read');
+    assert.deepEqual(JSON.parse(JSON.stringify(read.params.arguments)),
+      { ...boundProgressScope, ...first, reportCheck: { version: 1, ref: noticeRef } });
+    const second = { cursor: 'suffix-page', continuation: 'suffix.' + 'b'.repeat(43) };
+    await respondToCard(host, noticeFacts({ ...(mode === 'repeated cursor' ? first : second), notices: ['eventMore'] }));
+    assert.equal(noticeCalls(host).length, 0);
+    assert.equal(host.timerCount(250), 0);
+    if (mode === 'read limit') {
+      for (let index = 3; index <= 9; index++) {
+        await noticeCycle(host, { cursor: 'page-' + index, continuation: 'suffix.' + 'b'.repeat(43),
+          notices: ['eventMore'] });
+        assert.equal(noticeCalls(host).length, 0);
+      }
+    }
+    const final = { cursor: 'suffix-end', continuation: 'end.' + 'c'.repeat(43) };
+    await noticeCycle(host, { ...final, status: 'completed',
+      ...(mode !== 'unproved' && { reportPrefixVerified: true }) });
+    if (mode === 'verified') {
+      const arm = latestRequest(host).params.arguments;
+      assert.equal(arm.operation, 'arm');
+      assert.equal(arm.cursor, final.cursor);
+      assert.equal(arm.continuation, final.continuation);
+      await respondToCard(host, recoveryArmed(host));
+    }
+    assert.equal(noticeCalls(host).length, Number(mode === 'verified'));
+    assert.equal(messagesSent(host).length, 0);
+  });
+});
+
+test('AR01-R4 a known unsent grant can verify display clipping without claiming again', async t => {
+  for (const mode of ['proved clipping', 'loss unproved']) await t.test(mode, async t => {
+    const host = await mountProgress(t, recoveryOpening(), chatCapabilities, false, undefined, true);
+    await respondToCard(host, noticeFacts());
+    await respondToCard(host, recoveryArmed(host));
+    await noticeCycle(host, { status: 'completed' });
+    const claim = latestRequest(host).params.arguments;
+    assert.equal(claim.operation, 'claim');
+    const grant = resultGrant({ ...claim, terminal: 'completed' });
+    host.setVisibility('hidden');
+    await respondToCard(host, grant);
+    assert.equal(messagesSent(host).length, 0);
+    host.setVisibility('visible');
+    const read = latestRequest(host);
+    assert.equal(read.params.name, 'codex_progress_read');
+    const proved = mode === 'proved clipping';
+    assert.deepEqual({ ...read.params.arguments.reportCheck }, { version: 1, ref: noticeRef });
+    await respondToCard(host, noticeFacts({ status: 'completed', resultRequest: 'occupied',
+      reportCheck: { version: 1, ref: noticeRef, state: 'claimed' }, notices: ['gap', 'eventTruncated'],
+      cursor: 'clipped-display', ...(proved && { reportPrefixVerified: true }) }));
+    assert.deepEqual(noticeCalls(host).map(call => call.params.arguments.operation),
+      proved ? ['arm', 'claim', 'verifyGrant'] : ['arm', 'claim']);
+    if (proved) {
+      assert.deepEqual({ ...latestRequest(host).params.arguments }, { ...claim, cursor: 'clipped-display', operation: 'verifyGrant' });
+      await respondToCard(host, controlReply({ ...grant.structuredContent, state: 'verified' }));
+      assertChatMessage(latestRequest(host), '请汇报这项任务的执行结果。',
+        { version: 1, action: 'reportCompletedTurn', scope: boundProgressScope, ref: noticeRef }, '任务关联');
+      await respondToCard(host, {});
+    }
+    assert.equal(messagesSent(host).length, Number(proved));
+  });
+});
 
 test('first progress prefix miss rechecks the original position once before arm and one terminal notice', async t => {
   const opening = noticeOpening();

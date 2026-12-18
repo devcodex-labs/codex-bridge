@@ -49,19 +49,22 @@ const offerFields = { offer: z.string().min(1).max(2048) };
 const reportPosition = { cursor: id, continuation: z.string().min(1).max(progressContinuationLimit) };
 const reportToken = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
 const claimFields = { attemptId: z.uuidv4(), lease: reportToken, ...reportPosition };
+const reportRecover = z.literal(true);
 const manualFields = { attemptId: claimFields.attemptId, ...reportPosition,
   terminal: z.enum(['completed', 'failed', 'interrupted']),
   retry: z.strictObject({ attemptId: claimFields.attemptId, token: reportToken }).optional() };
 // MCP discovery needs an object root. Validate the exact alternatives
 // again before handing any capability to Bridge.
-const reportInput = z.strictObject({ ...reportScope, operation: z.enum(['arm', 'claim', 'manual']),
-  ...z.strictObject({ ref: reportRef.ref, ...offerFields, ...claimFields, ...manualFields }).partial().shape },
+const reportInput = z.strictObject({ ...reportScope, operation: z.enum(['arm', 'claim', 'verifyGrant', 'manual']),
+  ...z.strictObject({ ref: reportRef.ref, ...offerFields, ...claimFields, ...manualFields, recover: reportRecover }).partial().shape },
   { error: 'Invalid report fields' });
 const reportOperation = z.discriminatedUnion('operation', [
   z.strictObject({ ...reportOwner, operation: z.literal('arm'), ...offerFields,
+    recover: reportRecover.optional(), lease: reportToken.optional(),
     cursor: reportPosition.cursor.optional(), continuation: reportPosition.continuation.optional() })
-    .refine(({ cursor, continuation }) => (cursor === undefined) === (continuation === undefined)),
-  z.strictObject({ ...reportOwner, operation: z.literal('claim'), ...claimFields }),
+    .refine(({ cursor, continuation, recover, lease }) => (cursor === undefined) === (continuation === undefined) &&
+      (recover ? cursor !== undefined : lease === undefined)),
+  z.strictObject({ ...reportOwner, operation: z.enum(['claim', 'verifyGrant']), ...claimFields }),
   z.strictObject({ ...reportScope, operation: z.literal('manual'), ...manualFields })
 ]);
 const progressOpenFields = { ...progressScope, ...progressBinding, components: progressLayout.optional(),
@@ -305,7 +308,7 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
       }));
     }
     mcp.registerTool('codex_progress_report', {
-      description: 'Progress app only. Arm with the original offer and signed position. Claim with attemptId, lease and a fresh signed position, or request manual permission with the original terminal state and fresh signed position. ' +
+      description: 'Progress app only. Arm with the original offer and signed position. A recovery-capable card can renew or recover its registration on arm. Claim with attemptId, lease and a fresh signed position, or request manual permission with the original terminal state and fresh signed position. A recovery-capable mount can check its exact known grant with verifyGrant before an interrupted first send. ' +
         'Manual and automatic sends share one permission. Only the original mount may request manual permission again after an explicit host refusal. Never replay or use for native actions.',
       inputSchema: reportInput, _meta: { ui: { visibility: ['app'] } },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }
@@ -317,8 +320,9 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
             args.attemptId === args.mountId || (args.retry && args.retry.attemptId === args.attemptId)) {
           throw new BridgeRequestError('Invalid progress report operation');
         }
-        const { lease, retryToken, ...result } = await bridge.progressReport(input.data, reportStores);
-        return { ...envelope(result), ...(lease && { _meta: { 'codexBridge/reportLease': { ...result, lease } } }),
+        const { lease, holdUntil, timing, retryToken, ...result } = await bridge.progressReport(input.data, reportStores);
+        return { ...envelope(result), ...(lease && { _meta: { 'codexBridge/reportLease': { ...result, lease, ...(holdUntil && { holdUntil }) },
+          ...(timing && { 'codexBridge/reportTiming': timing }) } }),
           ...(retryToken && { _meta: { 'codexBridge/resultRetry': {
             version: result.version, mountId: result.mountId, attemptId: result.attemptId, token: retryToken
           } } }) };
@@ -440,7 +444,8 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
           const isCard = name === 'codex_progress_card';
           if (!additionalTurns) {
             const { facts, offer } = await progressSnapshot(original, isCard);
-            return { ...envelope(facts), ...(offer && { _meta: { 'codexBridge/reportOffer': offer } }) };
+            return { ...envelope(facts), ...(offer && { _meta: { 'codexBridge/reportOffer': offer,
+              'codexBridge/reportRecovery': true, 'codexBridge/reportRelativeHold': true } }) };
           }
           const [extra] = additionalTurns;
           if (!original.expectedDeviceId || !original.expectedAdmissionGeneration || original.expectedDeviceId !== extra.expectedDeviceId ||
@@ -458,7 +463,8 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
             return panel;
           }));
           const offers = { ...(primary.offer && { 'codexBridge/reportOffer': primary.offer }),
-            ...(secondary.offer && { 'codexBridge/additionalReportOffer': secondary.offer }) };
+            ...(secondary.offer && { 'codexBridge/additionalReportOffer': secondary.offer }),
+            ...((primary.offer || secondary.offer) && { 'codexBridge/reportRecovery': true, 'codexBridge/reportRelativeHold': true }) };
           return { ...envelope({ ...primary.facts, additionalTurns: [secondary.facts] }),
             ...(Object.keys(offers).length && { _meta: offers }) };
         }
