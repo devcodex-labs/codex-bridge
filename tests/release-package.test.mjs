@@ -185,7 +185,7 @@ test('GitHub Release follows npm success without Registry reads and audit has re
   assert.match(guard, /GH_TOKEN: \$\{\{ github\.token \}\}/);
   assert.match(releaseJob, /needs: \[guard, build, npm\]/);
   assert.doesNotMatch(releaseJob, /registry\.npmjs\.org|registry_get|npm publish|if:.*always/);
-  assert.match(releaseJob, /git ls-remote[\s\S]+verify_release[\s\S]+gh release create[\s\S]+verify_release "\$draft" true[\s\S]+gh release edit/);
+  assert.match(releaseJob, /git ls-remote[\s\S]+verify_release[\s\S]+gh release create[\s\S]+verify_release "\$draft" true[\s\S]+gh api --method PATCH "repos\/\$repo\/releases\/\$draft_id"/);
   assert.match(releaseJob, /existing draft requires manual reconciliation[\s\S]+verify_release.+false\n.+Existing GitHub Release matches/);
   assert.match(releaseJob, /\.state == "uploaded" and \.size == \$size and \.digest == \$digest/);
   assert.match(audit, /workflow_run:\n    workflows: \['Publish stable release'\]\n    types: \[completed\]/);
@@ -335,6 +335,102 @@ test('GitHub latest decision follows stable SemVer and refuses an unrelated late
     assert.ifError(result.error);
     assert.equal(result.status, expected === null ? 1 : 0, result.stderr);
     if (expected !== null) assert.equal(result.stdout.trim(), expected);
+  }
+});
+
+test('GitHub Release retries only an empty inventory match and publishes the verified draft ID', {
+  skip: process.platform !== 'linux' && 'The Release job runs on Ubuntu with GNU tools and jq'
+}, async t => {
+  const job = workflow().split('\n  release:\n')[1];
+  const body = job?.split('        run: |\n')[1]?.replace(/^ {10}/gm, '');
+  assert.ok(body, 'Missing GitHub Release job script');
+  const repo = push.repo;
+  const tag = 'v' + release;
+  const title = 'Codex Bridge ' + tag;
+  const tarball = 'devcodex-codex-bridge-' + release + '.tgz';
+  const draftUrl = 'https://github.com/' + repo + '/releases/tag/untagged-draft';
+  const notes = 'English release notes\n';
+  const hash = data => createHash('sha256').update(data).digest('hex');
+  const files = { [tarball]: 'frozen bytes', SHA256SUMS: hash('frozen bytes') + '  ' + tarball + '\n',
+    'THIRD-PARTY-LICENSES.md': 'licenses', 'release-notes.md': notes };
+  const manifest = Object.entries(files).map(([name, data]) => hash(data) + '  ' + name + '\n').join('');
+  const assets = [tarball, 'SHA256SUMS', 'THIRD-PARTY-LICENSES.md'].map(name => ({
+    name, state: 'uploaded', size: Buffer.byteLength(files[name]), digest: 'sha256:' + hash(files[name])
+  }));
+  const old = { id: 1, tag_name: 'v1.0.1', name: null, draft: false, prerelease: false };
+  const draft = { ...old, id: 2, tag_name: tag, name: title, draft: true, html_url: draftUrl, body: notes, assets };
+  const empty = [[old]];
+  const inventory = entry => [[old], [entry]];
+  const found = inventory(draft);
+  const published = inventory({ ...draft, draft: false });
+  const changedAsset = changes => inventory({ ...draft, assets: [{ ...assets[0], ...changes }, ...assets.slice(1)] });
+  const script = String.raw`
+    cd "$RUNNER_TEMP" || exit 1
+    git() {
+      [[ "$*" == "ls-remote --exit-code https://github.com/$FIXTURE_REPO.git $FIXTURE_REF $FIXTURE_REF^{}" ]] || return 90
+      echo refs >> calls
+      printf '%s\t%s\n%s\t%s^{}\n' "$TAG_OBJECT" "$FIXTURE_REF" "$COMMIT" "$FIXTURE_REF"
+    }
+    gh() {
+      case "$*" in
+        "api --paginate --slurp repos/$FIXTURE_REPO/releases?per_page=100") echo initial >> calls; cat initial.json ;;
+        "api repos/$FIXTURE_REPO/releases/latest") echo latest >> calls; cat latest.json ;;
+        "release create $FIXTURE_TAG --repo $FIXTURE_REPO --verify-tag --draft --title Codex Bridge $FIXTURE_TAG --notes-file release-notes.md $FIXTURE_TARBALL SHA256SUMS THIRD-PARTY-LICENSES.md")
+          echo create >> calls; printf '%s\n' "$FIXTURE_DRAFT_URL" ;;
+        "api --method GET --paginate --slurp repos/$FIXTURE_REPO/releases?per_page=100")
+          echo read >> calls
+          local attempt
+          attempt=$(grep -c '^read$' calls)
+          if [[ -f "inventory.$attempt.json" ]]; then cat "inventory.$attempt.json"; else printf '[[]]\n'; return 22; fi ;;
+        "api --method PATCH repos/$FIXTURE_REPO/releases/2 --field draft=false --raw-field tag_name=$FIXTURE_TAG --raw-field make_latest=$FIXTURE_LATEST --jq .html_url")
+          echo publish >> calls ;;
+        *) echo unexpected >> calls; return 91 ;;
+      esac
+    }
+    sleep() { echo "sleep $*" >> calls; }
+  ` + body;
+  const retry = ['read', 'sleep 2'];
+  const publish = ['read', 'refs', 'publish'];
+  const newer = { ...old, id: 3, tag_name: 'v1.0.10' };
+  for (const [label, replies, actions, error, initial = empty, latest = 'true'] of [
+    ['zero to one', [empty, found], [...retry, ...publish]],
+    ['visible immediately with a newer stable release', [found], publish, undefined, [[old], [newer]], 'false'],
+    ['still missing after five reads', Array(5).fill(empty), [...retry, ...retry, ...retry, ...retry, 'read'], /five inventory checks/],
+    ['duplicate tag or title', [empty, [[draft], [{ ...draft, id: 3, tag_name: 'v1.0.0' }]]], [...retry, 'read'], /Multiple GitHub Releases/],
+    ['API failure even with valid stdout', [null], ['read'], undefined],
+    ['invalid JSON', ['[broken'], ['read'], /parse error/],
+    ['multiple JSON documents', ['[[]]\n[[]]'], ['read'], /Invalid GitHub release pages/],
+    ['invalid page shape', [[{ releases: [] }]], ['read'], /Invalid GitHub release pages/],
+    ['invalid release record', [[[{}]]], ['read'], /Invalid or overlapping GitHub release records/],
+    ['different draft URL', [inventory({ ...draft, html_url: draftUrl + '-different' })], ['read'], /newly created draft/],
+    ['release stopped being a draft', [published], ['read']],
+    ['changed notes', [inventory({ ...draft, body: 'Changed notes' })], ['read']],
+    ['wrong asset size', [changedAsset({ size: 0 })], ['read']],
+    ['wrong asset digest', [changedAsset({ digest: 'sha256:' + '0'.repeat(64) })], ['read']],
+    ['preexisting draft requires manual reconciliation', [], [], /existing draft requires manual reconciliation/, found],
+    ['matching published release is checked read-only', [], [], /Existing GitHub Release matches/, published]
+  ]) {
+    await t.test(label, subtest => {
+      const dir = mkdtempSync(path.join(tmpdir(), 'bridge-github-release-'));
+      subtest.after(() => rmSync(dir, { recursive: true, force: true }));
+      for (const [name, data] of Object.entries({ ...files, 'verified.sha256': manifest,
+        'initial.json': JSON.stringify(initial), 'latest.json': JSON.stringify(old) })) {
+        writeFileSync(path.join(dir, name), data);
+      }
+      replies.forEach((reply, index) => {
+        if (reply !== null) writeFileSync(path.join(dir, 'inventory.' + (index + 1) + '.json'),
+          typeof reply === 'string' ? reply : JSON.stringify(reply));
+      });
+      const result = runBash(script, { RUNNER_TEMP: dir, VERSION: release, COMMIT: push.after,
+        TAG_OBJECT: 'b'.repeat(40), FREEZE_DIGEST: hash(manifest), FIXTURE_REPO: repo, FIXTURE_REF: push.ref,
+        FIXTURE_TAG: tag, FIXTURE_TARBALL: tarball, FIXTURE_DRAFT_URL: draftUrl, FIXTURE_LATEST: latest });
+      assert.ifError(result.error);
+      assert.equal(result.signal, null);
+      const before = replies.length ? ['refs', 'initial', 'latest', 'create'] : ['refs', 'initial'];
+      assert.deepEqual(readFileSync(path.join(dir, 'calls'), 'utf8').trim().split('\n'), [...before, ...actions], result.stderr);
+      assert.equal(result.status === 0, actions.includes('publish') || initial === published, result.stderr);
+      if (error) assert.match(result.stderr + result.stdout, error);
+    });
   }
 });
 

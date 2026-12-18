@@ -230,8 +230,18 @@ jobs:
             done
           }
           matching_releases() {
-            jq --compact-output --exit-status --arg tag "$tag" \
-              'flatten | map(select(.tag_name == $tag or .name == $tag or .name == ("Codex Bridge " + $tag)))'
+            jq --compact-output --exit-status --slurp --arg tag "$tag" '
+              def valid_release:
+                type == "object" and
+                (.id | type == "number" and . > 0 and . <= 9007199254740991 and floor == .) and
+                (.tag_name | type == "string" and length > 0) and
+                (has("name") and (.name | . == null or type == "string")) and
+                (.draft | type == "boolean") and (.prerelease | type == "boolean");
+              if length != 1 or (.[0] | type != "array" or length == 0 or any(.[]; type != "array"))
+              then error("Invalid GitHub release pages") else .[0] | add end
+              | if any(.[]; valid_release | not) or (unique_by(.id) | length) != length
+                then error("Invalid or overlapping GitHub release records") else . end
+              | map(select(.tag_name == $tag or .name == $tag or .name == ("Codex Bridge " + $tag)))'
           }
           gh api --paginate --slurp "repos/$repo/releases?per_page=100" > "$scratch/github-releases.json"
           matches=$(matching_releases < "$scratch/github-releases.json")
@@ -278,11 +288,24 @@ jobs:
           console.log(!newer);
           NODE
           )
-          gh release create "$tag" --repo "$repo" --verify-tag --draft --title "Codex Bridge $tag" \
-            --notes-file release-notes.md "$tarball" SHA256SUMS THIRD-PARTY-LICENSES.md
-          matches=$(gh api --paginate --slurp "repos/$repo/releases?per_page=100" | matching_releases)
-          draft=$(jq --compact-output --exit-status 'if length == 1 then .[0] else error("Expected one draft") end' <<<"$matches")
+          draft_url=$(gh release create "$tag" --repo "$repo" --verify-tag --draft --title "Codex Bridge $tag" \
+            --notes-file release-notes.md "$tarball" SHA256SUMS THIRD-PARTY-LICENSES.md)
+          echo "$draft_url"
+          # The new draft may take time to appear in the release inventory.
+          for ((attempt = 1; attempt <= 5; attempt++)); do
+            matches=$(gh api --method GET --paginate --slurp "repos/$repo/releases?per_page=100" | matching_releases)
+            [[ "$matches" != '[]' ]] && break
+            if ((attempt < 5)); then sleep 2; fi
+          done
+          draft=$(jq --compact-output --exit-status --arg url "$draft_url" '
+            if length == 0 then error("New draft did not appear after five inventory checks")
+            elif length != 1 then error("Multiple GitHub Releases match the draft")
+            elif $url == "" or .[0].html_url != $url then error("GitHub Release does not match the newly created draft")
+            else .[0] end' <<<"$matches")
           verify_release "$draft" true
+          draft_id=$(jq --raw-output --exit-status '.id | floor' <<<"$draft")
           [[ "$(git ls-remote --exit-code "https://github.com/$repo.git" "$ref" "$ref^{}")" == "$refs" ]]
-          gh release edit "$tag" --repo "$repo" --draft=false "--latest=$latest"
+          # Keep the verified tag in the update payload, as gh release edit does.
+          gh api --method PATCH "repos/$repo/releases/$draft_id" --field draft=false \
+            --raw-field "tag_name=$tag" --raw-field "make_latest=$latest" --jq .html_url
           echo "GitHub Release published from the frozen build. Check the separate npm package audit for Registry delivery."
