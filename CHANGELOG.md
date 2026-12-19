@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+## 1.2.5
+
+### Progress cards
+
+- Open new progress cards with the v16 resource. Keep earlier resource addresses available for existing cards.
+- Show conversation reporting separately from execution steps. Distinguish a request and host acknowledgement from a result delivered in chat.
+- Check for native completion up to three times at short intervals when an eligible visible card has recorded all steps complete. Keep the regular 60-second interval and the existing send permission.
+- Show when a Turn ended with unfinished recorded steps. Distinguish interaction submissions in progress from requests that still need an answer.
+- Preserve scoped read-only checks after refresh failures. Verify tracked task bindings and keep uncertain delivery and occupied result permissions protected.
+
+### Collaboration guidance
+
+- Treat every verified native Turn start as asynchronous. Give verified terminal results directly, prioritize blocking native requests, and end the initial reply after opening any eligible progress card.
+- Give automatic reports a self-contained final answer with verified results, evidence and the actual stopping point. Collect result-dependent decisions on a later applicable user turn.
+
 ## 1.2.4
 
 ### Progress card reporting

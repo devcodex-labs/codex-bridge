@@ -3,7 +3,7 @@ import { timingSafeEqual } from 'node:crypto';
 import {
   actions, automaticReport, browserScope, cardMessageScope, collaborationInstructions, connectionScope, deviceGuidance, interruption, modelCatalog, modelChoice, modelDispatch,
   nativePending, planReview, progressActions, progressDisplay, progressFollowUp, reportCheckGuidance, reportGuidance, reportLookupMethod, rulesMethod, stepDispatch, stepEvidence,
-  taskRouting, timingReport, toolIntro, turnAcceptance, turnDisplay, turnTiming, workflowGuidance, writeConfirmation
+  taskRouting, timingReport, toolIntro, turnDispatch, turnDisplay, turnTiming, workflowGuidance, writeConfirmation
 } from './collaboration-rules.mjs';
 import { bridgeVersion } from './deployment.mjs';
 import { BridgeRequestError } from './boundary.mjs';
@@ -42,6 +42,7 @@ const progressV12 = 'ui://codex-bridge/progress-v12.html';
 const progressV13 = 'ui://codex-bridge/progress-v13.html';
 const progressV14 = 'ui://codex-bridge/progress-v14.html';
 const progressV15 = 'ui://codex-bridge/progress-v15.html';
+const progressV16 = 'ui://codex-bridge/progress-v16.html';
 const reportVersion = { version: z.literal(1) };
 const reportRef = { ...reportVersion, ref: z.uuidv4() };
 const reportScope = { ...progressScope, expectedDeviceId: deviceIdentifier, expectedAdmissionGeneration: id,
@@ -116,7 +117,7 @@ const tools = [
     z.object({ method: id, params, expectedEpoch: id, expectedDeviceId: deviceIdentifier.optional(), expectedAdmissionGeneration: id.optional(), requestKey: z.string().min(1).max(128) }).strict()],
   ['codex_receive', 'receive', true,
     'Read one Thread event window or an RPC receipt. A pending RPC can be polled with the same ID. If a query receipt expired, retry the scoped read. Polling never starts or cancels a Turn. A retained card hint is historical; verify current scope before showing any progress card. ' +
-    turnAcceptance + ' A verified blocking question has expiresAt: null. If bridge/userInputUnavailable appears, explain the reason and check the native Turn state. ' + nativePending + ' ' +
+    turnDispatch + ' ' + turnDisplay + ' A verified blocking question has expiresAt: null. If bridge/userInputUnavailable appears, explain the reason and check the native Turn state. ' + nativePending + ' ' +
     'For Thread events pass nextCursor unchanged as cursor on the same Connector, epoch, Thread and admission. RPC reads take no cursor. Never construct cursors or mix event cursors, progress cursor/continuation pairs and native history positions. ' +
     'On rejection recheck scope. Stop if changed or uncertain. Recover read-only with the trusted original cursor or, if lost, omit cursor to read the retained window. Check gap and windowGap against scoped native history. Never redispatch.',
     z.object({ epoch: id, threadId: id.optional(), rpcId: id.optional(), cursor: id.optional(), waitMs: z.number().int().min(0).max(30000).optional(), limit: z.number().int().min(1).max(100).optional(), detail: z.enum(['key', 'all']).optional() }).strict()],
@@ -312,6 +313,9 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
         contents: [{ uri, mimeType: appMimeType, text: grouped }]
       }));
     }
+    mcp.registerResource('codex-progress-card-v16', progressV16, { mimeType: appMimeType }, async () => ({
+      contents: [{ uri: progressV16, mimeType: appMimeType, text: grouped ?? upgraded }]
+    }));
     mcp.registerTool('codex_progress_report', {
       description: 'Progress app only. Arm with the original offer and signed position. A recovery-capable card can renew or recover its registration on arm. Claim with attemptId, lease and a fresh signed position, or request manual permission with the original terminal state and fresh signed position. A recovery-capable mount can check its exact known grant with verifyGrant before an interrupted first send. ' +
         'Manual and automatic sends share one permission. Only the original mount may request manual permission again after an explicit host refusal. Never replay or use for native actions.',
@@ -335,20 +339,20 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
     });
     exposedTools.push(
       ['codex_progress_card', 'progress', true,
-        'Open a progress view for a verified Turn in an admitted Thread, including explicit historical viewing. ' +
+        'Open verified Turn progress in an admitted Thread, including explicit historical viewing. ' +
         overallGuidance + progressDisplay + ' Choose component IDs for the user’s intent: status (Turn state and metrics), ' +
         'stage (current native plan step or observed execution activity, including verified terminal command evidence when no usable plan is available), ' +
         'plan (native steps or a labeled executor report), completed and next (native completed and pending plan steps), ' +
         'waiting (verified native request), verification (native execution evidence), updated (last successful check). ' +
-        'Status and verified waiting stay first, and warnings stay above actions. Optional evidence keeps its requested order. ' +
+        'Status and verified waiting stay first, and warnings stay above actions. Optional evidence keeps its requested order. A completed Turn can have unfinished recorded steps. The separate conversation report stage preserves the Turn step count. ' +
         (grouped ? 'Optional additionalTurns accepts exactly one fully scoped Turn on another Thread with the same device and epoch. Both panels require an explicit admission and may request autoReport independently. ' : '') +
         stepEvidence + ' Refresh an existing card with codex_progress_read. An eligible opening returns reportTaskNumber with report.ref in each panel’s tool result.',
         z.strictObject({ ...progressOpenFields,
           ...(grouped && { additionalTurns: z.array(additionalProgressTurn).length(1).optional() }) },
-          { error: 'Invalid progress fields' }), { ui: { resourceUri: grouped ? progressV15 : progressV10 } }],
+          { error: 'Invalid progress fields' }), { ui: { resourceUri: progressV16 } }],
       ['codex_progress_read', 'progress', true,
         'Read a bounded snapshot for the exact native Turn without opening a card or dispatching work. ' + reportCheckGuidance + ' ' + turnTiming + ' ' +
-        overallGuidance + 'For an automatic card decision verify activeTurnVerified: true on the exact original Connector, epoch, Thread, Turn, device and admission. Use scoped text if evidence is missing. This fact is separate from acceptance and pending native requests. Event reads do not long-poll. ' +
+        overallGuidance + 'For an automatic card decision verify activeTurnVerified: true on the exact original Connector, epoch, Thread, Turn, device and admission. Use scoped text if evidence is missing. This fact is separate from acceptance and pending native requests. An optional reportPending observation helps an armed card time short completion checks and grants no send permission. Event reads do not long-poll. ' +
         'A provisional terminal state, stale plan, or missing evidence does not establish a current fact. ' +
         stepEvidence + ' ' +
         'A verified empty plan clears prior steps. When planPartial is true or the plan is stale, do not infer a unique current stage or complete lists. ' +
@@ -435,8 +439,9 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
 
   for (const [name, method, readOnlyHint, description, inputSchema, meta] of exposedTools) {
     const guidance = method === 'call'
-      ? [toolIntro, stepDispatch, ...(deviceRouting ? [deviceGuidance] : []), ...(taskRegistry ? [taskRouting] : []), writeConfirmation, actions,
-        turnDisplay, nativePending, ...(progressHtml ? [progressDisplay, stepEvidence] : [])] : [];
+      ? [toolIntro, turnDispatch, ...(progressHtml ? [progressDisplay] : []), turnDisplay, stepDispatch,
+        ...(deviceRouting ? [deviceGuidance] : []), ...(taskRegistry ? [taskRouting] : []), writeConfirmation, actions,
+        nativePending, ...(progressHtml ? [stepEvidence] : [])] : [];
     guidance.push(description);
     if (['query', 'call', 'receive', 'progress'].includes(method)) guidance.push(reportGuidance);
     if ((progressHtml || approvalHtml) && ['query', 'call', 'receive', 'progress'].includes(method)) guidance.push(cardMessageScope);

@@ -69,10 +69,10 @@ function applySteps(view, snapshot, sequence) {
 // Keep internal history and diagnostics out of the model-facing progress payload.
 export function progressFacts(view) {
   const facts = {};
-  for (const key of ['state', 'scope', 'status', 'pendingApprovals', 'waiting', 'plan', 'reportedSteps', 'reportedStepsOverLimit', 'historicalReportedSteps', 'historyGapExcluded',
+  for (const key of ['state', 'scope', 'status', 'pendingApprovals', 'waiting', 'waitingResponding', 'plan', 'reportedSteps', 'reportedStepsOverLimit', 'historicalReportedSteps', 'historyGapExcluded',
     'deviceId', 'admissionGeneration', 'activeTurnVerified', 'pageRequest', 'reportPrefixVerified', 'task', 'overall',
     'stepSequence', 'stepsRecovered', 'planTruncated', 'planStale', 'planPartial', 'activity', 'verification', 'cursor', 'continuation',
-    'nativeError', 'nativeErrorDetails', 'terminalUnconfirmed', 'resultRequest']) {
+    'nativeError', 'nativeErrorDetails', 'terminalUnconfirmed', 'resultRequest', 'reportPending']) {
     if (own(view, key)) facts[key] = view[key];
   }
   if (['eventScope', 'eventPages', 'checkpoint', 'nativeItems', 'windowChanged', 'binding'].includes(view.historyBlocked)) {
@@ -705,14 +705,22 @@ export async function readProgress(scope, cursor, reads, resume) {
     .filter(({ params }) => params?.threadId === threadId && params?.turnId === turnId);
   view.pendingApprovals = pendingHere.filter(request => nativeCardKind(request) === 'approval').length;
   if (view.state === 'ready' && view.status === 'inProgress' && reads.active() && !view.nativeError && !threadFault) {
-    const waiting = pendingHere.map(request => {
-      const kind = nativeCardKind(request);
-      if (kind === 'question') return request.params.isBlocking === true ? 'userInput' : undefined;
-      if (kind === 'approval' && elicitationFormModes.has(request.params.mode)) return 'form';
-      return kind;
-    });
-    view.waiting = ['userInput', 'form', 'url', 'approval'].find(kind => waiting.includes(kind));
-    if (!view.waiting) delete view.waiting;
+    const actionable = [], responding = [];
+    for (const request of pendingHere) {
+      let kind = nativeCardKind(request);
+      if (kind === 'question') {
+        if (request.params.isBlocking !== true) continue;
+        kind = 'userInput';
+      } else if (kind === 'approval' && elicitationFormModes.has(request.params.mode)) kind = 'form';
+      if (kind) (request.responding === true ? responding : actionable).push(kind);
+    }
+    const priority = ['userInput', 'form', 'url', 'approval'];
+    const ready = priority.find(kind => actionable.includes(kind));
+    const waiting = ready ?? priority.find(kind => responding.includes(kind));
+    if (waiting) {
+      view.waiting = waiting;
+      if (!ready) view.waitingResponding = true;
+    }
   }
   const lastObservedActivity = activity?.last && { ...activity.last, state: 'observed' };
   if (currentActivity && !view.waiting) {

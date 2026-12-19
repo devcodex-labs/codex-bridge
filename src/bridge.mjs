@@ -1830,7 +1830,11 @@ export class Bridge {
       args.expectedAdmissionGeneration === admission.generation && reportTerminals.has(view.status);
     const needsReportMatch = reportRequest &&
       (reportRequest.verifyTask || !reportRequest.prefixOnly || (prefix && args.continuation) || observedClaim);
-    const taskMatches = (needsReportMatch || resultScope) &&
+    // A verified task can support read-only chat recovery without an overall report.
+    const checkRecoveryTask = task && !overall && tag === taskTag && eligible() && reportRequest?.stores &&
+      view.state === 'ready' && view.status !== 'unknown' && !view.terminalUnconfirmed &&
+      !view.notices.some(code => code === 'threadFault' || code === 'conflictingStatus');
+    const taskMatches = (needsReportMatch || resultScope || checkRecoveryTask) &&
       await reportTaskMatches(reportRequest.args, admission.cwd, reportRequest.stores);
     checkBinding();
     if (reportRequest?.verifyTask && (!taskMatches || !task || tag !== taskTag || !eligible())) {
@@ -1856,6 +1860,7 @@ export class Bridge {
       if (!stillActive) {
         Object.assign(view, { state: 'unverified', status: 'unknown' });
         delete view.waiting;
+        delete view.waitingResponding;
         delete view.pendingApprovals;
       }
     }
@@ -1879,8 +1884,13 @@ export class Bridge {
     const result = { ...view, ...(this.deviceId && { deviceId: this.deviceId, admissionGeneration: admission.generation }),
       ...(overall && view.state === 'ready' && !view.terminalUnconfirmed && view.status !== 'unknown' &&
         !view.notices.includes('conflictingStatus') && !admission.isolation && { task, overall }),
+      ...(checkRecoveryTask && taskMatches && view.state === 'ready' && eligible() && { task }),
       ...(activeTurnVerified && { activeTurnVerified: true }) };
     const r = admission.report;
+    if (activeTurnVerified && r?.turnId === turnId &&
+        (r.state === 'eligible' || (r.state === 'armed' && r.tag === taskTag))) {
+      result.reportPending = this.#reportPending(threadId);
+    }
     if (resultScope) {
       const turn = admission.resultTurn;
       const verified = taskMatches && eligible() && tag === taskTag && (!reportRequest.args.task || task) &&

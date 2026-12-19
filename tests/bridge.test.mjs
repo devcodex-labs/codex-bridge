@@ -20,6 +20,7 @@ import { Bridge, createSanitizer } from '../src/bridge.mjs';
 import { loadProtocol } from '../src/protocol.mjs';
 import { buildMcp, startMcp } from '../src/mcp.mjs';
 import { pageSession } from '../src/page-channel.mjs';
+import { progressFacts } from '../src/progress.mjs';
 
 const command = 'item/commandExecution/requestApproval';
 const file = 'item/fileChange/requestApproval';
@@ -1398,9 +1399,9 @@ test('collaboration rules are a scoped local SDK read with the full initializati
   assert.equal(instructions.match(/Before ending each reply,/g)?.length, 1);
   assert.equal(reply.structuredContent.result.rules.match(/Before ending each reply,/g)?.length, 1);
   assert.equal(instructions.split('\n\n').length, 41);
-  assert.equal(Buffer.byteLength(instructions, 'utf8'), 50696);
-  assert.equal(digest, '724a00a3933048bb24ad8dfadabc0a1ec1182ce28f3679d75a3062334b6dda4f');
-  const expected = { epoch: before.epoch, state: 'ok', result: { revision: '28', digest, rules: instructions } };
+  assert.equal(Buffer.byteLength(instructions, 'utf8'), 52899);
+  assert.equal(digest, '4b3a38f6a68f489bb5e5ea42f4ecb78ed4f14e8f0695105ff96bd4459e255026');
+  const expected = { epoch: before.epoch, state: 'ok', result: { revision: '33', digest, rules: instructions } };
   assert.deepEqual(reply.structuredContent, expected);
   assert.deepEqual(JSON.parse(reply.content[0].text), expected);
   assert.deepEqual((await query({ ...scope, params: {} })).structuredContent, expected);
@@ -1570,14 +1571,14 @@ test('full MCP discovery retains tools and advertises the current progress and a
     'approval_card', 'approval_read', 'approval_submit', 'interaction_card', 'interaction_read', 'interaction_answer'
   ].map(name => 'codex_' + name).sort());
   const description = name => tools.find(tool => tool.name === name).description;
-  assert.match(client.getInstructions().slice(0, 256), /"Report later" is async even for 1 step\. No card request needed\./);
+  assert.match(client.getInstructions().slice(0, 256), /Every verified turn\/start success is async\. Do not wait\./);
   const dispatchPreview = description('codex_call').slice(0, 512);
   assert.match(dispatchPreview, /^[ -~]{512}$/);
   assert.match(dispatchPreview, /Read full rules via codex_query bridge\/collaboration_rules[^.]*before first collaboration[^.]*(?:on|after) rule changes?[^.]*(?:if unsure|when context is uncertain)\./);
   assert.match(dispatchPreview, /Reuse verified context for ordinary reads (?:and|or) single steps\./);
-  assert.match(dispatchPreview, /"Report later" (?:means|is) async even for one unbound step\. No (?:explicit )?card request needed\./);
-  assert.match(dispatchPreview, /(?:Check|Verify) acceptance, live activity and pending requests\./);
-  assert.match(dispatchPreview, /Open one eligible v2 card if (?:allowed|permitted)\. Request autoReport if allowed\./);
+  assert.match(dispatchPreview, /Every verified turn\/start success is async\. Do not wait\./);
+  assert.match(dispatchPreview, /Check acceptance, activity and pending requests\./);
+  assert.match(dispatchPreview, /End after one eligible card\. Request autoReport if allowed\. Show report results in final text\./);
   assert.equal(description('codex_handoff_read').length, 512);
   const handoffSave = description('codex_handoff_save');
   assert.ok(handoffSave.length <= 512);
@@ -1602,7 +1603,7 @@ test('full MCP discovery retains tools and advertises the current progress and a
   assert.deepEqual(resources.map(resource => resource.uri).sort(),
     ['approval-v4', 'approval-v5', 'approval-v6', 'approval-v7', 'approval-v8', 'progress', 'progress-v2', 'progress-v3', 'progress-v4',
       'progress-v5', 'progress-v6', 'progress-v7', 'progress-v8', 'progress-v9', 'progress-v10', 'progress-v11', 'progress-v12',
-      'progress-v13', 'progress-v14', 'progress-v15', 'thread-admissions', 'thread-admissions-v2', 'thread-admissions-v3', 'thread-admissions-v4']
+      'progress-v13', 'progress-v14', 'progress-v15', 'progress-v16', 'thread-admissions', 'thread-admissions-v2', 'thread-admissions-v3', 'thread-admissions-v4']
       .map(name => 'ui://codex-bridge/' + name + '.html').sort());
   const appOnly = tools.filter(tool => tool._meta?.ui?.visibility?.join() === 'app');
   assert.deepEqual(appOnly.map(tool => tool.name).sort(), [
@@ -1658,6 +1659,29 @@ async function reportFixture(t, task, api = protocol, createPageSession, beforeO
   const check = async () => (await sdk.read({ ...scope, reportCheck: report })).structuredContent.reportCheck;
   return { ...f, sdk, scope, arm, finish, open, check, startTurn, binding, handoffs, initial };
 }
+
+test('report progress exposes the active Turn pending observation without granting report permission', async t => {
+  const f = await reportFixture(t);
+  const snapshot = async () => (await f.sdk.read(f.scope)).structuredContent;
+  let fresh = await snapshot();
+  assert.equal(fresh.reportPending, false);
+  assert.equal(fresh.resultRequest, undefined);
+  const armed = (await f.sdk.report({ ...f.arm, ...progressPosition(fresh), recover: true })).structuredContent;
+  assert.equal(armed.state, 'armed');
+  const outstanding = t.mock.method(f.bridge.pending, 'hasOutstanding', () => true);
+  fresh = await snapshot();
+  assert.equal(fresh.waiting, undefined);
+  assert.equal(fresh.pendingApprovals, 0);
+  assert.equal(fresh.reportPending, true);
+  outstanding.mock.restore();
+  assert.equal((await snapshot()).reportPending, false);
+  f.connection.threads.get(f.scope.threadId).turns = [{ id: f.scope.turnId, status: 'completed', items: [] }];
+  f.connection.complete(f.scope.threadId, f.scope.turnId);
+  fresh = await snapshot();
+  assert.equal(fresh.status, 'completed');
+  assert.equal(fresh.reportPending, undefined);
+  assert.equal(fresh.resultRequest, 'available');
+});
 
 test('manual and automatic terminal reports share one scoped permission before asynchronous validation', async t => {
   const task = { projectId: 'fixture', taskKey: 'exclusive', bindingRevision: 1 };
@@ -7482,6 +7506,7 @@ test('progress reports form waiting independently of open, restricted and respon
     assert.equal((await f.receive()).pendingRequests.find(request => request.requestHandle === ordinary.requestHandle).responding, true);
     const snapshot = await progress();
     assert.equal(snapshot.waiting, 'form');
+    assert.equal(snapshot.waitingResponding, undefined);
     assert.equal(snapshot.pendingApprovals, 2);
     assert.deepEqual(f.connection.sent, []);
 
@@ -7496,6 +7521,8 @@ test('progress reports form waiting independently of open, restricted and respon
     assert.equal(responding.decisions, undefined);
     const respondingOnly = await progress();
     assert.equal(respondingOnly.waiting, 'form');
+    assert.equal(respondingOnly.waitingResponding, true);
+    assert.equal(progressFacts(respondingOnly).waitingResponding, true);
     assert.equal(respondingOnly.pendingApprovals, 1);
     assert.deepEqual(f.connection.sent, []);
   } finally {
@@ -9140,6 +9167,46 @@ test('tracked reporting needs the accepted Turn link and a current, reconciled b
   assert.equal(stale.structuredContent.state, 'stale');
   await manualOnly(drift.binding);
   assert.deepEqual(connection.history.filter(r => r.method.endsWith('/start')).map(r => r.method), ['thread/start', 'turn/start']);
+});
+
+test('a tracked single progress read attests the binding without an overall report or automatic offer', async t => {
+  const deviceId = 'a'.repeat(64);
+  const { bridge, connection, call, start, a } = await fixture(t, { deviceId });
+  connection.makeId = randomUUID;
+  const threadId = await start(a);
+  const { card: { scope } } = await call('turn/start', { threadId, input: turnInput });
+  const task = { projectId: 'fixture', taskKey: 'tracked-read', bindingRevision: 1 };
+  const original = { ...task, revision: task.bindingRevision, deviceId, cwd: a, threadId, lastTurnId: scope.turnId, status: 'active' };
+  let binding = original;
+  const registry = t.mock.fn(async () => binding ? { state: 'found', binding } : { state: 'notFound' });
+  const handoffs = { discover() {}, save() {}, read: async () => ({ state: 'notFound' }), async progress() {} };
+  const sdk = await progressSdk(t, bridge, undefined, registry, handoffs, true);
+  const opening = (await sdk.open({ ...scope, task })).structuredContent;
+  assert.equal(opening.report, undefined);
+  assert.equal(opening.overall, undefined);
+  const args = { ...scope, task, ...progressPosition(opening) };
+  const good = (await sdk.read(args)).structuredContent;
+  assert.deepEqual(good.task, task);
+  assert.equal(good.activeTurnVerified, true);
+  assert.equal(good.overall, undefined);
+  assert.ok(registry.mock.calls.every(({ arguments: [request] }) =>
+    request.action === 'lookup' && request.cwd === a && request.taskKey === task.taskKey));
+
+  for (const invalid of [null, { ...original, revision: 2 }, { ...original, lastTurnId: randomUUID() }, { ...original, status: 'archived' }]) {
+    binding = invalid;
+    const facts = (await sdk.read({ ...args, ...progressPosition(good) })).structuredContent;
+    assert.equal(facts.activeTurnVerified, true);
+    assert.equal(facts.task, undefined);
+    assert.equal(facts.overall, undefined);
+    assert.equal((await sdk.read({ ...args, verifyTaskBinding: true })).isError, true);
+  }
+  binding = original;
+  const nativeOnly = (await sdk.read(scope)).structuredContent;
+  assert.equal(nativeOnly.task, undefined);
+  const mismatch = (await sdk.read({ ...scope, task, ...progressPosition(nativeOnly) })).structuredContent;
+  assert.equal(mismatch.activeTurnVerified, true);
+  assert.equal(mismatch.task, undefined);
+  assert.equal(connection.history.filter(entry => entry.method === 'turn/start').length, 1);
 });
 
 test('overall progress pins one explicit task to the admission, Turn and signed position', async t => {
