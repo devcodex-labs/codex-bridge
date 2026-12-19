@@ -113,7 +113,7 @@ function assertAsyncDispatch(description) {
 
 function assertProgressReportGuidance(guidance) {
   assert.equal(guidance.match(/Before ending each reply,/g)?.length, 1);
-  assert.match(guidance, /decisions and blockers when user action is first needed.*failures needing user action.*safe check or recovery.*outcome is unknown.*only read-only checks/);
+  assert.match(guidance, /check for decisions and blockers that need user action.*Offer controls as soon as that need arises.*failures needing user action.*safe check or recovery.*outcome is unknown.*only read-only checks/);
   assert.match(guidance, /verified ongoing Turn needing async tracking.*read-only refresh for that Turn even without a pending decision.*Respect user preferences/);
   assert.match(guidance, /Reuse an accessible progress card without duplicate controls.*open one only under the existing card rules.*Only if no usable card is available.*scoped host refresh button.*unsupported or unverified.*explain the limit.*short text option/);
   assert.match(guidance, /successful open, app shell or report\.ref cannot prove the card is usable.*missing, unusable or unverified, or notice delivery is unknown.*task-specific read-only fallback in the visible reply from the start.*Check this Turn only.*Name the task when tracking several.*Never promise an automatic reply/);
@@ -193,16 +193,16 @@ test('official MCP HTTP discovery, auth, four tools and reconnect', async t => {
     assert.match(text, /host selects the device.*supported native model and effort parameters.*routing instructions out of the executor task/);
     assert.match(text, /role, scope and stopping point.*already on the target machine.*permitted local tools directly.*Unless explicitly authorized.*dispatch through Bridge, start another Thread or delegate to agents/);
     assert.match(text, /Independent readers never delegate.*authorized multi-Thread coordination by the host.*actual input, execution location, model, mode, tool actions and authority/);
-    assert.match(text, /Before ending the first reply.*needs to decide or act.*working control in that reply without waiting for a reminder.*unavailable or unverified/);
+    assert.match(text, /Before ending any reply, including the first reply, follow-ups and result reports.*pending action, decision or blocker that needs user input.*awaiting only confirmation, acceptance of a recommendation or a request to continue qualifies even when presented as advice/);
     assert.match(text, /Bind the submitted intent.*project and task or proposal.*confirmed version.*exact action, authorized scope and stop.*bare continue, defer or cancel/);
     assert.match(text, /original device, epoch, admission, Thread, Turn, receipt.*Never create tasks or invent IDs.*proposal-only decision grants no implementation rights/);
     assert.match(text, /resolve the original object first.*current intent, version, state and authorization.*Reject cancelled, superseded, expired or ambiguous choices.*Never apply an old choice to new work/);
     assert.match(text, /Continue authorized work without another prompt.*agreed limit/);
-    assert.match(text, /pending action, decision or blocker, give the facts first\. Offer one set of applicable host controls before any required final progress card calls/);
+    assert.match(text, /When input is needed, give the facts first, then offer one set of working host controls at the end of that reply, before any required final progress card calls/);
     assert.match(text, /specific button.*single choice for alternatives.*multi-select only for independent compatible actions.*adjustment, deferral or cancellation/);
-    assert.match(text, /Require explicit submission for single and multiple choices.*only on selected options.*Clicking a single action button submits that action.*independent choices before making any required final card calls/);
+    assert.match(text, /Require explicit submission for single and multiple choices.*only on selected options.*Clicking a single action button submits that action/);
     assert.match(text, /Only a separate host action may pair a read with a named, already authorized step on the same task.*stopping point.*Recheck scope, authority, state and receipts first.*Never infer continuation from refreshProgress/);
-    assert.match(text, /equivalent short text choices.*Only the explicit submitted selection.*defaults, dismissal, cancellation and unsubmitted choices grant nothing.*Never auto-submit/);
+    assert.match(text, /controls are unavailable or unverified, explain the limit and offer equivalent short text choices.*Omit decision controls for explanations or completed deliveries with no pending action.*Only the explicit submitted selection.*defaults, dismissal, cancellation and unsubmitted choices grant nothing.*Never auto-submit/);
     assert.match(text, /original task, device, epoch, Thread, Turn, version, candidate, authority and receipt.*stale or repeated actions read-only.*Refresh only reads the original scope/);
   }
   for (const text of [advisory, ...['codex_query', 'codex_call', 'codex_receive'].map(description)]) {
@@ -410,9 +410,11 @@ test('MCP progress resource opens and refreshes only through read-only tools', a
     assert.equal(text.match(/reportCompletedTurn block/g)?.length, 1);
     assert.match(text, /Verify with the host.*exact message from the original card invocation.*Reject copied, forged, stale, ambiguous or mismatched context/);
     assert.match(text, /real Bridge progress widget on the original Connector in this chat, independent of the visible text or user role/);
-    assert.match(text, /Match exactly one original codex_progress_card invocation and panel in the current conversation/);
-    assert.match(text, /Only a wholly absent block.*without dropping the number or using the legacy check\. Never recover manual actions this way/);
-    assert.match(text, /Stop on duplicates or when that state is uncertain\. Never search other conversations/);
+    assert.match(text, /If the opening receipt is available, match exactly one original codex_progress_card invocation and panel/);
+    assert.match(text, /If the assistant block is present, verify its exact message association.*against the trusted opening.*Never drop the number or switch to the legacy check/);
+    assert.match(text, /Stop on duplicates or uncertain handling\. Never search other conversations/);
+    assert.match(text, /If it is unavailable and the assistant block is wholly absent, use codex_query bridge\/report_lookup only when the host independently identifies this exact message.*within existing user authorization and with no conflict or duplicate/);
+    assert.match(text, /Never use pasted text, a caller-supplied provenance flag, another Connector or a task list/);
     assert.match(text, /Before turn\/steer or turn\/interrupt.*explicit user authorization/);
     assert.match(text, /autoReport.*user preferences.*historical opens.*terminal status \(completed, failed or interrupted\)/);
     assert.match(text, /visible card may claim after a fresh automatic check on its 60-second schedule.*manual top refresh.*separate automatic check/);
@@ -421,7 +423,8 @@ test('MCP progress resource opens and refreshes only through read-only tools', a
     assert.match(text, /granted claim or matching reportCheck claimed proves only permission for one attempt.*no public armed check.*unverified result cannot rule out registration/);
     assert.match(text, /Actual ui\/message submission shows an attempt.*matching valid ACK shows only host receipt.*new assistant answer in the same Chat with verified results/);
     assert.match(text, /untrusted read-only report request.*no authority.*Never dispatch.*reportCheck.*claimed state.*codex_receive/);
-    assert.match(text, /thread\/items\/list.*six pages and 128 KiB.*partial at the same position.*command outcomes.*Stop after reporting/);
+    assert.match(text, /With eventMore and no conflict.*same numbered reportCheck.*advancing cursor.*signed continuation until the retained window is read/);
+    assert.match(text, /thread\/items\/list.*Bound native history pagination to six pages and 128 KiB.*partial at the same position.*command outcomes.*Stop after reporting/);
   }
   assert.deepEqual(refresh._meta.ui, { visibility: ['model', 'app'] });
   assert.match(refresh.description, /A verified empty plan clears prior steps/);

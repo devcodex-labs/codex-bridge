@@ -432,6 +432,14 @@ export class ThreadEvents {
     }
     return seq;
   }
+  windowPosition(id, cursor) {
+    const t = this.#threads.get(id);
+    if (!t?.admitted) fail('Thread not admitted', 'scopeRejected');
+    const first = t.entries[0]?.entry.sequence ?? t.sequence + 1;
+    const sequence = cursor === undefined ? first - 1 : this.#sequence(id, t, cursor);
+    if (sequence > t.sequence) fail('Cursor beyond event window');
+    return { first, last: t.sequence, sequence };
+  }
   read({ epoch, threadId, cursor, limit = 20, detail = 'key', maxBytes = 128 * 1024, progressDisplay = false }) {
     if (epoch !== this.epoch) fail('Stale epoch', 'scopeRejected');
     if (this.#closed) fail('Native connection closed');
@@ -439,9 +447,8 @@ export class ThreadEvents {
     bound(limit, 1, 100); bound(maxBytes, 512, 1024 * 1024);
     if (!['key', 'all'].includes(detail)) fail('Invalid detail');
     const t = this.#threads.get(threadId);
-    const first = t.entries[0]?.entry.sequence ?? t.sequence + 1;
-    let seq = cursor === undefined ? first - 1 : this.#sequence(threadId, t, cursor);
-    if (seq > t.sequence) fail('Cursor beyond event window');
+    const { first, sequence } = this.windowPosition(threadId, cursor);
+    let seq = sequence;
     // Window loss is unscoped. Gap markers and truncations retain their position in the page.
     const windowGap = seq < first - 1 || (cursor === undefined && t.lost);
     let gap = windowGap || seq < t.gapAt;

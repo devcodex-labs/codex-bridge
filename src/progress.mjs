@@ -132,7 +132,8 @@ export function progressContinuations() {
 }
 
 const reportLifetimeMs = 86_400_000;
-// Public correlation label only. The original ref and scope are still required.
+export const reportTaskNumberPattern = /^CB-[A-Za-z0-9_-]{16}$/;
+// Public correlation label. A numbered check still needs the original ref and scope.
 export function reportTaskNumber(ref) {
   return 'CB-' + createHash('sha256').update('codex-progress-task-number-v1\0').update(ref).digest('base64url').slice(0, 16);
 }

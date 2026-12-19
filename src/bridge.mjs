@@ -1,6 +1,6 @@
 import { bridgeVersion } from './deployment.mjs';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
-import { collaborationInstructions, rulesMethod, rulesRevision } from './collaboration-rules.mjs';
+import { collaborationInstructions, reportLookupMethod, rulesMethod, rulesRevision } from './collaboration-rules.mjs';
 import { join } from 'node:path';
 import { ReleasedThreads, RpcCapacityError, RpcLedger, ThreadEvents, eventThread } from './messages.mjs';
 import { PendingRequests } from './approvals.mjs';
@@ -9,7 +9,7 @@ import { nativeCardKind, validApprovalContent } from './elicitation.mjs';
 import { userInputRequest } from './user-input.mjs';
 import { NativeCapacityError, NativeWriteSkipped } from './app-server.mjs';
 import { nativeErrorDetails, nativeFault } from './diagnostics.mjs';
-import { progressContinuations, progressEventPageBytes as receiveBytes, readProgress, reportOffers, reportTaskMatches, reportTaskNumber, stepSnapshot } from './progress.mjs';
+import { progressContinuations, progressEventPageBytes as receiveBytes, readProgress, reportOffers, reportTaskMatches, reportTaskNumber, reportTaskNumberPattern, stepSnapshot } from './progress.mjs';
 import { goalNotifications } from './protocol.mjs';
 import { admissionList, matchesAdmission, releaseAction, resourceInput, ThreadResources } from './thread-resources.mjs';
 
@@ -1210,14 +1210,15 @@ export class Bridge {
     if (step.state === 'unknown') this.#threadResources.stop(batch);
   }
 
-  async query(args, { waitMs, progress, reportPreflight } = {}) {
+  async query(args, { waitMs, progress, reportPreflight, reportLookup } = {}) {
     fields(args, ['method', 'params', 'expectedEpoch']);
     if (args.method === 'bridge/status') {
       if (args.expectedEpoch !== undefined && args.expectedEpoch !== this.epoch) throw scopeError('Stale epoch');
       if (args.params && Object.keys(args.params).length) throw new BridgeRequestError('Status takes no params');
       const { sandbox, approvalPolicy, approvalsReviewer, networkAccess, defaultModel, defaultReasoningEffort, tempArtifactsDir, methods } = this.boundary;
       return { epoch: this.epoch, state: 'ok', result: {
-        ready: this.connection.state === 'ready', nativeState: this.connection.state, localMethods: ['bridge/thread_admissions', rulesMethod],
+        ready: this.connection.state === 'ready', nativeState: this.connection.state,
+        localMethods: ['bridge/thread_admissions', rulesMethod, ...(this.deviceId ? [reportLookupMethod] : [])],
         disconnect: this.connection.diagnostic ?? null, bridgeVersion, codexVersion: this.codexVersion,
         version: this.codexVersion, build: this.build, nativeIdentity: this.nativeIdentity, methods, approvals: this.protocol.approvals,
         userInput: this.protocol.supportsUserInput === true,
@@ -1232,6 +1233,9 @@ export class Bridge {
         tempArtifactsDir: this.sanitize(tempArtifactsDir ?? null),
         ...(sandbox === 'workspace-write' ? { workspaceWrite: { networkAccess } } : {})
       } };
+    }
+    if (args.method === reportLookupMethod) {
+      return { state: 'ok', result: await this.#lookupReport(args, reportLookup) };
     }
     if (this.#accountRouting) await this.verifyAccountRouting();
     this.#check(args.expectedEpoch);
@@ -1445,12 +1449,75 @@ export class Bridge {
     }
     return used < reportBudget;
   }
+  #findReportClaim(number) {
+    let match;
+    for (const [threadId, admission] of this.#threads) {
+      const claim = admission.report;
+      if (claim?.state !== 'claimed' || reportTaskNumber(claim.ref) !== number) continue;
+      if (match) return;
+      match = { threadId, admission, claim };
+    }
+    return match;
+  }
+  async #lookupReport({ expectedEpoch: epoch, params }, { expectedDeviceId, stores } = {}) {
+    const unverified = { state: 'unverified' };
+    try {
+      fields(params, ['reportTaskNumber']);
+      const number = params.reportTaskNumber;
+      if (epoch !== this.epoch || !expectedDeviceId || expectedDeviceId !== this.deviceId ||
+          typeof number !== 'string' || !reportTaskNumberPattern.test(number)) return unverified;
+      if (this.#accountRouting) await this.verifyAccountRouting();
+      this.#check(epoch);
+      const match = this.#findReportClaim(number);
+      if (!match) return unverified;
+      const { threadId, admission, claim } = match;
+      const { turnId, ref, task } = claim;
+      const native = { epoch, threadId, turnId, expectedAdmissionGeneration: admission.generation };
+      const scope = { ...native, expectedDeviceId };
+      const reportCheck = { version: 1, ref, reportTaskNumber: number };
+      const args = { ...scope, ...(task && { task }), reportCheck };
+      const current = () => this.#reportTerminal(admission, claim) && !this.#reportPending(threadId) &&
+        Date.now() < claim.noticeUntil && admission.resultTurn?.permit === claim.permit;
+      const context = this.#reportScope(args, admission);
+      if (!current() || context.tag !== claim.tag || (task &&
+          (!stores || [task.projectId, task.taskKey].some(value => this.sanitize(value) !== value)))) return unverified;
+
+      // Check the native latest Turn even when the retained event window looks terminal.
+      const { first, last } = this.events.windowPosition(threadId);
+      if (await this.#readLatestReportTerminal(scope, claim) !== true) return unverified;
+      let position = {};
+      let sequence = first - 1;
+      // Every signed cursor must consume part of this fixed, retained range.
+      while (sequence < last) {
+        if (!current()) return unverified;
+        const view = await this.progress({ ...native, ...position }, undefined, { args, stores });
+        const window = this.events.windowPosition(threadId);
+        if (window.first !== first || window.last !== last || !current()) return unverified;
+        if (view.reportInfo?.reportCheck?.state === 'claimed') {
+          this.#reportScope(args, admission);
+          if (this.#findReportClaim(number)?.claim !== claim || !current()) return unverified;
+          return { state: 'found', scope, ...(task && { task: { ...task } }), reportCheck };
+        }
+        if (!view.notices.includes('eventMore')) return unverified;
+        const { cursor, continuation } = view;
+        const checkpoint = this.#progressContinuations.open(continuation, context.scope, cursor);
+        if (!checkpoint?.eventCursor) return unverified;
+        const next = this.events.windowPosition(threadId, checkpoint.eventCursor).sequence;
+        if (next <= sequence) return unverified;
+        sequence = next;
+        position = { cursor, continuation };
+      }
+      return unverified;
+    } catch {
+      return unverified;
+    }
+  }
   #reportAtTail({ epoch, threadId }, checkpoint) {
     const page = this.events.read({ epoch, threadId, cursor: checkpoint.eventCursor, detail: 'all', limit: 1 });
     return !page.gap && !page.hasMore && !page.messages.length && page.nextCursor === checkpoint.eventCursor;
   }
   async #latestReportTerminal(args, context, r, requiresOwner = false) {
-    const { epoch, threadId, turnId, continuation, cursor } = args;
+    const { epoch, threadId, continuation, cursor } = args;
     const checkpoint = this.#progressContinuations.open(continuation, context.scope, cursor);
     if (!checkpoint?.eventCursor || checkpoint.taskTag !== context.tag) throw scopeError('Invalid report checkpoint');
     const end = checkpoint.terminal;
@@ -1458,11 +1525,14 @@ export class Bridge {
         (end.status === 'completed' && (end.error || checkpoint.nativeErrorDetails)) ||
         checkpoint.provisional || checkpoint.conflict || checkpoint.nativeError || checkpoint.durationConflict || checkpoint.rpcId) return false;
     if (!this.#reportAtTail({ epoch, threadId }, checkpoint)) return false;
+    return this.#readLatestReportTerminal(args, r, end.durationSource === 'native' ? end.durationMs : undefined);
+  }
+  async #readLatestReportTerminal({ epoch, threadId, turnId }, r, duration) {
     const method = 'thread/turns/list', fields = this.protocol.fields.get(method);
     if (!this.boundary.methods.includes(method) || !fields?.has('limit') || !fields.has('sortDirection')) return false;
     const params = { threadId, limit: 1, sortDirection: 'desc', ...(fields.has('itemsView') && { itemsView: 'summary' }) };
     // A terminal history row can coexist with an active Thread even without a status event.
-    // Keep the preflight observation local to this claim, outside the public receipt.
+    // Keep the preflight observation outside the public receipt.
     const reportPreflight = {};
     const receipt = await this.query({ method, expectedEpoch: epoch, params },
       { waitMs: Math.min(this.waitMs, 1500), reportPreflight });
@@ -1474,8 +1544,7 @@ export class Bridge {
     const latest = rows?.[0];
     if (rows?.length !== 1 || latest?.id !== turnId || latest.truncated ||
         latest.status !== r.terminal || (latest.status === 'completed' && latest.error != null)) return false;
-    const durations = [latest.durationMs, r.duration, end.durationSource === 'native' ? end.durationMs : null]
-      .filter(value => value != null);
+    const durations = [latest.durationMs, r.duration, duration].filter(value => value != null);
     return durations.every(ms => Number.isSafeInteger(ms) && ms >= 0 && ms === durations[0]);
   }
   async #lateReportPosition(args, checkpoint, r) {
@@ -1532,7 +1601,7 @@ export class Bridge {
     return { version: 1, ref, mountId, attemptId, terminal: r.terminal, state: 'verified' };
   }
   async progressReport(args, stores) {
-    const { threadId, turnId, ref, mountId, attemptId, operation } = args;
+    const { threadId, turnId, ref, mountId, attemptId, operation, task } = args;
     const t = this.#threads.get(threadId), context = this.#reportScope(args, t);
     if (operation === 'manual') return this.#manualReport(args, stores, t, context);
     const r = t.report;
@@ -1651,6 +1720,7 @@ export class Bridge {
       }
       const retryToken = this.#grantResult(permit);
       t.report = { state: 'claimed', ref, turnId, tag: r.tag, terminal: r.terminal, duration: r.duration, noticeUntil: deadline, permit,
+        ...(task && { task: { projectId: task.projectId, taskKey: task.taskKey, bindingRevision: task.bindingRevision } }),
         ...(r.holdUntil && { mountId, attemptId, digest: r.digest, grantUntil: Math.min(deadline, now + reportGrantMs) }) };
       return { ...owner, state: 'granted', attemptId, terminal: r.terminal, retryToken };
     } finally {

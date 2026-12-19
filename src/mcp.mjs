@@ -2,13 +2,13 @@ import { createServer } from 'node:http';
 import { timingSafeEqual } from 'node:crypto';
 import {
   actions, automaticReport, browserScope, cardMessageScope, collaborationInstructions, connectionScope, deviceGuidance, interruption, modelCatalog, modelChoice, modelDispatch,
-  nativePending, planReview, progressActions, progressDisplay, progressFollowUp, reportCheckGuidance, reportGuidance, rulesMethod, stepDispatch, stepEvidence,
+  nativePending, planReview, progressActions, progressDisplay, progressFollowUp, reportCheckGuidance, reportGuidance, reportLookupMethod, rulesMethod, stepDispatch, stepEvidence,
   taskRouting, timingReport, toolIntro, turnAcceptance, turnDisplay, turnTiming, workflowGuidance, writeConfirmation
 } from './collaboration-rules.mjs';
 import { bridgeVersion } from './deployment.mjs';
 import { BridgeRequestError } from './boundary.mjs';
 import { nativeCardKind } from './elicitation.mjs';
-import { progressComponents, progressContinuationLimit, progressFacts, reportTaskNumber } from './progress.mjs';
+import { progressComponents, progressContinuationLimit, progressFacts, reportTaskNumber, reportTaskNumberPattern } from './progress.mjs';
 import { deviceIdentifier, taskRegistryActionFields, taskRegistryInput } from './task-registry.mjs';
 import { handoffReadInput, handoffSaveInput, progressTask } from './task-handoff.mjs';
 import { deviceProbeInput, deviceSelectInput, probeDevice, selectDevice } from './device-routing.mjs';
@@ -19,11 +19,11 @@ import { z } from 'zod';
 
 const id = z.string().min(1).max(512);
 const params = z.record(z.string(), z.unknown());
-// Zod drops an own __proto__ key from records. Preserve the one nonempty JSON
-// shape that would become {} until the query method is known. JSON cannot forge the symbol.
+// Zod drops an own __proto__ key from records. Retain it until the query
+// method is known so strict local methods can reject it. JSON cannot forge the symbol.
 const strippedRecord = Symbol('stripped query params');
 const queryParams = z.preprocess(raw =>
-  raw && Object.hasOwn(raw, '__proto__') && Object.keys(raw).length === 1
+  raw && Object.hasOwn(raw, '__proto__')
     ? { marker: strippedRecord, raw } : raw, params);
 const approvalScope = { epoch: id, threadId: id, requestHandle: id };
 const questionScope = { ...approvalScope, turnId: id };
@@ -94,6 +94,7 @@ const tools = [
   ['codex_query', 'query', true,
     toolIntro + ' First call bridge/status for the current epoch and configured tempArtifactsDir root. ' +
     'Check localMethods for rules. Send current expectedEpoch and, if available, expectedDeviceId. Omit params or pass {}. If unlisted report the limit and use existing guidance. ' +
+    'For an eligible numbered widget notice missing its opening receipt, see ' + reportLookupMethod + ' in localMethods and follow the automatic report rules. ' +
     connectionScope + ' Read native scoped state. ' +
     modelCatalog + ' ' +
     'For a Plan or Default check required by the user’s workflow, use collaborationMode/list with empty params if advertised by bridge/status. ' +
@@ -356,7 +357,7 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
         progressFollowUp + ' ' + interruption + ' Use text when cards are unsupported.',
         z.strictObject({ ...progressScope, ...progressBinding, cursor: id.optional(),
           ...(grouped && { verifyTaskBinding: z.literal(true).optional() }),
-          reportCheck: z.strictObject({ ...reportRef, reportTaskNumber: z.string().regex(/^CB-[A-Za-z0-9_-]{16}$/).optional() },
+          reportCheck: z.strictObject({ ...reportRef, reportTaskNumber: z.string().regex(reportTaskNumberPattern).optional() },
             { error: 'Invalid report check fields' }).optional(),
           continuation: z.string().min(1).max(progressContinuationLimit).optional() },
           { error: 'Invalid progress fields' }), { ui: { visibility: ['model', 'app'] } }]
@@ -474,6 +475,13 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
             ...(Object.keys(offers).length && { _meta: offers }) };
         }
         const { expectedDeviceId, ...request } = args;
+        if (method === 'query' && request.method === reportLookupMethod) {
+          if (request.params?.marker === strippedRecord) request.params = request.params.raw;
+          return envelope(await bridge.query(request, { reportLookup: {
+            expectedDeviceId: expectedDeviceId === deviceRouting?.deviceId ? expectedDeviceId : undefined,
+            stores: reportStores
+          } }));
+        }
         if (method === 'query' && request.method === 'bridge/thread_admissions' && expectedDeviceId === undefined) {
           throw new BridgeRequestError('Thread admissions require the expected device identity', 'scopeRejected');
         }

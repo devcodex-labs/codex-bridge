@@ -1379,7 +1379,7 @@ test('collaboration rules are a scoped local SDK read with the full initializati
   const status = async () => (await query({ method: 'bridge/status' })).structuredContent;
   const before = await status();
   const method = 'bridge/collaboration_rules';
-  assert.deepEqual(before.result.localMethods, ['bridge/thread_admissions', method]);
+  assert.deepEqual(before.result.localMethods, ['bridge/thread_admissions', method, 'bridge/report_lookup']);
   assert.equal(before.result.methods.includes(method), false);
   assert.deepEqual(before.result.methods, bridge.boundary.methods);
   assert.equal(before.result.deviceId, deviceId);
@@ -1398,9 +1398,9 @@ test('collaboration rules are a scoped local SDK read with the full initializati
   assert.equal(instructions.match(/Before ending each reply,/g)?.length, 1);
   assert.equal(reply.structuredContent.result.rules.match(/Before ending each reply,/g)?.length, 1);
   assert.equal(instructions.split('\n\n').length, 41);
-  assert.equal(Buffer.byteLength(instructions, 'utf8'), 49357);
-  assert.equal(digest, '827b6e452bc7031adfd363e85b6c7ad51f39ea3f68172855d7a80194f1f67005');
-  const expected = { epoch: before.epoch, state: 'ok', result: { revision: '25', digest, rules: instructions } };
+  assert.equal(Buffer.byteLength(instructions, 'utf8'), 50696);
+  assert.equal(digest, '724a00a3933048bb24ad8dfadabc0a1ec1182ce28f3679d75a3062334b6dda4f');
+  const expected = { epoch: before.epoch, state: 'ok', result: { revision: '28', digest, rules: instructions } };
   assert.deepEqual(reply.structuredContent, expected);
   assert.deepEqual(JSON.parse(reply.content[0].text), expected);
   assert.deepEqual((await query({ ...scope, params: {} })).structuredContent, expected);
@@ -1721,16 +1721,34 @@ test('number-bearing automatic report checks require the original current claim 
   const { sdk, scope, arm, finish, initial, binding, bridge, connection } = f;
   const { report: { version, ref }, reportTaskNumber } = initial.structuredContent;
   const reportCheck = { version, ref, reportTaskNumber };
+  const request = { method: 'bridge/report_lookup', expectedEpoch: scope.epoch, expectedDeviceId: scope.expectedDeviceId,
+    params: { reportTaskNumber } };
+  const lookup = async () => (await sdk.query(request)).structuredContent.result;
+  const unverified = { state: 'unverified' };
   const other = (await f.open()).structuredContent;
   assert.match(reportTaskNumber, /^CB-[A-Za-z0-9_-]{16}$/);
   assert.notEqual(other.reportTaskNumber, reportTaskNumber);
   assert.equal((await sdk.open(scope)).structuredContent.reportTaskNumber, undefined);
   const check = ({ receipt = reportCheck, ...change } = {}) => sdk.read({ ...scope, ...change, reportCheck: receipt });
   const state = async args => (await check(args)).structuredContent.reportCheck.state;
+  assert.deepEqual(await lookup(), unverified);
   const claim = await finish(await sdk.report(arm));
   assert.equal(await state(), 'unverified');
+  assert.deepEqual(await lookup(), unverified);
   const grant = await sdk.report(claim);
   assert.equal(grant.structuredContent.state, 'granted');
+  const { task: originalTask, ...originalScope } = scope;
+  const recovered = { state: 'found', scope: originalScope, task: originalTask, reportCheck };
+  const reader = await progressSdk(t, bridge, undefined, async () => ({ state: 'found', binding }), f.handoffs);
+  const response = await reader.query(request);
+  assert.deepEqual(response.structuredContent, { state: 'ok', result: recovered });
+  assert.deepEqual(JSON.parse(response.content[0].text), response.structuredContent);
+  assert.equal(response._meta, undefined);
+  const { scope: recoveredScope, task: recoveredTask, reportCheck: recoveredCheck } = response.structuredContent.result;
+  assert.deepEqual((await reader.read({ ...recoveredScope, task: recoveredTask, reportCheck: recoveredCheck })).structuredContent.reportCheck,
+    { ...reportCheck, state: 'claimed' });
+  const noStores = await progressSdk(t, bridge);
+  assert.deepEqual((await noStores.query(request)).structuredContent.result, unverified);
   assert.deepEqual((await check()).structuredContent.reportCheck, { ...reportCheck, state: 'claimed' });
   assert.equal(await state(), 'claimed'); // This is repeatable proof, not a second send permission.
   assert.equal((await sdk.report(claim)).structuredContent.reason, 'alreadyClaimed');
@@ -1739,9 +1757,11 @@ test('number-bearing automatic report checks require the original current claim 
   assert.equal(await state({ task: undefined }), 'unverified');
   binding.revision++;
   assert.equal(await state(), 'unverified');
+  assert.deepEqual(await lookup(), unverified);
   binding.revision--;
   const pending = t.mock.method(bridge.pending, 'hasOutstanding', () => true);
   assert.equal(await state(), 'unverified');
+  assert.deepEqual(await lookup(), unverified);
   pending.mock.restore();
   for (const change of [{ epoch: 'old' }, { expectedDeviceId: 'b'.repeat(64) }, { expectedAdmissionGeneration: 'old' }]) {
     assert.equal((await check(change)).structuredContent.error.code, 'scopeRejected');
@@ -1752,6 +1772,7 @@ test('number-bearing automatic report checks require the original current claim 
   const clock = t.mock.method(Date, 'now', () => expires);
   try {
     assert.equal(await state(), 'unverified');
+    assert.deepEqual(await lookup(), unverified);
     assert.equal((await f.check()).state, 'claimed'); // Legacy reconciliation keeps its original contract.
   } finally { clock.mock.restore(); }
   const end = (await check()).structuredContent;
@@ -1760,8 +1781,157 @@ test('number-bearing automatic report checks require the original current claim 
     terminal: 'completed', ...progressPosition(end), retry: { attemptId, token } });
   assert.equal(manual.structuredContent.state, 'granted');
   assert.equal(await state(), 'unverified');
+  assert.deepEqual(await lookup(), unverified);
   assert.equal(connection.history.filter(row => row.method === 'turn/start').length, 1);
   assert.deepEqual(connection.sent, []);
+});
+
+test('MCP report lookup accepts only a local numbered claim with current native evidence', async t => {
+  const { bridge, sdk, connection, call, scope, arm, finish, initial, open } = await reportFixture(t);
+  const { report, reportTaskNumber } = initial.structuredContent;
+  const request = { method: 'bridge/report_lookup', expectedEpoch: scope.epoch, expectedDeviceId: scope.expectedDeviceId,
+    params: { reportTaskNumber } };
+  const { tools } = await sdk.client.listTools();
+  const query = tools.find(tool => tool.name === 'codex_query');
+  assert.equal(query.annotations.readOnlyHint, true);
+  assert.match(query.description, /codex_query bridge\/report_lookup.*expectedEpoch, expectedDeviceId and only \{reportTaskNumber\}/);
+  assert.equal(tools.some(tool => tool.name.includes('report_lookup')), false);
+  const status = (await sdk.query({ method: 'bridge/status' })).structuredContent.result;
+  assert.ok(status.localMethods.includes(request.method));
+  assert.ok(!status.methods.includes(request.method));
+  await assert.rejects(bridge.call({ method: request.method, expectedEpoch: scope.epoch, requestKey: 'not-a-write',
+    params: request.params }), { code: 'requestRejected' });
+
+  const unusedNumber = (await open()).structuredContent.reportTaskNumber;
+  const armed = await sdk.report(arm);
+  // The original card was near the event tail. A receipt-less read starts at the beginning.
+  for (let i = bridge.events.lastSequence(scope.threadId); i < 48; i++) {
+    connection.emit('notification', { method: 'item/completed',
+      params: { threadId: scope.threadId, turnId: scope.turnId, item: { type: 'reasoning' } } });
+  }
+  const claim = await finish(armed);
+  assert.equal((await sdk.report(claim)).structuredContent.state, 'granted');
+  const lookup = async (change = {}) => (await sdk.query({ ...request, ...change })).structuredContent;
+  const found = { state: 'ok', result: { state: 'found', scope, reportCheck: { ...report, reportTaskNumber } } };
+  const unverified = { state: 'ok', result: { state: 'unverified' } };
+  const first = (await sdk.read({ ...scope, reportCheck: found.result.reportCheck })).structuredContent;
+  assert.ok(first.notices.includes('eventMore'));
+  assert.equal(first.reportCheck.state, 'unverified');
+  assert.deepEqual(await lookup(), found);
+  const before = connection.history.length;
+  for (const change of [
+    { params: undefined }, { params: {} }, { params: { reportTaskNumber: 7 } }, { params: { reportTaskNumber: 'CB-short' } },
+    { params: { reportTaskNumber: unusedNumber } }, { params: { reportTaskNumber, verifiedHost: true } },
+    { params: JSON.parse(JSON.stringify({ reportTaskNumber, ['__proto__']: {} })) },
+    { expectedDeviceId: undefined }, { expectedDeviceId: 'b'.repeat(64) }, { expectedEpoch: undefined }, { expectedEpoch: 'stale' }
+  ]) assert.deepEqual(await lookup(change), unverified);
+  assert.equal(connection.history.length, before);
+
+  const remote = await fixture(t, { deviceId: 'b'.repeat(64) });
+  const other = await progressSdk(t, remote.bridge);
+  assert.deepEqual((await other.query({ ...request, expectedDeviceId: remote.bridge.deviceId })).structuredContent, unverified);
+  assert.deepEqual(remote.connection.history, []);
+
+  const nativeThread = connection.threads.get(scope.threadId);
+  const nativeTurns = nativeThread.turns;
+  nativeThread.turns = [{ ...nativeTurns[0], status: 'failed' }];
+  assert.deepEqual(await lookup(), unverified);
+  nativeThread.turns = [{ ...nativeTurns[0], id: randomUUID() }];
+  assert.deepEqual(await lookup(), unverified);
+  nativeThread.turns = nativeTurns;
+  assert.deepEqual(await lookup(), found);
+
+  const entered = Promise.withResolvers(), release = Promise.withResolvers();
+  const nativeRequest = connection.request.bind(connection);
+  const delayed = t.mock.method(connection, 'request', (method, ...args) => {
+    const request = nativeRequest(method, ...args);
+    if (method !== 'thread/turns/list') return request;
+    return { ...request, promise: request.promise.then(async reply => {
+      entered.resolve();
+      await release.promise;
+      return reply;
+    }) };
+  });
+  const inFlight = lookup();
+  await entered.promise;
+  try {
+    const successor = await call('turn/start', { threadId: scope.threadId, input: turnInput }, 'number-lookup-successor');
+    assert.equal(successor.state, 'ok');
+  } finally {
+    delayed.mock.restore();
+    release.resolve();
+  }
+  assert.deepEqual(await inFlight, unverified);
+  assert.deepEqual(await lookup(), unverified);
+  assert.deepEqual(connection.sent, []);
+});
+
+test('MCP report lookup and strict reportCheck traverse a near-capacity retained window', async t => {
+  const { bridge, sdk, connection, a, start, scope, arm, initial } = await reportFixture(t);
+  const { epoch, threadId, turnId, expectedDeviceId } = scope;
+  const { report, reportTaskNumber } = initial.structuredContent;
+  const reportCheck = { ...report, reportTaskNumber };
+  const armed = await sdk.report(arm);
+  assert.equal(armed.structuredContent.state, 'armed');
+  const { lease } = armed._meta['codexBridge/reportLease'];
+
+  // The card tracks the running Turn in batches. A receipt-less host starts at the retained head.
+  const events = 252 - bridge.events.lastSequence(threadId);
+  let view = initial.structuredContent;
+  for (let i = 0; i < events; i++) {
+    connection.emit('notification', { method: 'item/completed', params: { threadId, turnId,
+      item: { type: 'agentMessage', id: 'message-' + i, phase: 'final', text: 'x'.repeat(i < 12 ? 13_000 : 155) } } });
+    if ((i + 1) % 12 === 0) view = (await sdk.read({ ...scope, ...progressPosition(view) })).structuredContent;
+  }
+  connection.threads.get(threadId).turns = [{ id: turnId, status: 'completed', items: [] }];
+  connection.complete(threadId, turnId);
+  view = (await sdk.read({ ...scope, ...progressPosition(view) })).structuredContent;
+  assert.equal(view.status, 'completed');
+  const { offer: _offer, ...owner } = arm;
+  const grant = await sdk.report({ ...owner, operation: 'claim', attemptId: randomUUID(), lease, ...progressPosition(view) });
+  assert.equal(grant.structuredContent.state, 'granted');
+
+  const { window, windowGap } = bridge.events.read({ epoch, threadId, limit: 1 });
+  const { bytes } = bridge.events.usage;
+  assert.deepEqual(window, { first: 1, last: 253 });
+  assert.equal(windowGap, false);
+  assert.ok(bytes >= 240_000 && bytes <= bridge.events.maxBytes, `${bytes} retained bytes`);
+
+  const reader = await progressSdk(t, bridge);
+  let position = {};
+  for (let read = 1; read <= 9; read++) {
+    const strict = (await reader.read({ ...scope, reportCheck, ...position })).structuredContent;
+    assert.equal(strict.notices.includes('eventMore'), read < 9, `strict read ${read}`);
+    assert.deepEqual(strict.reportCheck, { ...reportCheck, state: read === 9 ? 'claimed' : 'unverified' });
+    assert.ok(strict.cursor && strict.continuation);
+    assert.notEqual(strict.cursor, position.cursor);
+    position = progressPosition(strict);
+  }
+  t.diagnostic(`${window.last} retained events, ${bytes} bytes, strict reportCheck claimed on read 9`);
+  const lookupRequest = { method: 'bridge/report_lookup', expectedEpoch: epoch, expectedDeviceId, params: { reportTaskNumber } };
+  const lookup = await reader.query(lookupRequest);
+  assert.deepEqual(lookup.structuredContent, { state: 'ok', result: { state: 'found', scope, reportCheck } });
+
+  // An unrelated append can evict the head without advancing this Thread's tail.
+  const otherThread = await start(a);
+  const readProgress = bridge.progress.bind(bridge);
+  const evictAfterRead = t.mock.method(bridge, 'progress', async (...args) => {
+    const page = await readProgress(...args);
+    evictAfterRead.mock.restore();
+    const budget = bridge.events.contentBudget;
+    try {
+      bridge.events.contentBudget = bridge.events.usage.bytes;
+      bridge.events.append({ method: 'thread/name/updated', params: { threadId: otherThread, threadName: 'unrelated' } });
+    } finally {
+      bridge.events.contentBudget = budget;
+    }
+    return page;
+  });
+  const evicted = await reader.query(lookupRequest);
+  const after = bridge.events.read({ epoch, threadId, limit: 1 }).window;
+  assert.ok(after.first > window.first);
+  assert.equal(after.last, window.last);
+  assert.deepEqual(evicted.structuredContent, { state: 'ok', result: { state: 'unverified' } });
 });
 
 test('report arms an original offer after a late first terminal read', async t => {
