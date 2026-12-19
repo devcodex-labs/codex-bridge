@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+## 1.2.4
+
+### Progress card reporting
+
+- Recover the original reporting scope from a public `CB-` number when the opening receipt and private message block are unavailable. The host must verify the widget origin in the same conversation and on the original Connector, and Bridge must verify the original claim.
+- Follow signed event pages when checking a numbered report, so a claim beyond the first page can be verified within the retained event window.
+
+### Collaboration guidance
+
+- Check every reply, including follow-ups and result reports, for decisions and blockers that need user input. Offer working controls when available and equivalent short text choices when needed.
+
 ## 1.2.3
 
 Released on 2026-12-18.
