@@ -2,15 +2,15 @@
 
 [简体中文](README.zh-CN.md) · [Why Bridge?](#why-codex-bridge) · [Development example](#example-from-design-to-review) · [More use cases](#use-cases) · [Before you install](#requirements) · [Install](#install) · [Get a Tunnel ID and key](#quick-start) · [First read-only task](#first-task) · [Support matrix](docs/support-matrix.md)
 
-**Plan changes in ChatGPT. Build, review, and test them with Codex in your own repository.**
+**Connect ChatGPT to your real-world working environment.**
 
-Codex Bridge is an open-source collaboration tool that connects ChatGPT to native Codex sessions on your computer or server over a private MCP connection. Turn the requirements, project decisions, engineering preferences and acceptance criteria already agreed in ChatGPT into explicit tasks for Codex on a device you choose — without starting the project discussion over.
+Codex Bridge is an open-source collaboration tool that connects ChatGPT to native Codex sessions on your computers or servers through private MCP connections. Turn existing discussions, goals, requirements, working preferences, and acceptance criteria into tasks for Codex on your chosen device, without explaining the work from scratch.
 
-Bridge keeps tasks tied to their device and native session, so you can follow progress, resume work and review execution evidence in the original conversation. Use separate sessions for development, independent review and verification when needed.
+Bridge keeps tasks tied to their devices and native sessions, so you can track progress, resume work, verify execution evidence, and coordinate multiple devices and sessions from the original conversation.
 
-The same approach also works for document processing, data analysis, business verification and log investigation. Before connecting, check the [workspace and Secure MCP Tunnel permissions](#requirements).
+Reuse your existing files, tools, networks, browsers, and runtime environments across software development, server operations, content creation, business operations, office work, data analysis, and personal automation. Before connecting, check the [workspace and Secure MCP Tunnel permissions](#requirements).
 
-![ChatGPT organizes requirements and tasks. Independent private MCP connections and Codex Bridge manage native Codex sessions. Execution evidence from implementation, testing, independent review, functional checks, and other tasks returns to ChatGPT for review and follow-up decisions.](docs/assets/codex-bridge-development.svg)
+![ChatGPT organizes work goals and tasks. Independent private MCP connections and Codex Bridge manage native Codex sessions. Evidence from task execution, independent review, and acceptance checks returns to ChatGPT for review and follow-up decisions.](docs/assets/codex-bridge-development.svg)
 
 **Start with one device and one session.** The diagram shows optional workflows and roles; add devices and sessions as needed. Interaction, progress, and reporting depend on the installed build and client support.
 
@@ -82,6 +82,11 @@ For additional verification on another device or runtime environment, first conf
 | Data and reports | Use our exclusion and deduplication rules to reconcile local order records with the monthly report. Return differences by channel and counts of conflicting records. Omit personal data. |
 | Website checks | Use the test environment configured with Chrome DevTools MCP to check guest checkout against our criteria. Record observed behavior and stop before placing an order. |
 | Log analysis | Read redacted server logs for the specified period. Rank endpoints by timeout count. Leave services running. |
+| Server operations | Inspect CPU, memory, disk usage, and service status. Report anomalies and maintenance recommendations without deleting files or restarting services. |
+| Content creation | Organize local articles, images, and video assets, process files with existing tools, and prepare content lists and publication drafts. |
+| Business and e-commerce operations | Reconcile authorized product, sales, and operational data. Generate discrepancy reports and recommendations. |
+| Office and personal work | Organize files and spreadsheets, convert document formats, consolidate work materials, and generate reports. |
+| Internal business automation | Use configured browser tools to access authorized internal systems, retrieve data, and prepare reports. Stop before modifying production business data. |
 
 Codex uses the tools and permissions available on the device.
 
