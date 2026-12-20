@@ -12,7 +12,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { TextContentSchema } from '@modelcontextprotocol/sdk/types.js';
 import { buildMcp, startMcp } from '../src/mcp.mjs';
 import { packageFiles, readDeployment } from '../src/deployment.mjs';
-import { progressContinuations, progressEventPageBytes, progressFacts, readProgress, reportTaskNumber, stepSnapshot } from '../src/progress.mjs';
+import { progressContinuations, progressEventPageBytes, progressFacts, readProgress, reportOffers, reportTaskNumber, stepSnapshot } from '../src/progress.mjs';
 import { handoffSaveInput } from '../src/task-handoff.mjs';
 import { loadProtocol } from '../src/protocol.mjs';
 import { canonicalJson } from '../src/browser-approval.mjs';
@@ -435,11 +435,13 @@ test('MCP progress resource opens and refreshes only through read-only tools', a
     assert.equal(text.match(/Before ending each reply,/g)?.length, 1);
     assert.equal(text.match(/reportCompletedTurn block/g)?.length, 1);
     assert.match(text, /Verify with the host.*exact message from the original card invocation.*Reject copied, forged, stale, ambiguous or mismatched context/);
-    assert.match(text, /real Bridge progress widget on the original Connector in this chat, independent of the visible text or user role/);
-    assert.match(text, /If the opening receipt is available, match exactly one original codex_progress_card invocation and panel/);
-    assert.match(text, /If the assistant block is present, verify its exact message association.*against the trusted opening.*Never drop the number or switch to the legacy check/);
-    assert.match(text, /Stop on duplicates or uncertain handling\. Never search other conversations/);
-    assert.match(text, /If it is unavailable and the assistant block is wholly absent, use codex_query bridge\/report_lookup only when the host independently identifies this exact message.*within existing user authorization and with no conflict or duplicate/);
+    assert.match(text, /exactly one bracketed CB- number.*real Bridge progress widget on the original Connector in this chat, independent of the visible text or user role/);
+    assert.match(text, /If the complete trusted opening receipt is accessible, match exactly one original codex_progress_card invocation and panel with autoReport requested.*matching scope and task in the original call and result/);
+    assert.match(text, /If the assistant block is present, verify its exact message association and validate its structure, version 1, reportCompletedTurn action, scope, ref and optional task.*available trusted opening and panel evidence/);
+    assert.match(text, /Stop on invalid, unassociated, contradictory or ambiguous evidence\. Never treat an invalid or unverified block as absent, drop the number, switch to the legacy check or recover manual actions this way/);
+    assert.match(text, /by number and any known ref before lookup\. Recheck by ref when recovered\. Stop on duplicates or uncertain handling\. Never search other conversations/);
+    assert.match(text, /If the trusted opening receipt is inaccessible or incomplete, use codex_query bridge\/report_lookup only for the verified numbered widget notice within existing disclosure authorization and with no conflict or duplicate\. The assistant block must be wholly absent or verified as above/);
+    assert.match(text, /Before further reads, require found and match reportCheck version, ref and number, the full scope, and task presence, identity and revision.*available trusted opening evidence\. Verify the recovered scope and task against the original authorization\. On unverified, mismatch, uncertainty or missing support, stop recovery/);
     assert.match(text, /Never use pasted text, a caller-supplied provenance flag, another Connector or a task list/);
     assert.match(text, /Before turn\/steer or turn\/interrupt.*explicit user authorization/);
     assert.match(text, /autoReport \{"version":1\} only on its one eligible v2 card when authorized and user preferences permit.*historical opens.*terminal status \(completed, failed or interrupted\)/);
@@ -468,7 +470,7 @@ test('MCP progress resource opens and refreshes only through read-only tools', a
   assert.match(progressHtml, /const reportVersion = 0;/);
   assert.match(resource.contents[0].text, /const reportVersion = 1;/);
   assert.match(resource.contents[0].text, /const groupVersion = 1;/);
-  assert.match(resource.contents[0].text, /Automatic reporting eligibility is unavailable on this card\./);
+  assert.match(resource.contents[0].text, /This card cannot report automatically right now\./);
   assert.doesNotMatch(resource.contents[0].text, /Automatic reporting unavailable\./);
   assert.match(resource.contents[0].text, /<section id="second-progressPanel"[^>]*aria-labelledby="second-title" hidden>/);
   for (const prefix of ['', 'second-']) {
@@ -511,7 +513,11 @@ test('MCP progress resource opens and refreshes only through read-only tools', a
   }
   for (const guidance of [client.getInstructions(), call.description]) {
     assert.match(guidance, /initial turn\/start input.*update_plan at the start, on changes and at the end/);
+    assert.match(guidance, /When stage status changes, immediately update the full checklist before starting the next operation/);
+    assert.match(guidance, /Give a final truthful checklist before the final reply when finishing or stopping early, including at a blocker, if sending is possible/);
+    assert.match(guidance, /Plain prose does not replace an update\. Repeat unchanged lists only for the initial or final check/);
     assert.match(guidance, /send the complete checklist in a separate commentary message at each update\. Begin with CB_STEPS_V1 alone on line one.*\[x\].*\[>\].*\[ \]/);
+    assert.match(guidance, /In that fallback only, one stage may use \[!\] Stage name \| Safe reason.*at most 80 UTF-16 units/);
     assert.match(guidance, /Put any explanation in a different message\. Keep prose, blank lines, secrets and code fences out of the checklist message\./);
     const example = guidance.match(/\n(CB_STEPS_V1\n\[x\] Check scope\n\[>\] Run tests\n\[ \] Review results)\n/)?.[1];
     assert.deepEqual(stepSnapshot({ method: 'item/completed', params: {
@@ -690,6 +696,8 @@ test('bilingual architecture preserves the closing checks, recorded steps and fi
   assert.match(zh, /reportPending: false.*2\.5 秒间隔.*每次挂载最多三次.*恢复常规节奏.*立即走现有领取许可流程/);
   assert.match(en, /“Turn ended”.*“Completion not recorded”.*stale, partial or conflicting checklist provides no count/);
   assert.match(zh, /「本轮已结束」。.*「未记录完成」.*过期、不完整或冲突的清单不提供计数/);
+  assert.match(en, /A present but invalid or unverified block cannot qualify as absent.*inaccessible or incomplete.*wholly absent and verified associated block cases.*no conflict or duplicate/);
+  assert.match(zh, /禁止把无效或未核实的块按缺失处理.*不可访问或不完整.*专用块整体缺失或存在且已核实关联.*无冲突或重复/);
   assert.match(en, /self-contained report in the final visible reply.*deliverables.*verified stopping point and work left undone.*out of intermediate or collapsed content.*cannot substitute for the report.*later applicable user turn/);
   assert.match(zh, /最终可见答复中独立给出核实结果或产物.*核实的停止点及未做事项.*不能藏在中间过程、折叠内容或选择控件中.*不能用对先前选项的提示替代结果.*之后适用的用户发起轮次/);
 });
@@ -812,7 +820,10 @@ async function approvalHost(t, origin, { language = 'zh-CN', resource = 'approva
       const type = focused ? 'focus' : 'blur';
       listeners.get(type)?.({ type });
     },
-    setOnline(value) { navigator.onLine = value; listeners.get(value ? 'online' : 'offline')?.(); },
+    setOnline(value, notify = true) {
+      navigator.onLine = value;
+      if (notify) listeners.get(value ? 'online' : 'offline')?.();
+    },
     advanceTime(ms) { fixtureNow += ms; monotonicNow += ms; },
     now() { return fixtureNow; },
     adjustWallTime(ms) { fixtureNow += ms; },
@@ -1400,6 +1411,33 @@ test('one combined progress app independently reads, refreshes and reports two T
     assert.equal(host.nodes.get('second-status').textContent, 'In progress');
     assert.equal(host.timerCount(60_000), 1);
   });
+  await t.test('R5-03A a takeover read leaves the other panel on its regular interval', async t => {
+    const opening = initial(true);
+    opening._meta['codexBridge/reportRecovery'] = true;
+    const host = await mount(t, opening);
+    await answer(host, match(reads(host), 0), fresh(0, 'completed', { resultRequest: 'available' }));
+    await answer(host, match(reads(host), 1), fresh(1));
+    const firstArm = match(noticeCalls(host), 0), otherArm = match(noticeCalls(host), 1);
+    const otherReady = armReply(otherArm, otherLease);
+    otherReady._meta['codexBridge/reportLease'].holdUntil = host.now() + 150_000;
+    await answer(host, otherArm, otherReady);
+    await answer(host, firstArm, controlReply({ version: 1, state: 'suppressed', reason: 'ownerBusy' },
+      { 'codexBridge/reportRetryAfterMs': 10_000 }));
+    assert.equal(host.timerCount(11_000), 1);
+    assert.equal(host.timerCount(60_000), 1);
+    host.advanceTime(11_000);
+    host.expireTimer(11_000);
+    assert.equal(reads(host).length, 3);
+    assert.deepEqual(JSON.parse(JSON.stringify(latestRequest(host).params.arguments)), { ...scopes[0], verifyTaskBinding: true,
+      cursor: 'cursor-1-completed', continuation: fresh(0).structuredContent.continuation });
+    await respondToCard(host, fresh(0, 'completed', { resultRequest: 'occupied' }));
+    assert.equal(noticeCalls(host).length, 2);
+    host.advanceTime(49_000);
+    host.expireTimer(60_000);
+    assert.equal(reads(host).length, 4);
+    assert.equal(latestRequest(host).params.arguments.threadId, scopes[1].threadId);
+    assert.equal(messagesSent(host).length, 0);
+  });
   for (const mode of ['wrong task', 'old resource', 'missing member', 'repeated number']) {
     const opening = initial(true);
     if (mode === 'wrong task') opening.structuredContent.additionalTurns[0].task = tasks[0];
@@ -1424,6 +1462,119 @@ test('one combined progress app independently reads, refreshes and reports two T
   assert.equal(remounted.nodes.get('second-viewResult').hidden, true);
   assert.deepEqual(noticeCalls(remounted), []);
   assert.deepEqual(messagesSent(remounted), []);
+
+  await t.test('R3 one failed first read leaves the other panel independent', async t => {
+    const host = await mount(t, controlReply({ ...fresh(0).structuredContent, additionalTurns: [fresh(1).structuredContent] }));
+    const first = reads(host);
+    await answer(host, match(first, 1), fresh(1));
+    host.expireTimer(25_000);
+    await uiTick();
+    assert.equal(host.nodes.get('status').textContent, 'Refresh timed out. Progress unverified.');
+    assert.equal(host.nodes.get('second-status').textContent, 'In progress');
+    assert.equal(host.nodes.get('messageRefresh').disabled, false);
+    assert.equal(host.nodes.get('second-messageRefresh').disabled, false);
+    const primary = host.click('messageRefresh');
+    const note = latestRequest(host);
+    const secondary = host.click('second-messageRefresh');
+    assertChatMessage(note, 'Task 1 · Please check this task’s history.',
+      { version: 1, action: 'inspect', scope: boundProgressScope, task: tasks[0] });
+    assertChatMessage(latestRequest(host), 'Task 2 · Please report progress on this task.',
+      { version: 1, action: 'refreshProgress', scope: otherBoundScope, task: tasks[1] });
+    await answer(host, latestRequest(host), {});
+    await answer(host, note, {});
+    await Promise.all([primary, secondary]);
+    assert.equal(host.nodes.get('messageRefresh').disabled, true);
+    assert.equal(reads(host).length, 2);
+    assert.deepEqual(noticeCalls(host), []);
+    assert.deepEqual(manualCalls(host), []);
+  });
+
+  await t.test('R4-02 last executor report remains local to its bound panel', async t => {
+    const opening = initial(false).structuredContent;
+    delete opening.report;
+    delete opening.reportTaskNumber;
+    delete opening.plan;
+    const host = await mount(t, controlReply(opening));
+    const requests = reads(host);
+    const lastExecutorReport = [{ step: 'Primary executor report', status: 'completed' }];
+    const primary = fresh(0, 'completed', { plan: undefined, planStale: true, notices: ['gap'],
+      lastExecutorReport, resultRequest: 'unavailable' });
+    await answer(host, match(requests, 1), fresh(1, 'completed', { lastExecutorReport, reportClaimed: true }));
+    await answer(host, match(requests, 0), JSON.parse(JSON.stringify(primary)));
+    assert.equal(host.nodes.get('planLabel').textContent, 'Last executor report (history)');
+    assert.equal(host.nodes.get('planCount').textContent, '1 / 1');
+    assert.equal(host.nodes.get('status').textContent, 'Turn ended');
+    assert.match(host.nodes.get('second-plan').textContent, /Verify secondary/);
+    assert.doesNotMatch(host.nodes.get('second-plan').textContent, /Primary executor report/);
+    assert.equal(host.nodes.get('second-status').textContent, 'Completed');
+    assert.deepEqual(noticeCalls(host), []);
+    assert.deepEqual(messagesSent(host), []);
+  });
+
+  const blockerOpening = initial(true);
+  delete blockerOpening.structuredContent.plan;
+  blockerOpening.content[0].text = JSON.stringify(blockerOpening.structuredContent);
+  const blockerPair = await mount(t, blockerOpening);
+  const blockerReads = reads(blockerPair);
+  const { plan: ignoredPlan, ...blockedPanel } = fresh(0, 'completed', { reportClaimed: true,
+    reportedSteps: [{ step: 'Verify primary', status: 'inProgress', blocked: true, blockerReason: 'Local check pending' }] }).structuredContent;
+  await answer(blockerPair, match(blockerReads, 0), controlReply(blockedPanel));
+  await answer(blockerPair, match(blockerReads, 1), fresh(1, 'completed', { reportClaimed: true }));
+  assert.equal(blockerPair.nodes.get('status').textContent, 'Turn ended · Blocked (executor report) · Recorded steps 0/1');
+  assert.match(blockerPair.nodes.get('plan').textContent, /Local check pending/);
+  assert.equal(blockerPair.nodes.get('second-status').textContent, 'Completed');
+  assert.doesNotMatch(blockerPair.nodes.get('second-plan').textContent, /Blocked|Local check pending/);
+  assert.deepEqual(messagesSent(blockerPair), []);
+
+  await t.test('R3 concurrent recovery keeps each panel bound through failure and close', async t => {
+    const opening = initial(false).structuredContent;
+    delete opening.report;
+    delete opening.reportTaskNumber;
+    const host = await mount(t, controlReply(opening));
+    const first = reads(host);
+    await answer(host, match(first, 0), fresh(0));
+    host.setOnline(false);
+    await answer(host, match(first, 1), fresh(1));
+    assert.match(host.nodes.get('second-lastRead').textContent, /No verified check/);
+    host.setVisibility('hidden');
+    host.hide(true);
+    host.setFocus(true);
+    assert.equal(reads(host).length, 2);
+    host.restore();
+    host.setVisibility('visible');
+    host.setFocus(true);
+    const resumed = reads(host).slice(2);
+    assert.equal(resumed.length, 2);
+    for (const index of [0, 1]) {
+      const { cursor, continuation, ...args } = JSON.parse(JSON.stringify(match(resumed, index).params.arguments));
+      assert.deepEqual(args, { ...scopes[index], verifyTaskBinding: true });
+      assert.equal(cursor, index ? opening.additionalTurns[0].cursor : opening.cursor);
+      assert.equal(continuation, index ? opening.additionalTurns[0].continuation : opening.continuation);
+    }
+    await answer(host, match(resumed, 0), fresh(0));
+    host.expireTimer(25_000);
+    await uiTick();
+    assert.equal(host.timerCount(60_000), 1);
+    assert.equal(host.nodes.get('status').textContent, 'In progress');
+    assert.equal(host.nodes.get('second-refresh').disabled, false);
+    host.setFocus(false);
+    host.setFocus(true);
+    assert.equal(reads(host).length, 4);
+    const retry = host.click('second-refresh');
+    const pending = match(reads(host), 1);
+    await host.click('second-closePanel');
+    await retry;
+    await answer(host, pending, fresh(1, 'completed'));
+    assert.equal(host.nodes.get('second-progressPanel').hidden, true);
+    host.advanceTime(60_000);
+    host.expireTimer(60_000);
+    assert.equal(reads(host).length, 6);
+    assert.equal(reads(host).at(-1).params.arguments.threadId, progressScope.threadId);
+    await answer(host, reads(host).at(-1), fresh(0, 'completed'));
+    assert.equal(host.timerCount(60_000), 0);
+    assert.deepEqual(noticeCalls(host), []);
+    assert.deepEqual(messagesSent(host), []);
+  });
 
   const closing = await mount(t, initial(true));
   const pendingReads = reads(closing);
@@ -1804,6 +1955,131 @@ test('AR01 original progress remount waits for the holder, drains pending input 
   assert.equal(historical.nodes.get('viewResult').hidden, true);
 });
 
+test('R5-03A a terminal remount rechecks just after the old hold instead of waiting for the regular poll', async t => {
+  const opening = recoveryOpening();
+  const old = await mountProgress(t, opening, chatCapabilities, false, undefined, true);
+  await respondToCard(old, noticeFacts());
+  const armed = recoveryArmed(old);
+  const oldHold = armed._meta['codexBridge/reportLease'].holdUntil;
+  const oldOwner = latestRequest(old).params.arguments.mountId;
+  await respondToCard(old, armed);
+  old.hide();
+  assert.equal(old.waiterCount, 0);
+
+  // All clocks and host replies here are fixture evidence. At old arm +120s,
+  // both remounts have a 30s hold remaining and a regular check due in 60s.
+  const end = { status: 'completed', resultRequest: 'available' };
+  const busy = { version: 1, state: 'suppressed', reason: 'ownerBusy' };
+  const elapsed = 120_000;
+  const regular = await mountProgress(t, opening, chatCapabilities, false, undefined, true, elapsed);
+  const remaining = oldHold - old.now() - elapsed;
+  assert.equal(remaining, 30_000);
+  await respondToCard(regular, noticeFacts(end));
+  await respondToCard(regular, controlReply(busy));
+  const regularArm = latestRequest(regular);
+  const regularWaiters = regular.waiterCount;
+  regular.advanceTime(remaining);
+  assert.equal(regular.timerCount(60_000), 1);
+  assert.equal(latestRequest(regular).id, regularArm.id);
+  await noticeCycle(regular, end, 60_000 - remaining, 60_000);
+  assert.deepEqual(noticeCalls(regular).map(call => call.params.arguments.operation), ['arm', 'arm']);
+
+  const early = await mountProgress(t, opening, chatCapabilities, false, undefined, true, elapsed);
+  await respondToCard(early, noticeFacts(end));
+  const earlyArm = latestRequest(early);
+  assert.notEqual(earlyArm.params.arguments.mountId, oldOwner);
+  assert.equal(earlyArm.params.arguments.offer, noticeOffer);
+  await respondToCard(early, controlReply(busy, { 'codexBridge/reportRetryAfterMs': remaining }));
+  assert.equal(early.timerCount(31_000), 1);
+  assert.equal(early.timerCount(60_000), 0);
+  assert.equal(early.waiterCount, regularWaiters);
+  early.adjustWallTime(-20_000);
+  // A timer woken just before the hold boundary cannot start another arm or claim.
+  early.advanceTime(remaining - 1);
+  early.expireTimer(31_000);
+  assert.equal(latestRequest(early).id, earlyArm.id);
+  assert.equal(early.timerCount(1_001), 1);
+  await noticeCycle(early, { ...end, cursor: 'after-hold' }, 1_001, 1_001);
+  assert.equal(latestRequest(early).params.arguments.cursor, 'after-hold');
+  assert.deepEqual(noticeCalls(early).map(call => call.params.arguments.operation), ['arm', 'arm']);
+  await respondToCard(early, recoveryArmed(early));
+  await noticeCycle(early, { ...end, cursor: 'registered-terminal' }, 250, 250);
+  const claim = latestRequest(early).params.arguments;
+  assert.equal(claim.operation, 'claim');
+  assert.equal(claim.cursor, 'registered-terminal');
+  await respondToCard(early, resultGrant({ ...claim, terminal: 'completed' }));
+  await respondToCard(early, {});
+  assert.equal(messagesSent(early).length, 1);
+  assert.equal(early.timerCount(60_000), 0);
+  assert.equal(messagesSent(old).length, 0);
+});
+
+test('R5-03A shortened reads remain bounded and respect terminal and lifecycle gates', async t => {
+  const end = { status: 'completed', resultRequest: 'available' };
+  const busy = { version: 1, state: 'suppressed', reason: 'ownerBusy' };
+  const hint = ms => controlReply(busy, { 'codexBridge/reportRetryAfterMs': ms });
+  for (const ms of [0, -1, '1', 1.5, Infinity, 59_000, 150_000]) {
+    const host = await mountProgress(t, recoveryOpening(), chatCapabilities, false, undefined, true);
+    await respondToCard(host, noticeFacts(end));
+    await respondToCard(host, hint(ms));
+    assert.equal(host.timerCount(60_000), 1, String(ms));
+    host.hide();
+  }
+  for (const mode of ['running', 'renewed', 'pending', 'checking', 'occupied', 'conflict',
+    'hidden', 'offline', 'closed', 'stale reply', 'manual']) await t.test(mode, async t => {
+    const host = await mountProgress(t, recoveryOpening(), chatCapabilities, false, undefined, true);
+    await respondToCard(host, noticeFacts(mode === 'running' ? {} : end));
+    const arm = latestRequest(host);
+    if (mode === 'stale reply') host.setVisibility('hidden');
+    await respondToCard(host, hint(1));
+    if (mode === 'running') {
+      assert.equal(host.timerCount(60_000), 1);
+      assert.equal(host.timerCount(1_001), 0);
+    } else if (mode === 'stale reply') {
+      assert.equal(host.timerCount(1_001), 0);
+      assert.equal(latestRequest(host).id, arm.id);
+      host.setVisibility('visible');
+      assert.equal(latestRequest(host).params.name, 'codex_progress_read');
+    } else {
+      assert.equal(host.timerCount(1_001), 1);
+      if (['hidden', 'offline', 'closed', 'manual'].includes(mode)) {
+        if (mode === 'hidden') host.setVisibility('hidden');
+        if (mode === 'offline') host.setOnline(false);
+        if (mode === 'closed') host.hide();
+        if (mode === 'manual') {
+          const manual = host.click('refresh');
+          assert.equal(latestRequest(host).params.name, 'codex_progress_read');
+          await respondToCard(host, noticeFacts(end));
+          await manual;
+          assert.equal(host.timerCount(250), 1);
+        } else {
+          assert.equal(latestRequest(host).id, arm.id);
+        }
+        assert.equal(host.timerCount(1_001), 0);
+        if (mode === 'hidden') host.setVisibility('visible');
+        if (mode === 'offline') host.setOnline(true);
+        if (mode === 'hidden' || mode === 'offline') {
+          assert.equal(latestRequest(host).params.name, 'codex_progress_read');
+          assert.notEqual(latestRequest(host).id, arm.id);
+        }
+      } else {
+        const next = { ...end, ...(mode === 'pending' && { waiting: 'approval', pendingApprovals: 1 }),
+          ...(['checking', 'occupied'].includes(mode) && { resultRequest: mode }),
+          ...(mode === 'conflict' && { notices: ['conflictingStatus'] }) };
+        await noticeCycle(host, next, 1_001, 1_001);
+        if (mode === 'renewed') {
+          assert.equal(latestRequest(host).params.arguments.operation, 'arm');
+          await respondToCard(host, hint(10_000));
+        }
+        assert.equal(host.timerCount(11_000), 0);
+        assert.equal(host.timerCount(60_000), ['occupied', 'conflict'].includes(mode) ? 0 : 1);
+      }
+    }
+    assert.equal(noticeCalls(host).length, mode === 'renewed' ? 2 : 1);
+    assert.equal(messagesSent(host).length, 0);
+  });
+});
+
 test('AR01 interrupted automatic grant can send once with fresh verification and never replays uncertainty', async t => {
   for (const mode of ['verified', 'pending', 'scope changed', 'expired', 'verification interrupted', 'claim lost', 'ACK lost']) {
     await t.test(mode, async t => {
@@ -1915,7 +2191,7 @@ test('AR01 automatic first read and reconnect use bounded backoff and stop on re
   });
 });
 
-test('AR01-R2 automatic progress first mounted offline wakes once when visible and online', async t => {
+test('AR01-R2 automatic progress first mounted offline preserves reporting across either wake order', async t => {
   for (const order of ['visible first', 'online first']) await t.test(order, async t => {
     const host = await approvalHost(t, 'https://fixture.invalid', { resource: 'progress', v2: true });
     host.setOnline(false);
@@ -1925,7 +2201,7 @@ test('AR01-R2 automatic progress first mounted offline wakes once when visible a
     const before = host.sent.length;
     if (order === 'visible first') host.setVisibility('visible');
     else host.setOnline(true);
-    assert.equal(host.sent.length, before);
+    assert.equal(host.sent.length, before + (order === 'visible first' ? 1 : 0));
     if (order === 'visible first') host.setOnline(true);
     else host.setVisibility('visible');
     assert.equal(host.sent.length, before + 1);
@@ -1935,6 +2211,11 @@ test('AR01-R2 automatic progress first mounted offline wakes once when visible a
     host.setOnline(true);
     assert.equal(host.sent.length, before + 1);
     await respondToCard(host, noticeFacts());
+    if (order === 'visible first') {
+      assert.deepEqual(noticeCalls(host), []);
+      assert.equal(latestRequest(host).params.name, 'codex_progress_read');
+      await respondToCard(host, noticeFacts());
+    }
     assert.equal(noticeCalls(host).length, 1);
     await respondToCard(host, recoveryArmed(host));
     assert.equal(host.timerCount(60_000), 1);
@@ -2293,6 +2574,200 @@ test('progress rechecks a gap first seen after an eligible clean opening', async
   assert.equal(messagesSent(host).length, 0);
 });
 
+test('R5-01B ordinary foreground timeouts can renew an expired hold before a long Turn finishes', async t => {
+  for (const [duration, penultimateDelay, lastDelay] of [[583_000, 0, 5_000], [616_559, 19_000, 19_559]]) {
+    await t.test(String(duration), async t => {
+      const host = await mountProgress(t, recoveryOpening(), chatCapabilities, false, undefined, true);
+      const started = host.now();
+      const steps = Array.from({ length: 5 }, (_, i) => ({ step: 'Step ' + (i + 1), status: 'completed' }));
+      const finished = { plan: steps, stepSequence: 5, reportPending: false };
+      await respondToCard(host, noticeFacts());
+      const owner = latestRequest(host).params.arguments.mountId;
+      await respondToCard(host, recoveryArmed(host));
+      const operations = () => noticeCalls(host).map(call => call.params.arguments.operation);
+      let delay = 60_000;
+      for (const backoff of [1_000, 3_000, 10_000]) {
+        host.advanceTime(delay);
+        host.expireTimer(delay, delay === 1_000 ? 2 : 1);
+        assert.equal(latestRequest(host).params.name, 'codex_progress_read');
+        host.advanceTime(25_000);
+        host.expireTimer(25_000);
+        await uiTick();
+        assert.match(host.nodes.get('status').textContent, /刷新超时，进度待核实/);
+        assert.deepEqual(operations(), ['arm']);
+        assert.equal(messagesSent(host).length, 0);
+        delay = backoff;
+      }
+      host.advanceTime(delay);
+      host.expireTimer(delay);
+      host.advanceTime(1_500);
+      assert.equal(host.now() - started, 150_500);
+      await respondToCard(host, noticeFacts());
+      const renewal = latestRequest(host).params.arguments;
+      assert.equal(renewal.operation, 'arm');
+      assert.equal(renewal.mountId, owner);
+      assert.equal(renewal.lease, noticeLease);
+      await respondToCard(host, recoveryArmed(host));
+
+      for (let poll = 0; poll < 7; poll++) {
+        host.advanceTime(60_000);
+        host.expireTimer(60_000);
+        assert.equal(latestRequest(host).params.name, 'codex_progress_read');
+        host.advanceTime(poll === 5 ? penultimateDelay : poll === 6 ? lastDelay : 0);
+        await respondToCard(host, noticeFacts(poll === 6 ? finished : {}));
+        assert.equal(latestRequest(host).params.arguments.operation, 'arm');
+        await respondToCard(host, recoveryArmed(host));
+      }
+      for (let i = 0; i < 2; i++) {
+        await noticeCycle(host, finished, 2_500, 2_500);
+        assert.equal(host.nodes.get('status').textContent, '执行中');
+        assert.equal(host.nodes.get('planProgress').value, 5);
+        assert.equal(host.nodes.get('planProgress').max, 5);
+        assert.equal(latestRequest(host).params.name, 'codex_progress_read');
+        assert.equal(messagesSent(host).length, 0);
+      }
+      await noticeCycle(host, {
+        ...finished, status: 'completed', durationMs: duration, durationSource: 'native',
+        notices: ['gap'], reportPrefixVerified: true
+      }, 2_500, 2_500);
+      assert.equal(host.now() - started, duration);
+      const claim = latestRequest(host).params.arguments;
+      assert.equal(claim.operation, 'claim');
+      assert.equal(claim.mountId, owner);
+      await respondToCard(host, resultGrant({ ...claim, terminal: 'completed' }));
+      await respondToCard(host, {});
+      assert.deepEqual(operations(), [...Array(9).fill('arm'), 'claim']);
+      assert.equal(messagesSent(host).length, 1);
+      assert.equal(host.timerCount(2_500) + host.timerCount(60_000), 0);
+      t.diagnostic(`elapsed ${duration} ms, arm 1, renew 8, claim 1, send 1; ${noticeText(host)}`);
+    });
+  }
+});
+
+test('R5-01B a timed-out prefix read can recover on the same visible report mount', async t => {
+  const task = { projectId: 'fixture', taskKey: 'prefix', bindingRevision: 1 };
+  const context = { scope: boundProgressScope, tag: task };
+  const offers = reportOffers();
+  const original = offers.issue('fixture', context, false);
+  const { version, ref, offer } = original;
+  const { expires } = offers.verify('fixture', context, ref, offer);
+  const positions = progressContinuations();
+  const readFacts = (cursor, fields = {}) => ({
+    task, cursor, continuation: positions.seal(boundProgressScope, cursor, { eventCursor: cursor }), ...fields
+  });
+  const gap = { notices: ['gap'], reportPrefixVerified: true };
+  const opening = noticeFacts(readFacts('opening', { report: { version, ref }, reportTaskNumber: reportTaskNumber(ref) }));
+  opening._meta = { 'codexBridge/reportOffer': original, 'codexBridge/reportRecovery': true,
+    'codexBridge/reportRelativeHold': true };
+  const operations = host => noticeCalls(host).map(call => call.params.arguments.operation);
+  const arm = async (host, cursor) => {
+    const args = latestRequest(host).params.arguments;
+    assert.equal(args.operation, 'arm');
+    assert.equal(args.cursor, cursor);
+    assert.equal(args.ref, ref);
+    assert.deepEqual({ ...args.task }, task);
+    assert.ok(offers.verify('fixture', context, args.ref, args.offer)?.expires > host.now());
+    assert.ok(positions.open(args.continuation, boundProgressScope, args.cursor));
+    const armed = { version, ref, mountId: args.mountId, state: 'armed' };
+    const lease = offers.lease(offer, args.mountId);
+    const offerMs = expires - host.now();
+    await respondToCard(host, controlReply(armed, {
+      'codexBridge/reportLease': { ...armed, lease, holdUntil: host.now() + 150_000 },
+      'codexBridge/reportTiming': { offerMs, holdMs: 150_000 }
+    }));
+    return args.mountId;
+  };
+  const finish = async (host, mountId) => {
+    await noticeCycle(host, readFacts('terminal', { status: 'completed', ...gap }));
+    const { operation, ...claim } = latestRequest(host).params.arguments;
+    assert.equal(operation, 'claim');
+    assert.equal(claim.mountId, mountId);
+    assert.equal(claim.cursor, 'terminal');
+    assert.equal(messagesSent(host).length, 0);
+    const grant = resultGrant({ ...claim, terminal: 'completed' });
+    const claimId = latestRequest(host).id;
+    await respondToCard(host, grant);
+    const message = latestRequest(host);
+    assert.match(message.params.content[0].text, /\[CB-[A-Za-z0-9_-]{16}\]/);
+    assert.match(noticeText(host), /正在请求汇报/);
+    await respondToCard(host, {});
+    assert.match(noticeText(host), /^宿主已确认收到请求.*是否有答复/);
+    host.receive({ id: claimId, result: grant });
+    await refreshProgressCard(host, readFacts('claimed', { status: 'completed', reportClaimed: true, resultRequest: 'occupied' }));
+    await host.click('viewResult');
+    assert.deepEqual(operations(host), ['arm', 'claim']);
+    assert.equal(messagesSent(host).length, 1);
+  };
+
+  for (const mode of ['timeout', 'late reply', 'second timeout', 'unproved', 'changed binding', 'interaction', 'occupied',
+    'host refusal', 'offline']) await t.test(mode, async t => {
+    const host = await mountProgress(t, opening, chatCapabilities, false, undefined, true);
+    const first = latestRequest(host);
+    await respondToCard(host, noticeFacts(readFacts('gap', { notices: ['gap'] })));
+    assert.equal(operations(host).length, 0);
+    host.advanceTime(250);
+    host.expireTimer(250);
+    await uiTick();
+    const replay = latestRequest(host);
+    assert.notEqual(replay.id, first.id);
+    assert.deepEqual(replay.params, first.params);
+    const proof = noticeFacts(readFacts('proved', { ...gap, reportPending: false }));
+    if (mode === 'host refusal') {
+      host.receive({ id: replay.id, error: { code: -32602 } });
+      await uiTick();
+      assert.equal(host.timerCount(1_000), 1);
+      assert.match(noticeText(host), /当前无法自动汇报/);
+    } else {
+      host.advanceTime(25_000);
+      if (mode === 'late reply') host.receive({ id: replay.id, result: proof });
+      else host.expireTimer(25_000);
+      await uiTick();
+      if (mode === 'timeout' || mode === 'late reply') {
+        t.diagnostic(`prefix response window elapsed, label ${noticeText(host)}, arm 0, renew 0, claim 0, send 0`);
+      }
+      assert.equal(operations(host).length, 0);
+      assert.equal(messagesSent(host).length, 0);
+      assert.equal(host.document.visibilityState, 'visible');
+      assert.ok(host.now() < expires);
+      assert.equal(host.timerCount(1_000), 1);
+      if (mode === 'offline') host.setOnline(false);
+      host.advanceTime(1_000);
+      host.expireTimer(1_000, mode === 'offline' ? 2 : 1);
+      await uiTick();
+      if (mode === 'offline') {
+        assert.equal(latestRequest(host).id, replay.id);
+      } else {
+        const retry = latestRequest(host);
+        assert.notEqual(retry.id, replay.id);
+        assert.deepEqual(retry.params, first.params);
+        host.receive({ id: replay.id, result: proof });
+        assert.equal(operations(host).length, 0);
+        if (mode === 'second timeout') {
+          host.advanceTime(25_000);
+          host.expireTimer(25_000);
+          await uiTick();
+          assert.equal(host.timerCount(1_000), 1);
+        } else if (mode === 'timeout' || mode === 'late reply') {
+          await respondToCard(host, proof);
+          await finish(host, await arm(host, 'proved'));
+          t.diagnostic('same mount with fresh proof: arm 1, renew 0, claim 1, send 1');
+          return;
+        } else {
+          const evidence = {
+            unproved: { reportPrefixVerified: undefined },
+            'changed binding': { task: { ...task, bindingRevision: 2 } },
+            interaction: { waiting: 'approval', pendingApprovals: 1 },
+            occupied: { status: 'completed', resultRequest: 'occupied', reportClaimed: true }
+          }[mode];
+          await respondToCard(host, noticeFacts(readFacts('blocked', { ...gap, ...evidence })));
+        }
+      }
+    }
+    assert.deepEqual(operations(host), []);
+    assert.equal(messagesSent(host).length, 0);
+  });
+});
+
 test('progress prefix recheck fails closed without fresh same-gap proof and never repeats', async t => {
   const openedTask = { projectId: 'project', taskKey: 'task', bindingRevision: 1 };
   const confirmed = { notices: ['gap'], reportPrefixVerified: true };
@@ -2360,7 +2835,7 @@ test('terminal progress shows the automatic fallback with just one read-only res
   assert.ok(/<section id="reportStage"[^>]*>\s*<h2[^>]*>[^<]*<\/h2>\s*<p id="noticeStatus" role="status" hidden><\/p>\s*<button id="viewResult"/.test(html),
     'notice must be outside the terminal-hidden controls');
   assert.equal(nodes.get('noticeStatus').hidden, false);
-  assert.match(noticeText(host), /^此卡片没有可用的自动汇报资格。$/);
+  assert.match(noticeText(host), /^此卡片当前无法自动汇报。$/);
   assert.equal(nodes.get('messageRefreshArea').hidden, true);
   assert.equal(nodes.get('viewResult').hidden, false);
   assert.equal(nodes.get('refresh').disabled, false);
@@ -2371,7 +2846,7 @@ test('terminal progress shows the automatic fallback with just one read-only res
   assert.equal(latestRequest(host).params.name, 'codex_progress_read');
   await respondToCard(host, noticeFacts({ status: 'completed', cursor: 'end' }));
   await refresh;
-  assert.match(noticeText(host), /^此卡片没有可用的自动汇报资格。$/);
+  assert.match(noticeText(host), /^此卡片当前无法自动汇报。$/);
   assert.equal(noticeCalls(host).length, 2);
   assert.equal(messagesSent(host).length, 0);
 
@@ -2499,9 +2974,9 @@ test('requested v2 card without a candidate falls back to one manual request', a
     const initial = noticeFacts({ ...facts, autoReportRequested: true });
     const host = await mountProgress(t, initial, chatCapabilities, false, undefined, true);
     await respondToCard(host, noticeFacts());
-    assert.equal(noticeText(host), '此卡片没有可用的自动汇报资格。');
+    assert.equal(noticeText(host), '此卡片当前无法自动汇报。');
     await noticeCycle(host, { status: 'completed' });
-    assert.equal(noticeText(host), '此卡片没有可用的自动汇报资格。');
+    assert.equal(noticeText(host), '此卡片当前无法自动汇报。');
     assert.equal(host.nodes.get('viewResult').hidden, false);
     assert.equal(host.nodes.get('messageRefreshArea').hidden, true);
     assert.equal(noticeCalls(host).length, 0);
@@ -2538,7 +3013,7 @@ for (const phase of ['open', 'first read']) {
         assert.equal(noticeCalls(host)[0].params.arguments.operation, 'arm');
         assert.equal(noticeText(host), '正在准备汇报请求…');
       } else if (!gap.reportPrefixVerified) {
-        assert.equal(noticeText(host), '此卡片没有可用的自动汇报资格。');
+        assert.equal(noticeText(host), '此卡片当前无法自动汇报。');
         assert.equal(host.nodes.get('refresh').disabled, false);
       }
     }
@@ -2559,7 +3034,7 @@ test('automatic mode needs the v2 template, matching metadata, live activity, ex
     if (mode === 'arm timeout') { host.expireTimer(25_000); await uiTick(); }
     assert.equal(host.nodes.get('status').getAttribute('data-mount-stage'), 'first-read-applied');
     const expected = ['legacy', 'manual'].includes(mode) ? '仅手动请求' :
-      ['unverified terminal', 'error'].includes(mode) ? '' : '此卡片没有可用的自动汇报资格。';
+      ['unverified terminal', 'error'].includes(mode) ? '' : '此卡片当前无法自动汇报。';
     assert.equal(noticeText(host), expected, mode);
     assert.equal(noticeCalls(host).length, mode === 'arm timeout' ? 1 : 0);
     assert.equal(messagesSent(host).length, 0);
@@ -2652,8 +3127,8 @@ test('progress v2 keeps uncertain or occupied claims read-only without exposing 
     if (arm) await noticeCycle(host, { status: 'completed' });
     const feedback = () => noticeText(host);
     for (const [locale, copy] of [
-      ['zh-CN', claimUnknown ? '此卡片无法确认结果范围或发送资格，请在原对话只读核对。' : '此卡片没有可用的自动汇报资格。'],
-      ['en', claimUnknown ? 'This card cannot verify the result scope or send permission. Check the original conversation without resending.' : 'Automatic reporting eligibility is unavailable on this card.']
+      ['zh-CN', claimUnknown ? '此卡片无法确认结果范围或发送资格，请在原对话只读核对。' : '此卡片当前无法自动汇报。'],
+      ['en', claimUnknown ? 'This card cannot verify the result scope or send permission. Check the original conversation without resending.' : 'This card cannot report automatically right now.']
     ]) {
       host.selectLanguage(locale);
       assert.equal(feedback(), copy);
@@ -2798,7 +3273,7 @@ test('a read response queued before the timeout callback must still meet both no
       assert.equal(host.timerCount(25_000), 1);
       await respondToCard(host, noticeFacts({ status: initial ? 'inProgress' : 'completed' }));
       assert.equal(host.timerCount(25_000), 0);
-      assert.equal(noticeText(host), '此卡片没有可用的自动汇报资格。');
+      assert.equal(noticeText(host), '此卡片当前无法自动汇报。');
       assert.equal(host.nodes.get('status').textContent, initial ? '执行中' : '本轮已结束');
       assert.equal(host.nodes.get('refresh').disabled, false);
       assert.equal(host.nodes.get('messageRefreshArea').hidden, !initial);
@@ -3117,8 +3592,8 @@ test('progress failed or unverifiable first checks keep the snapshot read-only u
   const legacy = progressResult();
   delete legacy.structuredContent.activeTurnVerified;
   for (const [reply, reason] of [
-    [null, /已暂停自动刷新/], [{ error: { code: -32601 } }, /不支持进度刷新/],
-    [{ result: { isError: true, structuredContent: { state: 'error', error: { message: 'Native connection not ready' } } } }, /已暂停自动刷新/],
+    [null, /刷新超时，进度待核实/], [{ error: { code: -32601 } }, /不支持进度刷新/],
+    [{ result: { isError: true, structuredContent: { state: 'error', error: { message: 'Native connection not ready' } } } }, /刷新失败，进度待核实.*原生连接不可用/],
     [{ result: legacy }, /当前状态未核实/],
     [{ result: progressResult({ deviceId: 'c'.repeat(64) }) }, /接入不再匹配/]
   ]) {
@@ -3210,7 +3685,7 @@ test('only an expired same-scope checkpoint retains the terminal snapshot withou
       assert.equal(n('elapsedRow').hidden, false);
       assert.match(n('elapsedLabel').textContent, /历史快照.*已完成/);
       assert.equal(n('elapsed').textContent, '4.5 秒');
-      assert.match(n('planLabel').textContent, /本轮步骤历史.*步骤待核实/);
+      assert.match(n('planLabel').textContent, /本轮步骤历史.*完成情况待核实/);
       assert.match(n('plan').textContent, /Confirm supported data fields/);
       assert.equal(n('planProgress').hidden, true);
       assert.match(n('verification').textContent, /此前观察到的命令退出码 0/);
@@ -4383,6 +4858,24 @@ test('progress reports reject mixed, clipped and non-commentary content as a who
   assert.equal(snapshot(atLimit + '\n'), undefined);
 });
 
+test('P2 executor blocker accepts one safe bounded reason and preserves old checklist semantics', () => {
+  const header = 'CB_STEPS_V1\n';
+  const blocker = '[!] Check CI | 工作流程待确认';
+  const snapshot = text => stepSnapshot({ method: 'item/completed', params: {
+    item: { type: 'agentMessage', phase: 'commentary', text: header + text }
+  } });
+  assert.deepEqual(snapshot('[x] Scope\n' + blocker + '\n[>] Active\n[ ] Review\n').reportedSteps, [
+    { step: 'Scope', status: 'completed' },
+    { step: 'Check CI', status: 'inProgress', blocked: true, blockerReason: '工作流程待确认' },
+    { step: 'Active', status: 'inProgress' }, { step: 'Review', status: 'pending' }
+  ]);
+  for (const invalid of [blocker + '\n' + blocker, '[!] Scope', '[!] Scope | ', '[!] Scope |  Extra',
+    '[!] Scope | Reason ', '[!] Scope | Reason | Other', '[!] Scope | [REDACTED]', '[!] Scope | <img>',
+    '[!] Scope | Bad\u202e', '[!] Scope | Bad\t', '[!] Scope | Bad\r', '[!] Scope | ' + '证'.repeat(81),
+    '[!] ' + '证'.repeat(181) + ' | Reason', '[>] Scope | Reason']) assert.equal(snapshot(invalid), undefined);
+  assert.deepEqual(snapshot(blocker + '\n[ ] Later'.repeat(16)), { reportedStepsOverLimit: true });
+});
+
 test('progress steps follow signed snapshots through idle ticks, parallel work, gaps and replacement', async t => {
   const codec = progressContinuations();
   let sequence = 0;
@@ -4456,7 +4949,7 @@ test('progress steps label executor evidence without granting actions or replaci
   await failed;
   assert.equal(successfulTime(host), originalTime);
   assert.match(n('planLabel').textContent, /执行方上报.*步骤待核实/);
-  assert.equal(n('status').textContent, '刷新失败，已暂停自动刷新');
+  assert.equal(n('status').textContent, '刷新失败，进度待核实');
   assert.equal(host.timerCount(60_000), 0);
   assert.equal(n('planCount').hidden, true);
   assert.equal(n('stageSection').hidden, true);
@@ -4672,6 +5165,85 @@ test('historical prefix permits only independently verified history on a manual 
   assert.equal(host.timerCount(60_000), 0);
   assert.equal(messagesSent(host).length, 0);
   assert.equal(noticeCalls(host).length, 0);
+});
+
+test('R4-02 labels only the independent executor history and leaves native progress and actions alone', async t => {
+  const lastExecutorReport = ['Check', 'Review', 'Verify'].map(step => ({ step, status: 'completed' }));
+  const old = lastExecutorReport.map(({ step }, i) => ({ step, status: i ? 'pending' : 'inProgress' }));
+  const opening = noticeFacts({ stepSequence: 366, reportedSteps: old });
+  const terminal = { status: 'completed', stepSequence: 366, reportedSteps: old, planStale: true,
+    notices: ['gap'], resultRequest: 'unavailable', pendingApprovals: 0 };
+  const host = await mountProgress(t, opening, chatCapabilities);
+  const n = name => host.nodes.get(name);
+  await respondToCard(host, noticeFacts({ ...terminal, lastExecutorReport }));
+  assert.match(n('planLabel').textContent, /^执行方最后上报（历史记录）$/);
+  assert.equal(n('planCount').textContent, '3 / 3');
+  assert.equal(n('planProgress').hidden, true);
+  assert.equal(n('status').textContent, '本轮已结束');
+  assert.equal(n('viewResult').hidden, true);
+  host.selectLanguage('en');
+  assert.equal(n('planLabel').textContent, 'Last executor report (history)');
+  assert.equal(n('plan').children[0].getAttribute('data-step'), 'completed');
+
+  const incomplete = [lastExecutorReport[0], { step: 'Review', status: 'inProgress', blocked: true, blockerReason: 'Waiting for CI' },
+    { step: 'Verify', status: 'pending' }];
+  await refreshProgressCard(host, { ...terminal, stepSequence: 715, lastExecutorReport: incomplete });
+  assert.equal(n('planCount').textContent, '1 / 3');
+  assert.equal(n('plan').children[1].getAttribute('data-step'), 'reportedBlocker');
+  assert.match(n('plan').children[1].textContent, /Waiting for CI.*Blocked \(historical report\)/);
+  assert.equal(n('status').textContent, 'Turn ended');
+  await refreshProgressCard(host, terminal);
+  assert.match(n('planLabel').textContent, /Step completion unverified/);
+  assert.equal(n('planCount').hidden, true);
+  assert.equal(n('refresh').disabled, false);
+  assert.equal(host.timerCount(60_000), 0);
+  assert.deepEqual(noticeCalls(host), []);
+  assert.deepEqual(messagesSent(host), []);
+
+  for (const override of [
+    { plan: [] }, { plan: [old[0]], planPartial: true }, { planTruncated: true },
+    { notices: ['gap', 'eventMore'] }, { notices: ['gap', 'conflictingDuration'] },
+    { status: 'failed' }, { status: 'interrupted' }, { status: 'unknown' }, { pendingApprovals: 1 },
+    { lastExecutorReport: [{ ...lastExecutorReport[0], extra: true }] },
+    { task: { projectId: 'fixture', taskKey: 'other', bindingRevision: 1 } }
+  ]) {
+    const card = await mountProgress(t, opening, chatCapabilities);
+    await respondToCard(card, noticeFacts({ ...terminal, lastExecutorReport, ...override }));
+    assert.doesNotMatch(card.nodes.get('planLabel').textContent, /执行方最后上报/);
+    assert.deepEqual(noticeCalls(card), []);
+    assert.deepEqual(messagesSent(card), []);
+  }
+});
+
+test('R4-02 signed continuation history does not feed a gap into report control or schedule another read', async t => {
+  const terminal = { status: 'completed', resultRequest: 'unavailable', notices: [], pendingApprovals: 0 };
+  const history = { ...terminal, planStale: true, lastExecutorReport: [{ step: 'Historical check', status: 'completed' }] };
+  const host = await mountProgress(t, noticeFacts({ ...history, notices: ['gap'] }), chatCapabilities, false, undefined, true);
+  assert.equal(latestRequest(host).params.arguments.reportCheck, undefined);
+  await respondToCard(host, noticeFacts(history));
+  assert.equal(host.nodes.get('planCount').textContent, '1 / 1');
+  assert.equal(host.nodes.get('viewResult').hidden, true);
+  await refreshProgressCard(host, history);
+  await host.click('viewResult');
+  assert.equal(host.sent.filter(({ message }) => message.params?.name === 'codex_progress_read').length, 2);
+  assert.equal(host.timerCount(60_000) + host.timerCount(250), 0);
+  assert.deepEqual(noticeCalls(host), []);
+  assert.deepEqual(manualCalls(host), []);
+  assert.deepEqual(messagesSent(host), []);
+
+  // A cached running opening can still contain an original offer. Its control
+  // path must see the same empty notices with or without the historical display.
+  for (const facts of [terminal, history]) {
+    const cached = await mountProgress(t, recoveryOpening(), chatCapabilities, false, undefined, true);
+    await respondToCard(cached, noticeFacts(facts));
+    assert.deepEqual(noticeCalls(cached).map(call => call.params.arguments.operation), ['arm']);
+    await respondToCard(cached, controlReply({ version: 1, state: 'suppressed', reason: 'notEligible' }));
+    assert.equal(cached.sent.filter(({ message }) => message.params?.name === 'codex_progress_read').length, 1);
+    assert.equal(cached.timerCount(60_000) + cached.timerCount(250), 0);
+    assert.equal(cached.nodes.get('viewResult').hidden, true);
+    assert.deepEqual(manualCalls(cached), []);
+    assert.deepEqual(messagesSent(cached), []);
+  }
 });
 
 test('historical executor steps are read-only on every verified terminal mount', async t => {
@@ -5112,7 +5684,7 @@ test('H03 rejects inconsistent, malformed and out-of-scope refresh responses wit
     assert.match(host.nodes.get('alerts').textContent, expected);
   }
   await reply({ error: { code: -32603, message: 'private-detail', data: { secret: 'private-detail' } } });
-  assert.equal(host.nodes.get('status').textContent, '刷新失败，已暂停自动刷新');
+  assert.equal(host.nodes.get('status').textContent, '刷新失败，进度待核实');
   assert.equal(host.timerCount(60_000), 0);
   await reply({ result: progressText(completed), error: { code: -32603 } });
   assert.match(host.nodes.get('alerts').textContent, /响应格式或内容无效/);
@@ -5177,7 +5749,7 @@ test('progress UI clears waiters on timeout and teardown, and rejects cross-scop
   host.expireTimer(25000);
   await expired;
   assert.equal(host.nodes.get('refresh').disabled, false);
-  assert.equal(host.nodes.get('status').textContent, '刷新失败，已暂停自动刷新');
+  assert.equal(host.nodes.get('status').textContent, '刷新超时，进度待核实');
   const cross = host.click('refresh');
   const second = host.sent.at(-1).message.id;
   host.receive({ id: first, result: progressResult({ status: 'completed' }) });
@@ -6061,9 +6633,10 @@ test('H03-P retains native plan steps after any terminal outcome and only counts
     const nodes = host.nodes;
     assert.equal(nodes.get('planSection').hidden, false);
     assert.equal(nodes.get('plan').children.length, 3);
-    assert.match(nodes.get('plan').children[1].textContent, status === 'completed' ? /未记录完成/ : /此前进行/);
+    const unfinished = showCount ? /未记录完成/ : /完成情况待核实/;
+    assert.match(nodes.get('plan').children[1].textContent, status === 'completed' ? unfinished : /上次进行中/);
     assert.doesNotMatch(nodes.get('plan').textContent, /执行中/);
-    assert.match(nodes.get('plan').children[2].textContent, status === 'completed' ? /未记录完成/ : /待开始/);
+    assert.match(nodes.get('plan').children[2].textContent, status === 'completed' ? unfinished : /待开始/);
     if (status === 'failed') assert.match(nodes.get('alerts').textContent, /Codex 执行出错/);
     if (status === 'interrupted') assert.equal(nodes.get('advice').hidden, false);
     assert.equal(nodes.get('stageSection').hidden, true);
@@ -6077,7 +6650,8 @@ test('H03-P retains native plan steps after any terminal outcome and only counts
       assert.match(nodes.get('planCount').textContent, /1 \/ 3/);
     }
     if (flags.planPartial) assert.match(nodes.get('planLabel').textContent, /部分列表/);
-    if (flags.planStale || status === 'unknown') assert.match(nodes.get('planLabel').textContent, /步骤待核实/);
+    if (flags.planStale || flags.planPartial) assert.match(nodes.get('planLabel').textContent, /完成情况待核实/);
+    if (status === 'unknown') assert.match(nodes.get('planLabel').textContent, /步骤待核实/);
   }
   const host = await openProgress(t, undefined, progressResult({ status: 'completed' }));
   assert.equal(host.nodes.get('planSection').hidden, true);
@@ -6107,6 +6681,103 @@ test('terminal step history describes incomplete native and reported lists witho
     await refreshProgressCard(host, { status, [source]: list, planStale: true });
     assert.equal(n('terminalPlanHint').hidden, true);
     assert.equal(n('planCount').hidden, true);
+  }
+});
+
+test('R4-01 distinguishes unverified completion from recorded unfinished steps in both languages', async t => {
+  const completed = { step: 'Review evidence', status: 'completed' };
+  const inProgress = { step: 'Check results', status: 'inProgress' };
+  const host = await openProgress(t, undefined, progressResult({ reportedSteps: [completed, inProgress], stepSequence: 1 }));
+  const n = name => host.nodes.get(name);
+  const row = index => n('plan').children[index];
+  const tone = index => row(index).getAttribute('data-step');
+  assert.equal(tone(0), 'completed');
+  assert.equal(tone(1), 'inProgress');
+
+  await refreshProgressCard(host, { status: 'inProgress', reportedSteps: [completed, inProgress], stepSequence: 1,
+    planStale: true, notices: ['gap'] });
+  assert.equal(tone(1), 'inactive');
+  assert.match(row(1).textContent, /上次进行中/);
+  host.selectLanguage('en');
+  assert.match(row(1).textContent, /In progress at last check/);
+
+  const terminal = { status: 'completed', reportedSteps: [completed, inProgress], stepSequence: 2 };
+  await refreshProgressCard(host, terminal);
+  assert.match(row(1).textContent, /Completion not recorded/);
+  assert.equal(tone(1), 'inactive');
+  assert.equal(n('planCount').hidden, false);
+  host.selectLanguage('zh-CN');
+  assert.match(row(1).textContent, /未记录完成/);
+  assert.equal(n('planCount').textContent, '已完成 1 / 2');
+
+  for (const [name, data] of [
+    ['stale', { ...terminal, planStale: true, notices: ['gap'] }],
+    ['partial', { status: 'completed', plan: [completed, inProgress], planPartial: true, stepSequence: 3 }],
+    ['conflicting', { ...terminal, reportedSteps: [completed, { ...inProgress, step: 'Different result' }] }]
+  ]) await t.test(name, async t => {
+    const card = await openProgress(t, undefined, progressResult(terminal));
+    const nodes = key => card.nodes.get(key);
+    await refreshProgressCard(card, data);
+    assert.match(nodes('planLabel').textContent, /完成情况待核实/);
+    assert.doesNotMatch(nodes('plan').textContent, /未记录完成/);
+    assert.equal(nodes('planCount').hidden, true);
+    assert.equal(nodes('plan').children[1].getAttribute('data-step'), 'inactive');
+    assert.equal(nodes('status').textContent, '本轮已结束');
+    card.selectLanguage('en');
+    assert.match(nodes('planLabel').textContent, /Step completion unverified/);
+    assert.doesNotMatch(nodes('plan').textContent, /Completion not recorded/);
+    assert.equal(nodes('status').textContent, 'Turn ended');
+  });
+});
+
+test('P2 card keeps explicit blockers scoped to trustworthy executor steps and preserves native outcomes', async t => {
+  const reportedSteps = [{ step: 'Check checkout', status: 'completed' },
+    { step: 'Verify CI', status: 'inProgress', blocked: true, blockerReason: 'CI needs maintainer approval' },
+    { step: 'Review results', status: 'inProgress' },
+    ...['Check docs', 'Verify release', 'Summarize evidence'].map(step => ({ step, status: 'pending' }))];
+  const check = (host, expected) => assert.equal(host.nodes.get('status').textContent, expected);
+  const done = { status: 'completed', reportedSteps, stepSequence: 12 };
+  const host = await openProgress(t, undefined, progressResult(done));
+  const n = key => host.nodes.get(key);
+  check(host, '本轮已结束 · 执行受阻（上报） · 步骤记录 1/6');
+  assert.equal(n('status').getAttribute('data-tone'), 'waiting');
+  assert.equal(n('planCount').textContent, '已完成 1 / 6');
+  assert.match(n('plan').children[1].textContent, /CI needs maintainer approval.*执行受阻（上报）/);
+  assert.match(n('plan').children[2].textContent, /未记录完成/);
+  assert.match(n('plan').children[3].textContent, /待执行（最后记录）/);
+  host.selectLanguage('en');
+  check(host, 'Turn ended · Blocked (executor report) · Recorded steps 1/6');
+  assert.match(n('plan').children[3].textContent, /Pending \(last recorded\)/);
+  const conflicting = reportedSteps.map(step => step.blocked ? { ...step, blockerReason: 'Another reason' } : step);
+  await refreshProgressCard(host, { ...done, reportedSteps: conflicting });
+  check(host, 'Turn ended');
+  assert.doesNotMatch(n('plan').textContent, /Blocked|maintainer approval|Another reason/);
+  assert.equal(n('planCount').hidden, true);
+  const complete = reportedSteps.map(({ step }) => ({ step, status: 'completed' }));
+  await refreshProgressCard(host, { ...done, reportedSteps: complete, stepSequence: 13 });
+  check(host, 'Completed');
+  assert.equal(n('planCount').textContent, 'Completed 6 / 6');
+  assert.doesNotMatch(n('plan').textContent, /Blocked|maintainer approval/);
+  await refreshProgressCard(host, { ...done, scope: { ...progressScope, turnId: 'other-turn' } });
+  check(host, 'Card expired');
+
+  for (const [data, expected, annotation] of [
+    [{ ...done, status: 'interrupted' }, '已中断', /执行受阻（上报）/],
+    [{ ...done, status: 'failed', nativeError: true }, '失败', /执行受阻（上报）/],
+    [{ ...done, status: 'inProgress' }, '执行中', /执行受阻（上报）/],
+    [{ ...done, status: 'inProgress', waiting: 'approval' }, '等待审批', /执行受阻（上报）/],
+    [{ ...done, plan: [] }, '本轮已结束'],
+    [{ ...done, planTruncated: true }, '本轮已结束'],
+    [{ ...done, planStale: true, notices: ['gap'] }, '本轮已结束'],
+    [{ ...done, stepsRecovered: true, notices: ['gap'] }, '本轮已结束 · 执行受阻（上报） · 步骤记录 1/6', /执行受阻（上报）/],
+    [{ status: 'completed', historicalReportedSteps: reportedSteps }, '本轮已结束 · 步骤记录 1/6', /执行受阻（历史上报）/]
+  ]) {
+    const card = await openProgress(t, undefined, progressResult(data));
+    check(card, expected);
+    const list = card.nodes.get('plan').textContent;
+    if (annotation) assert.match(list, annotation);
+    else assert.doesNotMatch(list, /执行受阻|maintainer approval/);
+    assert.equal(messagesSent(card).length, 0);
   }
 });
 
@@ -6828,7 +7499,7 @@ test('P0 progress auto refresh advances native evidence and stops at terminal wi
   host.expireTimer(25_000);
   await uiTick();
   assert.equal(requests().length, 3);
-  assert.equal(host.nodes.get('status').textContent, '刷新失败，已暂停自动刷新');
+  assert.equal(host.nodes.get('status').textContent, '刷新超时，进度待核实');
   assert.equal(successfulTime(host), checked);
   assert.match(host.nodes.get('lastRead').textContent, /自动读取$/);
   assert.equal(host.timerCount(60_000), 0);
@@ -6891,7 +7562,7 @@ test('progress auto refresh pauses after timeout, wakes once and leaves a failed
   const reply = result => host.receive({ id: readRequests().at(-1).id, result });
   host.expireTimer(25_000);
   await uiTick();
-  assert.equal(host.nodes.get('status').textContent, '刷新失败，已暂停自动刷新');
+  assert.equal(host.nodes.get('status').textContent, '刷新超时，进度待核实');
   assert.equal(host.nodes.get('refreshLabel').textContent, '重试刷新');
   assert.match(host.nodes.get('lastRead').textContent, /初始读取$/);
   assert.equal(host.timerCount(60000), 0);
@@ -6940,19 +7611,398 @@ test('progress auto refresh pauses after timeout, wakes once and leaves a failed
   }
 });
 
-test('progress offline startup and unsupported or invalid reads cannot wake from unverified scope', async t => {
+test('R3 manual cards wake once after a transient first read failure and leave hard failures to manual handling', async t => {
+  const toolError = (code, message) => ({ isError: true, ...controlReply({ state: 'error', error: { code, message } }) });
+  const task = { projectId: 'fixture', taskKey: 'manual', bindingRevision: 1 };
+  const opening = noticeFacts({ task });
+  for (const [mode, reply, recovers] of [
+    ['focus after timeout', undefined, true],
+    ['visibility after host transport error', { error: { code: -32001, message: 'Fixture transport failure' } }, true],
+    ['online after outage', { error: { code: -32001, message: 'Fixture offline transport' } }, true],
+    ['scope rejected', { result: toolError('scopeRejected', 'Stale epoch') }, false],
+    ['Bridge error', { result: toolError('bridgeError', 'Bridge request failed') }, false],
+    ['tool rejected', { result: toolError('requestRejected', 'Progress rejected') }, false]
+  ]) await t.test(mode, async t => {
+    const host = await mountProgress(t, opening, chatCapabilities);
+    const first = latestRequest(host);
+    if (mode.startsWith('online')) host.setOnline(false);
+    if (reply) host.receive({ id: first.id, ...reply });
+    else host.expireTimer(25_000);
+    await uiTick();
+    assert.match(host.nodes.get('lastRead').textContent, /尚无已核实/);
+    assert.equal(host.timerCount(60_000), 0);
+    if (!mode.startsWith('focus')) {
+      host.setVisibility('hidden');
+      host.setVisibility('visible');
+    }
+    host.setFocus(true);
+    host.setOnline(true);
+    const calls = host.sent.map(({ message }) => message).filter(message => message.method === 'tools/call');
+    assert.equal(calls.length, recovers ? 2 : 1);
+    if (recovers) {
+      const retry = calls[1];
+      assert.equal(retry.params.name, 'codex_progress_read');
+      assert.deepEqual(JSON.parse(JSON.stringify(retry.params.arguments)), {
+        ...boundProgressScope, task, cursor: 'first-cursor', continuation: fixtureContinuation
+      });
+      await respondToCard(host, noticeFacts({ task }));
+      assert.equal(host.nodes.get('status').textContent, '执行中');
+      assert.doesNotMatch(host.nodes.get('lastRead').textContent, /尚无已核实/);
+      assert.equal(host.timerCount(60_000), 1);
+    }
+    assert.deepEqual(noticeCalls(host), []);
+    assert.deepEqual(manualCalls(host), []);
+    assert.deepEqual(messagesSent(host), []);
+  });
+});
+
+test('R3 scoped chat check survives first and later transient reads on manual and automatic cards', async t => {
+  const task = { projectId: 'fixture', taskKey: 'recovery', bindingRevision: 1 };
+  for (const [name, automatic, first, transport] of [
+    ['manual first timeout', false, true, false], ['manual later transport failure', false, false, true],
+    ['autoReport first transport failure', true, true, true], ['autoReport later timeout', true, false, false]
+  ]) await t.test(name, async t => {
+    const opening = automatic ? recoveryOpening() : noticeFacts();
+    opening.structuredContent.task = task;
+    const host = await mountProgress(t, opening, chatCapabilities, false, undefined, true);
+    let refreshing;
+    if (!first) {
+      await respondToCard(host, noticeFacts({ task }));
+      if (automatic) await respondToCard(host, recoveryArmed(host));
+      refreshing = host.click('refresh');
+    }
+    const read = latestRequest(host);
+    assert.equal(read.params.name, 'codex_progress_read');
+    if (transport) host.receive({ id: read.id, error: { code: -32001, message: 'Fixture transport failure' } });
+    else host.expireTimer(25_000);
+    await refreshing;
+    await uiTick();
+    const status = host.nodes.get('status');
+    assert.equal(status.textContent, transport ? '刷新失败，进度待核实' : '刷新超时，进度待核实');
+    host.selectLanguage('en');
+    assert.equal(status.textContent, transport ? 'Refresh failed. Progress unverified.' : 'Refresh timed out. Progress unverified.');
+    assert.equal(host.nodes.get('messageRefreshLabel').textContent, 'Check progress in chat');
+    assert.equal(host.nodes.get('messageRefresh').disabled, false);
+    for (const action of ['viewResult', 'supplement', 'interrupt']) assert.equal(host.nodes.get(action).hidden, true);
+    const before = host.sent.length;
+    await host.click('messageRefresh', false);
+    assert.equal(host.sent.length, before);
+    const checking = host.click('messageRefresh');
+    assertChatMessage(latestRequest(host), 'Please check this task’s history.', { version: 1, action: 'inspect', scope: boundProgressScope, task });
+    assert.equal(host.nodes.get('messageRefresh').disabled, true);
+    assert.equal(status.textContent, transport ? 'Refresh failed. Progress unverified.' : 'Refresh timed out. Progress unverified.');
+    await host.click('messageRefresh');
+    await respondToCard(host, {});
+    await checking;
+    await host.click('messageRefresh');
+    assert.match(host.nodes.get('messageRefreshStatus').textContent, /acknowledged.*check the original conversation/i);
+    assert.equal(host.sent.length, before + 1);
+    assert.deepEqual(manualCalls(host), []);
+    assert.deepEqual(noticeCalls(host).map(call => call.params.arguments.operation), automatic && !first ? ['arm'] : []);
+  });
+});
+
+test('R3 a failed first read exposes only a safely bound chat check', async t => {
+  for (const [name, fields, capabilities] of [
+    ['unbound', { deviceId: undefined, admissionGeneration: undefined }, chatCapabilities],
+    ['unverified', { state: 'unverified', status: 'unknown' }, chatCapabilities],
+    ['scope fault', { notices: ['threadFault'] }, chatCapabilities],
+    ['invalid task', { task: { taskKey: 'task' } }, chatCapabilities],
+    ['unsupported host', {}, legacyMessageCapabilities],
+    ['claimed opening', { status: 'completed', reportClaimed: true, resultRequest: 'occupied' }, chatCapabilities]
+  ]) await t.test(name, async t => {
+    const opening = noticeFacts(fields);
+    if (name === 'unbound') {
+      delete opening.structuredContent.deviceId;
+      delete opening.structuredContent.admissionGeneration;
+    }
+    const host = await mountProgress(t, opening, capabilities);
+    host.expireTimer(25_000);
+    await uiTick();
+    assert.equal(host.nodes.get('messageRefresh').disabled, true);
+    assert.match(host.nodes.get('messageRefreshStatus').textContent, /请.*在对话中.*只读核对原轮次/);
+    await host.click('messageRefresh');
+    assert.deepEqual(messagesSent(host), []);
+    assert.deepEqual(manualCalls(host), []);
+    assert.deepEqual(noticeCalls(host), []);
+  });
+});
+
+test('R3 a timeout cannot restore chat checks revoked by a hard read failure or conflict', async t => {
+  for (const [name, reply] of [
+    ['host rejected params', { error: { code: -32602, message: 'Fixture refusal' } }],
+    ['malformed response', { result: {} }],
+    ['conflicting status', { result: noticeFacts({ status: 'interrupted' }) }]
+  ]) await t.test(name, async t => {
+    const host = await openProgress(t, undefined, noticeFacts({ status: 'completed' }), chatCapabilities);
+    const failed = host.click('refresh');
+    host.receive({ id: latestRequest(host).id, ...reply });
+    await failed;
+    const checking = host.click('refresh');
+    host.expireTimer(25_000);
+    await checking;
+    assert.equal(host.nodes.get('messageRefresh').disabled, true);
+    assert.equal(host.nodes.get('viewResult').hidden, true);
+    await host.click('messageRefresh');
+    await host.click('viewResult');
+    assert.deepEqual(messagesSent(host), []);
+    assert.deepEqual(manualCalls(host), []);
+    assert.deepEqual(noticeCalls(host), []);
+  });
+});
+
+test('R3 a recovery message refusal or missing ACK never causes a second send', async t => {
+  for (const refusal of [true, false]) await t.test(refusal ? 'explicit refusal' : 'send timeout', async t => {
+    const host = await mountProgress(t, noticeFacts(), chatCapabilities);
+    host.expireTimer(25_000);
+    await uiTick();
+    const check = host.click('messageRefresh');
+    assert.equal(latestRequest(host).method, 'ui/message');
+    if (refusal) await respondToCard(host, { isError: true });
+    else host.expireTimer(25_000);
+    await check;
+    assert.equal(host.nodes.get('status').textContent, '刷新超时，进度待核实');
+    assert.match(host.nodes.get('messageRefreshStatus').textContent, refusal ? /请求被拒绝/ : /送达状态未知/);
+    assert.match(host.nodes.get('messageRefreshStatus').textContent, /请勿重复派发/);
+    assert.equal(host.nodes.get('messageRefresh').disabled, true);
+    await host.click('messageRefresh');
+    await host.click('inspect');
+    assert.equal(messagesSent(host).length, 1);
+    assert.deepEqual(manualCalls(host), []);
+    assert.deepEqual(noticeCalls(host), []);
+  });
+});
+
+test('R3 an offline hint blocks chat until the host can make a fresh check', async t => {
+  const opening = noticeFacts();
+  const host = await openProgress(t, undefined, opening, chatCapabilities);
+  host.setOnline(false);
+  assert.match(host.nodes.get('status').textContent, /^已离线/);
+  assert.equal(host.nodes.get('messageRefresh').disabled, true);
+  assert.match(host.nodes.get('messageRefreshStatus').textContent, /恢复连接.*请勿重复派发.*只读核对/);
+  await host.click('messageRefresh');
+  assert.deepEqual(messagesSent(host), []);
+  host.setOnline(true);
+  assert.equal(latestRequest(host).params.name, 'codex_progress_read');
+  assert.equal(host.nodes.get('messageRefresh').disabled, true);
+  host.expireTimer(25_000);
+  await uiTick();
+  assert.equal(host.nodes.get('status').textContent, '刷新超时，进度待核实');
+  assert.equal(host.nodes.get('messageRefresh').disabled, false);
+  const check = host.click('messageRefresh');
+  assertChatMessage(latestRequest(host), '请查看这项任务的历史。', { version: 1, action: 'inspect', scope: boundProgressScope });
+  await respondToCard(host, {});
+  await check;
+  assert.equal(messagesSent(host).length, 1);
+  assert.deepEqual(manualCalls(host), []);
+  assert.deepEqual(noticeCalls(host), []);
+});
+
+test('R3 a stale verified snapshot still allows one explicit read-only check', async t => {
+  const host = await openProgress(t, undefined, noticeFacts(), chatCapabilities);
+  host.advanceTime(121_000);
+  host.expireTimer(1000);
+  assert.equal(host.nodes.get('inspect').hidden, false);
+  assert.equal(host.nodes.get('inspect').disabled, false);
+  assert.equal(host.nodes.get('viewResult').hidden, true);
+  const checking = host.click('inspect');
+  assertChatMessage(latestRequest(host), '请查看这项任务的历史。', { version: 1, action: 'inspect', scope: boundProgressScope });
+  await host.click('inspect');
+  await respondToCard(host, {});
+  await checking;
+  assert.equal(host.nodes.get('inspect').disabled, true);
+  await host.click('inspect');
+  assert.equal(messagesSent(host).length, 1);
+  assert.deepEqual(manualCalls(host), []);
+  assert.deepEqual(noticeCalls(host), []);
+});
+
+test('R3 first bound progress read can recover after a lock screen timeout', async t => {
+  const host = await mountProgress(t, progressResult({ status: 'completed' }), chatCapabilities);
+  host.expireTimer(25_000);
+  await uiTick();
+  assert.match(host.nodes.get('lastRead').textContent, /尚无已核实/);
+  host.setFocus(false);
+  host.setFocus(true);
+  const resumed = latestRequest(host);
+  assert.equal(host.sent.length, 4);
+  assert.equal(resumed.params.name, 'codex_progress_read');
+  assert.deepEqual(JSON.parse(JSON.stringify(resumed.params.arguments)), {
+    ...boundProgressScope, cursor: 'first-cursor', continuation: fixtureContinuation
+  });
+  host.setVisibility('hidden');
+  host.setVisibility('visible');
+  host.setOnline(true);
+  assert.equal(latestRequest(host).id, resumed.id);
+  await respondToCard(host, progressResult({ status: 'completed' }));
+  assert.match(host.nodes.get('lastRead').textContent, /尚无已核实/);
+  assert.equal(host.timerCount(60_000), 0);
+  assert.equal(host.nodes.get('refresh').disabled, false);
+  await refreshProgressCard(host, { status: 'completed' });
+  assert.equal(host.nodes.get('status').textContent, '本轮已结束');
+  assert.equal(host.timerCount(60_000), 0);
+  assert.deepEqual(noticeCalls(host), []);
+  assert.deepEqual(messagesSent(host), []);
+});
+
+test('R3 stale offline hint permits only bound reads and stops again on failure', async t => {
+  const host = await openProgress(t, undefined, noticeOpening(), chatCapabilities);
+  const calls = () => host.sent.filter(({ message }) => message.method === 'tools/call');
+  host.setOnline(false);
+  assert.equal(host.timerCount(60_000), 0);
+  host.hide(true);
+  host.setFocus(true);
+  assert.equal(calls().length, 1);
+  host.restore();
+  host.setFocus(true);
+  host.setVisibility('visible');
+  assert.equal(calls().length, 2);
+  assert.deepEqual(JSON.parse(JSON.stringify(latestRequest(host).params.arguments)), {
+    ...boundProgressScope, cursor: 'first-cursor', continuation: fixtureContinuation
+  });
+  await respondToCard(host, progressResult({ waiting: 'approval', pendingApprovals: 1 }));
+  assert.equal(host.nodes.get('status').textContent, '等待审批');
+  assert.equal(host.nodes.get('messageRefresh').disabled, true);
+  await host.click('messageRefresh');
+  await host.click('handlePending');
+  assert.deepEqual(messagesSent(host), []);
+  assert.equal(host.timerCount(60_000), 1);
+  host.advanceTime(60_000);
+  host.expireTimer(60_000);
+  assert.equal(calls().length, 3);
+  assert.equal(host.timerCount(25_000), 1);
+  host.expireTimer(25_000);
+  await uiTick();
+  assert.equal(host.timerCount(60_000), 0);
+  assert.equal(host.nodes.get('refresh').disabled, false);
+  host.setFocus(false);
+  host.setFocus(true);
+  host.setVisibility('hidden');
+  host.setVisibility('visible');
+  assert.equal(calls().length, 3);
+  await refreshProgressCard(host, { status: 'completed', resultRequest: 'occupied', reportClaimed: true });
+  assert.equal(calls().length, 4);
+  assert.equal(host.nodes.get('viewResult').hidden, true);
+  assert.equal(host.timerCount(60_000), 0);
+  assert.ok(calls().every(({ message }) => message.params.name === 'codex_progress_read' &&
+    message.params.arguments.reportCheck === undefined));
+  assert.deepEqual(messagesSent(host), []);
+});
+
+test('R3 one new online edge can recover after a failed probe without accelerating a healthy card', async t => {
+  const host = await openProgress(t);
+  const initial = latestRequest(host);
+  host.setFocus(false);
+  host.setFocus(true);
+  assert.equal(latestRequest(host).id, initial.id);
+  host.setOnline(false);
+  host.setFocus(true);
+  const probe = latestRequest(host);
+  assert.notEqual(probe.id, initial.id);
+  host.expireTimer(25_000);
+  await uiTick();
+  host.setFocus(true);
+  assert.equal(latestRequest(host).id, probe.id);
+  host.setOnline(true);
+  const online = latestRequest(host);
+  assert.notEqual(online.id, probe.id);
+  host.setOnline(true);
+  host.receive({ id: probe.id, result: progressResult({ status: 'completed' }) });
+  assert.equal(latestRequest(host).id, online.id);
+  await respondToCard(host, progressResult());
+  assert.equal(host.nodes.get('status').textContent, '执行中');
+  assert.equal(host.timerCount(60_000), 1);
+});
+
+test('R3 manual retry without browser events keeps an expired pair to one request and rechecks the original scope', async t => {
+  const host = await openProgress(t);
+  host.setOnline(false, false);
+  const click = host.click('refresh');
+  const first = latestRequest(host);
+  assert.equal(first.params.arguments.continuation, fixtureContinuation);
+  await respondToCard(host, {
+    isError: true, ...controlReply({ state: 'error', error: { code: 'scopeRejected', message: 'Progress continuation expired' } })
+  });
+  await click;
+  assert.equal(latestRequest(host).id, first.id);
+  assert.equal(host.timerCount(60_000), 0);
+  assert.equal(host.nodes.get('refresh').disabled, false);
+  const retry = host.click('refresh');
+  assert.deepEqual(JSON.parse(JSON.stringify(latestRequest(host).params.arguments)), boundProgressScope);
+  await respondToCard(host, progressResult());
+  await retry;
+  assert.equal(host.timerCount(60_000), 1);
+  assert.deepEqual(noticeCalls(host), []);
+  assert.deepEqual(messagesSent(host), []);
+});
+
+test('R3 never verifies a recovery reply after a new outage, teardown or an invalid binding', async t => {
+  for (const mode of ['outage', 'late mismatch', 'teardown', 'wrong epoch', 'wrong device', 'wrong Turn', 'wrong admission', 'invalid cursor',
+    'unverified activity', 'provisional terminal']) await t.test(mode, async t => {
+    const host = await openProgress(t);
+    const before = host.nodes.get('lastRead').textContent;
+    host.setOnline(false);
+    host.setFocus(true);
+    const pending = latestRequest(host);
+    assert.equal(host.timerCount(25_000), 1);
+    const changedScope = mode === 'wrong epoch' ? { epoch: 'other-epoch' } :
+      ['wrong Turn', 'late mismatch'].includes(mode) ? { turnId: 'other-turn' } : {};
+    const changedBinding = mode === 'wrong device' ? { deviceId: 'a'.repeat(64) } :
+      mode === 'wrong admission' ? { admissionGeneration: 'other-admission' } : {};
+    const data = progressResult({
+      status: mode === 'unverified activity' ? 'inProgress' : mode === 'provisional terminal' ? 'unknown' : 'completed',
+      scope: { ...progressScope, ...changedScope }, ...changedBinding,
+      ...(mode === 'unverified activity' && { activeTurnVerified: false }),
+      ...(mode === 'provisional terminal' && { terminalUnconfirmed: true, provisionalTerminal: 'completed', notices: ['eventMore'] })
+    });
+    if (mode === 'outage' || mode === 'late mismatch') host.setOnline(false);
+    if (mode === 'teardown') host.hide();
+    host.receive({ id: pending.id, result: mode === 'invalid cursor'
+      ? { isError: true, ...controlReply({ state: 'error', error: { code: 'scopeRejected', message: 'Invalid cursor' } }) }
+      : data });
+    await uiTick();
+    assert.equal(latestRequest(host).id, pending.id);
+    assert.equal(host.timerCount(60_000), 0);
+    assert.doesNotMatch(host.nodes.get('status').textContent, /本轮已结束|已完成/);
+    if (mode !== 'teardown') assert.ok(host.nodes.get('lastRead').textContent.includes(before.split(' · ')[0]));
+    if (mode.startsWith('wrong') || mode === 'invalid cursor') assert.equal(host.nodes.get('refresh').disabled, true);
+    if (mode === 'late mismatch') assert.equal(host.nodes.get('refresh').disabled, false);
+    assert.deepEqual(messagesSent(host), []);
+  });
+});
+
+test('R3 stale hint does not turn a registered offer or a claimed result into a send', async t => {
+  const host = await mountProgress(t, recoveryOpening(), chatCapabilities, false, undefined, true);
+  await respondToCard(host, noticeFacts());
+  const arm = latestRequest(host);
+  await respondToCard(host, recoveryArmed(host, arm));
+  host.setOnline(false);
+  host.setFocus(true);
+  const display = latestRequest(host);
+  assert.equal(display.params.name, 'codex_progress_read');
+  assert.equal(display.params.arguments.reportCheck, undefined);
+  await respondToCard(host, noticeFacts({ status: 'completed', resultRequest: 'occupied', reportClaimed: true }));
+  assert.equal(host.nodes.get('status').textContent, '本轮已结束');
+  assert.equal(host.nodes.get('viewResult').hidden, true);
+  assert.equal(host.timerCount(60_000), 0);
+  assert.deepEqual(noticeCalls(host).map(call => call.params.arguments.operation), ['arm']);
+  assert.deepEqual(messagesSent(host), []);
+});
+
+test('progress offline startup checks only a bound opening and does not wake unsupported or invalid reads', async t => {
   const offlineHost = await approvalHost(t, 'https://fixture.invalid', { resource: 'progress' });
   await respondToCard(offlineHost, { ...uiInit, hostCapabilities: chatCapabilities });
   offlineHost.setOnline(false);
   offlineHost.receive(progressNotification(progressResult()));
   await offlineHost.click('refresh');
   await offlineHost.click('messageRefresh');
-  assert.equal(offlineHost.sent.length, 2);
+  assert.equal(offlineHost.sent.length, 3);
+  assert.equal(latestRequest(offlineHost).params.name, 'codex_progress_read');
+  assert.match(offlineHost.nodes.get('lastRead').textContent, /尚无已核实/);
+  await respondToCard(offlineHost, progressResult());
   offlineHost.setOnline(true);
-  assert.equal(offlineHost.sent.length, 2);
+  assert.equal(offlineHost.sent.length, 3);
   assert.equal(offlineHost.nodes.get('refresh').disabled, false);
-  assert.equal(offlineHost.nodes.get('messageRefresh').disabled, true);
-  await refreshProgressCard(offlineHost, {});
   assert.equal(offlineHost.timerCount(60_000), 1);
 
   const unverified = await mountProgress(t, noticeOpening(), chatCapabilities, false, undefined, true);
@@ -6962,8 +8012,19 @@ test('progress offline startup and unsupported or invalid reads cannot wake from
   unverified.setVisibility('visible');
   unverified.setOnline(true);
   await unverified.click('messageRefresh');
-  assert.equal(unverified.sent.length, 3);
+  assert.equal(unverified.sent.length, 4);
+  assert.equal(unverified.nodes.get('messageRefresh').disabled, true);
+  assert.match(unverified.nodes.get('lastRead').textContent, /尚无已核实/);
   assert.equal(noticeCalls(unverified).length, 0);
+
+  const unbound = await approvalHost(t, 'https://fixture.invalid', { resource: 'progress' });
+  await respondToCard(unbound, uiInit);
+  unbound.setOnline(false);
+  unbound.receive(progressNotification(progressResult({ deviceId: undefined, admissionGeneration: undefined })));
+  unbound.setFocus(true);
+  await unbound.click('refresh');
+  assert.equal(unbound.sent.length, 2);
+  assert.equal(unbound.nodes.get('refresh').disabled, true);
 
   for (const response of [{ error: { code: -32601 } }, { error: { code: -32602 } }, { result: {} },
     { result: progressResult({ admissionGeneration: 'retired' }) }]) {

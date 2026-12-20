@@ -1399,9 +1399,9 @@ test('collaboration rules are a scoped local SDK read with the full initializati
   assert.equal(instructions.match(/Before ending each reply,/g)?.length, 1);
   assert.equal(reply.structuredContent.result.rules.match(/Before ending each reply,/g)?.length, 1);
   assert.equal(instructions.split('\n\n').length, 41);
-  assert.equal(Buffer.byteLength(instructions, 'utf8'), 52899);
-  assert.equal(digest, '4b3a38f6a68f489bb5e5ea42f4ecb78ed4f14e8f0695105ff96bd4459e255026');
-  const expected = { epoch: before.epoch, state: 'ok', result: { revision: '33', digest, rules: instructions } };
+  assert.equal(Buffer.byteLength(instructions, 'utf8'), 53931);
+  assert.equal(digest, 'bf055126d291e4a28e86bdbe3272339ba508c888307d504404b53d54ae3fd0d0');
+  const expected = { epoch: before.epoch, state: 'ok', result: { revision: '35', digest, rules: instructions } };
   assert.deepEqual(reply.structuredContent, expected);
   assert.deepEqual(JSON.parse(reply.content[0].text), expected);
   assert.deepEqual((await query({ ...scope, params: {} })).structuredContent, expected);
@@ -1818,6 +1818,7 @@ test('MCP report lookup accepts only a local numbered claim with current native 
   const { tools } = await sdk.client.listTools();
   const query = tools.find(tool => tool.name === 'codex_query');
   assert.equal(query.annotations.readOnlyHint, true);
+  assert.match(query.description, /eligible numbered widget notice with an inaccessible or incomplete opening receipt, see bridge\/report_lookup in localMethods/);
   assert.match(query.description, /codex_query bridge\/report_lookup.*expectedEpoch, expectedDeviceId and only \{reportTaskNumber\}/);
   assert.equal(tools.some(tool => tool.name.includes('report_lookup')), false);
   const status = (await sdk.query({ method: 'bridge/status' })).structuredContent.result;
@@ -2005,7 +2006,9 @@ test('AR01 report registration recovers a lost response without rotating the hol
   await entered.promise;
   try {
     for (const mountId of [arm.mountId, randomUUID()]) {
-      assert.equal((await sdk.report({ ...input, mountId })).structuredContent.reason, 'ownerBusy');
+      const busy = await sdk.report({ ...input, mountId });
+      assert.equal(busy.structuredContent.reason, 'ownerBusy');
+      assert.equal(busy._meta, undefined);
     }
   } finally { unblock.resolve(); }
   const dropped = (await first)._meta['codexBridge/reportLease'];
@@ -2045,7 +2048,9 @@ test('AR01 report remount takes over only the original offer and fences the old 
     const rival = { ...input, mountId: randomUUID() };
     const claim = when === 'after terminal' ? await f.finish(first) : undefined;
     now = old.holdUntil - 1;
-    assert.equal((await sdk.report({ ...mounted, ...await position() })).structuredContent.reason, 'ownerBusy');
+    const busy = await sdk.report({ ...mounted, ...await position() });
+    assert.deepEqual(busy.structuredContent, { version: 1, state: 'suppressed', reason: 'ownerBusy' });
+    assert.deepEqual(busy._meta, when === 'after terminal' ? { 'codexBridge/reportRetryAfterMs': 1 } : undefined);
     assert.equal((await f.check()).state, 'unverified');
     assert.equal((await sdk.open(scope)).structuredContent.report, undefined);
     now++;
@@ -2111,6 +2116,55 @@ test('AR01 report grant verification checks the same permit without granting or 
   assert.equal((await f.check()).state, 'claimed');
 });
 
+test('R5-03A ownerBusy timing follows only the current unoccupied terminal hold', async t => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const f = await reportFixture(t, { projectId: 'fixture', taskKey: 'remount-timing', bindingRevision: 1 });
+  const { sdk, scope, arm } = f;
+  const read = async () => progressPosition((await sdk.read(scope)).structuredContent);
+  const running = await read();
+  const input = { ...arm, ...running, recover: true };
+  const other = { ...input, mountId: randomUUID() };
+  const first = await sdk.report(input);
+  now += 120_000;
+  const fresh = await f.finish(first);
+  const original = { ...other, ...progressPosition(fresh) };
+  const metadata = retryAfterMs => ({ 'codexBridge/reportRetryAfterMs': retryAfterMs });
+  assert.deepEqual((await sdk.report(original))._meta, metadata(30_000));
+  for (const unavailable of [other, { ...original, lease: fresh.lease }]) {
+    const reply = await sdk.report(unavailable);
+    assert.equal(reply.structuredContent.reason, 'ownerBusy');
+    assert.equal(reply._meta, undefined);
+  }
+  const pending = t.mock.method(f.bridge.pending, 'hasOutstanding', () => true);
+  assert.equal((await sdk.report(original))._meta, undefined);
+  pending.mock.restore();
+  f.binding.revision++;
+  assert.equal((await sdk.report(original))._meta, undefined);
+  f.binding.revision--;
+  const renew = async () => sdk.report({ ...input, ...await read(), lease: fresh.lease });
+  assert.equal((await renew()).structuredContent.state, 'armed');
+  now += 30_000;
+  assert.deepEqual((await sdk.report({ ...other, ...await read() }))._meta, metadata(120_000));
+  now += 1_800_000;
+  assert.equal((await renew()).structuredContent.state, 'armed');
+  const stalePosition = await sdk.report(original);
+  assert.equal(stalePosition.structuredContent.reason, 'ownerBusy');
+  assert.equal(stalePosition._meta, undefined);
+
+  const deadline = Number(arm.offer.split('.')[0]);
+  now = deadline - 500;
+  assert.equal((await renew())._meta['codexBridge/reportLease'].holdUntil, deadline);
+  const nearExpiry = { ...other, ...await read() };
+  const busy = await sdk.report(nearExpiry);
+  assert.equal(busy.structuredContent.reason, 'ownerBusy');
+  assert.equal(busy._meta, undefined);
+  now = deadline;
+  const expired = await sdk.report(nearExpiry);
+  assert.equal(expired.structuredContent.reason, 'expired');
+  assert.equal(expired._meta, undefined);
+});
+
 test('AR01-R2 report takeovers distinguish an in-flight claim from a granted or rejected permit', async t => {
   for (const outcome of ['read while checking', 'arm while checking', 'granted', 'offer expired', 'scope changed', 'unknown', 'manual checking']) {
     await t.test(outcome, async t => {
@@ -2151,6 +2205,11 @@ test('AR01-R2 report takeovers distinguish an in-flight claim from a granted or 
       await entered.promise;
       let interim, competing;
       try {
+        if (outcome === 'arm while checking') {
+          const beforeExpiry = await other.report({ ...newOwner, ...progressPosition(await read()) });
+          assert.equal(beforeExpiry.structuredContent.reason, 'ownerBusy');
+          assert.equal(beforeExpiry._meta, undefined);
+        }
         if (outcome !== 'granted') now = hold;
         interim = await read();
         assert.equal((await read()).resultRequest, interim.resultRequest);
@@ -2165,6 +2224,7 @@ test('AR01-R2 report takeovers distinguish an in-flight claim from a granted or 
       }
       const decided = (await oldClaim).structuredContent;
       if (outcome === 'scope changed') f.binding.revision--;
+      assert.equal(competing?._meta, undefined);
       now = hold;
       const canRecover = ['read while checking', 'arm while checking'].includes(outcome);
       const nextRead = await read();
@@ -2888,6 +2948,70 @@ test('progress preserves a verified terminal plan count across a proven historic
   assert.equal(done.planStale, undefined);
   assert.equal(done.reportPrefixVerified, undefined);
   assert.equal(done.reportClaimed, undefined);
+});
+
+test('P2 maximum executor blocker survives signed reads and verified eviction only in the original Turn', async t => {
+  const f = await reportFixture(t);
+  const { bridge, connection, scope, sdk } = f;
+  const steps = Array.from({ length: 16 }, (_, index) => String(index).padStart(2, '0') + '证'.repeat(178));
+  const blockerReason = '等待'.repeat(40);
+  const lines = steps.map((step, index) => index === 1 ? '[!] ' + step + ' | ' + blockerReason :
+    (index === 0 ? '[x] ' : '[ ] ') + step);
+  const report = (text, item = {}, bounds = {}) => connection.emit('notification', { method: 'item/completed',
+    params: { ...scope, ...bounds, item: { type: 'agentMessage', phase: 'commentary', id: randomUUID(), text, ...item } } });
+  const read = async (prior, bounds) => (await sdk.read({ ...scope, ...progressPosition(prior), ...bounds }));
+  const text = ['CB_STEPS_V1', ...lines].join('\n') + '\n';
+  const expected = { step: steps[1], status: 'inProgress', blocked: true, blockerReason };
+  const opening = f.initial.structuredContent;
+  report('CB_STEPS_V1\n[!] Check | private-test-secret');
+  report(text, { phase: 'final_answer' });
+  const rejected = (await read(opening)).structuredContent;
+  assert.equal(rejected.reportedSteps, undefined);
+  assert.doesNotMatch(JSON.stringify(rejected), /private-test-secret|REDACTED/);
+  report(text);
+  const first = (await read(rejected)).structuredContent;
+  assert.equal(first.reportedSteps.length, 16);
+  assert.deepEqual(first.reportedSteps[1], expected);
+  assert.deepEqual(first.notices, []);
+  assert.ok(first.cursor && first.continuation && first.continuation.length <= 16 * 1024);
+  assert.deepEqual((await read(first)).structuredContent.reportedSteps, first.reportedSteps);
+  assert.equal((await read(first, { turnId: 'other-turn' })).isError, true);
+  rollReportWindow(f);
+  const proven = (await sdk.read(scope)).structuredContent;
+  assert.deepEqual(proven.notices, ['gap']);
+  assert.equal(proven.stepsRecovered, true);
+  assert.deepEqual(proven.reportedSteps, first.reportedSteps);
+  report(text, { truncated: true });
+  const stale = (await read(proven)).structuredContent;
+  assert.equal(stale.planStale, true);
+  assert.equal((await read(stale)).structuredContent.planStale, true);
+
+  // A complete newer report supersedes the uncertainty, and has its own fresh sequence.
+  report(text);
+  const fresh = (await read(stale)).structuredContent;
+  assert.equal(fresh.planStale, undefined);
+  assert.ok(fresh.stepSequence > first.stepSequence);
+  rollReportWindow(f);
+  const recovered = (await sdk.read(scope)).structuredContent;
+  assert.deepEqual(recovered.notices, ['gap']);
+  // A known truncated item prevents independent prefix verification, even after eviction.
+  assert.equal(recovered.stepsRecovered, undefined);
+  assert.equal(recovered.planStale, true);
+
+  report('CB_STEPS_V1\n' + steps.map(step => '[x] ' + step).join('\n'));
+  report(text, {}, { turnId: 'other-turn' });
+  const replacement = (await read(recovered)).structuredContent;
+  assert.equal(replacement.reportedSteps.length, 16);
+  assert.ok(replacement.reportedSteps.every(step => step.status === 'completed' && !step.blocked && !step.blockerReason));
+  const plan = [];
+  connection.emit('notification', { method: 'turn/plan/updated', params: { ...scope, plan } });
+  report(text);
+  const native = (await read(replacement)).structuredContent;
+  assert.deepEqual(native.plan, []);
+  assert.equal(native.reportedSteps, undefined);
+  assert.equal(native.reportClaimed, undefined);
+  assert.equal((await bridge.receive({ epoch: scope.epoch, threadId: scope.threadId, waitMs: 0, detail: 'key' }))
+    .messages.some(entry => entry.message.params.item?.text === text && !entry.truncated), true);
 });
 
 test('report prefix eviction preserves one successful grant and an explicit gap stops even an earlier offer', async t => {
@@ -5050,6 +5174,249 @@ test('historical prefix eviction by a successor keeps the original terminal list
   assert.equal(bridge.events.lastSequence(threadId) > 256, true);
 });
 
+test('R4-02 recovers only the last executor report after the successor evicts the original events', async t => {
+  const { bridge, connection, scope: saved, call, page, reads, read } = await historicalCard(t);
+  const { threadId } = saved;
+  const { scope } = (await call('turn/start', { threadId, input: turnInput })).card;
+  const { turnId } = scope;
+  const early = 'CB_STEPS_V1\n[>] Check\n[ ] Review\n[ ] Verify';
+  const final = 'CB_STEPS_V1\n[x] Check\n[x] Review\n[x] Verify';
+  const report = text => connection.emit('notification', { method: 'item/completed', params: {
+    ...scope, item: { id: text === early ? 'early' : 'last', type: 'agentMessage', phase: 'commentary', text }
+  } });
+  report(early);
+  const opening = (await read(scope)).structuredContent;
+  report(final);
+  connection.complete(threadId, turnId);
+  const liveTerminal = (await read({ ...scope, ...progressPosition(opening) })).structuredContent;
+  assert.equal(opening.status, 'inProgress');
+  assert.equal(liveTerminal.status, 'completed');
+  assert.ok(liveTerminal.stepSequence > opening.stepSequence);
+  assert.equal(liveTerminal.lastExecutorReport, undefined);
+
+  const { scope: next } = (await call('turn/start', { threadId, input: turnInput })).card;
+  connection.emit('notification', { method: 'turn/plan/updated', params: {
+    ...next, plan: [{ step: 'Successor', status: 'inProgress' }]
+  } });
+  rollReportWindow({ connection, scope: next });
+  connection.complete(threadId, next.turnId);
+  connection.threads.get(threadId).turns.unshift({ id: next.turnId, status: 'completed', items: [] },
+    { id: turnId, status: 'completed', items: [] });
+  const item = (id, phase, text, completedAtMs) => ({ turnId, completedAtMs,
+    item: { id, type: 'agentMessage', phase, text } });
+  const head = [item('answer', 'final_answer', 'Done', 30), item('last', 'commentary', final, 20),
+    item('early', 'commentary', early, 10)];
+  page.data = head;
+  page.nextCursor = 'older';
+  let historical;
+  for (const position of [opening, undefined, liveTerminal]) {
+    const count = reads.length;
+    const facts = (await read({ ...scope, ...(position && progressPosition(position)) })).structuredContent;
+    assert.deepEqual(reads.slice(count), [{ threadId, turnId, sortDirection: 'desc', limit: 8 }]);
+    assert.equal(facts.status, 'completed');
+    assert.deepEqual(facts.notices, ['gap']);
+    assert.equal(facts.planStale, true);
+    assert.equal(facts.stepSequence, position?.stepSequence);
+    assert.deepEqual(facts.reportedSteps, position?.reportedSteps);
+    assert.equal(facts.resultRequest, 'unavailable');
+    assert.deepEqual(facts.lastExecutorReport, ['Check', 'Review', 'Verify'].map(step => ({ step, status: 'completed' })));
+    for (const key of ['historicalReportedSteps', 'historyGapExcluded', 'stepsRecovered', 'reportPrefixVerified',
+      'reportPending', 'reportClaimed', 'report', 'activeTurnVerified', 'verification']) assert.equal(facts[key], undefined, key);
+    historical ??= facts;
+  }
+
+  const changes = [
+    ['malformed newer report', [item('bad', 'commentary', final + '\nexplanation', 40), ...head]],
+    ['over-limit newer report', [item('big', 'commentary', 'CB_STEPS_V1\n' + '[x] Check\n'.repeat(17), 40), ...head]],
+    ['wrong Turn', [{ ...head[1], turnId: next.turnId }, ...head.slice(2)]],
+    ['out of order', [head[0], head[2], head[1]]],
+    ['ambiguous ties', [head[0], head[1], { ...head[2], completedAtMs: 20 }]],
+    ['truncated entry', [head[0], { ...head[1], truncated: true }, head[2]]],
+    ['truncated newer item', [{ ...head[0], item: { ...head[0].item, truncated: true } }, ...head.slice(1)]]
+  ];
+  const checkpoint = continuation => {
+    const { expires, ...data } = JSON.parse(Buffer.from(continuation.split('.')[0], 'base64url'));
+    return data;
+  };
+  assert.doesNotMatch(JSON.stringify(checkpoint(historical.continuation)), /lastExecutorReport/);
+  for (const [reason, data] of changes) {
+    page.data = data;
+    const facts = (await read({ ...scope, ...progressPosition(opening) })).structuredContent;
+    const { lastExecutorReport, continuation, ...same } = historical;
+    const { continuation: nextContinuation, ...actual } = facts;
+    assert.deepEqual(actual, same, reason);
+    assert.deepEqual(checkpoint(nextContinuation), checkpoint(continuation), reason);
+  }
+  page.data = head;
+  page.truncated = true;
+  assert.equal((await read(scope)).structuredContent.lastExecutorReport, undefined);
+  delete page.truncated;
+  for (const mismatch of [{ epoch: 'old-epoch' }, { expectedDeviceId: 'b'.repeat(64) },
+    { expectedAdmissionGeneration: 'old-admission' }, { turnId: next.turnId },
+    { task: { projectId: 'fixture', taskKey: 'unproved', bindingRevision: 1 } }]) {
+    assert.equal((await read({ ...scope, ...mismatch, ...progressPosition(opening) })).structuredContent.lastExecutorReport, undefined);
+  }
+  const reportCheck = { version: 1, ref: randomUUID() };
+  const checked = (await read({ ...scope, ...progressPosition(opening), reportCheck })).structuredContent;
+  assert.deepEqual(checked.reportCheck, { ...reportCheck, state: 'unverified' });
+  assert.equal(checked.resultRequest, 'unavailable');
+  assert.deepEqual(checked.lastExecutorReport, historical.lastExecutorReport);
+
+  const request = connection.request.bind(connection);
+  connection.request = (method, params, ...args) => {
+    const reply = request(method, params, ...args);
+    if (method === 'thread/items/list') connection.emit('notification', { method: 'item/agentMessage/delta',
+      params: { ...next, itemId: 'late', delta: 'x' } });
+    return reply;
+  };
+  assert.equal((await read({ ...scope, ...progressPosition(opening) })).structuredContent.lastExecutorReport, undefined);
+  connection.request = request;
+
+  const turn = connection.threads.get(threadId).turns.find(row => row.id === turnId);
+  for (const status of ['failed', 'interrupted', 'inProgress']) {
+    turn.status = status;
+    const facts = (await read(scope)).structuredContent;
+    assert.equal(facts.lastExecutorReport, undefined, status);
+  }
+  turn.status = 'completed';
+  for (const plan of [[], Array.from({ length: 17 }, (_, i) => ({ step: 'Native ' + i, status: 'pending' }))]) {
+    bridge.events.append({ method: 'turn/plan/updated', params: { ...scope, plan } });
+    const facts = (await read({ ...scope, ...progressPosition(historical) })).structuredContent;
+    assert.equal(facts.lastExecutorReport, undefined);
+    assert.deepEqual(facts.plan, plan.slice(0, 16));
+    assert.equal(facts.planPartial, plan.length > 16);
+  }
+  assert.deepEqual(connection.sent, []);
+  assert.equal(connection.history.filter(row => row.method === 'turn/start').length, 2);
+  assert.equal(bridge.events.lastSequence(threadId) > 256, true);
+});
+
+for (const mode of ['ordinary', 'resumed', 'explicit only', 'explicit retained', 'explicit evicted']) {
+  test('R4-02 signed historical card reads distinguish window eviction from ' + mode, async t => {
+    const nativeProtocol = releaseProtocol();
+    nativeProtocol.events.push('item/agentMessage/delta');
+    const deviceId = 'a'.repeat(64);
+    const { bridge, connection, a, call, start } = await fixture(t, { nativeProtocol, deviceId });
+    let threadId;
+    if (mode === 'resumed') {
+      threadId = 'saved';
+      connection.threads.set(threadId, { id: threadId, cwd: a, ephemeral: false, status: { type: 'idle' } });
+      assert.equal((await call('thread/resume', { threadId })).state, 'ok');
+    } else threadId = await start(a);
+    const { open, read, report } = await progressSdk(t, bridge, undefined, undefined, undefined, true);
+    const { scope } = (await call('turn/start', { threadId, input: turnInput })).card;
+    const offer = (await open({ ...scope, autoReport: { version: 1 } }))._meta['codexBridge/reportOffer'];
+    const { turnId, epoch } = scope;
+    const checklist = (id, text) => ({ id, type: 'agentMessage', phase: 'commentary', text });
+    const early = checklist('early', 'CB_STEPS_V1\n[>] Check\n[ ] Review\n[ ] Verify');
+    const latest = checklist('latest', 'CB_STEPS_V1\n[x] Check\n[x] Review\n[x] Verify');
+    const command = { id: 'failed-command', type: 'commandExecution', status: 'failed', exitCode: 7 };
+    const answer = { id: 'answer', type: 'agentMessage', phase: 'final_answer', text: 'Done' };
+    const notify = item => connection.emit('notification', { method: 'item/completed', params: { threadId, turnId, item } });
+    const markGap = () => bridge.events.append({ source: 'bridge', method: 'bridge/eventGap',
+      params: { threadId, turnId } }, { gap: true });
+    notify(early);
+    if (mode === 'explicit only' || mode === 'explicit evicted') markGap();
+    notify(command);
+    notify(latest);
+    connection.complete(threadId, turnId);
+    const { scope: next } = (await call('turn/start', { threadId, input: turnInput })).card;
+    if (mode !== 'explicit only') rollReportWindow({ connection, scope: next });
+    if (mode === 'explicit retained') markGap();
+    connection.complete(threadId, next.turnId);
+    connection.threads.get(threadId).turns = [{ id: next.turnId, status: 'completed', items: [] },
+      { id: turnId, status: 'completed', durationMs: 3210, items: [] }];
+    const eventPage = bridge.events.read({ threadId, epoch });
+    assert.equal(eventPage.windowGap, mode !== 'explicit only');
+    assert.equal(eventPage.messages.some(({ message }) => message.method === 'bridge/eventGap'),
+      mode === 'explicit only' || mode === 'explicit retained');
+    assert.equal(eventPage.gap, true);
+    let itemsReads = 0;
+    const nativeRequest = connection.request.bind(connection);
+    t.mock.method(connection, 'request', (method, params, ...rest) => {
+      if (method !== 'thread/items/list') return nativeRequest(method, params, ...rest);
+      assert.deepEqual(params, { threadId, turnId, limit: 8, sortDirection: 'desc' });
+      itemsReads++;
+      const data = [answer, latest, command, early].map((item, index) => ({ turnId, item, completedAtMs: 40 - index * 10 }));
+      return { promise: Promise.resolve({ result: { data, nextCursor: null } }) };
+    });
+    async function snapshot(request) {
+      const before = itemsReads;
+      const reply = await request();
+      const facts = reply.structuredContent;
+      assert.equal(reply.isError ?? false, false);
+      assert.equal(itemsReads - before, 1);
+      assert.ok(facts.cursor && facts.continuation);
+      assert.deepEqual(facts.scope, { epoch, threadId, turnId });
+      assert.equal(facts.state, 'ready');
+      assert.equal(facts.status, 'completed');
+      assert.equal(facts.resultRequest, 'unavailable');
+      for (const key of ['plan', 'terminalUnconfirmed', 'historicalReportedSteps', 'stepsRecovered', 'activeTurnVerified',
+        'report', 'reportClaimed', 'reportPrefixVerified', 'reportPending']) assert.equal(facts[key], undefined, key);
+      return facts;
+    }
+    const opened = await snapshot(() => open({ ...scope, autoReport: { version: 1 } }));
+    const initial = await snapshot(() => read({ ...scope, ...progressPosition(opened) }));
+    const refreshed = await snapshot(() => read({ ...scope, ...progressPosition(initial) }));
+    const expected = mode.startsWith('explicit') ? undefined :
+      ['Check', 'Review', 'Verify'].map(step => ({ step, status: 'completed' }));
+    for (const facts of [opened, initial, refreshed]) {
+      if (expected) {
+        assert.equal(facts.durationMs, 3210);
+        assert.equal(facts.durationSource, 'native');
+      }
+    }
+    assert.deepEqual([opened, initial, refreshed].map(facts => facts.lastExecutorReport), Array(3).fill(expected));
+    if (mode === 'explicit only') assert.deepEqual(opened.verification, { exitCode: 7, prior: true });
+    if (expected) {
+      assert.deepEqual(opened.notices, ['gap']);
+      const continuedNotices = mode === 'resumed' ? ['gap'] : [];
+      assert.deepEqual(initial.notices, continuedNotices);
+      assert.deepEqual(refreshed.notices, continuedNotices);
+      for (const facts of [opened, initial, refreshed]) {
+        assert.equal(facts.planStale, true);
+        assert.equal(facts.verification, undefined);
+      }
+      const position = progressPosition(refreshed);
+      const reportCheck = { version: 1, ref: randomUUID() };
+      const checked = await snapshot(() => read({ ...scope, ...position, reportCheck }));
+      assert.deepEqual(checked.reportCheck, { ...reportCheck, state: 'unverified' });
+      const manual = (await report({ ...scope, ...position, version: 1, operation: 'manual',
+        terminal: 'completed', mountId: randomUUID(), attemptId: randomUUID() })).structuredContent;
+      assert.deepEqual(manual, { version: 1, state: 'suppressed', reason: 'unverifiedTerminal' });
+      const automatic = (await report({ ...scope, ...position, ...offer, operation: 'arm',
+        mountId: randomUUID(), recover: true })).structuredContent;
+      assert.deepEqual(automatic, { version: 1, state: 'suppressed', reason: 'notEligible' });
+    }
+    if (mode === 'ordinary') {
+      const position = progressPosition(refreshed);
+      const { history } = JSON.parse(Buffer.from(position.continuation.split('.')[0], 'base64url'));
+      assert.equal(history.terminal.windowLoss, undefined);
+      assert.equal(history.lastReportWindowGap, true);
+      assert.equal(history.lastExecutorReport, undefined);
+      for (const mismatch of [{ epoch: 'stale' }, { expectedDeviceId: 'b'.repeat(64) },
+        { expectedAdmissionGeneration: 'replaced' }, { threadId: 'other-thread' }, { turnId: next.turnId },
+        { cursor: 'mismatched-cursor' }]) {
+        const before = itemsReads;
+        assert.equal((await read({ ...scope, ...position, ...mismatch })).structuredContent.error.code, 'scopeRejected');
+        assert.equal(itemsReads, before);
+      }
+      const unbound = await read({ ...scope, ...position, task: { projectId: 'fixture', taskKey: 'unknown', bindingRevision: 1 } });
+      assert.equal(unbound.structuredContent.lastExecutorReport, undefined);
+      const pending = t.mock.method(bridge.pending, 'hasOutstanding', () => true);
+      assert.equal((await read({ ...scope, ...position })).structuredContent.lastExecutorReport, undefined);
+      pending.mock.restore();
+      bridge.events.append({ method: 'turn/plan/updated', params: { threadId, turnId,
+        plan: [{ step: 'x'.repeat(140_000), status: 'completed' }] } });
+      const truncated = (await read({ ...scope, ...position })).structuredContent;
+      assert.equal(truncated.planTruncated, true);
+      assert.equal(truncated.lastExecutorReport, undefined);
+    }
+    assert.deepEqual(connection.sent, []);
+    assert.equal(connection.history.filter(({ method }) => method === 'turn/start').length, 2);
+  });
+}
+
 test('historical prefix eviction cannot bypass uncertain evidence, native priority or incomplete reads', async t => {
   for (const problem of ['clear', 'truncated', 'explicit', 'unknown', 'unread', 'order', 'missing', 'partial', 'conflict', 'duplicate', 'active']) {
     const { bridge, connection, scope, page, old, latest, read } = await historicalCard(t);
@@ -5153,6 +5520,25 @@ test('historical executor steps use only the latest scoped report on re-admissio
     assert.equal((await call('thread/resume', { threadId: scope.threadId })).state, 'ok');
     assert.equal((await read(scope)).isError, true);
   }
+});
+
+test('P2 historical executor blockers remain history and disappear when the latest report clears them', async t => {
+  const { scope, read, page, latest, entry } = await historicalCard(t, 'interrupted');
+  const blocker = 'CB_STEPS_V1\n[x] Inspect\n[!] Verify | Waiting for CI';
+  latest.item.text = blocker;
+  const load = async () => (await read(scope)).structuredContent;
+  const history = await load();
+  assert.equal(history.status, 'interrupted');
+  assert.deepEqual(history.historicalReportedSteps[1], { step: 'Verify', status: 'inProgress', blocked: true, blockerReason: 'Waiting for CI' });
+  assert.equal(history.reportedSteps, undefined);
+  assert.equal(history.stepSequence, undefined);
+  assert.equal(history.report, undefined);
+  page.data.unshift(entry(40, { phase: 'final_answer', text: blocker }));
+  assert.deepEqual((await load()).historicalReportedSteps, history.historicalReportedSteps);
+  page.data.unshift(entry(50, { text: 'CB_STEPS_V1\n[x] Inspect\n[ ] Verify' }));
+  assert.deepEqual((await load()).historicalReportedSteps[1], { step: 'Verify', status: 'pending' });
+  page.data.unshift(entry(60, { text: blocker, truncated: true }));
+  assert.equal((await load()).historicalReportedSteps, undefined);
 });
 
 test('historical executor reads reject earlier Bridge credentials, uncertain order and concurrent changes', async t => {

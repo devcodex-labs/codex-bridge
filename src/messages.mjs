@@ -330,6 +330,11 @@ export class ThreadEvents {
     if (!t?.admitted) return;
     this.#delete(id);
   }
+  // A recorded gap still disqualifies display recovery after its marker is evicted.
+  hasOnlyWindowLoss(id) {
+    const t = this.#threads.get(id);
+    return !!t?.admitted && t.lost && !t.gapAt && !t.unknownPrefix;
+  }
   // Only a display read can use this exclusion. Never forget an affected Turn
   // to make room for another one. Unknown loss or overflow disables the proof.
   unrelatedHistoryPrefix(id, turnId) {

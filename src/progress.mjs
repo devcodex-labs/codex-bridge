@@ -9,6 +9,9 @@ const itemStatuses = new Set(['inProgress', 'completed', 'failed', 'declined']);
 const planStatuses = new Set(['pending', 'inProgress', 'completed']);
 export const progressStepLimit = 16;
 const stepNameLimit = 180;
+const blockerReasonLimit = 80;
+const safeStepText = (text, limit) => text.length <= limit && !text.endsWith(' ') &&
+  /^[\p{L}\p{N}][\p{L}\p{N} ._(),，。、“”（）-]*$/u.test(text);
 const activeItemLimit = 8;
 const own = (value, key) => Object.hasOwn(value, key);
 const clip = (value, limit) => value.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/gu, '').slice(0, limit);
@@ -40,10 +43,18 @@ function reportedSnapshot(item) {
   if (!lines.length) return;
   const overLimit = lines.length > progressStepLimit;
   const reportedSteps = [];
+  let hasBlocker = false;
   for (const line of lines) {
-    const match = /^\[([x> ])\] ([\p{L}\p{N}][\p{L}\p{N} ._(),，。、“”（）-]*)$/u.exec(line);
-    if (!match || match[2].length > stepNameLimit || match[2].endsWith(' ')) return;
-    if (!overLimit) reportedSteps.push({ step: match[2], status: match[1] === 'x' ? 'completed' : match[1] === '>' ? 'inProgress' : 'pending' });
+    const match = /^\[([x> !])\] (.+)$/u.exec(line);
+    if (!match) return;
+    const [, marker, label] = match;
+    const blocked = marker === '!';
+    const [step, blockerReason, extra] = blocked ? label.split(' | ') : [label];
+    if (!safeStepText(step, stepNameLimit) || (blocked &&
+        (hasBlocker || extra !== undefined || blockerReason === undefined || !safeStepText(blockerReason, blockerReasonLimit)))) return;
+    hasBlocker ||= blocked;
+    const status = marker === 'x' ? 'completed' : marker === ' ' ? 'pending' : 'inProgress';
+    if (!overLimit) reportedSteps.push({ step, status, ...(blocked && { blocked, blockerReason }) });
   }
   // Recognize a whole over-limit update without projecting any of its rows.
   return overLimit ? { reportedStepsOverLimit: true } : { reportedSteps };
@@ -69,7 +80,7 @@ function applySteps(view, snapshot, sequence) {
 // Keep internal history and diagnostics out of the model-facing progress payload.
 export function progressFacts(view) {
   const facts = {};
-  for (const key of ['state', 'scope', 'status', 'pendingApprovals', 'waiting', 'waitingResponding', 'plan', 'reportedSteps', 'reportedStepsOverLimit', 'historicalReportedSteps', 'historyGapExcluded',
+  for (const key of ['state', 'scope', 'status', 'pendingApprovals', 'waiting', 'waitingResponding', 'plan', 'reportedSteps', 'reportedStepsOverLimit', 'historicalReportedSteps', 'historyGapExcluded', 'lastExecutorReport',
     'deviceId', 'admissionGeneration', 'activeTurnVerified', 'pageRequest', 'reportPrefixVerified', 'task', 'overall',
     'stepSequence', 'stepsRecovered', 'planTruncated', 'planStale', 'planPartial', 'activity', 'verification', 'cursor', 'continuation',
     'nativeError', 'nativeErrorDetails', 'terminalUnconfirmed', 'resultRequest', 'reportPending']) {
@@ -305,7 +316,14 @@ function eventEvidence(page, scope, view, notices, activity, { itemKey, nativeBe
       return;
     }
     const snapshot = stepSnapshot(entry.message);
-    if (!snapshot) return;
+    if (!snapshot) {
+      const { params } = entry.message;
+      const item = params.item;
+      if ((params.truncated || item?.truncated) && item?.type === 'agentMessage' && item.phase === 'commentary' &&
+          item.delivery !== 'async' && item.text?.startsWith?.('CB_STEPS_V1\n') &&
+          view.reportedSteps?.some(step => step.blocked)) planUncertain = true;
+      return;
+    }
     applySteps(view, snapshot, entry.sequence);
     const afterGap = page.windowGap === true && time(page.window?.first) && entry.sequence >= page.window.first;
     if (!snapshot.planPartial && !snapshot.reportedStepsOverLimit && (!windowGap || afterGap)) planUncertain = false;
@@ -477,7 +495,7 @@ async function historyResult({ threadId, turnId }, { query, supports }, notices,
   const receipt = await query(method, params, 1);
   const page = historyPage(receipt, notices);
   if (!page) return;
-  if (latestFirst && params.sortDirection === 'desc' && !params.cursor) inspect?.(page.data);
+  if (latestFirst && params.sortDirection === 'desc' && !params.cursor) inspect?.(page.data, params);
   const entries = latestFirst ? page.data : page.data.slice().reverse();
   for (const entry of entries) {
     if (entry.turnId !== turnId) continue;
@@ -485,6 +503,26 @@ async function historyResult({ threadId, turnId }, { query, supports }, notices,
     if (result) return result;
   }
   if (page.nextCursor) notices.add('historyMore');
+}
+
+function lastExecutorReport(entries, turnId) {
+  if (entries.length > 8) return;
+  const ids = new Set();
+  let newer = Infinity;
+  let sawReport = false;
+  for (const entry of entries) {
+    const item = entry?.item;
+    if (entry?.turnId !== turnId || entry.truncated || !item || item.truncated || item.type === 'plan' ||
+        typeof item.id !== 'string' || !item.id || ids.has(item.id) ||
+        !time(entry.completedAtMs) || entry.completedAtMs > newer ||
+        (entry.startedAtMs != null && (!time(entry.startedAtMs) || entry.startedAtMs > entry.completedAtMs)) ||
+        item.status === 'inProgress' || (!sawReport && ['failed', 'declined', 'interrupted'].includes(item.status))) return;
+    ids.add(item.id);
+    newer = entry.completedAtMs;
+    if (item.type === 'agentMessage' && item.phase === 'commentary' && item.delivery !== 'async' &&
+        item.text?.includes?.('CB_STEPS_V1')) sawReport = true;
+  }
+  return historicalEvidence(entries, turnId, 'completed')?.historicalReportedSteps;
 }
 
 // A bounded projection of the existing event window and history. It owns no Turn or cursor storage.
@@ -526,6 +564,7 @@ export async function readProgress(scope, cursor, reads, resume) {
   let historyGap = resume?.historyGap === true;
   let planUncertain = resume?.planUncertain === true;
   let windowLoss = resume?.terminal?.windowLoss === true;
+  let lastReportWindowGap = resume?.lastReportWindowGap === true;
   const cursors = new Set([eventCursor]);
   let checkedLateCompletion = false;
   // A gap is lost or truncated evidence. hasMore is a bounded unread suffix.
@@ -534,6 +573,7 @@ export async function readProgress(scope, cursor, reads, resume) {
     // Restore evicted steps only as history. Never advance the event cursor or verify a Turn from them.
     if (page.windowGap) {
       windowLoss = true;
+      lastReportWindowGap = true;
       const retained = reads.retainedSteps?.();
       if (retained && retained.sequence < page.window?.first) applySteps(view, retained.snapshot, retained.sequence);
     }
@@ -627,8 +667,24 @@ export async function readProgress(scope, cursor, reads, resume) {
         view.historical = { historicalReportedSteps: evidence.historicalReportedSteps };
       }
     } : undefined;
+  // Reuse the existing item read. The native terminal observation is independent
+  // of this report, and no part of this report goes into the checkpoint.
+  const onlyWindowNotices = () => !notices.size || (notices.size === 1 && notices.has('gap'));
+  const inspectLastReport = reads.lastReportHistory && lastReportWindowGap && verified && view.status === 'completed' &&
+    !view.nativeError && !page.hasMore && !terminalGap && !historyGap && !view.plan &&
+    !view.planPartial && !view.planTruncated && !view.reportedStepsOverLimit &&
+    onlyWindowNotices();
+  let lastReport;
   if (!pending && (resume?.method === items || (terminal.has(view.status) && (!view.result || inspect)))) {
-    const result = await historyResult(scope, history, notices, resume?.method === items ? resume : undefined, inspect);
+    const inspectItems = inspectLastReport ? (entries, params) => {
+      inspect?.(entries);
+      if (params.threadId === threadId && params.turnId === turnId && params.limit === 8) {
+        const steps = lastExecutorReport(entries, turnId);
+        const newerReport = view.reportedSteps && view.stepSequence !== resume?.stepSequence;
+        if (!newerReport || JSON.stringify(steps) === JSON.stringify(view.reportedSteps)) lastReport = steps;
+      }
+    } : inspect;
+    const result = await historyResult(scope, history, notices, resume?.method === items ? resume : undefined, inspectItems);
     view.result ??= result;
   }
   if (candidate && windowLoss && !view.historical) {
@@ -671,6 +727,8 @@ export async function readProgress(scope, cursor, reads, resume) {
       durationSource: view.durationSource, error: view.nativeError === true, ...(inspectHistory && { inspectHistory: true }),
       ...(reads.historySteps && windowLoss && { windowLoss: true }) };
     else if (view.nativeError === true && !view.nativeErrorDetails) checkpoint.nativeError = true;
+    // Only the display recheck uses this witness. Do not restore the general gap.
+    if (inspectLastReport) checkpoint.lastReportWindowGap = true;
     if (notices.has('conflictingDuration')) checkpoint.durationConflict = true;
     if (view.plan) Object.assign(checkpoint, { plan: view.plan, planPartial: view.planPartial, planUncertain });
     else if (view.reportedSteps) Object.assign(checkpoint, { reportedSteps: view.reportedSteps, planUncertain });
@@ -729,5 +787,7 @@ export async function readProgress(scope, cursor, reads, resume) {
     view.lastObservedActivity = lastObservedActivity;
   } else if (lastObservedActivity) view.activity = lastObservedActivity;
   else if (view.waiting) delete view.activity;
-  return { ...view, ...(provisional && { terminalUnconfirmed: true }), notices: [...notices] };
+  return { ...view, ...(provisional && { terminalUnconfirmed: true }),
+    ...(lastReport && !pendingHere.length && onlyWindowNotices() && { lastReport }),
+    notices: [...notices] };
 }

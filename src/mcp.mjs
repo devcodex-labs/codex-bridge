@@ -95,7 +95,7 @@ const tools = [
   ['codex_query', 'query', true,
     toolIntro + ' First call bridge/status for the current epoch and configured tempArtifactsDir root. ' +
     'Check localMethods for rules. Send current expectedEpoch and, if available, expectedDeviceId. Omit params or pass {}. If unlisted report the limit and use existing guidance. ' +
-    'For an eligible numbered widget notice missing its opening receipt, see ' + reportLookupMethod + ' in localMethods and follow the automatic report rules. ' +
+    'For an eligible numbered widget notice with an inaccessible or incomplete opening receipt, see ' + reportLookupMethod + ' in localMethods and follow the automatic report rules. ' +
     connectionScope + ' Read native scoped state. ' +
     modelCatalog + ' ' +
     'For a Plan or Default check required by the user’s workflow, use collaborationMode/list with empty params if advertised by bridge/status. ' +
@@ -329,9 +329,10 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
             args.attemptId === args.mountId || (args.retry && args.retry.attemptId === args.attemptId)) {
           throw new BridgeRequestError('Invalid progress report operation');
         }
-        const { lease, holdUntil, timing, retryToken, ...result } = await bridge.progressReport(input.data, reportStores);
+        const { lease, holdUntil, timing, retryToken, retryAfterMs, ...result } = await bridge.progressReport(input.data, reportStores);
         return { ...envelope(result), ...(lease && { _meta: { 'codexBridge/reportLease': { ...result, lease, ...(holdUntil && { holdUntil }) },
           ...(timing && { 'codexBridge/reportTiming': timing }) } }),
+          ...(retryAfterMs !== undefined && { _meta: { 'codexBridge/reportRetryAfterMs': retryAfterMs } }),
           ...(retryToken && { _meta: { 'codexBridge/resultRetry': {
             version: result.version, mountId: result.mountId, attemptId: result.attemptId, token: retryToken
           } } }) };

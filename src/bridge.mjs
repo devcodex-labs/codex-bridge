@@ -1629,7 +1629,35 @@ export class Bridge {
         ? 'ownerBusy' : 'alreadyArmed');
       if (r.state === 'armed') {
         if (!args.recover || !r.holdUntil || !sameOffer(r) || r.retired?.has(mountId)) return suppress('alreadyArmed');
-        if (r.mountId !== mountId && Date.now() < r.holdUntil) return suppress('ownerBusy');
+        if (r.mountId !== mountId && Date.now() < r.holdUntil) {
+          const busy = suppress('ownerBusy');
+          // Only a verified terminal contender can use a hold deadline to
+          // advance a read. A reservation or checking claim has no such deadline.
+          if (args.lease || r.holdUntil >= expires || !this.#reportTerminal(t, r)) return busy;
+          const readPosition = () => this.#progressContinuations.open(args.continuation, context.scope, args.cursor);
+          let position;
+          try {
+            position = readPosition();
+            if (!position?.eventCursor || position.taskTag !== context.tag || position.terminal?.status !== r.terminal ||
+                position.reportUnread || position.provisional || position.conflict || position.nativeError ||
+                position.durationConflict || position.rpcId ||
+                (r.terminal === 'completed' && (position.terminal.error || position.nativeErrorDetails))) return busy;
+            if (task) {
+              if (!await reportTaskMatches(args, t.cwd, stores) || !readPosition()) return busy;
+              this.#reportScope(args, t);
+            }
+          } catch (error) {
+            if (error instanceof BridgeRequestError && error.code === 'scopeRejected') return busy;
+            throw error;
+          }
+          if (!this.#reportTerminal(t, r) || t.report !== r || t.resultTurn !== resultTurn ||
+              r.state !== 'armed' || r.registration || resultTurn.permit || r.mountId === mountId ||
+              r.retired?.has(mountId) || !sameOffer(r) || r.holdUntil >= expires ||
+              this.#reportPending(threadId) || this.events.reportPrefix(threadId, turnId) === 'unknown' ||
+              !this.#reportAtTail(args, position)) return busy;
+          const retryAfterMs = r.holdUntil - Date.now();
+          return retryAfterMs > 0 && retryAfterMs <= reportHoldMs ? { ...busy, retryAfterMs } : busy;
+        }
       }
       if (args.lease && (r.state !== 'armed' || r.mountId !== mountId ||
           !timingSafeEqual(r.digest, leaseHash(args.lease)))) throw scopeError('Invalid report owner');
@@ -1782,8 +1810,13 @@ export class Bridge {
     const completedSteps = () => admission.stepReceipt === turnId && admission.completedTurn === turnId &&
       !admission.active && !admission.starting && admission.steps?.turnId !== turnId &&
       this.events.completedStepWindow(threadId, turnId);
+    const historicalReportScope = () => this.deviceId && reportRequest?.args.expectedDeviceId === this.deviceId &&
+      args.expectedAdmissionGeneration === admission.generation && eligible() && tag === taskTag && (!link || task) &&
+      this.events.hasOnlyWindowLoss(threadId) &&
+      !admission.starting && admission.active !== turnId && admission.report?.turnId !== turnId &&
+      admission.resultTurn?.turnId !== turnId && !this.#reportPending(threadId);
     let eventTail, eventFirst;
-    const { lastObservedActivity, historical, stepsOnly, ...view } = await readProgress(scope, args.cursor, {
+    const { lastObservedActivity, historical, stepsOnly, lastReport, ...view } = await readProgress(scope, args.cursor, {
       receive: async options => {
         const page = await this.receive(options, { progressDisplay: true });
         eventTail = page.window?.last;
@@ -1802,6 +1835,7 @@ export class Bridge {
       isolated: () => { checkBinding(); return !!admission.isolation; },
       historySteps: admission.resumed && this.deviceId && args.expectedAdmissionGeneration === admission.generation &&
         eligible() && tag === taskTag && (!link || !!task),
+      lastReportHistory: historicalReportScope(),
       completedSteps,
       unrelatedPrefix: () => this.events.unrelatedHistoryPrefix(threadId, turnId),
       retainedSteps: () => admission.steps?.turnId === turnId ? admission.steps : undefined,
@@ -1953,6 +1987,15 @@ export class Bridge {
     }
     if (reportRequest && (!reportRequest.prefixOnly || (observedClaim && admission.report === observedClaim && eligible()))) {
       result.reportInfo = this.#progressReportInfo(reportRequest.args, result, reportMatches);
+    }
+    // Attach display evidence after computing all native and report controls.
+    const retainedPlan = steps?.turnId === turnId && (steps.snapshot.plan || steps.snapshot.planTruncated);
+    if (lastReport && result.state === 'ready' && result.status === 'completed' && !result.terminalUnconfirmed &&
+        result.resultRequest === 'unavailable' && !result.plan && !result.planPartial && !result.planTruncated && !retainedPlan &&
+        !result.historicalReportedSteps && eventTail === this.events.lastSequence(threadId) &&
+        historicalReportScope() && (!link || (taskMatches && result.task))) {
+      result.lastExecutorReport = lastReport;
+      result.planStale = true;
     }
     return result;
   }

@@ -127,6 +127,8 @@
   :is(#plan, #overallSteps) [data-step="inProgress"] { background: light-dark(#eaf3ff, #163353); font-weight: var(--strong); }
   :is(#plan, #overallSteps) [data-step="inProgress"] span:first-child { background: var(--blue); color: var(--card); }
   :is(#plan, #overallSteps) [data-step="inProgress"] span:last-child { color: var(--blue); }
+  #plan [data-step="reportedBlocker"] span:last-child { color: var(--amber); }
+  #plan .blockerReason { display: block; color: var(--muted); overflow-wrap: anywhere; }
   #advice { font-size: var(--section-size); }
   #timing #elapsedRow { margin: 10px 0 0; }
   #lastRead { margin-bottom: 10px; font-variant-numeric: tabular-nums; }
@@ -288,9 +290,10 @@ function settle(requestId) {
   if (pending) clearTimeout(pending.timer);
   return pending;
 }
-function requestHost(owner, method, params) {
+function requestHost(owner, method, params, scopedRead = false) {
   return new Promise((resolve, reject) => {
-    if (method !== 'ui/initialize' && offline()) return reject(new Error('offline'));
+    if (method !== 'ui/initialize' && offline() && !(scopedRead && method === 'tools/call' &&
+        params.name === 'codex_progress_read' && !Object.hasOwn(params.arguments, 'reportCheck'))) return reject(new Error('offline'));
     if (hostClosed || parent === window || (!initialized && method !== 'ui/initialize') ||
         [...requests.values()].some(request => request.owner === owner)) return reject(new Error('hostUnavailable'));
     const requestId = ++sequence;
@@ -318,7 +321,7 @@ function createPanel(prefix = '') {
     'noticeStatus', 'closePanel']
     .map(id => [id, getNode(id)]));
   const strings = {
-    noticeDisabled: ['Automatic reporting eligibility is unavailable on this card.', '此卡片没有可用的自动汇报资格。'],
+    noticeDisabled: ['This card cannot report automatically right now.', '此卡片当前无法自动汇报。'],
     reportStageLabel: ['Conversation report', '对话汇报'],
     reportManual: ['Manual requests only.', '仅手动请求'],
     reportWaiting: ['The automatic result request waits for the Turn to end.', '自动结果请求等待本轮结束。'],
@@ -381,16 +384,23 @@ function createPanel(prefix = '') {
     formHint: ['Review the native request for the available actions.', '请在原生交互中核对可用操作。'],
     urlHint: ['Complete authorization in the trusted page.', '请在可信授权页面完成授权。'],
     refreshFailed: ['Refresh failed', '刷新失败'], expired: ['Card expired', '卡片已失效'],
+    refreshTimedOut: ['Refresh timed out. Progress unverified.', '刷新超时，进度待核实'],
+    refreshUnverified: ['Refresh failed. Progress unverified.', '刷新失败，进度待核实'],
     refreshPaused: ['Refresh failed. Automatic refresh paused.', '刷新失败，已暂停自动刷新'],
     offline: ['Offline. Automatic refresh paused.', '已离线，自动刷新已暂停'],
     planLabel: ['Turn steps', '本轮步骤'], planned: ['Pending', '待开始'],
     omitted: ['Technical content omitted', '已省略技术内容'],
     reported: ['Executor report', '执行方上报'],
+    lastExecutorReport: ['Last executor report (history)', '执行方最后上报（历史记录）'],
     currentTask: ['This turn', '本轮进度'], overallTask: ['Overall task', '总体任务'],
     stepsDone: ['Current steps are complete. The task is still running.', '当前步骤已完成，任务仍在执行'],
     turnEnded: ['Turn ended', '本轮已结束'],
     recordedSteps: ['Recorded steps', '步骤记录'],
     stepNotRecorded: ['Completion not recorded', '未记录完成'],
+    stepCompletionUnverified: ['Step completion unverified', '完成情况待核实'],
+    reportedBlocker: ['Blocked (executor report)', '执行受阻（上报）'],
+    historicalBlocker: ['Blocked (historical report)', '执行受阻（历史上报）'],
+    pendingRecorded: ['Pending (last recorded)', '待执行（最后记录）'],
     stepsChanged: ['Steps revised', '步骤已调整'],
     hostReport: ['Host report', '宿主上报'], reconcile: ['Reconciliation needed', '待对账'],
     overallNote: ['Card actions apply to this turn.', '卡片操作仅针对本轮。'],
@@ -402,7 +412,7 @@ function createPanel(prefix = '') {
     received: ['Receipt', '原生接收'], inputCompared: ['Input comparison', '输入比对'],
     understandingChecked: ['Understanding check', '理解复核'], verified: ['Verification', '验证记录'],
     correction: ['Correction', '整改记录'], accepted: ['Acceptance claim', '验收声明'],
-    wasActive: ['Previously active', '此前进行'],
+    wasActive: ['In progress at last check', '上次进行中'],
     onHold: ['Last active', '上次进行'],
     parallel: ['Steps in progress', '同时进行的步骤'],
     interruptHint: ['Commands started before interruption may still be running. Before retrying or continuing, check command results, file changes and other side effects. Get authorization and verify the original Thread is idle.',
@@ -497,22 +507,26 @@ function createPanel(prefix = '') {
   const finishDelay = 2_500, finishLimit = 3;
   const prefixRecheckDelay = 250;
   const terminalCheckDelay = 250;
+  const takeoverGuard = 1_000;
   const reportReadLimit = 8;
   const retryDelays = [1_000, 3_000, 10_000];
   const reportVersion = 0;
   const stepLimit = 16;
   const stepNameLimit = 180;
-  let notice, noticeStatus, visibilityChange = 0, nextTick;
+  const blockerReasonLimit = 80;
+  let notice, noticeStatus, visibilityChange = 0, nextTick, takeoverTick;
   let wasVisible = visible();
   let controlStage;
   let refreshTimer, nextRefresh, clockTimer, shownOutdated = false;
   let finishReads = 0, finishScheduled = false, finishReading = false;
   let firstCheck = true;
-  let wakeRequested = false, wakeUsed = false, offlineGeneration = 0;
+  let wakeRequested, wakeUsed = false, offlineGeneration = 0;
+  let sawOffline = offline(), readWhileOffline = false;
   let recoverReport = false, resumeRequested = false, readRetries = 0, retryDelay;
   const tones = {
     inProgress: 'active', completed: 'complete', failed: 'danger', interrupted: 'waiting',
     unknown: 'waiting', expired: 'waiting', refreshFailed: 'danger', refreshPaused: 'danger', offline: 'waiting',
+    refreshTimedOut: 'waiting', refreshUnverified: 'waiting',
     waitingForInput: 'waiting', waitingForApproval: 'waiting', waitingForForm: 'waiting', waitingForAuthorization: 'waiting', waitingResponding: 'waiting'
   };
   const componentNodes = {
@@ -563,8 +577,8 @@ function createPanel(prefix = '') {
   let closed = false, blocked = false, busy = false, groupIndex;
   let scope, cursor, continuation;
   let binding, canMessage = false, messageScope, messageScopeChecked = false;
+  let openingScopeMatches = false, openingChatCheck = false;
   let recoveryScopeChecked = false, checkpointExpired = false;
-  const chatRecoveryScopeChecked = () => recoveryScopeChecked && !checkpointExpired;
   let interruptArmed = false, supplementOpen = false, actionStatus, lastIntent;
   let terminalRequestStatus, reportClaimed = false, claimUncertain = false;
   let resultRetry, resultMount, resultCheckUnverified = false;
@@ -579,6 +593,8 @@ function createPanel(prefix = '') {
   const transientReadErrors = new Set(['offline', 'timedOut', 'hostUnavailable', 'rpcFailed', 'disconnected', 'readFailed']);
   const recoveringRead = () => issues.length === 1 && transientReadErrors.has(issues[0]);
   const recoveringChatRead = () => recoveringRead() || (issues.length === 1 && issues[0] === 'bridgeReadFailed');
+  const canRecoverProgress = () => !!binding && openingScopeMatches && visible() &&
+    (!issues.length || recoveringRead());
   let task, latestRevision = 0, withdrawnThrough = 0, overallSelected = false;
   const messageId = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,511}$/.test(value);
   const validTask = value => record(value) && Object.keys(value).length === 3 &&
@@ -665,6 +681,24 @@ function createPanel(prefix = '') {
     const value = text.trim();
     return machineFormats.some(pattern => pattern.test(value)) || logLine(value) || commandLine(value) ? label('omitted') : text;
   }
+  function executorSteps(list, exact = false) {
+    if (!Array.isArray(list) || !list.length || list.length > stepLimit) return;
+    const safeText = (text, limit) => typeof text === 'string' && text.length <= limit && !text.endsWith(' ') &&
+      /^[\p{L}\p{N}][\p{L}\p{N} ._(),，。、“”（）-]*$/u.test(text);
+    const steps = [];
+    let hasBlocker = false;
+    for (const item of list) {
+      if (!safeText(item?.step, stepNameLimit) || !['pending', 'inProgress', 'completed'].includes(item.status)) return;
+      if (exact && Object.keys(item).some(key => !['step', 'status', 'blocked', 'blockerReason'].includes(key))) return;
+      const { step, status, blocked, blockerReason } = item;
+      if (blocked !== undefined || blockerReason !== undefined) {
+        if (hasBlocker || blocked !== true || status !== 'inProgress' || !safeText(blockerReason, blockerReasonLimit)) return;
+        hasBlocker = true;
+      }
+      steps.push({ step, status, ...(blocked && { blocked, blockerReason }) });
+    }
+    return steps;
+  }
   function compareSteps(before, after) {
     if (!before?.length || !after?.length) return;
     const names = list => list.map(item => item.step);
@@ -683,22 +717,31 @@ function createPanel(prefix = '') {
     if (language === 'zh-CN') return (delta > 0 ? '新增 ' : '移除 ') + n + ' 步';
     return n + (n === 1 ? ' step ' : ' steps ') + (delta > 0 ? 'added' : 'removed');
   }
-  function stepRow({ step, status }, index, live, waiting, reported = false, ended = false) {
+  function stepRow({ step, status, blockerReason }, index, live, waiting, reported = false,
+    { ended, completionUnverified, blockerLabel, pendingRecorded } = {}) {
     const item = document.createElement('li');
     const active = status === 'inProgress';
     const unfinished = ended && status !== 'completed';
     const state = unfinished || (active && (!live || waiting)) ? 'inactive' : status;
-    item.setAttribute('data-step', state);
+    item.setAttribute('data-step', blockerLabel ? 'reportedBlocker' : state);
     const marker = document.createElement('span');
     marker.setAttribute('aria-hidden', 'true');
     marker.textContent = status === 'completed' ? '✓' : String(index + 1);
     const name = document.createElement('span');
     const tag = reported && status === 'pending' && /^\((authorized-wait|needs-approval)\) (?=\S)/.exec(step);
     name.textContent = displayText(tag ? step.slice(tag[0].length) : step);
+    if (blockerLabel) {
+      const reason = document.createElement('small');
+      reason.className = 'blockerReason';
+      reason.textContent = displayText(blockerReason);
+      name.append(reason);
+    }
     const badge = document.createElement('span');
-    badge.textContent = label(unfinished ? 'stepNotRecorded' : tag ? (tag[1] === 'authorized-wait' ? 'prerequisites' : 'authorization') :
+    badge.textContent = label(blockerLabel ?? (pendingRecorded ? 'pendingRecorded' :
+      unfinished ? (completionUnverified ? 'stepCompletionUnverified' : 'stepNotRecorded') :
+      tag ? (tag[1] === 'authorized-wait' ? 'prerequisites' : 'authorization') :
       state === 'inactive' ? (live && waiting ? 'onHold' : 'wasActive') :
-      status === 'pending' ? 'planned' : active && reported ? 'currentStage' : status);
+      status === 'pending' ? 'planned' : active && reported ? 'currentStage' : status));
     item.append(marker, name, badge);
     return item;
   }
@@ -807,9 +850,11 @@ function createPanel(prefix = '') {
     const wait = activeView && view.waiting ? waitLabels[view.waitingResponding ? 'responding' : view.waiting] : undefined;
     shownOutdated = readIsOld();
     const historical = !closed && !blocked && view && !current && view.status !== 'unknown';
-    const pausedRead = scope && (recoveringChatRead() || issues.includes('toolRejected'));
-    const display = closed ? 'closed' : blocked ? 'expired' : busy && !wait && !noticeBusy() ? 'refreshing'
-      : pausedRead ? offline() ? 'offline' : 'refreshPaused'
+    const readProblem = issues[0];
+    const readBusy = busy && !wait && !noticeBusy() && !(recoveringChatRead() && actionStatus === 'actionSending');
+    const display = closed ? 'closed' : blocked ? 'expired' : readBusy ? 'refreshing'
+        : scope && recoveringRead() ? offline() ? 'offline' : readProblem === 'timedOut' ? 'refreshTimedOut' : 'refreshUnverified'
+        : scope && (readProblem === 'bridgeReadFailed' || readProblem === 'toolRejected') ? 'refreshPaused'
         : view && issues.length ? 'refreshFailed' : historical || view?.unverified ? 'unknown'
         : wait?.[0] ?? (shownOutdated ? 'unknown' : view?.status ?? screen);
     const evidence = visibleEvidence();
@@ -817,16 +862,20 @@ function createPanel(prefix = '') {
     const stalePlan = !current || (!history && view?.planStale) || shownOutdated || view?.notices.includes('threadFault');
     const plan = evidence?.plan ?? evidence?.reportedSteps ?? history;
     const reliableCount = plan?.length && !stalePlan && !view.planPartial && !view.notices.includes('conflictingDuration');
+    const completionUnverified = terminal.has(view?.verifiedTerminal) && plan?.length && !reliableCount;
     const done = reliableCount ? plan.filter(step => step.status === 'completed').length : undefined;
+    const blocker = reliableCount && (history || (view.reportedSteps && number(view.stepSequence)))
+      ? plan.find(step => step.blocked) : undefined;
     const ended = display === 'completed' && (!reliableCount || done !== plan.length);
     const recorded = ended && reliableCount ? ' · ' + label('recordedSteps') + ' ' + done + '/' + plan.length : '';
-    elements.status.textContent = ended ? label('turnEnded') + recorded : label(display);
-    elements.status.setAttribute('data-tone', ended ? '' : tones[display] ?? '');
+    const blockedEnd = ended && blocker && !history;
+    elements.status.textContent = ended ? label('turnEnded') + (blockedEnd ? ' · ' + label('reportedBlocker') : '') + recorded : label(display);
+    elements.status.setAttribute('data-tone', ended ? (blockedEnd ? 'waiting' : '') : tones[display] ?? '');
     elements.waitHint.hidden = !wait || display !== wait[0];
     if (!elements.waitHint.hidden) elements.waitHint.textContent = label(wait[1]);
     elements.advice.hidden = display !== 'interrupted';
     elements.advice.textContent = elements.advice.hidden ? '' : label('interruptHint');
-    elements.refresh.disabled = !scope || blocked || busy || closed || offline();
+    elements.refresh.disabled = !scope || blocked || busy || closed || (offline() && !canRecoverProgress());
     elements.metrics.hidden = !evidence || (evidence.unverified || issues.length > 0) && !evidence.verifiedTerminal;
     elements.timing.hidden = layout !== defaultLayout || elements.metrics.hidden;
     if (view) {
@@ -835,24 +884,28 @@ function createPanel(prefix = '') {
     }
     renderActions();
     renderClock();
+    const lastReport = display === 'completed' && stalePlan && layout.includes('plan') ? view.lastExecutorReport : undefined;
     const source = view?.reportedSteps || history ? ' · ' + label('reported') : '';
     const partial = view?.planPartial ? ' · ' + label('planPartial') : '';
     const live = activeView && !stalePlan && !view.planPartial;
     const stepsDone = live && !wait && plan?.length && plan.every(step => step.status === 'completed') &&
       (!view.reportedSteps || layout.includes('plan'));
     const change = live && view.stepChange !== undefined ? ' · ' + changeLabel(view.stepChange) : '';
-    elements.planLabel.textContent = label(stalePlan || terminal.has(view?.status) ? 'priorPlan' : 'planLabel') +
-      source + (stalePlan ? ' · ' + label('planOutdated') : '') + partial + change +
+    elements.planLabel.textContent = lastReport ? label('lastExecutorReport') :
+      label(stalePlan || terminal.has(view?.status) ? 'priorPlan' : 'planLabel') +
+      source + (completionUnverified ? ' · ' + label('stepCompletionUnverified') :
+        stalePlan ? ' · ' + label('planOutdated') : '') + partial + change +
       (stepsDone && !layout.includes('stage') ? ' · ' + label('stepsDone') : '');
-    elements.planSection.hidden = !layout.includes('plan') || !plan || (!plan.length && !view.planPartial);
+    elements.planSection.hidden = !lastReport && (!layout.includes('plan') || !plan || (!plan.length && !view.planPartial));
     elements.planStatus.hidden = !evidence || !layout.includes('plan') || !elements.planSection.hidden ||
       !(view.planStale || view.planPartial || (!plan && view.notices.includes('gap')));
     elements.planStatus.textContent = elements.planStatus.hidden ? '' : label('planOutdated');
-    const shownPlan = elements.planSection.hidden ? [] : plan;
+    const shownPlan = elements.planSection.hidden || lastReport ? [] : plan;
     const showCount = shownPlan.length > 0 && reliableCount;
     elements.terminalPlanHint.hidden = !(showCount && terminal.has(view.status) && shownPlan.some(step => step.status !== 'completed'));
     elements.terminalPlanHint.textContent = elements.terminalPlanHint.hidden ? '' : label('terminalPlanHint');
-    elements.planCount.hidden = elements.planProgress.hidden = elements.segments.hidden = !showCount;
+    elements.planProgress.hidden = elements.segments.hidden = !showCount;
+    elements.planCount.hidden = !showCount && !lastReport;
     elements.segments.replaceChildren(...(showCount ? shownPlan.map(({ status }) => {
       const segment = document.createElement('span');
       segment.setAttribute('data-step', status !== 'completed' && view.status === 'completed' ||
@@ -864,13 +917,19 @@ function createPanel(prefix = '') {
       elements.planProgress.max = shownPlan.length;
       elements.planProgress.value = done;
     } else {
-      elements.planCount.textContent = '';
+      elements.planCount.textContent = lastReport ?
+        lastReport.filter(step => step.status === 'completed').length + ' / ' + lastReport.length : '';
       elements.planProgress.removeAttribute('value');
       elements.planProgress.removeAttribute('max');
     }
-    elements.plan.replaceChildren(...shownPlan.map((step, i) => stepRow(step, i, live, wait, false,
-      view.verifiedTerminal === 'completed')));
-    const activeSteps = plan?.filter(step => step.status === 'inProgress');
+    elements.plan.replaceChildren(...(lastReport ?? shownPlan).map((step, i) => stepRow(step, i, live, wait, false, {
+      ended: view.verifiedTerminal === 'completed',
+      completionUnverified: !lastReport && completionUnverified,
+      blockerLabel: lastReport && step.blocked ? 'historicalBlocker' :
+        step === blocker ? (history ? 'historicalBlocker' : 'reportedBlocker') : undefined,
+      pendingRecorded: !!blocker && terminal.has(view.status) && step.status === 'pending'
+    })));
+    const activeSteps = plan?.filter(step => step.status === 'inProgress' && step !== blocker);
     const hasStage = live && activeSteps?.length > 0 && (!wait || layout !== defaultLayout) &&
       (!view.reportedSteps || layout.includes('plan'));
     const proof = evidence?.verification;
@@ -880,7 +939,8 @@ function createPanel(prefix = '') {
     const terminalExit = terminalActivity && exitText && !layout.includes('verification');
     const activity = runningActivity || (terminalActivity && view.activity?.state === 'observed' &&
       !view.notices.some(n => activityEvidenceWarnings.has(n))) ? view.activity : undefined;
-    const noSteps = layout === defaultLayout && (runningActivity || terminalActivity) && !plan?.length && elements.planStatus.hidden;
+    const noSteps = layout === defaultLayout && (runningActivity || terminalActivity) &&
+      !plan?.length && !lastReport && elements.planStatus.hidden;
     elements.stageSection.hidden = !layout.includes('stage') || !(hasStage || stepsDone || terminalExit || activity || noSteps);
     elements.stageSection.setAttribute('data-activity', String(!hasStage && layout === defaultLayout));
     elements.stageLabel.textContent = hasStage || stepsDone ? label(wait ? 'onHold' : 'stageLabel') + source : label('activityLabel');
@@ -907,7 +967,7 @@ function createPanel(prefix = '') {
     elements.verificationSection.hidden = !layout.includes('verification') || !evidence;
     elements.verificationLabel.textContent = label('verificationLabel');
     elements.verification.textContent = exitText ?? label('noVerification');
-    const readAlerts = pausedRead ? [] : [...issues, ...(historical ? ['notVerified'] : [])];
+    const readAlerts = [...issues, ...(historical && !issues.length ? ['notVerified'] : [])];
     const alerts = [...new Set([...readAlerts,
       ...(view?.notices ?? []).filter(n => caution.has(n)), ...(view?.nativeError ? ['nativeError'] : [])])];
     const warnReplay = (display === 'unknown' && !shownOutdated) ||
@@ -956,10 +1016,17 @@ function createPanel(prefix = '') {
     if (view.status === 'interrupted') result.push('continueTask');
     return result;
   }
+  function chatRecoveryScopeChecked() {
+    return openingScopeMatches && !checkpointExpired &&
+      ((recoveryScopeChecked && view?.verified) || (openingChatCheck && recoveringRead())) &&
+      !view?.notices.some(code => ['threadFault', 'conflictingStatus', 'conflictingDuration'].includes(code));
+  }
+  const chatCheckSettled = () => ['actionAccepted', 'actionRejected'].includes(actionStatus) &&
+    ['inspect', 'refreshProgress'].includes(lastIntent);
   function canCheckInChat() {
     return recoveringChatRead() && chatRecoveryScopeChecked() && canMessage && messageScope && !blocked && !closed &&
-      !offline() && !busy && !terminalReportStatus() && actionStatus !== 'actionUnknown' &&
-      !(actionStatus === 'actionAccepted' && ['inspect', 'refreshProgress'].includes(lastIntent));
+      visible() && !offline() && !busy && !terminalReportStatus() && !claimUncertain && !resultCheckUnverified &&
+      !reportClaimed && !['checking', 'occupied'].includes(view?.resultRequest) && actionStatus !== 'actionUnknown' && !chatCheckSettled();
   }
   const reportFeedback = {
     noticeGranted: 'reportWorking', resultScheduled: 'reportWorking',
@@ -989,13 +1056,12 @@ function createPanel(prefix = '') {
         ['supplementSend', 'supplementCancel'].includes(name) ? supplementOpen :
         actions.includes(name) && (name !== 'supplement' || !supplementOpen) && (name !== 'interrupt' || !interruptArmed);
       button.hidden = !supported || !visible;
-      button.disabled = busy || ['actionSending', 'actionUnknown'].includes(actionStatus);
+      button.disabled = busy || ['actionSending', 'actionUnknown'].includes(actionStatus) || (name === 'inspect' && chatCheckSettled());
     }
     actionNodes.supplementText.hidden = !supported || !supplementOpen;
     actionNodes.supplementText.setAttribute('aria-label', label('supplement'));
     const canReport = actions.includes('refreshProgress');
-    elements.messageRefreshArea.hidden = !scope || closed || (!!view?.terminalSeen &&
-      !(recovery && chatRecoveryScopeChecked() && !report));
+    elements.messageRefreshArea.hidden = !scope || closed || (!!view?.terminalSeen && !(recovery && !report));
     elements.messageRefreshLabel.textContent = label(recovery ? 'inspectInChat' : 'refresh');
     elements.messageRefresh.disabled = recovery ? !canCheckInChat() :
       !supported || !canReport || busy || actionStatus === 'actionUnknown';
@@ -1004,7 +1070,9 @@ function createPanel(prefix = '') {
         !canMessage ? 'messageRefreshUnsupported' : requestFeedback
       : !messageScope ? 'messageRefreshUnbound' : !canMessage ? 'messageRefreshUnsupported' :
         !messageScopeChecked || !canReport ? 'messageRefreshUnavailable' : requestFeedback;
-    elements.messageRefreshStatus.textContent = refreshFeedback ? label(refreshFeedback) : '';
+    const fallback = recovery && (offline() || !chatRecoveryScopeChecked() || !canMessage ||
+      ['actionRejected', 'actionUnknown'].includes(requestFeedback));
+    elements.messageRefreshStatus.textContent = [refreshFeedback, fallback && 'checkOriginal'].filter(Boolean).map(label).join(' ');
     let stageStatus = report;
     if (!stageStatus && !closed && !blocked && !issues.length && view?.verified) {
       if (view.terminalSeen && actions.includes('viewResult') && !supported) stageStatus = 'actionFallback';
@@ -1028,7 +1096,7 @@ function createPanel(prefix = '') {
   async function sendIntent(name, recovery = false) {
     if (recovery ? name !== 'inspect' || !canCheckInChat() :
         busy || closed || blocked || offline() || !canMessage || !messageScope || !messageScopeChecked ||
-        actionStatus === 'actionUnknown' || !availableActions().includes(name)) return;
+        actionStatus === 'actionUnknown' || (name === 'inspect' && chatCheckSettled()) || !availableActions().includes(name)) return;
     const text = name === 'supplement' ? actionNodes.supplementText.value.trim() : undefined;
     if (name === 'supplement' && (!text || text.length > 2000)) { actionNodes.supplementText.focus?.(); return; }
     const resultRequest = name === 'viewResult';
@@ -1039,6 +1107,7 @@ function createPanel(prefix = '') {
     actionStatus = 'actionSending';
     if (resultRequest) {
       clearTimeout(refreshTimer);
+      takeoverTick = undefined;
       terminalRequestStatus = 'actionSending';
     }
     render();
@@ -1133,7 +1202,10 @@ function createPanel(prefix = '') {
   });
 
   function apply(data, readSource) {
+    if (readSource) openingChatCheck = false;
     const continuous = continuation && data.continuation;
+    const nativePlanPresent = data.plan !== undefined || data.planPartial || data.planTruncated ||
+      view?.plan !== undefined || view?.planTruncated || view?.planPartial;
     ({ cursor, continuation } = data);
     // A scoped retry can start before the last displayed steps, including an explicit clear.
     if (number(view?.stepSequence) && (!number(data.stepSequence) || data.stepSequence < view.stepSequence)) {
@@ -1163,14 +1235,10 @@ function createPanel(prefix = '') {
       (terminalSeen && !terminal.has(data.status)) ? 'unknown' : data.status;
     let plan = Array.isArray(data.plan) ? data.plan.slice(0, stepLimit).filter(item => typeof item?.step === 'string' &&
       ['pending', 'inProgress', 'completed'].includes(item.status)).map(item => ({ step: item.step.slice(0, stepNameLimit), status: item.status })) : view?.plan;
-    const validList = list => Array.isArray(list) && list.length > 0 && list.length <= stepLimit &&
-      list.every(item => typeof item?.step === 'string' && item.step.length <= stepNameLimit &&
-        /^[\p{L}\p{N}][\p{L}\p{N} ._(),，。、“”（）-]*$/u.test(item.step) && !item.step.endsWith(' ') &&
-        ['pending', 'inProgress', 'completed'].includes(item.status));
-    const validReport = validList(data.reportedSteps);
+    const validReport = executorSteps(data.reportedSteps);
     const planTruncated = data.planTruncated === true;
     let reportedSteps = plan === undefined && !planTruncated
-      ? (validReport ? data.reportedSteps.map(({ step, status }) => ({ step, status })) : view?.reportedSteps) : undefined;
+      ? (validReport ?? view?.reportedSteps) : undefined;
     const reportedStepsOverLimit = plan === undefined && !planTruncated && data.reportedStepsOverLimit === true;
     const confirmed = data.state === 'ready' && data.status === status && status !== 'unknown' && !notices.has('threadFault');
     // Tool notifications can be replayed on every mount. Only a matching read can establish freshness.
@@ -1181,8 +1249,7 @@ function createPanel(prefix = '') {
       notices.size === 1 && notices.has('gap');
     const historicalReportedSteps = verified && terminal.has(status) && !plan && !reportedSteps &&
       (historicalGap || (!notices.size && !data.planStale)) &&
-      !planTruncated && !data.planPartial && data.stepSequence === undefined &&
-      validList(data.historicalReportedSteps) ? data.historicalReportedSteps : undefined;
+      !planTruncated && !data.planPartial && data.stepSequence === undefined ? executorSteps(data.historicalReportedSteps) : undefined;
     const succeeded = verified && status === 'completed';
     if (succeeded) notices.delete('nativeError');
     if (verified) {
@@ -1229,6 +1296,14 @@ function createPanel(prefix = '') {
       }
     }
     if (notices.has('conflictingStatus') || notices.has('conflictingDuration')) durationMs = durationSource = undefined;
+    // A signed history read can verify the display report after passing the original gap.
+    const lastExecutorReport = succeeded && openingScopeMatches && equalJson(task, data.task) &&
+      !nativePlanPresent && !plan && !planPartial && !planTruncated && !reportedStepsOverLimit && !conflictingSteps &&
+      planStale && data.resultRequest === 'unavailable' &&
+      !data.nativeError && !data.nativeErrorDetails && !data.waiting && data.pendingApprovals === 0 &&
+      (!data.notices?.length || equalJson(data.notices, ['gap'])) &&
+      (!notices.size || (notices.size === 1 && notices.has('gap'))) ?
+      executorSteps(data.lastExecutorReport, true) : undefined;
     const details = data.nativeErrorDetails;
     const nativeErrorDetails = record(details) && typeof details.reason === 'string' && Object.hasOwn(errorLabels, details.reason)
       ? details : undefined;
@@ -1243,7 +1318,7 @@ function createPanel(prefix = '') {
       pagePanel.offer({ ...scope, ...binding, requestId: data.pageRequest });
     }
     view = { status, verified, observedTerminal, terminalSeen, terminalChecked, verifiedTerminal,
-      plan, reportedSteps, reportedStepsOverLimit, historicalReportedSteps, planStale, planPartial, stepChange, activity, verification,
+      plan, reportedSteps, reportedStepsOverLimit, historicalReportedSteps, lastExecutorReport, planStale, planPartial, stepChange, activity, verification,
       overall, stepSequence: data.stepSequence, planTruncated,
       unverified: data.state === 'unverified' || provisional, notices: [...notices],
       durationMs, durationSource,
@@ -1393,11 +1468,11 @@ function createPanel(prefix = '') {
     if (data.reportPrefixVerified !== true) return data.notices.includes('eventTruncated') ? 'eventTruncated' : 'prefixUnknown';
   }
 
-  async function readSnapshot(position, verifyTask = !!groupIndex, reportCheck) {
-    return decodeResult(await ask('tools/call', { name: 'codex_progress_read', arguments: {
+  async function readSnapshot(position, verifyTask = !!groupIndex, reportCheck, scopedRead = false) {
+    return decodeResult(await requestHost(owner, 'tools/call', { name: 'codex_progress_read', arguments: {
       ...scope, ...binding, ...(task && { task, ...(verifyTask && { verifyTaskBinding: true }) }), ...position,
       ...(reportCheck && { reportCheck })
-    } }));
+    } }, scopedRead));
   }
 
   function resultReadState(data) {
@@ -1501,6 +1576,7 @@ function createPanel(prefix = '') {
       (controlStage === 'claiming' && !detail.length);
     noticeStatus = notice.grant ? 'noticeWithheld' : 'noticeDisabled';
     controlStage = undefined;
+    takeoverTick = undefined;
     notice = undefined;
   }
   function noticeValid() {
@@ -1560,7 +1636,10 @@ function createPanel(prefix = '') {
       const labels = suppressionLabels[operation], reason = reply?.reason;
       if (!result.isError && typeof reason === 'string' &&
           equalJson(reply, { version: 1, state: 'suppressed', reason }) && equalJson(body, reply)) {
-        if (notice?.recover && ((operation === 'arm' && ['ownerBusy', 'pendingInteraction'].includes(reason)) ||
+        if (notice?.recover && operation === 'arm' && reason === 'ownerBusy') {
+          throw Object.assign(new Error(reason), { retryAfterMs: result._meta?.['codexBridge/reportRetryAfterMs'] });
+        }
+        if (notice?.recover && ((operation === 'arm' && reason === 'pendingInteraction') ||
             ((operation === 'arm' || operation === 'claim') && reason === 'verificationPending'))) throw new Error(reason);
         if (Object.hasOwn(labels, reason)) stopNotice(denied, labels[reason]);
       } else if (result.isError && record(reply?.error)) {
@@ -1685,22 +1764,36 @@ function createPanel(prefix = '') {
           const canRecheck = () => uninterrupted() && !controlStage && !reportActionConflict() &&
             view.verified && !view.waiting && view.pendingApprovals === 0 && messageScope && messageScopeChecked && noticeCanWait();
           if (!canRecheck()) return skipRegistration(blocker);
-          await new Promise(resolve => setTimeout(resolve, prefixRecheckDelay));
-          if (current.recover && !uninterrupted()) return;
-          if (!canRecheck()) return skipRegistration(blocker);
-          const readStart = Date.now(), readTick = performance.now();
-          let proof;
-          try { proof = await recheckPrefix(); }
-          catch {
+          let proof, retried = false;
+          // Retry one read timeout against the same signed position in the existing foreground window.
+          for (const delay of [prefixRecheckDelay, retryDelays[0]]) {
+            await new Promise(resolve => setTimeout(resolve, delay));
             if (current.recover && !uninterrupted()) return;
-            return skipRegistration(blocker);
+            if (!canRecheck()) return skipRegistration(blocker);
+            const readStart = Date.now(), readTick = performance.now();
+            try {
+              proof = await recheckPrefix();
+              if (!withinRequestTime(readStart, readTick)) throw new Error('timedOut');
+              break;
+            } catch (error) {
+              if (!retried && current.recover && openingScopeMatches && error.message === 'timedOut' && canRecheck()) {
+                retried = true;
+                continue;
+              }
+              if (!retried && current.recover && !uninterrupted()) return;
+              return skipRegistration(blocker);
+            }
           }
           if (current.recover && !uninterrupted()) return;
           // Keep the display and normal cursor from the first read. The replay
           // can authorize registration only with fresh proof of the same gap.
-          if (!canRecheck() || !withinRequestTime(readStart, readTick) || !sameScope(proof.scope) ||
+          if (!canRecheck() || !sameScope(proof.scope) ||
               proof.deviceId !== binding.expectedDeviceId || proof.admissionGeneration !== binding.expectedAdmissionGeneration ||
               (proof.task !== undefined && !equalJson(task, proof.task)) || proof.report !== undefined) return skipRegistration(blocker);
+          if (retried && (!equalJson(task, proof.task) || proof.reportClaimed ||
+              (terminal.has(proof.status) ? proof.resultRequest !== 'available' : proof.reportPending !== false))) {
+            return skipRegistration(blocker);
+          }
           const recheckBlocker = registrationBlocker(proof, true);
           if (recheckBlocker || (terminal.has(view.status) && proof.status !== view.status) ||
               !proof.notices?.includes('gap') || proof.reportPrefixVerified !== true) {
@@ -1781,6 +1874,16 @@ function createPanel(prefix = '') {
         controlStage = undefined;
         if (['ownerBusy', 'pendingInteraction'].includes(error.message)) {
           noticeStatus = 'noticePaused';
+          const { retryAfterMs } = error;
+          // Shorten one terminal check per mount. Measure from receipt and
+          // leave a second of cushion even when the reported hold is nearly over.
+          if (error.message === 'ownerBusy' && initial && !current.takeoverUsed && view.verifiedTerminal &&
+              view.resultRequest === 'available' &&
+              uninterrupted() && !reportActionConflict() && number(retryAfterMs) &&
+              retryAfterMs > 0 && retryAfterMs + takeoverGuard < refreshInterval) {
+            current.takeoverUsed = true;
+            takeoverTick = performance.now() + retryAfterMs + takeoverGuard;
+          }
           return;
         }
         if ((retryable(error.message) || error.message === 'verificationPending') && current.armRetries < retryDelays.length) {
@@ -1792,11 +1895,12 @@ function createPanel(prefix = '') {
     }
   }
   function readFailure(key) {
+    readWhileOffline = false;
     if (notice?.recover ? !retryable(key) || !noticeValid() : !transientReadErrors.has(key) || !noticeCanWait()) stopNotice();
     messageScopeChecked = false;
     if (view) view.overall = undefined;
     blocked = ['cursorInvalid', 'stale', 'scopeChanged', 'continuationExpired'].includes(key);
-    if (blocked) recoveryScopeChecked = false;
+    if (!transientReadErrors.has(key) && key !== 'bridgeReadFailed') openingChatCheck = recoveryScopeChecked = false;
     issues = [Object.hasOwn(strings, key) ? key : 'readFailed'];
   }
   // First load only. A later manual refresh cannot establish how the card first mounted.
@@ -1807,7 +1911,7 @@ function createPanel(prefix = '') {
     readFailure(error.message);
     render();
   }
-  function open(data, meta, index) {
+  function open(data, meta, index, input) {
     groupIndex = index;
     mountStage('tool-result');
     try {
@@ -1818,6 +1922,10 @@ function createPanel(prefix = '') {
       if (binding && Object.values({ ...scope, ...binding }).every(messageId) && (data.task === undefined || task)) {
         messageScope = Object.freeze({ ...scope, ...binding });
       }
+      openingScopeMatches = (data.task === undefined || !!task) &&
+        (!input || (scopeKeys.every(key => input[key] === scope[key]) &&
+          Object.keys(binding ?? {}).every(key => input[key] === undefined || input[key] === binding[key]) &&
+          (input.task === undefined || equalJson(input.task, task))));
       if (data.components !== undefined) layout = Object.freeze([...data.components]);
       // Status and waiting stay ahead of the caller's selected evidence.
       const order = layout.filter(key => !['status', 'waiting', 'updated'].includes(key));
@@ -1828,18 +1936,26 @@ function createPanel(prefix = '') {
       }
       blocked = false;
       apply(data);
+      // The opening only identifies the target for an explicit read-only chat check.
+      openingChatCheck = !!messageScope && openingScopeMatches && data.state === 'ready' && !view.unverified &&
+        !data.reportClaimed && !['checking', 'occupied'].includes(data.resultRequest) &&
+        (view.status === 'inProgress' ? data.activeTurnVerified === true && !view.nativeError :
+          terminal.has(view.status) && data.activeTurnVerified !== true);
       try { prepareNotice(data, meta); } catch { stopNotice(); }
       if (prefix) root.hidden = false;
       nextRefresh = 0;
-      if (offline()) onOffline();
-      else scheduleRefresh();
+      if (offline()) {
+        onOffline();
+        requestWake();
+      } else scheduleRefresh();
     } catch (error) {
       return rejectOpening(error);
     }
     render();
   }
   function automaticRefreshEnabled() {
-    if (!initialized || !scope || closed || blocked || offline()) return false;
+    if (!initialized || !scope || closed || blocked) return false;
+    if (offline()) return readWhileOffline && !issues.length && view?.verified && view.status === 'inProgress';
     if (notice?.grant?.afterFinish && !finishFocused) return false;
     if (issues.length) return notice?.recover && noticeValid() && recoveringRead() &&
       (retryDelay !== undefined || (resumeRequested && issues[0] === 'offline' && readRetries < retryDelays.length));
@@ -1853,7 +1969,7 @@ function createPanel(prefix = '') {
     return automaticRefreshEnabled() && visible();
   }
   function canFinishRead() {
-    if (finishReads >= finishLimit || !finishFocused || !canRefreshAutomatically() || !notice?.lease ||
+    if (offline() || finishReads >= finishLimit || !finishFocused || !canRefreshAutomatically() || !notice?.lease ||
         !noticeCanWait() || noticeStatus !== 'noticeArmed' || !continuation || !recoveryScopeChecked ||
         reportActionConflict() || !view?.verified || view.status !== 'inProgress' || view.terminalSeen ||
         view.waiting || view.waitingResponding || view.pendingApprovals !== 0 || view.reportPending !== false ||
@@ -1875,26 +1991,56 @@ function createPanel(prefix = '') {
     setRefreshDeadline(refreshInterval);
     renderActions();
   }
+  function takeoverRemaining() {
+    if (takeoverTick === undefined) return;
+    if (!noticeCanWait() || notice.lease || !view?.verifiedTerminal || view.resultRequest !== 'available' ||
+        reportClaimed || !canRefreshAutomatically() ||
+        offline() || reportActionConflict()) {
+      takeoverTick = undefined;
+      return;
+    }
+    return takeoverTick - performance.now();
+  }
   function scheduleRefresh() {
     clearTimeout(refreshTimer);
     if (notice?.recover && !noticeValid()) stopNotice();
     if (finishScheduled && !canFinishRead()) cancelFinishRead();
-    if (!recoverReport && wakeRequested && !wakeUsed && recoveryScopeChecked && recoveringRead() &&
-        !offline() && visible() && !busy && !closed && !blocked) {
-      wakeRequested = false;
+    const takeoverWait = takeoverRemaining();
+    const resumeReport = !offline() && notice?.recover && canRefreshAutomatically();
+    const existingWake = wakeRequested === 'transport' && !offline() && !recoverReport && recoveryScopeChecked;
+    const focusWake = wakeRequested === 'focus' && retryDelay === undefined;
+    if ((!resumeReport || focusWake) && wakeRequested && !wakeUsed && recoveringRead() &&
+        (!recoverReport || readRetries < retryDelays.length) &&
+        (existingWake || canRecoverProgress()) && visible() && !busy && !closed && !blocked) {
+      wakeRequested = undefined;
       wakeUsed = true;
-      return void refresh(true);
+      return void refresh(true, false, !existingWake || !notice);
     }
     if (!canRefreshAutomatically() || busy) return;
-    if (notice?.recover && resumeRequested && retryDelay === undefined) return void refresh(true);
+    if (resumeReport && resumeRequested && retryDelay === undefined) return void refresh(true);
     const remaining = nextRefresh - Date.now();
     const relative = notice?.lease && notice.relativeHold;
     const monotonicRemaining = nextTick - performance.now();
     const wait = relative ? monotonicRemaining : notice?.lease ? Math.max(remaining, monotonicRemaining) : remaining;
-    if (firstCheck || wait <= 0) return void refresh(true, finishScheduled);
+    if (firstCheck || wait <= 0) return void refresh(true, finishScheduled, offline());
+    const takeover = takeoverWait !== undefined && takeoverWait < wait;
+    if (takeover && takeoverWait <= 0) return void refresh(true);
     if (!Number.isFinite(wait)) stopNotice();
-    refreshTimer = setTimeout(onTimer, Number.isFinite(wait) ? Math.ceil(wait) : refreshInterval);
+    refreshTimer = setTimeout(onTimer, takeover ? Math.ceil(takeoverWait) :
+      Number.isFinite(wait) ? Math.ceil(wait) : refreshInterval);
     function onTimer(rechecked = false) {
+      if (takeover) {
+        const remaining = takeoverRemaining();
+        if (remaining === undefined) return scheduleRefresh();
+        if (remaining > 0) {
+          if (!rechecked) {
+            refreshTimer = setTimeout(() => onTimer(true), Math.ceil(remaining));
+            return;
+          }
+          takeoverTick = undefined;
+          return scheduleRefresh();
+        }
+      }
       if (!canRefreshAutomatically() || busy) return;
       const drift = performance.now() - nextTick;
       const delay = relative ? drift : Date.now() - nextRefresh;
@@ -1916,12 +2062,14 @@ function createPanel(prefix = '') {
         cancelFinishRead();
         return scheduleRefresh();
       }
-      void refresh(true, finishScheduled);
+      void refresh(true, finishScheduled, offline());
     }
   }
-  async function refresh(automatic = false, finishing = false) {
-    if (!initialized || !scope || busy || blocked || closed || offline() || ((automatic || firstCheck) && !visible())) return;
+  async function refresh(automatic = false, finishing = false, scopedRead = false) {
+    if (!initialized || !scope || busy || blocked || closed ||
+        (scopedRead ? !canRecoverProgress() : offline()) || ((automatic || firstCheck) && !visible())) return;
     clearTimeout(refreshTimer);
+    takeoverTick = undefined;
     if (finishing) finishReads++;
     else cancelFinishRead();
     finishScheduled = false;
@@ -1935,24 +2083,39 @@ function createPanel(prefix = '') {
     if (firstAttempt) mountStage('first-read');
     firstCheck = false;
     busy = true;
-    resumeRequested = false;
-    retryDelay = undefined;
+    if (scopedRead || wakeRequested) {
+      wakeRequested = undefined;
+      wakeUsed = true;
+    }
+    if (!scopedRead) {
+      resumeRequested = false;
+      retryDelay = undefined;
+    }
     let deferred = false, followup;
     render();
     try {
-      let verifyTask = !!groupIndex || resultCheckUnverified || (!!task && !!notice?.recover);
+      let verifyTask = scopedRead ? !!task && groupVersion === 1 :
+        !!groupIndex || resultCheckUnverified || (!!task && !!notice?.recover);
       let prefixPosition = continuation && { cursor, continuation };
       let data, reportCheck;
       const read = position => {
-        if (notice?.recover && (!position || notice.prefixPending || notice.grant)) {
+        if (!scopedRead && notice?.recover && (!position || notice.prefixPending || notice.grant)) {
           const { version, ref } = notice.owner;
           reportCheck = { version, ref };
         }
-        return readSnapshot(position, verifyTask, reportCheck);
+        return readSnapshot(position, verifyTask, reportCheck, scopedRead);
       };
       let readStart = Date.now(), readTick = performance.now();
+      const checkRecoveryReply = () => {
+        if (!scopedRead) return;
+        if (closed) throw new Error('closed');
+        if (network !== offlineGeneration) throw new Error('offline');
+        if (!visible() || generation !== visibilityChange) throw new Error('readFailed');
+        if (!withinRequestTime(readStart, readTick)) throw new Error('timedOut');
+      };
       try { data = await read(prefixPosition); }
       catch (error) {
+        checkRecoveryReply();
         if (error.message === 'continuationExpired') {
           checkpointExpired = true;
           if (finishing) finishReads = finishLimit;
@@ -1964,6 +2127,15 @@ function createPanel(prefix = '') {
             (!terminalRead && (!notice?.recover || notice.grant) && (view?.status !== 'inProgress' || view?.terminalSeen)) ||
             view?.notices.includes('conflictingStatus') ||
             view?.notices.includes('conflictingDuration')) throw error;
+        if (scopedRead) {
+          // Leave any report position to its original recovery path. A plain
+          // eligible retry may start without the expired pair on the next check.
+          if (!notice) {
+            cursor = continuation = undefined;
+            if (view) view.planStale = true;
+          }
+          throw new Error('readFailed');
+        }
         const interruptedNetwork = network !== offlineGeneration || offline();
         if (interruptedNetwork && !notice?.recover) throw new Error('offline');
         // Re-read the original scope. The recovered position must independently
@@ -1987,11 +2159,23 @@ function createPanel(prefix = '') {
         data = await read();
       }
       if (closed) return;
+      checkRecoveryReply();
       if (!sameScope(data.scope) || (binding && (binding.expectedDeviceId !== data.deviceId ||
           binding.expectedAdmissionGeneration !== data.admissionGeneration)) ||
-          ((verifyTask || notice?.recover) && !equalJson(task, data.task))) {
+          ((scopedRead || verifyTask || notice?.recover) && !equalJson(task, data.task))) {
         if (firstAttempt) mountStage('first-read-failed');
         readFailure('scopeChanged');
+      } else if (scopedRead) {
+        apply(data, source);
+        if (!view.verified) throw new Error('readFailed');
+        messageScopeChecked = recoveryScopeChecked = !!messageScope;
+        checkpointExpired = false;
+        if (data.reportClaimed === true && terminal.has(view.status)) reportClaimed = true;
+        readWhileOffline = offline() && view.status === 'inProgress';
+        wakeRequested = undefined;
+        wakeUsed = false;
+        if (firstAttempt) mountStage('first-read-applied');
+        firstAttempt = false;
       } else {
         const reconcileResult = !automatic && resultCheckUnverified;
         const resultEvidence = reconcileResult && generation === visibilityChange && withinRequestTime(readStart, readTick)
@@ -2003,6 +2187,7 @@ function createPanel(prefix = '') {
         if (data.task !== undefined && !equalJson(task, data.task)) {
           // Keep the native read usable, but retire chat actions on a conflicting card binding.
           messageScope = undefined;
+          openingScopeMatches = false;
           recoveryScopeChecked = false;
           stopNotice();
         }
@@ -2019,7 +2204,8 @@ function createPanel(prefix = '') {
             actionStatus = lastIntent = undefined;
           }
         } else if (task) recoveryScopeChecked = false;
-        wakeRequested = wakeUsed = false;
+        wakeRequested = undefined;
+        wakeUsed = false;
         readRetries = 0;
         if (firstAttempt) mountStage('first-read-applied');
         firstAttempt = false;
@@ -2039,7 +2225,7 @@ function createPanel(prefix = '') {
       if (firstAttempt) mountStage('first-read-failed');
       if (!closed) {
         readFailure(error.message);
-        if (notice?.recover && retryable(error.message)) {
+        if (!scopedRead && notice?.recover && retryable(error.message)) {
           if (readRetries < retryDelays.length) retryDelay = retryDelays[readRetries++];
           else stopNotice();
         }
@@ -2048,17 +2234,19 @@ function createPanel(prefix = '') {
       busy = false;
       finishReading = false;
       if (!closed) {
-        const canFinish = automatic && generation === visibilityChange && (!finishCurrent || finishCurrent()) && canFinishRead();
+        const canFinish = !scopedRead && automatic && generation === visibilityChange && (!finishCurrent || finishCurrent()) && canFinishRead();
         if (finishing && !canFinish) finishReads = finishLimit;
         finishScheduled = canFinish && !deferred && retryDelay === undefined && followup === undefined;
-        setRefreshDeadline(deferred ? 0 : retryDelay ?? followup ?? (finishScheduled ? finishDelay : refreshInterval));
+        setRefreshDeadline(scopedRead ? refreshInterval :
+          deferred ? 0 : retryDelay ?? followup ?? (finishScheduled ? finishDelay : refreshInterval));
         render();
         scheduleRefresh();
       }
     }
   }
   elements.refresh.addEventListener('click', event => {
-    if (!event.isTrusted || offline()) return;
+    if (!event.isTrusted) return;
+    if (offline()) return refresh(false, false, true);
     if (busy && notice && !notice.recover && !controlStage && !notice.lease) stopNotice();
     return refresh();
   });
@@ -2067,6 +2255,12 @@ function createPanel(prefix = '') {
   });
   function onOffline() {
     if (closed) return;
+    if (!sawOffline || readWhileOffline) {
+      wakeRequested = undefined;
+      wakeUsed = false;
+    }
+    sawOffline = true;
+    readWhileOffline = false;
     offlineGeneration++;
     visibilityChange++;
     if (notice?.recover) resumeRequested = true;
@@ -2076,18 +2270,31 @@ function createPanel(prefix = '') {
   }
   function onOnline() {
     if (closed) return;
-    if (visible() && recoveringRead()) wakeRequested = true;
+    if (!offline()) {
+      if (sawOffline && !busy) wakeUsed = false;
+      sawOffline = readWhileOffline = false;
+    }
+    requestWake();
+  }
+  function requestWake(source = 'transport') {
+    if (scope && offline() && !readWhileOffline && !issues.length && !blocked && !closed) onOffline();
+    if (visible() && recoveringRead() && !wakeUsed) wakeRequested ??= source;
     render();
     scheduleRefresh();
   }
   function onVisibility() {
     const current = visible();
-    if (wasVisible !== current) {
+    const changed = wasVisible !== current;
+    if (changed) {
       wasVisible = current;
       visibilityChange++;
       if (notice?.recover && !current) resumeRequested = true;
     }
-    onOnline();
+    if (current && changed) requestWake();
+    else {
+      render();
+      scheduleRefresh();
+    }
   }
   return { open, decodeResult, groupSnapshots, rejectOpening, close, onVisibility, onOnline, onOffline,
     onBlur() {
@@ -2096,7 +2303,8 @@ function createPanel(prefix = '') {
       scheduleRefresh();
     },
     onFocus() {
-      if (notice?.grant?.afterFinish) scheduleRefresh();
+      if (!offline() && notice?.grant?.afterFinish) return scheduleRefresh();
+      if (recoveringRead() || (offline() && !readWhileOffline)) requestWake('focus');
     },
     start(data) {
       if (!pickedLanguage) language = locale(data.hostContext.locale) ?? language;
@@ -2178,7 +2386,7 @@ function createPanel(prefix = '') {
       } else {
         if (originalInput?.additionalTurns !== undefined) throw new Error('scopeChanged');
         opened = true;
-        primary.open(data, result._meta);
+        primary.open(data, result._meta, undefined, originalInput);
       }
     } catch (error) { primary.rejectOpening(error); }
   }

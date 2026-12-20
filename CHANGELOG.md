@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+## 1.2.6
+
+### Progress cards
+
+- Recover scoped progress after transient read failures or stale offline hints. Keep grouped panels independent and preserve a read-only conversation check when the original scope can be verified.
+- Recover an eligible automatic report after a transient foreground timeout. A verified terminal remount can recheck when the previous hold expires, within the original offer deadline and existing single-send rules.
+- Show explicit executor-reported blockers and distinguish unverified checklist completion from recorded unfinished steps. When the event window rolls over, show the last verified executor report as history when the original Turn and native evidence still support it.
+
+### Collaboration guidance
+
+- Recover a numbered automatic report when the trusted opening receipt is unavailable or incomplete. Require verified message provenance, matching scoped evidence and a matching claim on the original Connector before reading results.
+- Require complete stage updates and a truthful final checklist. Allow one explicit blocker in the commentary checklist when native plan updates are unavailable.
+
+### Verification
+
+- Isolated tests passed for numbered report recovery. Normal Web reload and automatic message delivery on Android were observed. Missing or partial opening receipts were not exercised on a live host, and the Android host identity was not independently verified.
+
 ## 1.2.5
 
 ### Progress cards
