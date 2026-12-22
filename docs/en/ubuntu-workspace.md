@@ -31,7 +31,7 @@ In ChatGPT web, switch to the target workspace and open [Plugins](https://chatgp
 
 1. With Bridge running, choose **+** → **Add custom MCP server**. Example name **Codex Bridge (private)**. Example description **Use local Codex in authorized project directories**.
 2. Set **Connection** to **Tunnel**. Select your authorized Secure MCP Tunnel, or enter its actual `tunnel_id` in that field (`tunnel_<your-id>` is a placeholder). Set authentication to **No authentication**. The Runtime adds `X-Codex-Bridge-Token` for discovery and calls, and the local Bridge validates it.
-3. Read and accept the risk warning if you agree, then select **Create as a plugin**. Review the tools and enable the plugin as required by the workspace. In a new conversation, select it or `@mention` it where supported. Ask ChatGPT to call `codex_query` with `{"method":"bridge/status"}`. Expect `ready: true`. A successful local `codex-bridge doctor` does not verify the ChatGPT connection.
+3. Read and accept the risk warning if you agree, then select **Create as a plugin**. Review the tools and enable the plugin as required by the workspace. In a new conversation, select it or `@mention` it where supported. Ask ChatGPT to use the status tool discovered on that plugin with `{"method":"bridge/status"}`. Use `codex_runtime_query` when listed. Expect `ready: true`. A successful local `codex-bridge doctor` does not verify the ChatGPT connection.
 
 Enter the Runtime Key only in the local Bridge `start` or `configure` flow. Keep it out of ChatGPT, chat and screenshots. Use the Tunnel field in ChatGPT and keep the Bridge listener on loopback. Do not enter its localhost URL or open a public port.
 

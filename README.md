@@ -33,7 +33,7 @@ Bridge does not directly access or synchronize ChatGPT memories, conversation hi
 
 [Codex Cloud](https://learn.chatgpt.com/docs/cloud) provides OpenAI-managed development environments for isolated coding tasks that can continue without keeping your own computer online.
 
-Codex Bridge is designed for users who want control over their execution environments, reuse existing projects and infrastructure, and coordinate ongoing software development from ChatGPT.
+Codex Bridge is designed for users who want control over their execution environments, reuse existing projects and infrastructure, and coordinate real work from ChatGPT, including software development. Its collaboration guidance starts with the user’s intent and calls for native Codex execution when the task needs it and the user has authorized it.
 
 | Dimension | Codex Cloud | Codex Bridge |
 | --- | --- | --- |
@@ -152,7 +152,7 @@ In ChatGPT on the web, switch to the target workspace and open [Plugins](https:/
 
 1. With Bridge running, choose **+** → **Add custom MCP server**. Example name **Codex Bridge (private)**. Example description **Use local Codex in authorized project directories**.
 2. Set **Connection** to **Tunnel**. Select your authorized Secure MCP Tunnel, or enter its actual `tunnel_id` in that field (`tunnel_<your-id>` is a placeholder). Set authentication to **No authentication**. The Runtime adds `X-Codex-Bridge-Token` for discovery and calls, and the local Bridge validates it.
-3. Read and accept the risk warning if you agree, then select **Create as a plugin**. Review the tools and enable the plugin as required by the workspace. In a new conversation, select it or `@mention` it where supported. Ask ChatGPT to call `codex_query` with `{"method":"bridge/status"}`. Expect `ready: true`. A successful local `codex-bridge doctor` does not verify the ChatGPT connection.
+3. Read and accept the risk warning if you agree, then select **Create as a plugin**. Review the tools and enable the plugin as required by the workspace. In a new conversation, select it or `@mention` it where supported. Ask ChatGPT to use the status tool discovered on that plugin with `{"method":"bridge/status"}`. Use `codex_runtime_query` when listed. Expect `ready: true`. A successful local `codex-bridge doctor` does not verify the ChatGPT connection.
 
 Use only the Tunnel ID in the Tunnel field. Keep Bridge listening on loopback. You do not need a public port or a localhost URL in ChatGPT.
 
@@ -163,7 +163,7 @@ Use only the Tunnel ID in the Tunnel field. Keep Bridge listening on loopback. Y
 
 Once connected, send this to ChatGPT.
 
-> Use `codex_query` to confirm that `bridge/status` returns `ready: true` for the intended device. If `codex_call` is permitted, run just one command in the read-only workspace. Use `Write-Output 'BRIDGE-HELLO'` on Windows or `printf '%s\n' BRIDGE-HELLO` on Ubuntu. Check for actual output `BRIDGE-HELLO`, command exit code 0 and native status `completed` on the same Turn. If anything is missing, check that Turn and its pending requests without resending the command.
+> Use the discovered status tool to confirm that `bridge/status` returns `ready: true` for the intended device. If the discovered Turn-start tool is permitted (`codex_turn_start` when listed), run just one command in the read-only workspace. Use `Write-Output 'BRIDGE-HELLO'` on Windows or `printf '%s\n' BRIDGE-HELLO` on Ubuntu. Check for actual output `BRIDGE-HELLO`, command exit code 0 and native status `completed` on the same Turn. If anything is missing, check that Turn and its pending requests without resending the command.
 
 <a name="what-you-can-do"></a>
 
@@ -180,7 +180,7 @@ Name the device, project directory, permitted actions and stopping point. Reques
 
 With supported installations and clients, you can save task handoff summaries and view steps and progress. An eligible progress card can request one read-only report after verifying that the task has ended. Message delivery depends on the client. A report cannot start another Turn. [Support matrix](docs/support-matrix.md#candidate)
 
-- **Progress and results.** Supported clients check visible cards every 60 seconds until a terminal state is verified. Closing a card leaves the task running. When no checklist exists, look for verified activity. A `completed` Turn can include failed commands. Cards omit full patches.
+- **Progress and results.** Supported clients check visible cards until a terminal state is verified. The source candidate schedules regular reads every 30 seconds. Closing a card leaves the task running. When no checklist exists, look for verified activity. A `completed` Turn can include failed commands. Cards omit full patches.
 - **Questions and approvals.** Answer native questions, supply further instructions or request an interruption. When personal approval is required, follow the local window or foreground terminal prompt. Check the native receipt after using a card.
 - **Recovery.** After a failure, interruption or uncertain result, check receipts, file changes and pending requests on the original device before retrying.
 - **Session management.** When prompted, preview and release idle sessions. The threshold is advisory. Files and history remain available. Other chats on that connection are affected. [Session release](docs/architecture.md#release-and-resume-a-thread)
@@ -239,7 +239,7 @@ See the platform guides for background operation and optional login startup. For
 
 **Can't find a Tunnel in ChatGPT, or seeing HTTP 403?** Check the organization, workspace association and permissions for both the user and key identity. Check outbound access to `api.openai.com:443` and review local status, logs and diagnostics.
 
-**Why can I read status but not start a task?** Check that the selected plugin exposes `codex_call` and the workspace permits it. Local diagnostics, a ready connection and actual dispatch are separate checks. Keep local sandbox and approval settings in place.
+**Why can I read status but not start a task?** Check that the workspace permits the Turn-start tool discovered on the selected plugin (`codex_turn_start` when listed). Local diagnostics, a ready connection and actual dispatch are separate checks. Keep local sandbox and approval settings in place.
 
 [Complete connection and troubleshooting guide](docs/en/windows-workspace.md#first-connection) · [OpenAI Help on custom MCP servers](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt) · [Secure MCP Tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels)
 
@@ -252,7 +252,7 @@ See the platform guides for background operation and optional login startup. For
 
 ### How do I upgrade, roll back or uninstall?
 
-Record the installation and configuration, check tasks and approvals, then stop the instance using its original launcher. Global installations with self-update support can check availability with `codex-bridge update --check`. Source users update through Git. Preserve the data directory and use a compatible configuration for rollback. After starting again, verify the running build and repeat the [first read-only task](#first-task).
+Record the installation and configuration and check tasks and approvals. Use the original launcher and configuration to verify and stop the old instance before changing packages. If you cannot confirm it stopped, pause the upgrade. Global installations with self-update support can check availability with `codex-bridge update --check`. Source users update through Git. Preserve the data directory and use a compatible configuration for rollback. After starting again, verify the running build. Use the status tool now discovered on the plugin to check `ready: true` and repeat the [first read-only task](#first-task).
 
 [CLI update and recovery](docs/support-matrix.md#candidate-update) · [npm upgrade and removal](docs/support-matrix.md#npm-upgrade) · [Historical rollback example](docs/support-matrix.md#rollback)
 

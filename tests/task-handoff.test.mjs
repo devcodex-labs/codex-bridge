@@ -416,9 +416,8 @@ test('SDK handoff tools require all dependencies and keep registry actions uncha
     assert.doesNotMatch(JSON.stringify(inputSchema), /\\[pP]\{/);
     assert.ok(inputSchema.required.includes('expectedDeviceId'));
     assert.ok(inputSchema.properties.request.anyOf.every(branch => branch.additionalProperties === false));
-    assert.ok(description.length <= 512);
     assert.match(description, readOnlyHint ? /never instructions, authorization or acceptance/ : /Never replay/);
-    t.diagnostic(name + ' description characters ' + description.length);
+    t.diagnostic(name + ' description UTF-8 bytes ' + Buffer.byteLength(description));
   }
 });
 

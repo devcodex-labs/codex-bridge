@@ -77,7 +77,7 @@ async function bridgeProbe(record, token, node) {
     if (!record.bridge || !await platform.listener(record.bridge, record.port, node)) return 'unknown';
     const response = await loopback(record.port, '/mcp', { token,
       body: { jsonrpc: '2.0', id: 1, method: 'tools/call',
-        params: { name: 'codex_query', arguments: { method: 'bridge/status' } } } });
+        params: { name: 'codex_runtime_query', arguments: { method: 'bridge/status' } } } });
     if (response.status !== 200 || !await platform.listener(record.bridge, record.port, node)) return 'unknown';
     const reply = JSON.parse(response.text);
     const status = reply.result?.structuredContent?.result;
@@ -295,7 +295,7 @@ async function validateCredentials(instance, readCandidate, signals = stopSignal
       };
       const hello = await endpoint('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'codex-bridge', version: '1' } });
       const tools = await endpoint('tools/list', {});
-      const call = await endpoint('tools/call', { name: 'codex_call', arguments: {} });
+      const call = await endpoint('tools/call', { name: 'codex_turn_start', arguments: {} });
       if (hello.result?.serverInfo?.name !== 'codex-bridge-connection-validation' ||
           tools.result?.tools?.length !== 0 || !call.error) throw new LauncherError('validation-endpoint-unverified');
       const launched = await launchRuntime(spec, run, config.port, candidate, token);

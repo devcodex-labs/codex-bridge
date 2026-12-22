@@ -11,8 +11,8 @@ The core requires Node.js 22.13.0 or later, npm and a native Codex CLI signed in
 
 | Check | What it tells you |
 | --- | --- |
-| [npm package](https://www.npmjs.com/package/@devcodex/codex-bridge) | Check the registry with `npm view @devcodex/codex-bridge dist-tags.latest`. The published 1.1.2 package targets Windows and Ubuntu. If the selected file is missing, `config edit` writes an advanced template with `danger-full-access` before the editor opens. Even quitting without saving leaves that file in place. Skip editing for the first check or create a new file containing only `{}` first. Preserve existing files. |
-| [Source manifest](../package.json) and [change notes](../CHANGELOG.md#120) | The 1.2.0 source creates `{}` for a missing file on first edit. It includes restart ownership checks, a global CLI updater and a macOS preview. Confirm publication separately in npm, [tags](https://github.com/devcodex-labs/codex-bridge/tags) and [GitHub Releases](https://github.com/devcodex-labs/codex-bridge/releases). |
+| [npm package](https://www.npmjs.com/package/@devcodex/codex-bridge) | Check the registry with `npm view @devcodex/codex-bridge dist-tags.latest`. For a legacy 1.1.2 installation on Windows or Ubuntu, if the selected file is missing, `config edit` writes an advanced template with `danger-full-access` before the editor opens. Even quitting without saving leaves that file in place. Skip editing for the first check or create a new file containing only `{}` first. Preserve existing files. |
+| [Source manifest](../package.json) and [change notes](../CHANGELOG.md#127) | The current source creates `{}` for a missing file on first edit. It includes restart ownership checks, a global CLI updater and a macOS preview. Confirm publication separately in npm, [tags](https://github.com/devcodex-labs/codex-bridge/tags) and [GitHub Releases](https://github.com/devcodex-labs/codex-bridge/releases). |
 | Installed CLI and running service | `codex-bridge --version` identifies the installed package. Check `status` and `doctor` through the original launcher. Compare the device, epoch and build reported by `bridge/status` with your intended target. A running service may still use an earlier build. Verify tool availability and the [read-only task](../README.md#first-task) separately. |
 
 [Platform and host verification](#candidate) · [Browser tasks](#browser) · [Upgrade and recovery](#maintenance) · [Historical evidence](#history)
@@ -30,13 +30,15 @@ The core requires Node.js 22.13.0 or later, npm and a native Codex CLI signed in
 
 The four regression targets are Ubuntu, Windows and both macOS architectures. Workflow coverage alone cannot establish native support.
 
+Desktop Web checks for 1.2.7 observed a combined four-task report. In two cross-epoch checks of old cards, one attempt failed for an undetermined reason. The successful result became visible after a page refresh. Delivery, association and page updates depend on the host and must be verified separately. Card interruption can require a second confirmation. A native recoverable process may continue after a Turn is interrupted. Mobile Web, native Android and actual host token use were outside these checks.
+
 ### What to expect in ChatGPT
 
 | Capability | Limits |
 | --- | --- |
-| Multiple sessions and devices | Each device uses a separate Tunnel, native history and working tree. The host supplies authorized text to each session and checks the same changes on both devices. Optional handoff records in the 1.2.0 candidate bind requirements and evidence to a specific revision. No automatic transfer of memory, files or Threads. |
-| Progress and recovery | Check the original Turn and pending requests. When steps are absent, use verified activity. The 1.2.0 candidate can include overall progress from the host. Releasing idle sessions is optional. The threshold is advisory. |
-| Cards and reports | A visible card can check progress every 60 seconds on supported clients. Eligible v2 cards in the 1.2.0 candidate can request a single read-only report after verified completion. Delivery, Android refresh and fresh ChatGPT binding need host verification. A report cannot start another Turn. |
+| Multiple sessions and devices | Each device uses a separate Tunnel, native history and working tree. The host supplies authorized text to each session and checks the same changes on both devices. Optional handoff records bind requirements and evidence to a specific revision. No automatic transfer of memory, files or Threads. |
+| Progress and recovery | Check the original Turn and pending requests. When steps are absent, use verified activity. Cards can include overall progress from the host. Releasing idle sessions is optional. The threshold is advisory. |
+| Cards and reports | In 1.2.7, a visible card schedules regular progress reads every 30 seconds on supported clients. Eligible v18 panels can request a read-only report after verified completion, with each panel scoped separately. A report cannot start another Turn. |
 | Approvals and deployment | Some requests require a local human confirmation. A remote card alone cannot grant it. Confirm live approvals and end-to-end Ubuntu operation in the intended environment. |
 | Page takeover | Page takeover, sign-in handoff and mobile takeover are deferred for 1.2.0. |
 
@@ -73,7 +75,7 @@ For a browser task on your device, register Chrome DevTools MCP on the same mach
 
 ## Upgrades, recovery and removal
 
-**Restart checks in 1.2.0.** On 1.1.2 confirm the original launcher and registration yourself before stopping. If uncertain, leave the instance running.
+**Restart checks.** On legacy installations such as 1.1.2, confirm the original launcher and registration yourself before stopping. If uncertain, leave the instance running.
 
 Compare `runId` before and after restart. The restart result reports `runChanged`. Check the verified running build `runningBuildSha256` against your intended build. A null value means evidence is unavailable. The on-disk version alone cannot identify a running build. When `bridge` is ready, check `config` for a match with the effective startup snapshot, including build and native executable. Check local `bridge` and `tunnel` separately from `controlPlane`. Even a connected Tunnel does not verify host access.
 
@@ -83,9 +85,11 @@ Linux and macOS require a verifiable manual registration even for a login start.
 
 <a name="candidate-update"></a>
 
-### CLI update in 1.2.0
+<a name="cli-update-in-120"></a>
 
-Version 1.2.0 adds `codex-bridge update` (alias `--update`). `codex-bridge update --check` reads the official npm latest version without changing the installation or any running instance. `codex-bridge update --version 1.1.2` selects the previous release on compatible Windows or Linux installations. A downgrade requires confirmation in a local terminal. Interactive start may report an available version.
+### CLI update
+
+`codex-bridge update` (alias `--update`) was introduced in 1.2.0. `codex-bridge update --check` reads the official npm latest version without changing the installation or any running instance. To roll back from 1.2.7 on a compatible installation, `codex-bridge update --version 1.2.6` selects the previous release. A downgrade requires confirmation in a local terminal. Interactive start may report an available version.
 
 Self-update verifies the target package's operating system, architecture, and Node.js compatibility before opening the installation for changes. Older audited Windows or Linux packages are eligible where their launchers support the current machine. For example, the official 1.1.0 package is ineligible on macOS.
 
@@ -109,20 +113,21 @@ Remove the journal after you verify the correct prefix, stable version and CLI. 
 
 ### Upgrade or remove the installed package
 
-Once 1.2.0 is published, use npm to upgrade from 1.1.2. To roll back on Windows or Ubuntu, repeat the stop and verification steps with `npm install -g @devcodex/codex-bridge@1.1.2` and the compatible configuration.
+After confirming that 1.2.7 is available from the official registry, use the commands below on a supported installation. To roll back to 1.2.6, repeat the stop and verification steps with `npm install -g @devcodex/codex-bridge@1.2.6` and the compatible configuration.
 
-Record the current version, back up your configuration and reconcile work across chats. For the default background instance, run one line at a time. Disable login startup if enabled. If stopping fails or ownership is uncertain, check status and logs before changing the installation. After an unsuccessful upgrade, verify the installed version and restore the previous verified package and compatible configuration before starting.
+Record the current version, back up your configuration and reconcile work across chats. For the default background instance, run one line at a time. Disable login startup if enabled. Before replacing the package, use the original launcher and configuration to verify and stop the old instance. If shutdown is unconfirmed or ownership is uncertain, pause and check status and logs. After an unsuccessful upgrade, verify the installed version and restore the previous verified package and compatible configuration before starting.
 
 ```powershell
 codex-bridge autostart disable
 codex-bridge stop
-npm install -g @devcodex/codex-bridge@1.2.0
+codex-bridge status
+npm install -g @devcodex/codex-bridge@1.2.7
 codex-bridge --version
 codex-bridge start
 codex-bridge doctor
 ```
 
-After starting, check status and repeat the host readiness and read-only output checks. If you use an explicit configuration, append its `--config` path to instance commands only, never to `--version`. Re-enable auto-start with `codex-bridge autostart enable` if desired. When switching from a source checkout, disable and stop the old instance using `npm run autostart -- disable` and `npm run stop` from that checkout, with its original configuration, before starting the installed CLI.
+After starting, verify the running build with local status. Use the tool actually discovered on the updated plugin to check `bridge/status` for the new instance and `ready: true`, then repeat the read-only output check. Rediscover the Connector’s tools. The retired `codex_query`, `codex_call` and `codex_receive` names are unavailable in 1.2.7. Clients with pinned names must migrate to the dedicated tools and their published input schemas. If you use an explicit configuration, append its `--config` path to instance commands only, never to `--version`. Re-enable auto-start with `codex-bridge autostart enable` if desired. When switching from a source checkout, disable and stop the old instance using `npm run autostart -- disable` and `npm run stop` from that checkout, with its original configuration, before starting the installed CLI.
 
 To uninstall an npm installation:
 

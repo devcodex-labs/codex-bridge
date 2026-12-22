@@ -10,8 +10,10 @@ const planStatuses = new Set(['pending', 'inProgress', 'completed']);
 export const progressStepLimit = 16;
 const stepNameLimit = 180;
 const blockerReasonLimit = 80;
-const safeStepText = (text, limit) => text.length <= limit && !text.endsWith(' ') &&
-  /^[\p{L}\p{N}][\p{L}\p{N} ._(),，。、“”（）-]*$/u.test(text);
+// Keep these display-only checks aligned with executorSteps in progress.html.
+const stepNamePattern = /^(?!.*\p{Default_Ignorable_Code_Point})[\p{L}\p{N}][\p{L}\p{M}\p{N} ._(),，。、“”（）\/&+·'’-]*$/u;
+const blockerReasonPattern = /^[\p{L}\p{N}][\p{L}\p{N} ._(),，。、“”（）-]*$/u;
+const safeStepText = (text, limit, pattern) => text.length <= limit && !text.endsWith(' ') && pattern.test(text);
 const activeItemLimit = 8;
 const own = (value, key) => Object.hasOwn(value, key);
 const clip = (value, limit) => value.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/gu, '').slice(0, limit);
@@ -50,8 +52,9 @@ function reportedSnapshot(item) {
     const [, marker, label] = match;
     const blocked = marker === '!';
     const [step, blockerReason, extra] = blocked ? label.split(' | ') : [label];
-    if (!safeStepText(step, stepNameLimit) || (blocked &&
-        (hasBlocker || extra !== undefined || blockerReason === undefined || !safeStepText(blockerReason, blockerReasonLimit)))) return;
+    if (!safeStepText(step, stepNameLimit, stepNamePattern) || (blocked &&
+        (hasBlocker || extra !== undefined || blockerReason === undefined ||
+          !safeStepText(blockerReason, blockerReasonLimit, blockerReasonPattern)))) return;
     hasBlocker ||= blocked;
     const status = marker === 'x' ? 'completed' : marker === ' ' ? 'pending' : 'inProgress';
     if (!overLimit) reportedSteps.push({ step, status, ...(blocked && { blocked, blockerReason }) });
@@ -82,7 +85,7 @@ export function progressFacts(view) {
   const facts = {};
   for (const key of ['state', 'scope', 'status', 'pendingApprovals', 'waiting', 'waitingResponding', 'plan', 'reportedSteps', 'reportedStepsOverLimit', 'historicalReportedSteps', 'historyGapExcluded', 'lastExecutorReport',
     'deviceId', 'admissionGeneration', 'activeTurnVerified', 'pageRequest', 'reportPrefixVerified', 'task', 'overall',
-    'stepSequence', 'stepsRecovered', 'planTruncated', 'planStale', 'planPartial', 'activity', 'verification', 'cursor', 'continuation',
+    'stepSequence', 'stepsRecovered', 'planTruncated', 'planStale', 'planPartial', 'windowLossVerified', 'activity', 'verification', 'cursor', 'continuation',
     'nativeError', 'nativeErrorDetails', 'terminalUnconfirmed', 'resultRequest', 'reportPending']) {
     if (own(view, key)) facts[key] = view[key];
   }

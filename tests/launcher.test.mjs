@@ -1676,7 +1676,7 @@ test('configuration MCP endpoint authenticates, discovers no tools and rejects t
     clientInfo: { name: 'test', version: '1' } });
   assert.equal(JSON.parse(initialize.text).result.serverInfo.name, 'codex-bridge-connection-validation');
   assert.deepEqual(JSON.parse((await post('tools/list', {})).text).result.tools, []);
-  assert.ok(JSON.parse((await post('tools/call', { name: 'codex_call' })).text).error);
+  assert.ok(JSON.parse((await post('tools/call', { name: 'codex_turn_start' })).text).error);
   assert.equal((await post('tools/list', {}, 'wrong')).status, 401);
 });
 

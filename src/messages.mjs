@@ -335,6 +335,12 @@ export class ThreadEvents {
     const t = this.#threads.get(id);
     return !!t?.admitted && t.lost && !t.gapAt && !t.unknownPrefix;
   }
+  verifiedWindowLoss(id, turnId, firstRetainedSequence) {
+    if (!this.hasOnlyWindowLoss(id) || this.reportPrefix(id, turnId) !== 'evicted') return false;
+    const { startSequence, displayClipped } = this.#threads.get(id).reportWindow;
+    // The Thread can lose older events while retaining this Turn's entire window.
+    return !displayClipped && startSequence !== undefined && startSequence < firstRetainedSequence;
+  }
   // Only a display read can use this exclusion. Never forget an affected Turn
   // to make room for another one. Unknown loss or overflow disables the proof.
   unrelatedHistoryPrefix(id, turnId) {
@@ -405,7 +411,7 @@ export class ThreadEvents {
     if (w) {
       w.blocked ||= gap || incomplete || (!displayOnly && entry.truncated === true) || message.method === 'bridge/eventGap' ||
         message.method === 'bridge/threadUncertain';
-      if (!w.observe(w, message, originalBytes, displayOnly)) w.uncertain = true;
+      if (!w.observe(w, message, originalBytes, displayOnly, sequence)) w.uncertain = true;
     }
     const steps = t.history?.steps;
     if (steps) {

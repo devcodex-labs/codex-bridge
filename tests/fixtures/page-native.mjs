@@ -81,8 +81,11 @@ export async function checkNative(t, dir, url, sdk) {
     const bridge = new Bridge({ connection, boundary, protocol, idKey, deviceId: 'a'.repeat(64), createPageSession: pageSession });
     const { client, receive } = await sdk(t, bridge);
     const epoch = connection.epoch;
-    const call = async (method, params) => (await client.callTool({ name: 'codex_call', arguments: {
-      expectedEpoch: epoch, method, params, requestKey: method.replace('/', '-') } })).structuredContent;
+    const call = async (method, params) => {
+      const scope = { expectedEpoch: epoch, params, requestKey: method.replace('/', '-') };
+      return (await client.callTool(method === 'turn/start' ? { name: 'codex_turn_start', arguments: scope } :
+        { name: 'codex_thread_lifecycle', arguments: { ...scope, method } })).structuredContent;
+    };
     connection.on('notification', ({ method, params }) => {
       const item = params.item;
       if (item?.type !== 'mcpToolCall') return;

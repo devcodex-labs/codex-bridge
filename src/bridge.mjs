@@ -21,12 +21,12 @@ const suppress = reason => ({ version: 1, state: 'suppressed', reason });
 const reportTerminals = new Set(['completed', 'failed', 'interrupted']);
 const leaseHash = lease => createHash('sha256').update(lease).digest();
 const reportBudget = 128;
-// Allow the 60-second cadence, up to three 25-second request legs and scheduling margin.
+// Allow the terminal report retry interval, up to three 25-second request legs and scheduling margin.
 const reportHoldMs = 150_000;
 const reportGrantMs = 60_000;
 const unsubscribeMethod = 'thread/unsubscribe';
 const rules = collaborationInstructions({ deviceRouting: true, taskRegistry: true, progressHtml: true });
-const rulesDigest = createHash('sha256').update(rules, 'utf8').digest('hex');
+const rulesIdentity = Object.freeze({ revision: rulesRevision, digest: createHash('sha256').update(rules, 'utf8').digest('hex') });
 const admissionRiskLimit = 32;
 const cacheBudget = 32 * 1024 * 1024;
 const earlyTurnSlots = 32;
@@ -95,11 +95,14 @@ function observeStepWindow(window, message, bytes) {
 }
 // Only known, scoped progress records may roll out of a reporting window.
 // The receipt and active admission are checked independently of this witness.
-function observeReportEvent(window, message, bytes, displayOnly) {
+function observeReportEvent(window, message, bytes, displayOnly, sequence) {
   const { method, params, source } = message;
-  if (!displayOnly && bytes > receiveBytes - 64) {
-    window.blocked = true;
-    return false;
+  if (bytes > receiveBytes - 64) {
+    if (!displayOnly) {
+      window.blocked = true;
+      return false;
+    }
+    window.displayClipped = true;
   }
   if (method === 'thread/status/changed') {
     return params.status?.type === 'idle' || (params.status?.type === 'active' && Array.isArray(params.status.activeFlags));
@@ -116,7 +119,9 @@ function observeReportEvent(window, message, bytes, displayOnly) {
   } else if (!threadLocalNotifications.has(method)) return false;
   if (!id || typeof id !== 'string') return false;
   window.turnId ??= id;
-  return window.turnId === id;
+  if (window.turnId !== id) return false;
+  if (method === 'turn/started') window.startSequence ??= sequence;
+  return true;
 }
 function fields(value, allowed) {
   if (!object(value) || Object.keys(value).some(k => !allowed.includes(k))) throw new BridgeRequestError('Unsupported Bridge parameter');
@@ -1219,6 +1224,7 @@ export class Bridge {
       return { epoch: this.epoch, state: 'ok', result: {
         ready: this.connection.state === 'ready', nativeState: this.connection.state,
         localMethods: ['bridge/thread_admissions', rulesMethod, ...(this.deviceId ? [reportLookupMethod] : [])],
+        collaborationRules: rulesIdentity,
         disconnect: this.connection.diagnostic ?? null, bridgeVersion, codexVersion: this.codexVersion,
         version: this.codexVersion, build: this.build, nativeIdentity: this.nativeIdentity, methods, approvals: this.protocol.approvals,
         userInput: this.protocol.supportsUserInput === true,
@@ -1241,7 +1247,7 @@ export class Bridge {
     this.#check(args.expectedEpoch);
     if (args.method === rulesMethod) {
       if (args.params !== undefined) fields(args.params, []);
-      return { epoch: this.epoch, state: 'ok', result: { revision: rulesRevision, digest: rulesDigest, rules } };
+      return { epoch: this.epoch, state: 'ok', result: { ...rulesIdentity, rules } };
     }
     if (args.method === 'bridge/thread_admissions') {
       const request = resourceInput(admissionList, args.params ?? {});
@@ -1996,6 +2002,18 @@ export class Bridge {
         historicalReportScope() && (!link || (taskMatches && result.task))) {
       result.lastExecutorReport = lastReport;
       result.planStale = true;
+    }
+    // Revalidate the display proof on each read, including a clean terminal
+    // continuation after the card has already observed the window gap.
+    const displayTurn = admission.resultTurn;
+    if (result.state === 'ready' && result.status === 'completed' && !result.terminalUnconfirmed &&
+        !result.nativeError && !result.waiting && result.pendingApprovals === 0 &&
+        result.notices.every(code => code === 'gap') &&
+        (result.notices.length === 1 || resume?.terminal?.status === 'completed') &&
+        steps?.turnId !== turnId && displayTurn?.turnId === turnId && displayTurn.terminal === 'completed' &&
+        this.#reportTerminal(admission, displayTurn) && eventTail === this.events.lastSequence(threadId) &&
+        this.events.verifiedWindowLoss(threadId, turnId, eventFirst)) {
+      result.windowLossVerified = true;
     }
     return result;
   }

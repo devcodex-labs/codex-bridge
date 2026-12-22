@@ -337,7 +337,7 @@ async function rpcResult(location, initial, receive, expectedState = 'ok') {
   const signal = AbortSignal.timeout(2500);
   for (let poll = 0; response?.state === 'pending' && poll < 8; poll++) {
     try { response = await receive({ epoch, rpcId, waitMs: 250 }, signal); }
-    catch { fail(signal.aborted ? 'RPC polling deadline reached' : 'codex_receive failed'); }
+    catch { fail(signal.aborted ? 'RPC polling deadline reached' : 'Scoped RPC receipt read failed'); }
     if (response?.epoch !== epoch || response?.rpcId !== rpcId) fail('RPC correlation changed');
   }
   if (response?.state !== expectedState) fail(response?.state === 'pending' ? 'RPC still pending after 8 polls' : `expected terminal ${expectedState}`);
@@ -371,9 +371,13 @@ test('same MCP listener pins exchanges to their original native generation throu
     return (await response.json()).result;
   };
   const tool = async (name, args, signal) => (await post('tools/call', { name, arguments: args }, signal)).structuredContent;
-  const status = () => tool('codex_query', { method: 'bridge/status' });
-  const call = (epoch, method, params, requestKey = 'key-' + ++key) => tool('codex_call', { method, params, expectedEpoch: epoch, requestKey });
-  const receive = (args, signal) => tool('codex_receive', args, signal);
+  const status = () => tool('codex_runtime_query', { method: 'bridge/status' });
+  const call = (epoch, method, params, requestKey = 'key-' + ++key) => {
+    const scope = { params, expectedEpoch: epoch, requestKey };
+    return method === 'turn/start' ? tool('codex_turn_start', scope) : tool(
+      method.startsWith('thread/') ? 'codex_thread_lifecycle' : 'codex_turn_control', { ...scope, method });
+  };
+  const receive = (args, signal) => tool(args.rpcId === undefined ? 'codex_thread_events' : 'codex_rpc_receipt', args, signal);
   const [old] = children;
   const initial = await status(), epoch = initial.epoch;
   const tools = await post('tools/list');
@@ -469,7 +473,7 @@ test('same MCP listener pins exchanges to their original native generation throu
   assert.deepEqual(await post('tools/list'), tools);
   assert.deepEqual(await post('resources/list'), resources);
 
-  delayed.end(body('tools/call', { name: 'codex_call', arguments: {
+  delayed.end(body('tools/call', { name: 'codex_thread_lifecycle', arguments: {
     method: 'thread/start', expectedEpoch: next, requestKey: 'delayed-from-old-http', params: { cwd }
   } }).slice(1));
   assert.match((await delayedReply.promise).error.message, /Stale epoch/);
@@ -484,7 +488,7 @@ test('same MCP listener pins exchanges to their original native generation throu
   await rpcResult('retired thread/resume', call(next, 'thread/resume', { threadId }), receive, 'error');
   assert.ok(replacement.frames.every(frame => frame.method !== 'thread/resume'));
   const saved = await rpcResult('saved thread/read',
-    tool('codex_query', { method: 'thread/read', expectedEpoch: next, params: { threadId: 'saved' } }), receive);
+    tool('codex_thread_query', { method: 'thread/read', expectedEpoch: next, params: { threadId: 'saved' } }), receive);
   assert.equal(saved.thread.status.type, 'notLoaded');
   await rpcResult('saved thread/resume', call(next, 'thread/resume', { threadId: 'saved' }), receive);
   const fresh = await rpcResult('replacement thread/start', call(next, 'thread/start', { cwd }, 'thread-key'), receive);

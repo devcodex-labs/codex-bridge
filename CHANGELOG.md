@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+## 1.2.7
+
+### Connector tools and migration
+
+- Replace the retired `codex_query`, `codex_call` and `codex_receive` tools with dedicated tools for runtime and Thread queries, Turn actions, Thread events and RPC receipts. Rediscover tools on the updated Connector. Clients with hard-coded legacy names must select the new tool for each operation and use its declared input schema.
+- Verify upgrade and first connection through the original launcher before replacing the package, then through the newly discovered status tool after starting the updated instance.
+
+### Progress cards and collaboration
+
+- Check eligible visible cards every 30 seconds. Keep scoped manual history available when the live card has an expired epoch, and preserve the existing terminal report, recovery and retry controls.
+- Combine eligible same-batch reports for up to four v18 panels into one conversation request. Verify each original panel and its claim separately. A host acknowledgement confirms receipt of the request. Check the original conversation for the answer.
+- Accept natural multilingual checklist labels such as “Inspect disk I/O”. For a completed Turn with no observed checklist, distinguish verified loss of its own early progress records from an uncertain checklist or the loss of an earlier Turn's events.
+- Clarify direct local execution for each assigned Codex executor, verbatim handoff of approved source text, and the evidence needed for independent review and acceptance.
+
+### Host verification and limits
+
+- Desktop Web checks observed a combined four-task report. Across two desktop Web checks of old cards after an epoch change, one attempt failed for an undetermined reason. The successful result became visible after a page refresh. Host delivery, association and page updates can still need separate verification.
+- A card interruption can still require a second confirmation. A native recoverable process may continue after the Turn is interrupted. Check the original process before retrying work.
+- Mobile Web and native Android were outside the independent acceptance for this release. Actual host token usage was unmeasured.
+
 ## 1.2.6
 
 ### Progress cards

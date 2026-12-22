@@ -129,6 +129,7 @@
   :is(#plan, #overallSteps) [data-step="inProgress"] span:last-child { color: var(--blue); }
   #plan [data-step="reportedBlocker"] span:last-child { color: var(--amber); }
   #plan .blockerReason { display: block; color: var(--muted); overflow-wrap: anywhere; }
+  #plan .blockerReason[data-with-label] { color: var(--amber); }
   #advice { font-size: var(--section-size); }
   #timing #elapsedRow { margin: 10px 0 0; }
   #lastRead { margin-bottom: 10px; font-variant-numeric: tabular-nums; }
@@ -256,6 +257,7 @@
     <h2 id="reportStageLabel">Report in chat</h2>
     <p id="noticeStatus" role="status" hidden></p>
     <button id="viewResult" class="primary" type="button" hidden></button>
+    <p id="queryResultStatus" role="status" hidden></p>
     <div id="messageRefreshArea" hidden>
       <button id="messageRefresh" class="refresh" type="button" aria-describedby="messageRefreshStatus" disabled>
         <span id="messageRefreshLabel">Report in chat</span>
@@ -267,6 +269,30 @@
 </main>
 <script type="module">
 const groupVersion = 0;
+const progressVersion = 16;
+const namedProgress = false;
+const maxGroupPanels = groupVersion === 2 ? 4 : groupVersion === 1 ? 2 : 1;
+const panelPrefix = index => index === 0 ? '' : index === 1 ? 'second-' : `panel-${index + 1}-`;
+const safeProgressTitle = /^[\p{L}\p{M}\p{N}\p{Zs}().,&+_\/\-'’：:·、（）]+$/u;
+const validTitle = value => typeof value === 'string' && value.length > 0 && value.length <= 80 &&
+  value === value.trim() && safeProgressTitle.test(value);
+const panelOrdinal = (index, language) => (language === 'zh-CN' ? '任务 ' : 'Task ') + index;
+function groupTitles(rows, language) {
+  const names = rows.map(({ title }, index) => validTitle(title) ? title : panelOrdinal(index + 1, language));
+  const key = name => name.toLowerCase().normalize();
+  const keys = names.map(key);
+  // Reserve every base name before adding suffixes, including generated defaults.
+  const used = new Set(keys);
+  return names.map((name, index) => {
+    if (keys.indexOf(keys[index]) === keys.lastIndexOf(keys[index])) return name;
+    const base = name + ' · ' + panelOrdinal(index + 1, language);
+    let unique = base;
+    for (let suffix = 2; used.has(key(unique)); suffix++) unique = base + ' (' + suffix + ')';
+    used.add(key(unique));
+    return unique;
+  });
+}
+const scopedQueries = progressVersion >= 17;
 const protocolVersion = '2026-01-26';
 const requestTimeout = 25_000;
 const parent = window.parent;
@@ -276,7 +302,32 @@ const number = value => Number.isSafeInteger(value) && value >= 0;
 const offline = () => navigator.onLine === false;
 const requests = new Map();
 let sequence = 0, hostOrigin, initialized = false, hostClosed = false, pageSuspended = false, observer;
+let pageSuspension = 0;
+let progressDiagnostics = false;
 const visible = () => !pageSuspended && document.visibilityState === 'visible';
+function locale(value) {
+  if (typeof value !== 'string' || !value) return undefined;
+  try { return new Intl.Locale(value).language === 'zh' ? 'zh-CN' : 'en'; } catch { return undefined; }
+}
+const languageKey = 'codexBridge.progress.language';
+let languageChoice, appLanguage = locale(navigator.language) ?? 'en';
+function appStorage() {
+  // Storage is optional and belongs to the embedded app's own origin.
+  if (hostOrigin !== undefined && window.origin !== hostOrigin && window.origin !== 'null' && validOrigin(window.origin)) {
+    return window.localStorage;
+  }
+}
+function applyLanguage(context) {
+  if (namedProgress && !languageChoice && locale(context?.locale)) {
+    appLanguage = locale(context.locale);
+    for (const panel of panels) panel.setLanguage(appLanguage);
+  }
+}
+function selectAppLanguage(language) {
+  languageChoice = appLanguage = language;
+  try { appStorage()?.setItem(languageKey, language); } catch { /* A sandbox or browser can deny storage. */ }
+  for (const panel of panels) panel.setLanguage(language);
+}
 // An embedded card may start without keyboard focus. Honor observable focus loss.
 let finishFocused = true, focusGeneration = 0;
 
@@ -301,13 +352,106 @@ function requestHost(owner, method, params, scopedRead = false) {
     requests.set(requestId, { owner, method, resolve, reject, timer });
     try { post({ id: requestId, method, params }); }
     catch { settle(requestId)?.reject(new Error('hostUnavailable')); }
+    if (method === 'ui/message' && requests.has(requestId)) owner?.diagnose('delivery', 'posted');
   });
+}
+
+const reportCheckWindow = 3_000;
+const scheduledReportChecks = new Set();
+const createReportBatch = () => ({ pending: 0, entries: [] });
+function startScheduledReportChecks(trigger) {
+  if (!scheduledReportChecks.has(trigger)) return;
+  const checks = [trigger];
+  if (trigger.eligible() && trigger.remaining() <= 0) {
+    checks.push(...[...scheduledReportChecks].filter(check => check !== trigger && check.eligible() &&
+      check.deadline >= trigger.deadline && check.deadline - trigger.deadline <= reportCheckWindow &&
+      check.remaining() <= reportCheckWindow));
+  }
+  const wait = checks.length > 1 ? Math.min(reportCheckWindow, Math.max(...checks.map(check => check.remaining()))) : 0;
+  for (const check of checks) {
+    scheduledReportChecks.delete(check);
+    clearTimeout(check.timer);
+  }
+  // Keep these scheduled checks together even when another timer starts before their first grant.
+  const start = () => {
+    const batch = createReportBatch();
+    for (const check of checks) check.run(batch);
+  };
+  if (wait > 0) setTimeout(start, Math.ceil(wait));
+  else start();
+}
+
+// Unscheduled checks in this widget can share an open batch. Close enrollment at the
+// first check ready to send and flush when the other checks resolve or the request window ends.
+let activeReportBatch;
+function joinReportBatch(batch = (activeReportBatch ??= createReportBatch())) {
+  // A timer that fired early can recheck after a peer has already closed enrollment.
+  if (batch.closed || batch.entries.length) batch = createReportBatch();
+  batch.pending++;
+  let finished = false;
+  return entry => {
+    if (finished) return;
+    finished = true;
+    batch.pending--;
+    if (batch.closed) return entry && postAutomaticReports([entry]);
+    if (!entry) {
+      if (!batch.pending) flush();
+      return;
+    }
+    return new Promise((resolve, reject) => {
+      batch.entries.push({ entry, resolve, reject });
+      if (activeReportBatch === batch) activeReportBatch = undefined;
+      if (!batch.pending) flush();
+      else batch.timer ??= setTimeout(flush, requestTimeout);
+    });
+  };
+  function flush() {
+    clearTimeout(batch.timer);
+    if (activeReportBatch === batch) activeReportBatch = undefined;
+    batch.closed = true;
+    if (!batch.entries.length) return;
+    const done = postAutomaticReports(batch.entries.map(({ entry }) => entry));
+    for (const { resolve, reject } of batch.entries) done.then(resolve, reject);
+    batch.entries = [];
+  }
+}
+
+async function postAutomaticReports(entries) {
+  const ready = entries.filter(entry => entry.ready());
+  if (!ready.length) return;
+  if (ready.length > 1) ready.sort((a, b) => a.member.panel - b.member.panel);
+  const [first] = ready;
+  let message = first.message, owner = first.owner;
+  if (ready.length > 1) {
+    const zh = appLanguage === 'zh-CN';
+    const title = zh ? '请汇报以下任务的执行结果。' : 'Please report how these tasks ended.';
+    const list = ready.map(({ name, member }) => `${name()} [${member.reportTaskNumber}]`);
+    message = { role: 'user', content: [
+      { type: 'text', text: [title, ...list].join('\n') },
+      { ...message.content[1], text: JSON.stringify({ version: 1, action: 'reportCompletedTurns',
+        members: ready.map(({ member }) => member) }) }
+    ] };
+    // The shared request belongs to this widget, even if one panel closes before its reply.
+    owner = { diagnose: (stage, state) => ready.forEach(entry => entry.owner.diagnose(stage, state)) };
+  }
+  for (const entry of ready) entry.begin();
+  try {
+    const ack = await first.request(message, owner);
+    for (const entry of ready) entry.complete(ack);
+  } catch (error) {
+    for (const entry of ready) entry.complete(undefined, error);
+  }
 }
 
 function createPanel(prefix = '') {
   const getNode = name => document.getElementById(prefix + name);
   const root = getNode('progressPanel');
-  const owner = {};
+  // Optional diagnostics expose a bounded snapshot of app-side observations.
+  // The card cannot observe host projection, acceptance or assistant delivery.
+  const diagnose = (stage, state) => {
+    if (progressDiagnostics) root.setAttribute('data-progress-' + stage, state);
+  };
+  const owner = { diagnose };
   const ask = (method, params) => requestHost(owner, method, params);
   const elements = Object.fromEntries(['title', 'status', 'language', 'refresh', 'refreshLabel', 'elapsedLabel', 'elapsed',
     'views', 'currentTask', 'overallTask', 'overall', 'overallGoal', 'overallState', 'overallNote',
@@ -318,7 +462,7 @@ function createPanel(prefix = '') {
     'stageSection', 'stageLabel', 'stage', 'completedSection', 'completedLabel', 'completedSteps',
     'nextSection', 'nextLabel', 'nextSteps', 'verificationSection', 'verificationLabel', 'verification',
     'reportStage', 'reportStageLabel', 'messageRefreshArea', 'messageRefresh', 'messageRefreshLabel', 'messageRefreshStatus',
-    'noticeStatus', 'closePanel']
+    'noticeStatus', 'queryResultStatus', 'closePanel']
     .map(id => [id, getNode(id)]));
   const strings = {
     noticeDisabled: ['This card cannot report automatically right now.', '此卡片当前无法自动汇报。'],
@@ -337,8 +481,9 @@ function createPanel(prefix = '') {
       '宿主已确认收到请求，请在原对话查看是否有答复。'],
     retryResult: ['Retry result request in chat', '在原对话重试请求结果'],
     noticeUnknown: ['Delivery unknown. Check without resending.', '送达状态未知，请只读核对。'],
-    noticeWithheld: ['The card received permission. Verification after the interruption was unsuccessful. Check the result in the original conversation.',
-      '自动汇报已获许可。中断后无法重新核实首次发送条件，请在原对话只读核对。'],
+    noticeDeferred: ['Report request paused before sending.', '汇报请求暂缓，尚未发出。'],
+    noticeWithheld: ['The report request was not sent. First-send conditions could not be verified. Check in the original conversation.',
+      '汇报请求未发出：无法重新核实首次发送条件，请在原对话只读核对。'],
     resultClaimed: ['Report permission was claimed. Check the result in the original conversation.', '已领取发送许可，请在原对话核对结果。'],
     resultOccupied: ['The send permission is occupied. Check the original conversation without resending.',
       '发送资格已被占用，请在原对话只读核对。'],
@@ -346,6 +491,25 @@ function createPanel(prefix = '') {
       '本轮结果请求的资格未核实。请刷新或在原对话只读核对本轮。'],
     resultClaimUnknown: ['This card cannot verify the result scope or send permission. Check the original conversation without resending.',
       '此卡片无法确认结果范围或发送资格，请在原对话只读核对。'],
+    checkConversationResult: ['Check the result in the original conversation.', '请回到原对话查看结果。'],
+    reportNotVerified: ['Automatic reporting could not be confirmed. Check the result in the original conversation.',
+      '自动汇报未能确认。请回到原对话查询结果。'],
+    reportNoMessage: ['The automatic request was not sent. Check the result in the original conversation.',
+      '自动查询请求未发出。请回到原对话查询结果。'],
+    reportMessagingUnavailable: ['This card could not request an automatic report. Ask about the task in the original conversation.',
+      '此卡片无法请求自动汇报。请回到原对话查询任务结果。'],
+    reportRequestDeclined: ['The conversation did not accept the automatic report request. You can still ask for the result there.',
+      '对话未接受自动汇报请求。仍可在原对话查询结果。'],
+    automaticReportPreparing: ['Preparing an automatic report request…', '正在准备自动汇报请求…'],
+    automaticReportSending: ['Requesting an automatic report…', '正在请求自动汇报…'],
+    automaticReportUnknown: ['Automatic report request delivery is uncertain. Check the original conversation.',
+      '自动汇报请求是否送达尚不确定。请在原对话核对。'],
+    resultQuerySending: ['Checking your result query…', '正在核对结果查询请求…'],
+    resultQueryReceived: ['Result query received. Check this conversation for a reply.',
+      '已收到结果查询请求。请在原对话查看答复。'],
+    resultQueryDeclined: ['Your result query was not accepted.', '结果查询请求未被接受。'],
+    resultQueryUnknown: ['Receipt of your result query is uncertain. Check the conversation before asking again.',
+      '结果查询请求是否送达尚不确定。再次查询前请先核对原对话。'],
     title: ['Task progress', '任务进度'],
     language: ['Language', '语言'], refresh: ['Report in chat', '在对话中汇报'],
     refreshCard: ['Refresh Progress', '刷新进度'],
@@ -353,10 +517,13 @@ function createPanel(prefix = '') {
     inspectInChat: ['Check progress in chat', '在对话中核对进度'],
     chatRefresh: ['Please report progress on this task.', '请汇报这项任务的进度。'],
     chatResult: ['Please show the result of this task.', '请汇报这项任务的结果。'],
+    chatInspectResult: ['Please check the result of this task.', '请查看这项任务的结果。'],
     chatTerminal: ['Please report how this task ended.', '请汇报这项任务的执行结果。'],
     reportContextTitle: ['Task context', '任务关联'],
     chatPending: ['Please check what needs my attention.', '请查看有哪些事项需要我处理。'],
     chatHistory: ['Please check this task’s history.', '请查看这项任务的历史。'],
+    historyInChat: ['Check this task’s history in the original conversation.', '请回到原对话核对这项任务的历史。'],
+    checkHistory: ['Check history in chat', '在对话中核对历史'],
     chatFailure: ['Please check what went wrong with this task.', '请查看这项任务失败或异常的原因。'],
     chatSupplement: ['Please pass this instruction to Codex:', '请将以下补充指令转达给 Codex：'],
     chatInterrupt: ['Please interrupt this task.', '请中断这项任务。'],
@@ -383,36 +550,42 @@ function createPanel(prefix = '') {
     respondingHint: ['Check the original request for its status.', '请核对原请求的状态。'],
     formHint: ['Review the native request for the available actions.', '请在原生交互中核对可用操作。'],
     urlHint: ['Complete authorization in the trusted page.', '请在可信授权页面完成授权。'],
-    refreshFailed: ['Refresh failed', '刷新失败'], expired: ['Card expired', '卡片已失效'],
-    refreshTimedOut: ['Refresh timed out. Progress unverified.', '刷新超时，进度待核实'],
-    refreshUnverified: ['Refresh failed. Progress unverified.', '刷新失败，进度待核实'],
-    refreshPaused: ['Refresh failed. Automatic refresh paused.', '刷新失败，已暂停自动刷新'],
-    offline: ['Offline. Automatic refresh paused.', '已离线，自动刷新已暂停'],
+    offline: ['The network is offline. Automatic refresh is paused.', '网络已断开，自动刷新已暂停。'],
     planLabel: ['Turn steps', '本轮步骤'], planned: ['Pending', '待开始'],
+    stepInProgress: ['In progress', '进行中'],
+    stepIncomplete: ['Unfinished', '未完成'],
+    stepNotStarted: ['Not started', '未开始'],
+    endedStepIncomplete: ['Unfinished when the turn ended', '结束时未完成'],
+    endedStepNotStarted: ['Not started when the turn ended', '结束时未开始'],
+    endedStepUnconfirmed: ['Step completion unconfirmed', '完成情况未确认'],
+    stepsUnverified: ['Step completion could not be verified', '步骤完成情况未能核实'],
+    completedWithProgressGap: ['Task completed. Some progress records are unavailable.', '任务已完成，部分进度记录不可用'],
+    stepNotConfirmed: ['Completion unconfirmed', '未确认完成'],
+    awaitingTurnEnd: ['Steps complete. Waiting for the task to end.', '步骤已完成，等待任务结束'],
     omitted: ['Technical content omitted', '已省略技术内容'],
     reported: ['Executor report', '执行方上报'],
     lastExecutorReport: ['Last executor report (history)', '执行方最后上报（历史记录）'],
     currentTask: ['This turn', '本轮进度'], overallTask: ['Overall task', '总体任务'],
     stepsDone: ['Current steps are complete. The task is still running.', '当前步骤已完成，任务仍在执行'],
     turnEnded: ['Turn ended', '本轮已结束'],
-    recordedSteps: ['Recorded steps', '步骤记录'],
-    stepNotRecorded: ['Completion not recorded', '未记录完成'],
-    stepCompletionUnverified: ['Step completion unverified', '完成情况待核实'],
+    turnCompleted: ['Turn completed', '本轮已完成'],
+    stepNotRecorded: ['Completion not recorded for all steps', '部分步骤的完成情况未记录'],
+    currentStage: ['Current', '当前项'],
+    wasActive: ['In progress at last check', '上次进行中'],
+    planOutdated: ['Steps unverified', '步骤待核实'],
     reportedBlocker: ['Blocked (executor report)', '执行受阻（上报）'],
     historicalBlocker: ['Blocked (historical report)', '执行受阻（历史上报）'],
-    pendingRecorded: ['Pending (last recorded)', '待执行（最后记录）'],
     stepsChanged: ['Steps revised', '步骤已调整'],
     hostReport: ['Host report', '宿主上报'], reconcile: ['Reconciliation needed', '待对账'],
     overallNote: ['Card actions apply to this turn.', '卡片操作仅针对本轮。'],
     openReport: ['Open', '待处理'], waitingReport: ['Waiting', '等待中'], blocked: ['Blocked', '阻塞'],
     prerequisites: ['Authorized, awaiting prerequisites', '已授权待前置'],
     authorization: ['Awaiting user authorization', '待用户授权'],
-    currentStage: ['Current', '当前项'], todo: ['To do', '待办'], session: ['Session', '会话'],
+    todo: ['To do', '待办'], session: ['Session', '会话'],
     author: ['Author', '实施'], reviewer: ['Reviewer', '复审'], verifier: ['Verifier', '验证'], host: ['Host', '宿主'],
     received: ['Receipt', '原生接收'], inputCompared: ['Input comparison', '输入比对'],
     understandingChecked: ['Understanding check', '理解复核'], verified: ['Verification', '验证记录'],
     correction: ['Correction', '整改记录'], accepted: ['Acceptance claim', '验收声明'],
-    wasActive: ['In progress at last check', '上次进行中'],
     onHold: ['Last active', '上次进行'],
     parallel: ['Steps in progress', '同时进行的步骤'],
     interruptHint: ['Commands started before interruption may still be running. Before retrying or continuing, check command results, file changes and other side effects. Get authorization and verify the original Thread is idle.',
@@ -423,7 +596,10 @@ function createPanel(prefix = '') {
     activityStarted: ['Last observed start', '最近观察到的开始'],
     activityFinished: ['Last observed end', '最近观察到的结束'],
     noSteps: ['No verified steps or activity available.', '暂无可核实的步骤或活动。'],
-    nextLabel: ['Pending plan steps', '待处理计划项'], planOutdated: ['Steps unverified', '步骤待核实'],
+    nextLabel: ['Pending plan steps', '待处理计划项'],
+    planUnavailable: ['No verified step list available.', '暂无可核实的步骤清单。'],
+    planOverLimit: ['The step list is too long for this card. Check the task in chat for details.',
+      '步骤较多，卡片无法显示完整清单。可在对话中核对。'],
     planPartial: ['Partial list', '部分列表'],
     terminalPlanHint: ['This Turn has ended. The steps below show their last recorded status.', '本轮已结束，以下为最后记录的步骤状态。'],
     planCount: ['Completed', '已完成'],
@@ -432,17 +608,20 @@ function createPanel(prefix = '') {
     priorExitCode: ['Earlier observed command exit code', '此前观察到的命令退出码'],
     noVerification: ['No verified execution evidence available.', '暂无可核实的执行证据。'],
     lastRead: ['Last successful check', '最近成功查询'],
+    lastChecked: ['Last checked', '上次核实'],
     noSuccessfulRead: ['No verified check yet.', '尚无已核实的查询结果。'],
     snapshot: ['Historical snapshot', '历史快照'],
     notVerified: ['Current state unverified. Refresh or ask in chat to check the original turn.',
       '当前状态未核实。请刷新或在对话中只读核对原轮次。'],
     initialRead: ['Initial read', '初始读取'], automaticRead: ['Automatic read', '自动读取'], manualRead: ['Manual read', '手动读取'],
-    priorPlan: ['Turn step history', '本轮步骤历史'],
+    priorPlan: scopedQueries ? ['Earlier step records', '此前步骤记录'] : ['Turn step history', '本轮步骤历史'],
     inputHint: ['Return to this conversation to answer the native question.', '请回到当前会话回答原生问题。'],
     approvalHint: ['Return to this conversation to review the pending request.', '请回到当前会话核对待审批请求。'],
     noReplay: ['Status could not be confirmed. Do not dispatch the task again. Refresh and try again.', '状态无法确认，请勿重复派发；刷新后再试。'],
     checkOriginal: ['Do not dispatch again. Ask in chat for a read-only check of the original turn.',
       '请勿重复派发。请在对话中只读核对原轮次。'],
+    checkOpeningInChat: ['Ask in the original conversation for a read-only check by task name.',
+      '请回到原对话，按任务名称只读查询。'],
     nativeError: ['Codex reported a task error. Open the local Codex session on the Bridge machine for details.',
       'Codex 执行出错。请在运行 Bridge 的设备上打开本地 Codex 会话查看详情。'],
     supplement: ['Add instruction', '补充指令'], supplementSend: ['Send instruction', '发送补充指令'],
@@ -451,6 +630,11 @@ function createPanel(prefix = '') {
     interruptConfirm: ['Confirm interruption (files stay changed)', '确认中断（保留文件改动）'],
     handlePending: ['Review pending request', '查看待处理请求'],
     viewResult: ['Request result in chat', '在对话中请求结果'], nextStep: ['Review the next step', '核对下一步'],
+    inspectResult: ['Check result in chat', '在对话中查看结果'],
+    queryUnverified: ['The result could not be verified. Check this task in the original conversation.',
+      '暂未核实结果，请回到原对话核对这项任务。'],
+    queryAckUnknown: ['Receipt is uncertain. Check the original conversation before asking again.',
+      '暂未确认对话是否收到，请先查看原对话。'],
     continueTask: ['Inspect and continue in this Thread', '核对后续接原 Thread'],
     inspectFailure: ['Inspect failure', '核对失败原因'], inspect: ['Inspect state without starting work', '只读核对状态'],
     actionFallback: ['Refresh this card above, or identify the original task in this chat and ask for a check.',
@@ -467,19 +651,41 @@ function createPanel(prefix = '') {
     conflictingStatus: ['Native terminal states disagree. Reconcile history.', '原生终态不一致。请核对历史。'],
     conflictingDuration: ['Native durations disagree. Elapsed time is unavailable.', '原生耗时记录不一致，无法显示耗时。'],
     unverifiedTurn: ['This task has yet to be verified.', '尚无法核实此任务。'],
-    stale: ['This card has expired. Check the task in the conversation before opening a new card.', '此卡片已失效。请核对会话中的任务后再打开新卡片。'],
+    stale: scopedQueries ? ['The Bridge session changed. Check this task in the original conversation.',
+      'Bridge 连接已变化，请回到原对话核对这项任务。'] :
+      ['This card has expired because the Bridge epoch changed. Check the task in the conversation before opening a new card.',
+        '此卡片已失效，Bridge 连接代次已变化。请核对会话中的任务后再打开新卡片。'],
     continuationExpired: ['The history read expired. Current state unverified.', '历史读取已过期，当前状态未核实。'],
-    cursorInvalid: ['The refresh state has expired. Check the conversation before opening a new card.', '刷新状态已失效。请核对会话记录后再打开新卡片。'],
-    scopeChanged: ['The card no longer matches this admission. Verify the scope in the conversation and open a new card.', '此卡片与当前接入不再匹配。请在会话中核对作用域后重新开卡。'],
+    cursorInvalid: scopedQueries ? ['This card cannot continue its last read. Check the task in the original conversation.',
+      '卡片无法接着上次读取，请回到原对话核对任务。'] :
+      ['The refresh position is invalid or no longer matches this card. Check the conversation before opening a new card.',
+        '刷新位置无效或与此卡片不匹配。请核对会话记录后再打开新卡片。'],
+    scopeChanged: scopedQueries ? ['The original task can no longer be matched by this card. Check it in the original conversation.',
+      '卡片已无法匹配原任务，请回到原对话核对。'] :
+      ['The card no longer matches this admission. Verify the scope in the conversation and open a new card.', '此卡片与当前接入不再匹配。请在会话中核对作用域后重新开卡。'],
     disconnected: ['Native connection is unavailable.', '原生连接不可用。'],
     readFailed: ['Refresh returned no verified snapshot. Any displayed details are from earlier reads.', '刷新未取得已核实的快照。已显示内容来自此前读取。'],
-    bridgeReadFailed: ['Bridge could not refresh the task. Check the original task in this conversation.', 'Bridge 未能刷新进度，可在原对话核对任务。'],
+    bridgeReadFailed: ['Bridge could not refresh the task. Automatic refresh is paused. Check the original task in this conversation.',
+      'Bridge 未能刷新进度，自动刷新已暂停。可在原对话核对任务。'],
     invalidResponse: ['The refresh response has an invalid format or conflicting contents.', '刷新响应格式或内容无效。'],
-    toolRejected: ['The progress tool could not complete the refresh.', '进度工具无法完成刷新。'],
+    toolRejected: ['The progress tool could not complete the refresh. Automatic refresh is paused.', '进度工具无法完成刷新，自动刷新已暂停。'],
     rpcUnavailable: ['This host does not support this progress refresh request.', '当前宿主不支持进度刷新请求。'],
     rpcParameters: ['The host rejected the refresh parameters.', '宿主拒绝了刷新参数。'],
-    rpcFailed: ['The host could not perform the refresh request.', '宿主无法执行刷新请求。'],
-    timedOut: ['The read timed out. Refresh manually to try again.', '读取超时。可手动刷新重试。']
+    rpcFailed: ['The host returned an error. Latest progress is unavailable for now. The original task may still be running or may have finished.',
+      '宿主返回错误，暂时无法获取最新进度。原任务可能仍在运行或已经完成。'],
+    rpcFailedAfterEnd: ['The host returned an error. This refresh could not verify newer information.',
+      '宿主返回错误，本次刷新无法核实是否有更新。'],
+    timedOut: ['The refresh did not receive a response within 25 seconds. Refresh manually to try again.', '刷新在 25 秒内未收到响应。可手动刷新重试。']
+  };
+  const readHeadings = {
+    timedOut: ['Refresh timed out', '刷新超时'], rpcFailed: ['Refresh request failed', '刷新请求失败'],
+    offline: ['Network offline', '网络已断开'], disconnected: ['Native connection unavailable', '原生连接不可用'],
+    continuationExpired: ['History read expired', '历史读取已过期'], cursorInvalid: ['Refresh position invalid', '刷新位置无效'],
+    stale: ['Card expired', '卡片已失效'], scopeChanged: ['Card scope changed', '卡片作用域已变化'],
+    hostUnavailable: ['Host connection unavailable', '宿主连接不可用'], rpcUnavailable: ['Refresh method unavailable', '宿主不支持刷新方法'],
+    rpcParameters: ['Refresh parameters rejected', '宿主拒绝刷新参数'], toolRejected: ['Progress tool rejected the refresh', '进度工具拒绝刷新'],
+    bridgeReadFailed: ['Bridge refresh failed', 'Bridge 读取进度失败'], readFailed: ['No verified progress snapshot', '未取得已核实的进度快照'],
+    invalidResponse: ['Invalid refresh response', '刷新响应无效']
   };
   const errorLabels = {
     authenticationRequired: ['Codex CLI is not signed in or its credentials were rejected. Run codex login --device-auth on the Bridge machine, then try again.',
@@ -503,12 +709,14 @@ function createPanel(prefix = '') {
   const terminal = new Set(['completed', 'failed', 'interrupted']);
   const statuses = new Set(['unknown', 'inProgress', ...terminal]);
   const caution = new Set(['threadFault', 'conflictingStatus', 'conflictingDuration', 'nativeError']);
-  const refreshInterval = 60_000;
+  const refreshInterval = 30_000;
+  // A terminal report may have to wait for the original mount's hold.
+  const terminalReportInterval = 60_000;
   const finishDelay = 2_500, finishLimit = 3;
   const prefixRecheckDelay = 250;
   const terminalCheckDelay = 250;
   const takeoverGuard = 1_000;
-  const reportReadLimit = 8;
+  const progressReadLimit = 8;
   const retryDelays = [1_000, 3_000, 10_000];
   const reportVersion = 0;
   const stepLimit = 16;
@@ -517,16 +725,15 @@ function createPanel(prefix = '') {
   let notice, noticeStatus, visibilityChange = 0, nextTick, takeoverTick;
   let wasVisible = visible();
   let controlStage;
-  let refreshTimer, nextRefresh, clockTimer, shownOutdated = false;
+  let refreshTimer, nextRefresh, regularDeadline, scheduledReportCheck, clockTimer, shownOutdated = false;
   let finishReads = 0, finishScheduled = false, finishReading = false;
   let firstCheck = true;
   let wakeRequested, wakeUsed = false, offlineGeneration = 0;
   let sawOffline = offline(), readWhileOffline = false;
   let recoverReport = false, resumeRequested = false, readRetries = 0, retryDelay;
   const tones = {
-    inProgress: 'active', completed: 'complete', failed: 'danger', interrupted: 'waiting',
-    unknown: 'waiting', expired: 'waiting', refreshFailed: 'danger', refreshPaused: 'danger', offline: 'waiting',
-    refreshTimedOut: 'waiting', refreshUnverified: 'waiting',
+    inProgress: 'active', failed: 'danger', interrupted: 'waiting',
+    unknown: 'waiting', toolRejected: 'danger', bridgeReadFailed: 'danger',
     waitingForInput: 'waiting', waitingForApproval: 'waiting', waitingForForm: 'waiting', waitingForAuthorization: 'waiting', waitingResponding: 'waiting'
   };
   const componentNodes = {
@@ -568,24 +775,23 @@ function createPanel(prefix = '') {
     const detail = errorLabels[reason][language === 'zh-CN' ? 1 : 0];
     return detail + (number(httpStatusCode) && httpStatusCode >= 100 && httpStatusCode <= 599 ? ` (HTTP ${httpStatusCode})` : '');
   }
-  function locale(value) {
-    if (typeof value !== 'string' || !value) return undefined;
-    try { return new Intl.Locale(value).language === 'zh' ? 'zh-CN' : 'en'; } catch { return undefined; }
-  }
-  let language = locale(navigator.language) ?? 'en';
+  let language = appLanguage;
   let pickedLanguage = false;
-  let closed = false, blocked = false, busy = false, groupIndex;
+  let closed = false, blocked = false, busy = false, readingProgress = false, groupIndex, displayTitle, groupedTitles;
   let scope, cursor, continuation;
   let binding, canMessage = false, messageScope, messageScopeChecked = false;
   let openingScopeMatches = false, openingChatCheck = false;
   let recoveryScopeChecked = false, checkpointExpired = false;
   let interruptArmed = false, supplementOpen = false, actionStatus, lastIntent;
+  let queryStatus, lastQuery;
+  let historyTarget, resultPreflightFailed = false;
   let terminalRequestStatus, reportClaimed = false, claimUncertain = false;
   let resultRetry, resultMount, resultCheckUnverified = false;
   let trustedSteps, conflictingSteps;
   const actionNames = ['supplement', 'supplementSend', 'supplementCancel', 'interrupt', 'interruptConfirm', 'interruptCancel', 'handlePending', 'viewResult', 'nextStep', 'continueTask', 'inspectFailure', 'inspect'];
-  const actionText = { refreshProgress: 'chatRefresh', viewResult: 'chatResult', reportCompletedTurn: 'chatTerminal',
-    handlePending: 'chatPending', inspect: 'chatHistory', inspectFailure: 'chatFailure', supplement: 'chatSupplement',
+  const queryActions = new Set(['refreshProgress', 'inspect', 'inspectFailure', 'viewResult']);
+  const actionText = { refreshProgress: 'chatRefresh', viewResult: scopedQueries ? 'chatInspectResult' : 'chatResult', reportCompletedTurn: 'chatTerminal',
+    handlePending: 'chatPending', inspect: 'chatHistory', inspectHistory: 'chatHistory', inspectFailure: 'chatFailure', supplement: 'chatSupplement',
     interrupt: 'chatInterrupt', nextStep: 'chatNext', continueTask: 'chatContinue' };
   const actionNodes = Object.fromEntries([...actionNames, 'actionArea', 'actionStatus', 'supplementText']
     .map(key => [key, getNode(key)]));
@@ -595,20 +801,27 @@ function createPanel(prefix = '') {
   const recoveringChatRead = () => recoveringRead() || (issues.length === 1 && issues[0] === 'bridgeReadFailed');
   const canRecoverProgress = () => !!binding && openingScopeMatches && visible() &&
     (!issues.length || recoveringRead());
-  let task, latestRevision = 0, withdrawnThrough = 0, overallSelected = false;
+  const retryProgressOnly = () => scopedQueries && !notice && !!binding && openingScopeMatches &&
+    view?.status === 'inProgress' && !view.terminalSeen && recoveringRead();
+  let task, openingReportTaskNumber, latestRevision = 0, withdrawnThrough = 0, overallSelected = false;
+  const validReportTaskNumber = value => typeof value === 'string' && /^CB-[A-Za-z0-9_-]{16}$/.test(value);
   const messageId = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,511}$/.test(value);
   const validTask = value => record(value) && Object.keys(value).length === 3 &&
     typeof value.projectId === 'string' && value.projectId.length <= 128 &&
     /^[A-Za-z0-9][A-Za-z0-9._-]*(?:\/[A-Za-z0-9][A-Za-z0-9._-]*)?$/.test(value.projectId) &&
     messageId(value.taskKey) && value.taskKey.length <= 128 && number(value.bindingRevision) && value.bindingRevision > 0;
-  const taskLabel = () => (language === 'zh-CN' ? '任务 ' : 'Task ') + groupIndex;
+  const taskLabel = () => panelOrdinal(groupIndex, language);
+  const panelTitle = () => groupedTitles?.[language] ?? displayTitle ??
+    (groupIndex ? taskLabel() : label('title'));
+  const numberSuffix = value => value ? ' [' + value + ']' : '';
   function conversationMessage(action, { ref, reportTaskNumber, text } = {}) {
-    const intent = { version: 1, action: action === 'viewResult' ? 'refreshProgress' : action, scope: messageScope,
-      ...(task && { task }), ...(ref && { ref }) };
-    const titled = ['reportCompletedTurn', 'refreshProgress', 'viewResult', 'inspect', 'inspectFailure', 'handlePending'].includes(action);
+    const target = action === 'inspectHistory' ? historyTarget : { scope: messageScope, task, reportTaskNumber };
+    const intent = { version: 1, action: action === 'viewResult' ? (scopedQueries ? 'inspectResult' : 'refreshProgress') : action,
+      scope: target.scope, ...(target.task && { task: target.task }), ...(ref && { ref }) };
+    const titled = ['reportCompletedTurn', 'refreshProgress', 'viewResult', 'inspect', 'inspectHistory', 'inspectFailure', 'handlePending'].includes(action);
     return { role: 'user', content: [
       { type: 'text', text: (groupIndex ? taskLabel() + ' · ' : '') + label(actionText[action]) +
-        (reportTaskNumber ? ' [' + reportTaskNumber + ']' : '') + (text ? '\n' + text : '') },
+        numberSuffix(target.reportTaskNumber) + (text ? '\n' + text : '') },
       { type: 'text', text: JSON.stringify(intent), annotations: { audience: ['assistant'] },
         ...(titled && canMessage && { _meta: { 'openai/title': label('reportContextTitle') } }) }
     ] };
@@ -683,16 +896,20 @@ function createPanel(prefix = '') {
   }
   function executorSteps(list, exact = false) {
     if (!Array.isArray(list) || !list.length || list.length > stepLimit) return;
-    const safeText = (text, limit) => typeof text === 'string' && text.length <= limit && !text.endsWith(' ') &&
-      /^[\p{L}\p{N}][\p{L}\p{N} ._(),，。、“”（）-]*$/u.test(text);
+    // Match the executor checklist parser in progress.mjs, including on historical reads.
+    const stepNamePattern = /^(?!.*\p{Default_Ignorable_Code_Point})[\p{L}\p{N}][\p{L}\p{M}\p{N} ._(),，。、“”（）\/&+·'’-]*$/u;
+    const blockerReasonPattern = /^[\p{L}\p{N}][\p{L}\p{N} ._(),，。、“”（）-]*$/u;
+    const safeText = (text, limit, pattern) => typeof text === 'string' && text.length <= limit &&
+      !text.endsWith(' ') && pattern.test(text);
     const steps = [];
     let hasBlocker = false;
     for (const item of list) {
-      if (!safeText(item?.step, stepNameLimit) || !['pending', 'inProgress', 'completed'].includes(item.status)) return;
+      if (!safeText(item?.step, stepNameLimit, stepNamePattern) || !['pending', 'inProgress', 'completed'].includes(item.status)) return;
       if (exact && Object.keys(item).some(key => !['step', 'status', 'blocked', 'blockerReason'].includes(key))) return;
       const { step, status, blocked, blockerReason } = item;
       if (blocked !== undefined || blockerReason !== undefined) {
-        if (hasBlocker || blocked !== true || status !== 'inProgress' || !safeText(blockerReason, blockerReasonLimit)) return;
+        if (hasBlocker || blocked !== true || status !== 'inProgress' ||
+            !safeText(blockerReason, blockerReasonLimit, blockerReasonPattern)) return;
         hasBlocker = true;
       }
       steps.push({ step, status, ...(blocked && { blocked, blockerReason }) });
@@ -717,13 +934,14 @@ function createPanel(prefix = '') {
     if (language === 'zh-CN') return (delta > 0 ? '新增 ' : '移除 ') + n + ' 步';
     return n + (n === 1 ? ' step ' : ' steps ') + (delta > 0 ? 'added' : 'removed');
   }
-  function stepRow({ step, status, blockerReason }, index, live, waiting, reported = false,
-    { ended, completionUnverified, blockerLabel, pendingRecorded } = {}) {
+  const stepTone = (status, active) => scopedQueries && status === 'inProgress' && !active ? 'recorded' : status;
+  function stepRow({ step, status, blockerReason }, index,
+    { reported, blockerLabel, active, ended, live, wait, terminalSteps }) {
     const item = document.createElement('li');
-    const active = status === 'inProgress';
-    const unfinished = ended && status !== 'completed';
-    const state = unfinished || (active && (!live || waiting)) ? 'inactive' : status;
-    item.setAttribute('data-step', blockerLabel ? 'reportedBlocker' : state);
+    const unfinished = status !== 'completed' && ended;
+    const legacyInactive = !scopedQueries && (unfinished || (status === 'inProgress' && (!live || wait)));
+    const tone = legacyInactive ? 'inactive' : stepTone(status, active);
+    item.setAttribute('data-step', !scopedQueries && blockerLabel ? 'reportedBlocker' : tone);
     const marker = document.createElement('span');
     marker.setAttribute('aria-hidden', 'true');
     marker.textContent = status === 'completed' ? '✓' : String(index + 1);
@@ -733,15 +951,21 @@ function createPanel(prefix = '') {
     if (blockerLabel) {
       const reason = document.createElement('small');
       reason.className = 'blockerReason';
-      reason.textContent = displayText(blockerReason);
+      if (scopedQueries) reason.setAttribute('data-with-label', '');
+      reason.textContent = (scopedQueries ? label(blockerLabel) + ' · ' : '') + displayText(blockerReason);
       name.append(reason);
     }
     const badge = document.createElement('span');
-    badge.textContent = label(blockerLabel ?? (pendingRecorded ? 'pendingRecorded' :
-      unfinished ? (completionUnverified ? 'stepCompletionUnverified' : 'stepNotRecorded') :
-      tag ? (tag[1] === 'authorized-wait' ? 'prerequisites' : 'authorization') :
-      state === 'inactive' ? (live && waiting ? 'onHold' : 'wasActive') :
-      status === 'pending' ? 'planned' : active && reported ? 'currentStage' : status));
+    const ordinaryLabel = tag ? (tag[1] === 'authorized-wait' ? 'prerequisites' : 'authorization') :
+      tone === 'recorded' ? (ended ? 'stepIncomplete' : 'stepNotConfirmed') :
+      status === 'pending' ? (scopedQueries && ended ? 'stepNotStarted' : 'planned') : status;
+    const terminalLabel = terminalSteps && unfinished ?
+      terminalSteps === 'unconfirmed' ? 'endedStepUnconfirmed' :
+        status === 'pending' ? 'endedStepNotStarted' : 'endedStepIncomplete' : undefined;
+    badge.textContent = label(!scopedQueries && blockerLabel ? blockerLabel :
+      terminalLabel ?? (scopedQueries ? (ordinaryLabel === 'inProgress' ? 'stepInProgress' : ordinaryLabel) :
+        legacyInactive ? (live && wait ? 'onHold' : 'wasActive') :
+        ordinaryLabel === 'inProgress' && reported ? 'currentStage' : ordinaryLabel));
     item.append(marker, name, badge);
     return item;
   }
@@ -764,13 +988,17 @@ function createPanel(prefix = '') {
     elements.overallGoal.textContent = label('hostReport') + ' · ' + displayText(goal);
     const state = status === 'waiting' ? 'waitingReport' : status === 'pending' ? 'openReport' : status;
     elements.overallState.textContent = [label(state), waitingFor && displayText(waitingFor), needsReconciliation && label('reconcile')].filter(Boolean).join(' · ');
-    elements.overallNote.textContent = label('overallNote');
+    elements.overallNote.textContent = [label('overallNote'), scopedQueries && status === 'completed' &&
+      steps.some(step => step.status !== 'done') && label('priorPlan')].filter(Boolean).join(' · ');
     const done = steps.filter(s => s.status === 'done').length;
     elements.overallCount.textContent = steps.length ? label('planCount') + ' ' + done + ' / ' + steps.length : '';
     elements.overallSteps.hidden = elements.overallSegments.hidden = elements.overallCount.hidden = !steps.length;
     const rows = steps.map(s => ({ step: s.name, status: s.status === 'active' ? 'inProgress' :
       s.status === 'done' ? 'completed' : s.status }));
-    elements.overallSteps.replaceChildren(...rows.map((s, i) => stepRow(s, i, status !== 'completed', false, true)));
+    elements.overallSteps.replaceChildren(...rows.map((s, i) => stepRow(s, i, {
+      reported: true, active: status === 'pending' && !needsReconciliation && !view?.waiting && !view?.terminalSeen,
+      ended: scopedQueries && status === 'completed' && !needsReconciliation, live: status !== 'completed'
+    })));
     elements.overallSegments.replaceChildren(...rows.map((s, i) => {
       const segment = document.createElement('span');
       segment.setAttribute('data-step', elements.overallSteps.children[i].getAttribute('data-step'));
@@ -784,10 +1012,13 @@ function createPanel(prefix = '') {
   }
   const since = tick => Math.max(0, performance.now() - tick);
   // The server checks the signed cursor and scope before reporting expiry. This exception is display-only.
-  const visibleEvidence = () => !closed && (!blocked || (continuation && issues.includes('continuationExpired')))
+  const visibleEvidence = () => !closed && (!blocked ||
+    ((continuation || scopedQueries && checkpointExpired && openingScopeMatches) && issues.includes('continuationExpired')))
     ? view : undefined;
   const readIsOld = () => !blocked && !closed && view?.status === 'inProgress' &&
     lastReadTick !== undefined && since(lastReadTick) > 120_000;
+  const checkedView = () => !blocked && !closed && view?.verified && !issues.length;
+  const freshView = () => checkedView() && !readIsOld();
   function renderClock() {
     const evidence = visibleEvidence();
     const estimate = evidence?.status === 'inProgress' && number(evidence.elapsedBase) && !shownOutdated && !issues.length;
@@ -826,6 +1057,13 @@ function createPanel(prefix = '') {
       else { renderClock(); scheduleClock(); }
     }, 1000);
   }
+  function renderRefreshLabel() {
+    const key = readingProgress ? 'refreshing' : scope && issues.length && !blocked ? 'retryRefresh' : 'refreshCard';
+    const refreshLabel = label(key);
+    elements.refreshLabel.textContent = refreshLabel;
+    elements.refresh.setAttribute('aria-label', groupIndex || displayTitle ? panelTitle() + ' · ' + refreshLabel : refreshLabel);
+    elements.refresh.setAttribute('title', refreshLabel);
+  }
   function render() {
     if (!prefix) {
       document.documentElement.lang = language;
@@ -833,46 +1071,57 @@ function createPanel(prefix = '') {
     }
     if (root) root.lang = language;
     for (const key of ['title', 'elapsedLabel', 'pendingLabel']) elements[key].textContent = label(key);
-    if (groupIndex) elements.title.textContent = taskLabel();
+    elements.title.textContent = panelTitle();
     elements.closePanel.hidden = !groupIndex;
     elements.closePanel.textContent = language === 'zh-CN' ? '关闭此面板' : 'Close this panel';
-    if (groupIndex) elements.closePanel.setAttribute('aria-label', taskLabel() + ' · ' + elements.closePanel.textContent);
-    elements.noReplay.textContent = label(blocked ? 'checkOriginal' : 'noReplay');
+    if (groupIndex) elements.closePanel.setAttribute('aria-label', panelTitle() + ' · ' + elements.closePanel.textContent);
+    elements.noReplay.textContent = label(namedProgress && !scope && issues.length ? 'checkOpeningInChat' :
+      blocked ? 'checkOriginal' : 'noReplay');
     elements.language.value = language;
     elements.language.setAttribute('aria-label', label('language'));
-    const refreshLabel = label(scope && issues.length && !blocked ? 'retryRefresh' : 'refreshCard');
-    elements.refreshLabel.textContent = refreshLabel;
-    elements.refresh.setAttribute('aria-label', groupIndex ? taskLabel() + ' · ' + refreshLabel : refreshLabel);
-    elements.refresh.setAttribute('title', refreshLabel);
-    const current = !blocked && !closed && view?.verified && !issues.length;
-    const activeView = current && view.status === 'inProgress' && !view.nativeError &&
+    renderRefreshLabel();
+    const current = checkedView();
+    const activeView = freshView() && view.status === 'inProgress' && !view.nativeError &&
       !view.notices.some(n => caution.has(n));
-    const wait = activeView && view.waiting ? waitLabels[view.waitingResponding ? 'responding' : view.waiting] : undefined;
+    const checkedWait = !closed && !blocked && view?.verified && view.status === 'inProgress' && view.waiting ?
+      waitLabels[view.waitingResponding ? 'responding' : view.waiting] : undefined;
+    const wait = activeView ? checkedWait : undefined;
     shownOutdated = readIsOld();
     const historical = !closed && !blocked && view && !current && view.status !== 'unknown';
     const readProblem = issues[0];
-    const readBusy = busy && !wait && !noticeBusy() && !(recoveringChatRead() && actionStatus === 'actionSending');
-    const display = closed ? 'closed' : blocked ? 'expired' : readBusy ? 'refreshing'
-        : scope && recoveringRead() ? offline() ? 'offline' : readProblem === 'timedOut' ? 'refreshTimedOut' : 'refreshUnverified'
-        : scope && (readProblem === 'bridgeReadFailed' || readProblem === 'toolRejected') ? 'refreshPaused'
-        : view && issues.length ? 'refreshFailed' : historical || view?.unverified ? 'unknown'
-        : wait?.[0] ?? (shownOutdated ? 'unknown' : view?.status ?? screen);
     const evidence = visibleEvidence();
-    const history = current && terminal.has(view.status) ? evidence?.historicalReportedSteps : undefined;
+    const terminalEvidence = terminal.has(evidence?.verifiedTerminal) && !evidence.notices.includes('conflictingStatus');
+    const retainedOutcome = !blocked && readProblem && terminalEvidence && view.terminalChecked &&
+      view.status === view.verifiedTerminal && !view.unverified &&
+      !view.notices.some(code => code === 'conflictingDuration' || code === 'threadFault');
+    const display = closed ? 'closed' : retainedOutcome ? view.verifiedTerminal
+        : Object.hasOwn(readHeadings, readProblem) ? readProblem : historical || view?.unverified ? 'unknown'
+        : wait?.[0] ?? (shownOutdated ? 'unknown' : view?.status ?? screen);
+    const history = (current || retainedOutcome) && terminal.has(view.status) ? evidence?.historicalReportedSteps : undefined;
     const stalePlan = !current || (!history && view?.planStale) || shownOutdated || view?.notices.includes('threadFault');
     const plan = evidence?.plan ?? evidence?.reportedSteps ?? history;
     const reliableCount = plan?.length && !stalePlan && !view.planPartial && !view.notices.includes('conflictingDuration');
-    const completionUnverified = terminal.has(view?.verifiedTerminal) && plan?.length && !reliableCount;
+    // A clean, freshly checked v18 completion can have no checklist at all.
+    // An explicit empty plan clears the list, but does not erase earlier step evidence.
+    const cleanStepFreeCompletion = namedProgress && current && view.verifiedTerminal === 'completed' &&
+      !stalePlan && !view.notices.length && !view.stepEvidenceSeen && !plan?.length &&
+      (plan !== undefined || view.stepSequence === undefined) && !view.waiting && view.pendingApprovals === 0;
+    const completedWithProgressGap = namedProgress && current && display === 'completed' && view.verifiedTerminal === 'completed' &&
+      view.windowLossVerified && view.notices.length === 1 && view.notices[0] === 'gap' && !view.stepEvidenceSeen &&
+      plan === undefined && view.stepSequence === undefined && !view.waiting && view.pendingApprovals === 0;
+    const completionUnverified = terminalEvidence && !reliableCount && !cleanStepFreeCompletion;
     const done = reliableCount ? plan.filter(step => step.status === 'completed').length : undefined;
-    const blocker = reliableCount && (history || (view.reportedSteps && number(view.stepSequence)))
+    const blocker = (reliableCount || retainedOutcome && plan?.length && (!view.planStale || history) && !view.planPartial) &&
+      (history || (view.reportedSteps && number(view.stepSequence)))
       ? plan.find(step => step.blocked) : undefined;
-    const ended = display === 'completed' && (!reliableCount || done !== plan.length);
-    const recorded = ended && reliableCount ? ' · ' + label('recordedSteps') + ' ' + done + '/' + plan.length : '';
-    const blockedEnd = ended && blocker && !history;
-    elements.status.textContent = ended ? label('turnEnded') + (blockedEnd ? ' · ' + label('reportedBlocker') : '') + recorded : label(display);
-    elements.status.setAttribute('data-tone', ended ? (blockedEnd ? 'waiting' : '') : tones[display] ?? '');
-    elements.waitHint.hidden = !wait || display !== wait[0];
-    if (!elements.waitHint.hidden) elements.waitHint.textContent = label(wait[1]);
+    const blockerLabel = history || retainedOutcome ? 'historicalBlocker' : 'reportedBlocker';
+    const readHeading = display === readProblem ? readHeadings[display] : undefined;
+    elements.status.textContent = display === 'completed' ? label(namedProgress ? 'turnCompleted' : 'turnEnded') :
+      readHeading ? readHeading[language === 'zh-CN' ? 1 : 0] : label(display);
+    elements.status.setAttribute('data-tone', tones[display] ?? (readHeading ? 'waiting' : ''));
+    elements.waitHint.hidden = !checkedWait;
+    elements.waitHint.textContent = wait ? label(wait[1]) :
+      checkedWait ? label('lastChecked') + ' · ' + label(checkedWait[0]) : '';
     elements.advice.hidden = display !== 'interrupted';
     elements.advice.textContent = elements.advice.hidden ? '' : label('interruptHint');
     elements.refresh.disabled = !scope || blocked || busy || closed || (offline() && !canRecoverProgress());
@@ -891,25 +1140,32 @@ function createPanel(prefix = '') {
     const stepsDone = live && !wait && plan?.length && plan.every(step => step.status === 'completed') &&
       (!view.reportedSteps || layout.includes('plan'));
     const change = live && view.stepChange !== undefined ? ' · ' + changeLabel(view.stepChange) : '';
+    const stepsUnconfirmed = namedProgress ? 'stepsUnverified' : 'endedStepUnconfirmed';
     elements.planLabel.textContent = lastReport ? label('lastExecutorReport') :
       label(stalePlan || terminal.has(view?.status) ? 'priorPlan' : 'planLabel') +
-      source + (completionUnverified ? ' · ' + label('stepCompletionUnverified') :
-        stalePlan ? ' · ' + label('planOutdated') : '') + partial + change +
-      (stepsDone && !layout.includes('stage') ? ' · ' + label('stepsDone') : '');
+      source + (completionUnverified ? ' · ' + label(stepsUnconfirmed) :
+        !scopedQueries && stalePlan ? ' · ' + label('planOutdated') : '') + partial + change +
+      (stepsDone && !layout.includes('stage') ? ' · ' + label(scopedQueries ? 'awaitingTurnEnd' : 'stepsDone') : '');
     elements.planSection.hidden = !lastReport && (!layout.includes('plan') || !plan || (!plan.length && !view.planPartial));
-    elements.planStatus.hidden = !evidence || !layout.includes('plan') || !elements.planSection.hidden ||
-      !(view.planStale || view.planPartial || (!plan && view.notices.includes('gap')));
-    elements.planStatus.textContent = elements.planStatus.hidden ? '' : label('planOutdated');
+    const overLimit = scopedQueries && view?.reportedStepsOverLimit;
+    elements.planStatus.hidden = !evidence || !layout.includes('plan') || (!overLimit &&
+      (!elements.planSection.hidden || !(completionUnverified || view.planStale || view.planPartial || (!plan && view.notices.includes('gap')))));
+    elements.planStatus.textContent = elements.planStatus.hidden ? '' :
+      label(overLimit ? 'planOverLimit' : completedWithProgressGap ? 'completedWithProgressGap' :
+        completionUnverified ? stepsUnconfirmed : scopedQueries ? 'planUnavailable' : 'planOutdated');
     const shownPlan = elements.planSection.hidden || lastReport ? [] : plan;
     const showCount = shownPlan.length > 0 && reliableCount;
+    const activeStep = step => live && !wait && step !== blocker;
     elements.terminalPlanHint.hidden = !(showCount && terminal.has(view.status) && shownPlan.some(step => step.status !== 'completed'));
-    elements.terminalPlanHint.textContent = elements.terminalPlanHint.hidden ? '' : label('terminalPlanHint');
+    elements.terminalPlanHint.textContent = elements.terminalPlanHint.hidden ? '' : label('terminalPlanHint') +
+      (scopedQueries && view.verifiedTerminal === 'completed' ? ' · ' + label('stepNotRecorded') : '');
     elements.planProgress.hidden = elements.segments.hidden = !showCount;
     elements.planCount.hidden = !showCount && !lastReport;
-    elements.segments.replaceChildren(...(showCount ? shownPlan.map(({ status }) => {
+    elements.segments.replaceChildren(...(showCount ? shownPlan.map(step => {
       const segment = document.createElement('span');
-      segment.setAttribute('data-step', status !== 'completed' && view.status === 'completed' ||
-        status === 'inProgress' && (!live || wait) ? 'inactive' : status);
+      const inactive = !scopedQueries && (step.status !== 'completed' && terminalEvidence ||
+        step.status === 'inProgress' && (!live || wait));
+      segment.setAttribute('data-step', inactive ? 'inactive' : stepTone(step.status, activeStep(step)));
       return segment;
     }) : []));
     if (showCount) {
@@ -922,12 +1178,11 @@ function createPanel(prefix = '') {
       elements.planProgress.removeAttribute('value');
       elements.planProgress.removeAttribute('max');
     }
-    elements.plan.replaceChildren(...(lastReport ?? shownPlan).map((step, i) => stepRow(step, i, live, wait, false, {
-      ended: view.verifiedTerminal === 'completed',
-      completionUnverified: !lastReport && completionUnverified,
+    elements.plan.replaceChildren(...(lastReport ?? shownPlan).map((step, i) => stepRow(step, i, {
+      active: !lastReport && activeStep(step), ended: terminalEvidence, live, wait,
+      terminalSteps: terminalEvidence && (completionUnverified || lastReport ? 'unconfirmed' : 'recorded'),
       blockerLabel: lastReport && step.blocked ? 'historicalBlocker' :
-        step === blocker ? (history ? 'historicalBlocker' : 'reportedBlocker') : undefined,
-      pendingRecorded: !!blocker && terminal.has(view.status) && step.status === 'pending'
+        step === blocker ? blockerLabel : undefined
     })));
     const activeSteps = plan?.filter(step => step.status === 'inProgress' && step !== blocker);
     const hasStage = live && activeSteps?.length > 0 && (!wait || layout !== defaultLayout) &&
@@ -940,7 +1195,7 @@ function createPanel(prefix = '') {
     const activity = runningActivity || (terminalActivity && view.activity?.state === 'observed' &&
       !view.notices.some(n => activityEvidenceWarnings.has(n))) ? view.activity : undefined;
     const noSteps = layout === defaultLayout && (runningActivity || terminalActivity) &&
-      !plan?.length && !lastReport && elements.planStatus.hidden;
+      !cleanStepFreeCompletion && !plan?.length && !lastReport && elements.planStatus.hidden;
     elements.stageSection.hidden = !layout.includes('stage') || !(hasStage || stepsDone || terminalExit || activity || noSteps);
     elements.stageSection.setAttribute('data-activity', String(!hasStage && layout === defaultLayout));
     elements.stageLabel.textContent = hasStage || stepsDone ? label(wait ? 'onHold' : 'stageLabel') + source : label('activityLabel');
@@ -954,14 +1209,14 @@ function createPanel(prefix = '') {
     if (terminalExit) stageText = activityKinds.commandExecution[language === 'zh-CN' ? 1 : 0] + ' · ' + exitText;
     if (hasStage) stageText = wait || activeSteps.length === 1 ? activeSteps.map(item => displayText(item.step)).join(' · ')
       : label('parallel') + ' · ' + activeSteps.length;
-    if (stepsDone) stageText = label('stepsDone');
+    if (stepsDone) stageText = label(scopedQueries ? 'awaitingTurnEnd' : 'stepsDone');
     elements.stage.textContent = elements.stageSection.hidden ? '' : stageText;
     for (const [key, status] of [['completed', 'completed'], ['next', 'pending']]) {
       const steps = view?.plan && plan ? plan.filter(step => step.status === status) : [];
       elements[key + 'Section'].hidden = !layout.includes(key) || shownPlan.length > 0 || !steps.length ||
-        (key === 'next' && terminal.has(view?.status));
+        (key === 'next' && (terminal.has(view?.status) || (terminalEvidence && evidence.terminalChecked)));
       elements[key + 'Label'].textContent = label(key + 'Label') +
-        (stalePlan || terminal.has(view?.status) ? ' · ' + label('planOutdated') : '') + partial;
+        (stalePlan || terminal.has(view?.status) ? ' · ' + label(scopedQueries ? 'priorPlan' : 'planOutdated') : '') + partial;
       elements[key + 'Steps'].replaceChildren(...(elements[key + 'Section'].hidden ? [] : steps.map(({ step }) => row(displayText(step)))));
     }
     elements.verificationSection.hidden = !layout.includes('verification') || !evidence;
@@ -972,12 +1227,16 @@ function createPanel(prefix = '') {
       ...(view?.notices ?? []).filter(n => caution.has(n)), ...(view?.nativeError ? ['nativeError'] : [])])];
     const warnReplay = (display === 'unknown' && !shownOutdated) ||
       alerts.some(k => !['nativeError', 'historyPending', 'conflictingDuration'].includes(k));
-    elements.warning.hidden = !alerts.length && !warnReplay;
+    const blockerAlert = terminalEvidence && blocker && elements.planSection.hidden;
+    elements.warning.hidden = !alerts.length && !warnReplay && !blockerAlert;
     elements.warning.setAttribute('data-tone', view?.nativeError ? 'danger' : '');
     elements.alerts.replaceChildren(...alerts.map(k => row(k === 'nativeError' ? taskErrorLabel(view?.nativeErrorDetails)
       : k === 'notVerified' || (k === 'continuationExpired' && evidence)
-        ? [label('snapshot'), label(view.status), label(k)].join(' · ') : label(k))));
-    elements.alerts.hidden = !alerts.length;
+        ? [label('snapshot'), label(view.status), label(k)].join(' · ') :
+        retainedOutcome && k === readProblem && Object.hasOwn(readHeadings, k) ?
+          readHeadings[k][language === 'zh-CN' ? 1 : 0] + ' · ' + label(k === 'rpcFailed' ? 'rpcFailedAfterEnd' : k) :
+          label(k))), ...(blockerAlert ? [row(label(blockerLabel) + ' · ' + displayText(blocker.blockerReason))] : []));
+    elements.alerts.hidden = !alerts.length && !blockerAlert;
     elements.noReplay.hidden = !warnReplay;
     renderOverall(current && !shownOutdated ? view?.overall : undefined);
     scheduleClock();
@@ -987,7 +1246,7 @@ function createPanel(prefix = '') {
     if (terminalRequestStatus && !reportRefusals.has(terminalRequestStatus)) return terminalRequestStatus;
     if (claimUncertain || resultCheckUnverified) return 'resultClaimUnknown';
     if (terminalRequestStatus) return terminalRequestStatus;
-    if (['noticeGranted', 'noticeAttempted', 'noticeReceived', 'noticeUnknown', 'noticeWithheld'].includes(noticeStatus) ||
+    if (['noticeGranted', 'noticeAttempted', 'noticeReceived', 'noticeUnknown', 'noticeDeferred', 'noticeWithheld'].includes(noticeStatus) ||
         reportRefusals.has(noticeStatus)) return noticeStatus;
     if (reportClaimed) return 'resultClaimed';
     if (controlStage || (noticeCanWait() && view.verified)) return 'resultScheduled';
@@ -999,9 +1258,9 @@ function createPanel(prefix = '') {
   }
   function availableActions() {
     if (!scope || !view || closed || blocked) return [];
-    if (issues.length || readIsOld() || view.notices.includes('conflictingDuration')) return terminalReportStatus() ? [] : ['inspect'];
+    if (issues.length || readIsOld() || view.notices.includes('conflictingDuration')) return !scopedQueries && terminalReportStatus() ? [] : ['inspect'];
     if (view.status === 'inProgress' && view.nativeError) return ['inspectFailure'];
-    if (!view.verified) return terminalReportStatus() ? [] : ['inspect'];
+    if (!view.verified) return !scopedQueries && terminalReportStatus() ? [] : ['inspect'];
     if (view.status === 'inProgress' && view.waiting) return view.waitingResponding ? ['refreshProgress'] : ['refreshProgress', 'handlePending'];
     if (view.status === 'inProgress') return groupIndex ? ['refreshProgress'] : ['refreshProgress', 'supplement', 'interrupt'];
     if (!terminal.has(view.status)) return ['inspectFailure'];
@@ -1009,7 +1268,7 @@ function createPanel(prefix = '') {
     const retry = reportRefusals.has(report) && resultRetry && continuation &&
       view.resultRequest === 'occupied' && !view.waiting && view.pendingApprovals === 0 &&
       view.notices.every(code => code === 'gap' || code === 'eventTruncated');
-    const result = !report || retry ? ['viewResult'] : [];
+    const result = scopedQueries || !report || retry ? ['viewResult'] : [];
     if (groupIndex) return result;
     if (view.status === 'completed' && view.plan?.some(step => step.status === 'pending') &&
         !view.planStale && !view.planPartial) result.push('nextStep');
@@ -1023,14 +1282,33 @@ function createPanel(prefix = '') {
   }
   const chatCheckSettled = () => ['actionAccepted', 'actionRejected'].includes(actionStatus) &&
     ['inspect', 'refreshProgress'].includes(lastIntent);
-  function canCheckInChat() {
+  function chatRecoveryAvailable() {
     return recoveringChatRead() && chatRecoveryScopeChecked() && canMessage && messageScope && !blocked && !closed &&
-      visible() && !offline() && !busy && !terminalReportStatus() && !claimUncertain && !resultCheckUnverified &&
-      !reportClaimed && !['checking', 'occupied'].includes(view?.resultRequest) && actionStatus !== 'actionUnknown' && !chatCheckSettled();
+      (scopedQueries || (!terminalReportStatus() && !claimUncertain && !resultCheckUnverified &&
+        !reportClaimed && !['checking', 'occupied'].includes(view?.resultRequest) && actionStatus !== 'actionUnknown' && !chatCheckSettled()));
   }
+  const canCheckInChat = () => chatRecoveryAvailable() && visible() && !offline() && !busy;
+  const historyFallback = (actions = availableActions()) => !!(scope && view && !closed &&
+    (resultPreflightFailed || (recoveringChatRead() ? !chatRecoveryAvailable() :
+      !messageScopeChecked || !messageScope || !canMessage ||
+      (!scopedQueries && actionStatus === 'actionUnknown') ||
+      !actions.some(name => queryActions.has(name) && (scopedQueries || name !== 'inspect' || !chatCheckSettled())))));
+  const canRequestHistory = () => !!historyTarget && !closed && !busy && visible() && !offline() && canMessage;
   const reportFeedback = {
     noticeGranted: 'reportWorking', resultScheduled: 'reportWorking',
     resultAccepted: 'noticeReceived'
+  };
+  const reportDisplay = {
+    resultClaimed: 'checkConversationResult', resultOccupied: 'checkConversationResult',
+    resultUnavailable: 'checkConversationResult', resultClaimUnknown: 'reportNotVerified', noticeWithheld: 'reportNoMessage',
+    noticeMethodUnavailable: 'reportMessagingUnavailable', noticeParametersRejected: 'reportRequestDeclined',
+    noticeRejected: 'reportRequestDeclined', noticeGranted: 'automaticReportPreparing', resultScheduled: 'automaticReportPreparing',
+    reportWorking: 'automaticReportPreparing', noticeAttempted: 'automaticReportSending',
+    noticeUnknown: 'automaticReportUnknown'
+  };
+  const resultQueryDisplay = {
+    actionSending: 'resultQuerySending', noticeReceived: 'resultQueryReceived',
+    actionRejected: 'resultQueryDeclined', queryAckUnknown: 'resultQueryUnknown'
   };
   const reportRefusals = new Set(['noticeRejected', 'noticeMethodUnavailable', 'noticeParametersRejected']);
   function renderActions() {
@@ -1043,50 +1321,79 @@ function createPanel(prefix = '') {
     const acceptedWrite = actionStatus === 'actionAccepted' &&
       (lastIntent === 'interrupt' ? 'interruptAccepted' : lastIntent === 'supplement' ? 'supplementAccepted' : undefined);
     const recovery = recoveringChatRead();
+    const showHistory = historyFallback(actions);
+    const historyAtResult = showHistory && resultPreflightFailed && historyTarget && canMessage;
+    const queryAtBottom = lastQuery === 'refreshProgress' || lastQuery === 'inspectHistory' || (recovery && lastQuery === 'inspect');
     const bottomFeedback = lastIntent === 'refreshProgress' || (recovery && lastIntent === 'inspect');
-    const feedback = !bottomFeedback && lastIntent !== 'viewResult' && (acceptedWrite || actionStatus);
+    const feedback = (!bottomFeedback && lastIntent !== 'viewResult' && (acceptedWrite || actionStatus)) ||
+      (!queryAtBottom && lastQuery !== 'viewResult' && queryStatus);
     const otherActions = actions.some(name => name !== 'viewResult' && name !== 'refreshProgress');
     actionNodes.actionArea.hidden = closed || (!feedback && (!otherActions || (!supported && !view?.terminalSeen)));
     actionNodes.actionStatus.textContent = feedback ? label(feedback) :
       supported || actions.includes('viewResult') ? '' : label('actionFallback');
     for (const name of actionNames) {
       const button = actionNodes[name];
-      button.textContent = label(name === 'viewResult' && resultRetry ? 'retryResult' : name);
+      if (name === 'viewResult' && historyAtResult) {
+        button.textContent = label('checkHistory');
+        button.hidden = false;
+        button.disabled = !canRequestHistory();
+        continue;
+      }
+      button.textContent = label(name === 'viewResult' ? (scopedQueries ? 'inspectResult' : resultRetry ? 'retryResult' : name) : name);
       const visible = ['interruptConfirm', 'interruptCancel'].includes(name) ? interruptArmed :
         ['supplementSend', 'supplementCancel'].includes(name) ? supplementOpen :
         actions.includes(name) && (name !== 'supplement' || !supplementOpen) && (name !== 'interrupt' || !interruptArmed);
-      button.hidden = !supported || !visible;
-      button.disabled = busy || ['actionSending', 'actionUnknown'].includes(actionStatus) || (name === 'inspect' && chatCheckSettled());
+      button.hidden = !supported || !visible || (showHistory && queryActions.has(name));
+      button.disabled = busy || (!(scopedQueries && queryActions.has(name)) &&
+        (['actionSending', 'actionUnknown'].includes(actionStatus) || (name === 'inspect' && chatCheckSettled())));
     }
     actionNodes.supplementText.hidden = !supported || !supplementOpen;
     actionNodes.supplementText.setAttribute('aria-label', label('supplement'));
     const canReport = actions.includes('refreshProgress');
-    elements.messageRefreshArea.hidden = !scope || closed || (!!view?.terminalSeen && !(recovery && !report));
-    elements.messageRefreshLabel.textContent = label(recovery ? 'inspectInChat' : 'refresh');
-    elements.messageRefresh.disabled = recovery ? !canCheckInChat() :
-      !supported || !canReport || busy || actionStatus === 'actionUnknown';
-    const requestFeedback = bottomFeedback && (actionStatus === 'actionAccepted' ? 'noticeReceived' : actionStatus);
-    const refreshFeedback = recovery ? offline() ? 'reconnectFirst' : !chatRecoveryScopeChecked() ? 'messageRefreshUnbound' :
+    elements.messageRefreshArea.hidden = !scope || closed || !!historyAtResult || (!showHistory && !!view?.terminalSeen &&
+      !(recovery && (scopedQueries || !report)));
+    elements.messageRefresh.hidden = showHistory ? !canMessage || !historyTarget :
+      !recovery && (actions.includes('inspect') || actions.includes('inspectFailure'));
+    elements.messageRefreshLabel.textContent = label(showHistory ? 'checkHistory' : recovery ? 'inspectInChat' : 'refresh');
+    elements.messageRefresh.disabled = showHistory ? !canRequestHistory() : recovery ? !canCheckInChat() :
+      !supported || !canReport || busy || (!scopedQueries && actionStatus === 'actionUnknown');
+    const requestFeedback = (queryAtBottom && queryStatus) || (bottomFeedback && (actionStatus === 'actionAccepted' ? 'noticeReceived' : actionStatus));
+    const refreshFeedback = showHistory ? (offline() ? 'reconnectFirst' : !historyTarget ? 'messageRefreshUnbound' :
+      !canMessage ? 'messageRefreshUnsupported' : 'historyInChat') : recovery ? offline() ? 'reconnectFirst' : !chatRecoveryScopeChecked() ? 'messageRefreshUnbound' :
         !canMessage ? 'messageRefreshUnsupported' : requestFeedback
       : !messageScope ? 'messageRefreshUnbound' : !canMessage ? 'messageRefreshUnsupported' :
         !messageScopeChecked || !canReport ? 'messageRefreshUnavailable' : requestFeedback;
     const fallback = recovery && (offline() || !chatRecoveryScopeChecked() || !canMessage ||
-      ['actionRejected', 'actionUnknown'].includes(requestFeedback));
-    elements.messageRefreshStatus.textContent = [refreshFeedback, fallback && 'checkOriginal'].filter(Boolean).map(label).join(' ');
+      ['actionRejected', 'actionUnknown', 'queryAckUnknown'].includes(requestFeedback));
+    const refreshText = [refreshFeedback, fallback && 'checkOriginal'].filter(Boolean).map(label);
+    if (showHistory && requestFeedback) refreshText.push(label(requestFeedback));
+    elements.messageRefreshStatus.textContent = refreshText.join(' ');
     let stageStatus = report;
     if (!stageStatus && !closed && !blocked && !issues.length && view?.verified) {
       if (view.terminalSeen && actions.includes('viewResult') && !supported) stageStatus = 'actionFallback';
       else if (noticeStatus === 'noticeDisabled') stageStatus = 'noticeDisabled';
-      else if (notice && (view.waiting || view.pendingApprovals > 0 || view.reportPending === true)) stageStatus = 'reportWaitingOnRequest';
+      else if (notice && freshView() && (view.waiting || view.pendingApprovals > 0 || view.reportPending === true)) stageStatus = 'reportWaitingOnRequest';
       else if (finishScheduled || finishReading) stageStatus = 'reportFinishing';
       else if (notice?.lease) stageStatus = 'reportWaiting';
       else if (notice) stageStatus = 'reportWorking';
       else if (supported && (actions.includes('viewResult') || canReport)) stageStatus = 'reportManual';
     }
+    const resultFeedback = historyAtResult ? (lastQuery === 'inspectHistory' ? queryStatus : 'queryUnverified') :
+      scopedQueries && ((lastQuery === 'viewResult' && queryStatus) ||
+        (actions.includes('viewResult') && !supported && 'historyInChat'));
+    if (namedProgress) {
+      stageStatus = reportDisplay[stageStatus] ?? stageStatus;
+      // The query and report have separate outcomes. Omit only generic guidance
+      // when the result section already has more specific feedback.
+      if (resultFeedback && ['reportManual', 'checkConversationResult'].includes(stageStatus)) stageStatus = undefined;
+    }
     elements.reportStageLabel.textContent = label('reportStageLabel');
     elements.noticeStatus.hidden = closed || !stageStatus;
     elements.noticeStatus.textContent = elements.noticeStatus.hidden ? '' : label(reportFeedback[stageStatus] ?? stageStatus);
-    elements.reportStage.hidden = closed || (!stageStatus && actionNodes.viewResult.hidden && elements.messageRefreshArea.hidden);
+    elements.queryResultStatus.hidden = closed || !resultFeedback;
+    elements.queryResultStatus.textContent = elements.queryResultStatus.hidden ? '' :
+      label(namedProgress ? resultQueryDisplay[resultFeedback] ?? resultFeedback : resultFeedback);
+    elements.reportStage.hidden = closed || (!stageStatus && !resultFeedback && actionNodes.viewResult.hidden && elements.messageRefreshArea.hidden);
   }
   const received = ack => record(ack) && Object.keys(ack).every(key => key === 'isError') &&
     (ack.isError === undefined || ack.isError === false);
@@ -1094,6 +1401,7 @@ function createPanel(prefix = '') {
   const refusalLabel = error => error.message === 'rpcUnavailable' ? 'noticeMethodUnavailable' :
     error.message === 'rpcParameters' ? 'noticeParametersRejected' : undefined;
   async function sendIntent(name, recovery = false) {
+    if (scopedQueries && queryActions.has(name)) return sendQuery(name, recovery);
     if (recovery ? name !== 'inspect' || !canCheckInChat() :
         busy || closed || blocked || offline() || !canMessage || !messageScope || !messageScopeChecked ||
         actionStatus === 'actionUnknown' || (name === 'inspect' && chatCheckSettled()) || !availableActions().includes(name)) return;
@@ -1106,7 +1414,7 @@ function createPanel(prefix = '') {
     lastIntent = name;
     actionStatus = 'actionSending';
     if (resultRequest) {
-      clearTimeout(refreshTimer);
+      clearRefreshTimer();
       takeoverTick = undefined;
       terminalRequestStatus = 'actionSending';
     }
@@ -1116,12 +1424,14 @@ function createPanel(prefix = '') {
       if (resultRequest) {
         authorization = await checkResultBeforeSend();
         if (!authorization) {
+          resultPreflightFailed = true;
           actionStatus = undefined;
           return;
         }
         resultRetry = undefined;
       }
-      const result = await noticeRequest('ui/message', conversationMessage(name, { text }));
+      const reportTaskNumber = queryActions.has(name) ? openingReportTaskNumber : undefined;
+      const result = await noticeRequest('ui/message', conversationMessage(name, { text, reportTaskNumber }));
       const rejected = resultRequest ? refused(result) : result?.isError === true;
       if (resultRequest && rejected) {
         resultRetry = authorization.retry;
@@ -1149,8 +1459,47 @@ function createPanel(prefix = '') {
       }
     }
   }
+  async function sendQuery(name, recovery) {
+    if (name === 'inspectHistory' ? !canRequestHistory() : recovery ? name !== 'inspect' || !canCheckInChat() :
+        busy || closed || blocked || offline() || !visible() || !canMessage || !messageScope ||
+        !messageScopeChecked || !availableActions().includes(name)) return;
+    const generation = visibilityChange, network = offlineGeneration;
+    busy = true;
+    lastQuery = name;
+    queryStatus = 'actionSending';
+    let reading = name === 'viewResult';
+    render();
+    try {
+      if (reading) {
+        const start = Date.now(), tick = performance.now();
+        const current = () => !closed && !blocked && visible() && !offline() &&
+          generation === visibilityChange && network === offlineGeneration && withinRequestTime(start, tick);
+        if (!await readQueryResult(current) || !current()) {
+          resultPreflightFailed = true;
+          queryStatus = 'queryUnverified';
+          return;
+        }
+      }
+      reading = false;
+      const result = await noticeRequest('ui/message', conversationMessage(name, { reportTaskNumber: openingReportTaskNumber }));
+      queryStatus = refused(result) ? 'actionRejected' : received(result) ? 'noticeReceived' : 'queryAckUnknown';
+    } catch (error) {
+      queryStatus = reading ? 'queryUnverified' :
+        refusalLabel(error) || error.message === 'hostUnavailable' ? 'actionRejected' : 'queryAckUnknown';
+    } finally {
+      busy = false;
+      if (!closed) {
+        render();
+        scheduleRefresh();
+      }
+    }
+  }
   for (const name of actionNames) actionNodes[name]?.addEventListener('click', event => {
-    if (!event.isTrusted || busy || closed || blocked || offline() || !canMessage || !messageScope || !messageScopeChecked) return;
+    if (!event.isTrusted) return;
+    if (name === 'viewResult' && resultPreflightFailed && historyFallback() && historyTarget && canMessage) {
+      return sendQuery('inspectHistory');
+    }
+    if (busy || closed || blocked || offline() || !canMessage || !messageScope || !messageScopeChecked) return;
     if (name === 'supplement' && availableActions().includes(name)) { supplementOpen = true; renderActions(); actionNodes.supplementText.focus?.(); return; }
     if (name === 'supplementCancel') { supplementOpen = false; renderActions(); actionNodes.supplement.focus(); return; }
     if (name === 'interruptCancel') { interruptArmed = false; renderActions(); actionNodes.interrupt.focus(); return; }
@@ -1166,8 +1515,13 @@ function createPanel(prefix = '') {
     if (name === 'supplementSend' && !supplementOpen) return;
     return sendIntent(name === 'interruptConfirm' ? 'interrupt' : name === 'supplementSend' ? 'supplement' : name);
   });
-  elements.language.addEventListener('change', () => {
-    language = locale(elements.language.value) ?? 'en';
+  elements.language.addEventListener('change', event => {
+    const next = locale(elements.language.value) ?? 'en';
+    if (namedProgress) {
+      if (event.isTrusted) selectAppLanguage(next);
+      return;
+    }
+    language = next;
     pickedLanguage = true;
     render();
   });
@@ -1177,7 +1531,7 @@ function createPanel(prefix = '') {
     if (groupIndex || busy || closed || blocked || !binding || !scopeKeys.every(key => args[key] === scope[key]) ||
         Object.keys(binding).some(key => args[key] !== binding[key]) || terminal.has(view?.status)) throw new Error('unavailable');
     busy = true;
-    clearTimeout(refreshTimer);
+    clearRefreshTimer();
     try { return await ask('tools/call', { name, arguments: args }); }
     finally { busy = false; scheduleRefresh(); }
   });
@@ -1185,8 +1539,9 @@ function createPanel(prefix = '') {
     if (closed) return;
     if (pagePanel) pagePanel.stop();
     closed = true;
+    diagnose('visibility', 'closed');
     notice = undefined;
-    clearTimeout(refreshTimer);
+    clearRefreshTimer();
     clearTimeout(clockTimer);
     continuation = undefined;
     for (const [requestId, pending] of requests) {
@@ -1204,6 +1559,9 @@ function createPanel(prefix = '') {
   function apply(data, readSource) {
     if (readSource) openingChatCheck = false;
     const continuous = continuation && data.continuation;
+    const stepEvidenceSeen = view?.stepEvidenceSeen || data.planPartial || data.planTruncated || data.reportedStepsOverLimit ||
+      [data.plan, data.reportedSteps, data.historicalReportedSteps, data.lastExecutorReport]
+        .some(steps => Array.isArray(steps) && steps.length > 0);
     const nativePlanPresent = data.plan !== undefined || data.planPartial || data.planTruncated ||
       view?.plan !== undefined || view?.planTruncated || view?.planPartial;
     ({ cursor, continuation } = data);
@@ -1253,6 +1611,7 @@ function createPanel(prefix = '') {
     const succeeded = verified && status === 'completed';
     if (succeeded) notices.delete('nativeError');
     if (verified) {
+      resultPreflightFailed = false;
       lastRead = Date.now();
       lastReadTick = performance.now();
       lastReadSource = readSource;
@@ -1278,6 +1637,13 @@ function createPanel(prefix = '') {
       reportedSteps = conflictingSteps.source === 'reportedSteps' ? conflictingSteps.steps : undefined;
       planStale = true;
       planPartial = false;
+    } else if (trustedSteps && trustedSteps.source === source && number(data.stepSequence) && data.stepSequence >= trustedSteps.sequence &&
+        (!verified || ((planStale || planPartial) && plan?.length !== 0)) && !planTruncated) {
+      // An incomplete replacement cannot advance the displayed list or its sequence fence.
+      if (source === 'plan') plan = trustedSteps.steps;
+      else reportedSteps = trustedSteps.steps;
+      data = { ...data, stepSequence: trustedSteps.sequence };
+      planStale = true;
     }
     const stepChange = continuous && verified && status === 'inProgress' && !planStale && !planPartial &&
       view?.verified && view.status === 'inProgress' && !view.planStale && !view.planPartial && !shownOutdated &&
@@ -1319,8 +1685,9 @@ function createPanel(prefix = '') {
     }
     view = { status, verified, observedTerminal, terminalSeen, terminalChecked, verifiedTerminal,
       plan, reportedSteps, reportedStepsOverLimit, historicalReportedSteps, lastExecutorReport, planStale, planPartial, stepChange, activity, verification,
-      overall, stepSequence: data.stepSequence, planTruncated,
+      overall, stepSequence: data.stepSequence, stepEvidenceSeen, planTruncated,
       unverified: data.state === 'unverified' || provisional, notices: [...notices],
+      windowLossVerified: verified && data.windowLossVerified === true,
       durationMs, durationSource,
       pendingApprovals: data.pendingApprovals,
       elapsedBase: verified && status === 'inProgress' && number(data.elapsedMsAtRead)
@@ -1337,6 +1704,8 @@ function createPanel(prefix = '') {
 
   const resultLimit = 64 * 1024;
   const resultDepth = 16;
+  const utf8 = namedProgress ? new TextEncoder() : undefined;
+  const withinBytes = (text, limit) => !utf8 || utf8.encode(text).length <= limit;
   function withinJsonBudget(data, limit = resultLimit) {
     let remaining = limit;
     function visit(value, depth) {
@@ -1360,7 +1729,7 @@ function createPanel(prefix = '') {
         return visit(key, depth + 1) && visit(value[key], depth + 1);
       });
     }
-    return visit(data, 0);
+    return visit(data, 0) && withinBytes(JSON.stringify(data), limit);
   }
   function equalJson(left, right, depth = 0) {
     if (left === right) return true;
@@ -1374,7 +1743,7 @@ function createPanel(prefix = '') {
   function decodeResult(result, opening = false) {
     if (!record(result) || (result.isError !== undefined && typeof result.isError !== 'boolean')) throw new Error('invalidResponse');
     const { structuredContent, content, isError } = result;
-    const limit = opening && groupVersion === 1 ? resultLimit * 2 : resultLimit;
+    const limit = opening ? namedProgress ? 255 * 1024 : resultLimit * maxGroupPanels : resultLimit;
     if (structuredContent !== undefined && (!record(structuredContent) || !withinJsonBudget(structuredContent, limit))) {
       throw new Error('invalidResponse');
     }
@@ -1384,12 +1753,12 @@ function createPanel(prefix = '') {
       if (content.length) {
         const [item] = content;
         if (content.length !== 1 || item?.type !== 'text' || typeof item.text !== 'string' ||
-            item.text.length > limit) throw new Error('invalidResponse');
+            item.text.length > limit || !withinBytes(item.text, limit)) throw new Error('invalidResponse');
         try { textData = JSON.parse(item.text); }
         catch { throw new Error(isError && structuredContent === undefined ? 'toolRejected' : 'invalidResponse'); }
         if (!record(textData) || !withinJsonBudget(textData, limit) ||
             (structuredContent !== undefined && !equalJson(structuredContent, textData) &&
-              !(!opening && isError === true && equivalentExpiry(structuredContent, textData)))) {
+              !(!opening && isError === true && equivalentScopedReadError(structuredContent, textData)))) {
           throw new Error('invalidResponse');
         }
       }
@@ -1421,29 +1790,37 @@ function createPanel(prefix = '') {
       throw new Error('readFailed');
     }
     if (!snapshot(data) || (Object.hasOwn(data, 'additionalTurns')
-      ? !opening || groupVersion !== 1 : !withinJsonBudget(data))) throw new Error('invalidResponse');
+      ? !opening || maxGroupPanels < 2 : !withinJsonBudget(data))) throw new Error('invalidResponse');
+    if (opening && namedProgress && !withinJsonBudget({
+      ...(structuredContent !== undefined && { structuredContent }), ...(content !== undefined && { content }),
+      ...(result._meta !== undefined && { _meta: result._meta })
+    }, limit)) throw new Error('invalidResponse');
     return data;
   }
-  function equivalentExpiry(structured, text) {
-    const expired = { state: 'error', error: { code: 'scopeRejected', message: 'Progress continuation expired' } };
-    return equalJson(text, expired) && equalJson(structured, { ...expired, error_code: 'INVALID_ARGUMENT' });
+  function equivalentScopedReadError(structured, text) {
+    return ['Progress continuation expired', 'Stale epoch'].some(message => {
+      const error = { state: 'error', error: { code: 'scopeRejected', message } };
+      return equalJson(text, error) && equalJson(structured, { ...error, error_code: 'INVALID_ARGUMENT' });
+    });
   }
   function groupSnapshots(data, input) {
     const { additionalTurns, ...first } = data;
-    if (!Array.isArray(additionalTurns) || additionalTurns.length !== 1) throw new Error('invalidResponse');
-    const [second] = additionalTurns;
-    const rows = [first, second];
+    if (!Array.isArray(additionalTurns) || !additionalTurns.length || additionalTurns.length >= maxGroupPanels) {
+      throw new Error('invalidResponse');
+    }
+    const rows = [first, ...additionalTurns];
     if (!rows.every(item => snapshot(item) && item.deviceId && withinJsonBudget(item) &&
         (item.task === undefined || validTask(item.task)) && !Object.hasOwn(item, 'additionalTurns') &&
-        (item.components === undefined || validLayout(item.components))) ||
-        first.deviceId !== second.deviceId || first.scope.epoch !== second.scope.epoch ||
-        first.scope.threadId === second.scope.threadId || first.scope.turnId === second.scope.turnId ||
-        (first.task && first.task.projectId === second.task?.projectId && first.task.taskKey === second.task.taskKey) ||
-        (first.report && first.report.ref === second.report?.ref) ||
-        (first.reportTaskNumber && first.reportTaskNumber === second.reportTaskNumber)) throw new Error('invalidResponse');
+        (item.components === undefined || validLayout(item.components)) &&
+        item.deviceId === first.deviceId && item.scope.epoch === first.scope.epoch)) throw new Error('invalidResponse');
+    const unique = values => new Set(values).size === values.length;
+    if (!unique(rows.map(item => item.scope.threadId)) || !unique(rows.map(item => item.scope.turnId)) ||
+        !unique(rows.filter(item => item.task).map(({ task }) => JSON.stringify([task.projectId, task.taskKey]))) ||
+        !unique(rows.filter(item => item.report).map(item => item.report.ref)) ||
+        !unique(rows.filter(item => item.reportTaskNumber).map(item => item.reportTaskNumber))) throw new Error('invalidResponse');
     // When the host also forwards the original grouped input, require the same ordering and bindings.
-    if (input && (!Array.isArray(input.additionalTurns) || input.additionalTurns.length !== 1 ||
-      ![input, input.additionalTurns[0]].every((turn, index) => {
+    if (input && (!Array.isArray(input.additionalTurns) || input.additionalTurns.length !== additionalTurns.length ||
+      ![input, ...input.additionalTurns].every((turn, index) => {
         const item = rows[index];
         return turn && scopeKeys.every(key => turn[key] === item.scope[key]) && turn.expectedDeviceId === item.deviceId &&
           turn.expectedAdmissionGeneration === item.admissionGeneration && equalJson(turn.task, item.task) &&
@@ -1451,7 +1828,6 @@ function createPanel(prefix = '') {
       }))) throw new Error('scopeChanged');
     return rows;
   }
-  const noticeBusy = () => ['noticeChecking', 'noticeGranted', 'noticeAttempted'].includes(noticeStatus);
   const uuid = value => typeof value === 'string' &&
     /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(value);
   function registrationBlocker(data, allowTerminal = false) {
@@ -1469,23 +1845,73 @@ function createPanel(prefix = '') {
   }
 
   async function readSnapshot(position, verifyTask = !!groupIndex, reportCheck, scopedRead = false) {
-    return decodeResult(await requestHost(owner, 'tools/call', { name: 'codex_progress_read', arguments: {
-      ...scope, ...binding, ...(task && { task, ...(verifyTask && { verifyTaskBinding: true }) }), ...position,
-      ...(reportCheck && { reportCheck })
-    } }, scopedRead));
+    readingProgress = true;
+    renderRefreshLabel();
+    try {
+      return decodeResult(await requestHost(owner, 'tools/call', { name: 'codex_progress_read', arguments: {
+        ...scope, ...binding, ...(task && { task, ...(verifyTask && { verifyTaskBinding: true }) }), ...position,
+        ...(reportCheck && { reportCheck })
+      } }, scopedRead));
+    } finally {
+      readingProgress = false;
+      if (!closed) renderRefreshLabel();
+    }
   }
 
-  function resultReadState(data) {
-    if (!binding || !sameScope(data.scope) || data.deviceId !== binding.expectedDeviceId ||
-        data.admissionGeneration !== binding.expectedAdmissionGeneration || !equalJson(task, data.task) ||
-        !terminal.has(view.verifiedTerminal) || data.state !== 'ready' || data.status !== view.verifiedTerminal ||
+  function resultScopeMatches(data) {
+    return !!binding && sameScope(data.scope) && data.deviceId === binding.expectedDeviceId &&
+      data.admissionGeneration === binding.expectedAdmissionGeneration && equalJson(task, data.task);
+  }
+  function verifiedResultSnapshot(data) {
+    return !(!resultScopeMatches(data) || !terminal.has(view.verifiedTerminal) || data.state !== 'ready' || data.status !== view.verifiedTerminal ||
         data.terminalUnconfirmed || (data.activeTurnVerified !== undefined && data.activeTurnVerified !== false) ||
         data.waiting !== undefined || data.pendingApprovals !== 0 ||
         (data.status === 'completed' && data.nativeError) || (data.status !== 'failed' && data.nativeErrorDetails) ||
         (data.reportClaimed !== undefined && typeof data.reportClaimed !== 'boolean') ||
         (data.durationSource === 'native' && view.durationSource === 'native' && number(data.durationMs) &&
-          data.durationMs !== view.durationMs)) return 'unverified';
-    const notices = (data.notices ?? []).filter(code => code !== 'nativeError' || data.status !== 'failed');
+          data.durationMs !== view.durationMs));
+  }
+  const resultNotices = data => (data.notices ?? []).filter(code => code !== 'nativeError' || data.status !== 'failed');
+  function resultReadFailure(error) {
+    if (error.message === 'stale' || error.message === 'scopeChanged') readFailure(error.message);
+  }
+  async function readQueryResult(current) {
+    const expected = view.verifiedTerminal;
+    let position = continuation && { cursor, continuation };
+    let renewed = false;
+    const seen = new Set(position ? [position.cursor] : []);
+    for (let reads = 0; reads < progressReadLimit && current(); reads++) {
+      let data;
+      try {
+        data = await readSnapshot(position, !!task && maxGroupPanels > 1);
+      } catch (error) {
+        if (!current()) return false;
+        resultReadFailure(error);
+        if (error.message !== 'continuationExpired' || !position || renewed) return false;
+        renewed = true;
+        position = undefined;
+        seen.clear();
+        continue;
+      }
+      if (!current() || !resultScopeMatches(data) || data.pendingApprovals !== 0 || data.waiting !== undefined ||
+          data.reportPending === true || data.activeTurnVerified === true ||
+          (data.provisionalTerminal !== undefined && data.provisionalTerminal !== expected) ||
+          (data.status !== 'unknown' && data.status !== expected) ||
+          (data.nativeError && expected !== 'failed') || (data.nativeErrorDetails && expected !== 'failed') ||
+          (data.durationSource === 'native' && view.durationSource === 'native' && number(data.durationMs) &&
+            data.durationMs !== view.durationMs)) return false;
+      const notices = resultNotices(data);
+      if (notices.some(code => !['gap', 'eventTruncated', 'eventMore'].includes(code))) return false;
+      if (!notices.includes('eventMore')) return verifiedResultSnapshot(data);
+      if (!data.continuation || seen.has(data.cursor)) return false;
+      seen.add(data.cursor);
+      position = { cursor: data.cursor, continuation: data.continuation };
+    }
+    return false;
+  }
+  function resultReadState(data) {
+    if (!verifiedResultSnapshot(data)) return 'unverified';
+    const notices = resultNotices(data);
     if (notices.some(code => code !== 'gap' && code !== 'eventTruncated')) return 'unverified';
     if (data.reportClaimed === true && !resultRetry) return 'claimed';
     if (data.resultRequest === 'occupied' && !resultRetry) return 'occupied';
@@ -1500,10 +1926,12 @@ function createPanel(prefix = '') {
     const start = Date.now(), tick = performance.now(), generation = visibilityChange;
     resultCheckUnverified = true;
     const current = () => !closed && !blocked && !offline() && generation === visibilityChange;
+    let reading = true;
     try {
       if (resultRetry && !continuation) return;
       const data = await readSnapshot(continuation && { cursor, continuation }, true);
       if (!current() || !withinRequestTime(start, tick)) return;
+      reading = false;
       const state = resultReadState(data);
       if (state === 'claimed') reportClaimed = true;
       resultCheckUnverified = state === 'unverified';
@@ -1536,7 +1964,9 @@ function createPanel(prefix = '') {
       view.resultRequest = 'occupied';
       resultCheckUnverified = false;
       return { retry: retryReceipt(result._meta, expected) };
-    } catch { return; }
+    } catch (error) {
+      if (reading && current() && withinRequestTime(start, tick)) resultReadFailure(error);
+    }
   }
 
   function prepareNotice(data, meta) {
@@ -1551,8 +1981,7 @@ function createPanel(prefix = '') {
     const { reportTaskNumber } = data;
     const offer = meta?.['codexBridge/reportOffer'];
     if (!uuid(ref) || !equalJson(data.report, { version: 1, ref })) return;
-    if (reportTaskNumber !== undefined &&
-        (typeof reportTaskNumber !== 'string' || !/^CB-[A-Za-z0-9_-]{16}$/.test(reportTaskNumber))) return;
+    if (reportTaskNumber !== undefined && !validReportTaskNumber(reportTaskNumber)) return;
     if (!record(offer) || !equalJson(offer, { version: 1, ref, offer: offer.offer }) ||
         typeof offer.offer !== 'string' || !/^\d{13}\.[A-Za-z0-9_-]{43}$/.test(offer.offer)) return;
     const blocker = registrationBlocker(data);
@@ -1582,7 +2011,9 @@ function createPanel(prefix = '') {
   function noticeValid() {
     if (!notice || (!notice.relativeHold && Date.now() >= notice.expires)) return false;
     if (!notice.lease) return true;
-    const remaining = notice.relativeHold ? notice.offerMs : notice.expires - notice.armedAt;
+    const remaining = notice.rpcRecovery
+      ? notice.relativeHold ? notice.holdMs : notice.holdUntil - notice.armedAt
+      : notice.relativeHold ? notice.offerMs : notice.expires - notice.armedAt;
     return [Date.now() - notice.armedAt, performance.now() - notice.armedTick]
       .every(age => age >= 0 && age < remaining);
   }
@@ -1594,11 +2025,21 @@ function createPanel(prefix = '') {
     return Number.isFinite(start) && start >= 0 && Number.isFinite(tick) && tick >= 0 &&
       elapsed >= 0 && elapsed < requestTimeout && duration >= 0 && duration < requestTimeout;
   }
-  async function noticeRequest(method, params) {
+  async function noticeRequest(method, params, target = owner) {
     const start = Date.now(), tick = performance.now();
-    const result = await ask(method, params);
-    if (!withinRequestTime(start, tick)) throw new Error('timedOut');
-    return result;
+    const message = method === 'ui/message';
+    try {
+      const result = await requestHost(target, method, params);
+      if (!withinRequestTime(start, tick)) throw new Error('timedOut');
+      if (message) target.diagnose('delivery', received(result) ? 'acknowledged' : refused(result) ? 'refused' : 'unknown');
+      return result;
+    } catch (error) {
+      if (message) target.diagnose('delivery', ({
+        rpcUnavailable: 'method-unavailable', rpcParameters: 'parameters-rejected',
+        hostUnavailable: 'local-unavailable', offline: 'offline'
+      })[error.message] ?? 'unknown');
+      throw error;
+    }
   }
   // Only local labels can reach the card. A suppression never counts as an arm or grant.
   const sharedSuppressions = {
@@ -1654,27 +2095,37 @@ function createPanel(prefix = '') {
     }
     return result._meta;
   }
-  async function sendNotice(ref, retry) {
+  async function sendNotice(ref, retry, finishBatch, stillCurrent) {
     if (closed || blocked || !visible() || offline() || !noticeValid()) return stopNotice();
-    const { reportTaskNumber } = notice;
-    // Retire locally before posting. A timeout is never permission to try again.
-    notice = undefined;
-    noticeStatus = 'noticeAttempted';
-    render();
-    try {
-      const ack = await noticeRequest('ui/message', conversationMessage('reportCompletedTurn', { ref, reportTaskNumber }));
-      const rejected = refused(ack);
-      if (rejected) resultRetry = retry;
-      noticeStatus = rejected ? 'noticeRejected' :
-        received(ack) ? 'noticeReceived' : 'noticeUnknown';
-    } catch (error) {
-      const refusal = refusalLabel(error);
-      if (refusal) resultRetry = retry;
-      noticeStatus = refusal ?? 'noticeUnknown';
-    }
+    const current = notice;
+    const { reportTaskNumber } = current;
+    const entry = {
+      owner, message: conversationMessage('reportCompletedTurn', { ref, reportTaskNumber }),
+      ...(finishBatch && { name: panelTitle, member: { panel: groupIndex, scope: messageScope, ref, reportTaskNumber,
+        ...(task && { task }) } }),
+      ready: () => !closed && !blocked && notice === current && visible() && !offline() && noticeValid() &&
+        (!stillCurrent || stillCurrent()),
+      begin() {
+        // Retire each permit before posting. A lost reply never permits another automatic attempt.
+        notice = undefined;
+        noticeStatus = 'noticeAttempted';
+        render();
+      },
+      request: (message, target) => noticeRequest('ui/message', message, target),
+      complete(ack, error) {
+        if (closed) return;
+        const refusal = error ? refusalLabel(error) : refused(ack) ? 'noticeRejected' : undefined;
+        if (refusal) resultRetry = retry;
+        noticeStatus = refusal ?? (received(ack) ? 'noticeReceived' : 'noticeUnknown');
+      }
+    };
+    if (finishBatch) return finishBatch(entry);
+    return postAutomaticReports([entry]);
   }
   const reportActionConflict = () => interruptArmed || supplementOpen || actionStatus === 'actionUnknown';
-  async function checkNotice(data, automatic, generation, started, previousCursor, recheckPrefix, finishCurrent) {
+  const freshGrant = ({ start, tick }) =>
+    [Date.now() - start, performance.now() - tick].every(age => age >= 0 && age < 60_000);
+  async function checkNotice(data, automatic, generation, started, previousCursor, recheckPrefix, finishCurrent, finishBatch) {
     const current = notice;
     if (!noticeCanWait() || (reportClaimed && !current.grant)) return stopNotice();
     const initial = !current.lease;
@@ -1683,22 +2134,44 @@ function createPanel(prefix = '') {
       Date.now() >= started && Date.now() - started < 50_000;
     const skipRegistration = reason => stopNotice('armSkipped', 'activityGate', ...(reason === 'activityGate' ? [] : [reason]));
     if (current.grant) {
-      const { expected, retry, start, tick } = current.grant;
-      const grantFresh = () => [Date.now() - start, performance.now() - tick].every(age => age >= 0 && age < 60_000);
-      if (!grantFresh()) return stopNotice();
-      if (!automatic || !uninterrupted()) return;
-      if (reportActionConflict() || registrationBlocker(data, true) || view.verifiedTerminal !== expected.terminal ||
-          data.resultRequest !== 'occupied' || !messageScopeChecked || !messageScope || !canMessage) return stopNotice();
+      const grant = current.grant;
+      const { expected, retry } = grant;
+      if (!freshGrant(grant)) return stopNotice();
+      if (!automatic) return;
+      if (!uninterrupted() || (grant.deferred && !finishFocused)) {
+        if (grant.deferred) stopNotice();
+        return;
+      }
+      const resultCurrent = () => !reportActionConflict() && view.verified && resultScopeMatches(data) &&
+        !registrationBlocker(data, true) && view.verifiedTerminal === expected.terminal &&
+        data.resultRequest === 'occupied' && messageScopeChecked && messageScope && canMessage;
+      if (!resultCurrent()) return stopNotice();
+      const network = offlineGeneration, suspension = pageSuspension, focus = focusGeneration;
+      const sameForeground = () => uninterrupted() && suspension === pageSuspension && focus === focusGeneration;
+      const grantValid = () => !closed && !blocked && notice === current && current.grant === grant && noticeValid() &&
+        freshGrant(grant) && !offline() && network === offlineGeneration &&
+        Date.now() >= started && Date.now() - started < 50_000 && resultCurrent();
+      noticeStatus = 'noticeGranted';
       try {
         await control('verifyGrant', { attemptId: expected.attemptId, lease: current.lease, cursor, continuation },
           { ...expected, state: 'verified' });
-        if (!uninterrupted() || !noticeValid() || !grantFresh() || reportActionConflict()) return stopNotice();
+        if (!grantValid()) return stopNotice();
         controlStage = undefined;
-        await sendNotice(current.owner.ref, retry);
+        if (sameForeground()) {
+          await sendNotice(current.owner.ref, retry, finishBatch, () => grantValid() && sameForeground());
+          if (notice !== current) return;
+        }
+        if (!grantValid() || grant.deferred) return stopNotice();
+        // Visibility, focus and a persisted pagehide can interrupt verification
+        // or the batch wait. Recheck the same unsent grant only once, after return.
+        grant.deferred = true;
+        noticeStatus = 'noticeDeferred';
+        return terminalCheckDelay;
       } catch { stopNotice(); }
       return;
     }
-    if (current.recover && data.resultRequest === 'occupied') {
+    if ((current.recover && data.resultRequest === 'occupied') ||
+        (current.rpcRecovery && terminal.has(data.status) && !['available', 'checking'].includes(data.resultRequest))) {
       // A manual grant also occupies the shared permission.
       return stopNotice();
     }
@@ -1717,7 +2190,7 @@ function createPanel(prefix = '') {
           !messageScope || !messageScopeChecked || !continuation) return stopNotice();
       if (current.recover) {
         const seen = current.unreadCursors ??= new Set();
-        if (!id(cursor) || cursor === previousCursor || seen.has(cursor) || seen.size >= reportReadLimit) return stopNotice();
+        if (!id(cursor) || cursor === previousCursor || seen.has(cursor) || seen.size >= progressReadLimit) return stopNotice();
         seen.add(cursor);
         if (data.notices.includes('gap')) current.prefixPending = true;
       }
@@ -1745,7 +2218,7 @@ function createPanel(prefix = '') {
       ? current.holdMs < current.offerMs && current.holdMs - (performance.now() - current.armedTick) <= requestTimeout
       : current.holdUntil - Date.now() <= requestTimeout;
     const renewing = current.recover && !initial &&
-      ((!finishCurrent && data.status === 'inProgress') || holdNeedsRenewal);
+      ((!finishCurrent && data.status === 'inProgress') || (holdNeedsRenewal && !current.rpcRecovery));
     const blocker = (initial || renewing) && registrationBlocker(data, true);
     if (blocker && (blocker !== 'prefixUnknown' || !recheckPrefix)) {
       return skipRegistration(blocker);
@@ -1824,7 +2297,7 @@ function createPanel(prefix = '') {
         controlStage = undefined;
         // Measure from request start so transport time counts against both limits.
         Object.assign(current, { lease: value.lease, armedAt, armedTick, holdUntil, holdMs, offerMs, armRetries: 0,
-          prefixPending: false });
+          prefixPending: false, rpcRecovery: false });
         if (!noticeValid()) return stopNotice();
         noticeStatus = 'noticeArmed';
         return ended ? terminalCheckDelay : undefined;
@@ -1845,6 +2318,7 @@ function createPanel(prefix = '') {
       noticeStatus = 'noticeChecking';
       const expected = { ...owner, attemptId, state: 'granted', terminal: status };
       const start = Date.now(), tick = performance.now();
+      const suspension = pageSuspension, focus = focusGeneration;
       const meta = await control('claim', { attemptId, lease: current.lease, cursor, continuation }, expected);
       reportClaimed = true;
       view.resultRequest = 'occupied';
@@ -1858,7 +2332,14 @@ function createPanel(prefix = '') {
         return terminalCheckDelay;
       }
       noticeStatus = 'noticeGranted';
-      await sendNotice(owner.ref, retry);
+      await sendNotice(owner.ref, retry, finishBatch, finishBatch && (() => uninterrupted() &&
+        suspension === pageSuspension && focus === focusGeneration && freshGrant(current.grant) &&
+        !reportActionConflict() && messageScopeChecked && resultScopeMatches(data) &&
+        view.verifiedTerminal === status));
+      if (notice === current && finishBatch) {
+        if (!noticeValid() || !freshGrant(current.grant) || offline() || reportActionConflict()) return stopNotice();
+        return terminalCheckDelay;
+      }
     } catch (error) {
       if (notice === current && current.recover && controlStage === 'claiming' && error.message === 'verificationPending') {
         controlStage = undefined;
@@ -1880,7 +2361,7 @@ function createPanel(prefix = '') {
           if (error.message === 'ownerBusy' && initial && !current.takeoverUsed && view.verifiedTerminal &&
               view.resultRequest === 'available' &&
               uninterrupted() && !reportActionConflict() && number(retryAfterMs) &&
-              retryAfterMs > 0 && retryAfterMs + takeoverGuard < refreshInterval) {
+              retryAfterMs > 0 && retryAfterMs + takeoverGuard < terminalReportInterval) {
             current.takeoverUsed = true;
             takeoverTick = performance.now() + retryAfterMs + takeoverGuard;
           }
@@ -1896,7 +2377,16 @@ function createPanel(prefix = '') {
   }
   function readFailure(key) {
     readWhileOffline = false;
-    if (notice?.recover ? !retryable(key) || !noticeValid() : !transientReadErrors.has(key) || !noticeCanWait()) stopNotice();
+    if (notice?.grant?.deferred) stopNotice();
+    // An isolated read error need not discard an existing, unconsumed hold.
+    if (key === 'rpcFailed' && scopedQueries && notice?.recover && notice.lease &&
+        !notice.grant && !reportClaimed && !claimUncertain && noticeCanWait() &&
+        messageScope && openingScopeMatches && recoveryScopeChecked && view?.verified &&
+        !view.notices.some(code => ['threadFault', 'conflictingStatus', 'conflictingDuration'].includes(code))) {
+      notice.rpcRecovery = true;
+    }
+    if (notice?.recover ? !(retryable(key) || (key === 'rpcFailed' && notice.rpcRecovery)) || !noticeValid() :
+        !transientReadErrors.has(key) || !noticeCanWait()) stopNotice();
     messageScopeChecked = false;
     if (view) view.overall = undefined;
     blocked = ['cursorInvalid', 'stale', 'scopeChanged', 'continuationExpired'].includes(key);
@@ -1906,14 +2396,19 @@ function createPanel(prefix = '') {
   // First load only. A later manual refresh cannot establish how the card first mounted.
   const mountStage = stage => elements.status.setAttribute('data-mount-stage', stage);
   function rejectOpening(error) {
+    diagnose('opening', 'rejected');
     mountStage('invalid-result');
     screen = 'unavailable';
     readFailure(error.message);
     render();
   }
-  function open(data, meta, index, input) {
+  function open(data, meta, index, input, titles) {
     groupIndex = index;
+    displayTitle = namedProgress && validTitle(data.title) ? data.title : undefined;
+    groupedTitles = titles;
     mountStage('tool-result');
+    diagnose('opening', 'applied');
+    diagnose('visibility', visible() ? 'visible' : 'hidden');
     try {
       if (data.components !== undefined && !validLayout(data.components)) throw new Error('invalidResponse');
       scope = Object.freeze({ ...data.scope });
@@ -1926,6 +2421,15 @@ function createPanel(prefix = '') {
         (!input || (scopeKeys.every(key => input[key] === scope[key]) &&
           Object.keys(binding ?? {}).every(key => input[key] === undefined || input[key] === binding[key]) &&
           (input.task === undefined || equalJson(input.task, task))));
+      if (messageScope && openingScopeMatches && data.state === 'ready' && uuid(data.report?.ref) &&
+          equalJson(data.report, { version: 1, ref: data.report.ref }) && validReportTaskNumber(data.reportTaskNumber)) {
+        openingReportTaskNumber = data.reportTaskNumber;
+      }
+      // This is the original routing target for a request. The host separately
+      // verifies provenance, ownership and permission to disclose history.
+      if (messageScope && openingScopeMatches) {
+        historyTarget = Object.freeze({ scope: messageScope, task, reportTaskNumber: openingReportTaskNumber });
+      } else if (!openingScopeMatches) messageScope = undefined;
       if (data.components !== undefined) layout = Object.freeze([...data.components]);
       // Status and waiting stay ahead of the caller's selected evidence.
       const order = layout.filter(key => !['status', 'waiting', 'updated'].includes(key));
@@ -1938,7 +2442,7 @@ function createPanel(prefix = '') {
       apply(data);
       // The opening only identifies the target for an explicit read-only chat check.
       openingChatCheck = !!messageScope && openingScopeMatches && data.state === 'ready' && !view.unverified &&
-        !data.reportClaimed && !['checking', 'occupied'].includes(data.resultRequest) &&
+        (scopedQueries || (!data.reportClaimed && !['checking', 'occupied'].includes(data.resultRequest))) &&
         (view.status === 'inProgress' ? data.activeTurnVerified === true && !view.nativeError :
           terminal.has(view.status) && data.activeTurnVerified !== true);
       try { prepareNotice(data, meta); } catch { stopNotice(); }
@@ -1956,9 +2460,10 @@ function createPanel(prefix = '') {
   function automaticRefreshEnabled() {
     if (!initialized || !scope || closed || blocked) return false;
     if (offline()) return readWhileOffline && !issues.length && view?.verified && view.status === 'inProgress';
-    if (notice?.grant?.afterFinish && !finishFocused) return false;
-    if (issues.length) return notice?.recover && noticeValid() && recoveringRead() &&
-      (retryDelay !== undefined || (resumeRequested && issues[0] === 'offline' && readRetries < retryDelays.length));
+    if ((notice?.grant?.afterFinish || notice?.grant?.deferred) && !finishFocused) return false;
+    if (issues.length) return (retryProgressOnly() && retryDelay !== undefined) ||
+      (notice?.recover && noticeValid() && recoveringRead() &&
+        (retryDelay !== undefined || (resumeRequested && issues[0] === 'offline' && readRetries < retryDelays.length)));
     if (firstCheck) return true;
     // A terminal conflict persists across reads. Only unread event pages can justify another scheduled read.
     if (view?.notices.includes('conflictingStatus')) return view.notices.includes('eventMore');
@@ -1976,19 +2481,33 @@ function createPanel(prefix = '') {
         view.notices.length || view.planStale || view.planPartial || readIsOld()) return false;
     const steps = view.plan ?? view.reportedSteps;
     if (!steps?.length || !number(view.stepSequence) || !steps.every(step => step.status === 'completed')) return false;
-    const hold = notice.relativeHold ? notice.holdMs - since(notice.armedTick) :
-      (notice.holdUntil ?? notice.expires) - Date.now();
-    return hold > finishDelay + requestTimeout;
+    return reportHoldRemaining() > finishDelay + requestTimeout;
   }
+  const reportHoldRemaining = () => notice.relativeHold ? notice.holdMs - since(notice.armedTick) :
+    (notice.holdUntil ?? notice.expires) - Date.now();
+  const canJoinReportBatch = () => namedProgress && groupIndex && notice?.recover && notice.lease &&
+    noticeCanWait() && validReportTaskNumber(notice.reportTaskNumber);
+  const canAlignReportCheck = () => canJoinReportBatch() && canRefreshAutomatically() && !busy &&
+    !offline() && !issues.length && !notice.grant && !reportClaimed && !reportActionConflict() &&
+    messageScopeChecked && view?.verified && view.status === 'inProgress' && !view.waiting &&
+    view.pendingApprovals === 0 && view.reportPending !== true && reportHoldRemaining() > requestTimeout + reportCheckWindow;
+
+  function clearRefreshTimer() {
+    clearTimeout(refreshTimer);
+    if (scheduledReportCheck) scheduledReportChecks.delete(scheduledReportCheck);
+    scheduledReportCheck = undefined;
+  }
+  const refreshIntervalForView = () => terminal.has(view?.status) ? terminalReportInterval : refreshInterval;
   function setRefreshDeadline(interval) {
     nextRefresh = Date.now() + interval;
     nextTick = performance.now() + interval;
+    regularDeadline = interval === refreshInterval;
   }
   function cancelFinishRead() {
     if (!finishScheduled) return;
     finishScheduled = false;
     finishReads = finishLimit;
-    setRefreshDeadline(refreshInterval);
+    setRefreshDeadline(refreshIntervalForView());
     renderActions();
   }
   function takeoverRemaining() {
@@ -2002,14 +2521,21 @@ function createPanel(prefix = '') {
     return takeoverTick - performance.now();
   }
   function scheduleRefresh() {
-    clearTimeout(refreshTimer);
+    clearRefreshTimer();
+    if (notice?.grant?.deferred && (!freshGrant(notice.grant) || !noticeValid())) {
+      stopNotice();
+      render();
+    }
     if (notice?.recover && !noticeValid()) stopNotice();
     if (finishScheduled && !canFinishRead()) cancelFinishRead();
     const takeoverWait = takeoverRemaining();
     const resumeReport = !offline() && notice?.recover && canRefreshAutomatically();
     const existingWake = wakeRequested === 'transport' && !offline() && !recoverReport && recoveryScopeChecked;
     const focusWake = wakeRequested === 'focus' && retryDelay === undefined;
-    if ((!resumeReport || focusWake) && wakeRequested && !wakeUsed && recoveringRead() &&
+    // While offline, a scoped wake can only probe the original running Turn.
+    const canWake = !scopedQueries || (offline() ? view?.status === 'inProgress' && !view.terminalSeen :
+      notice || (retryDelay === undefined && readRetries < retryDelays.length));
+    if ((!resumeReport || focusWake) && wakeRequested && !wakeUsed && recoveringRead() && canWake &&
         (!recoverReport || readRetries < retryDelays.length) &&
         (existingWake || canRecoverProgress()) && visible() && !busy && !closed && !blocked) {
       wakeRequested = undefined;
@@ -2017,18 +2543,38 @@ function createPanel(prefix = '') {
       return void refresh(true, false, !existingWake || !notice);
     }
     if (!canRefreshAutomatically() || busy) return;
-    if (resumeReport && resumeRequested && retryDelay === undefined) return void refresh(true);
+    if (resumeReport && resumeRequested && retryDelay === undefined) return void refresh(true, false, scopedQueries && recoveringRead());
     const remaining = nextRefresh - Date.now();
     const relative = notice?.lease && notice.relativeHold;
     const monotonicRemaining = nextTick - performance.now();
     const wait = relative ? monotonicRemaining : notice?.lease ? Math.max(remaining, monotonicRemaining) : remaining;
-    if (firstCheck || wait <= 0) return void refresh(true, finishScheduled, offline());
+    const progressOnly = () => scopedQueries && recoveringRead() && (retryDelay !== undefined || retryProgressOnly());
+    if (firstCheck || wait <= 0) return void refresh(true, finishScheduled, offline() || progressOnly());
     const takeover = takeoverWait !== undefined && takeoverWait < wait;
     if (takeover && takeoverWait <= 0) return void refresh(true);
     if (!Number.isFinite(wait)) stopNotice();
-    refreshTimer = setTimeout(onTimer, takeover ? Math.ceil(takeoverWait) :
-      Number.isFinite(wait) ? Math.ceil(wait) : refreshInterval);
-    function onTimer(rechecked = false) {
+    const delay = takeover ? Math.ceil(takeoverWait) : Number.isFinite(wait) ? Math.ceil(wait) : refreshIntervalForView();
+    if (regularDeadline && !takeover && !finishScheduled && canAlignReportCheck()) {
+      const deadline = nextTick, wallDeadline = nextRefresh;
+      const check = {
+        deadline, eligible: canAlignReportCheck,
+        remaining() {
+          const monotonic = deadline - performance.now();
+          return relative ? monotonic : Math.max(monotonic, wallDeadline - Date.now());
+        },
+        run(batch) {
+          // A manual read, reschedule or lifecycle change can retire this timer.
+          if (scheduledReportCheck !== check) return;
+          scheduledReportCheck = undefined;
+          onTimer(false, batch);
+        }
+      };
+      refreshTimer = check.timer = setTimeout(() => startScheduledReportChecks(check), delay);
+      scheduledReportCheck = check;
+      scheduledReportChecks.add(check);
+    } else refreshTimer = setTimeout(onTimer, delay);
+    function onTimer(rechecked = false, batch) {
+      if (notice?.grant?.deferred && (!freshGrant(notice.grant) || !noticeValid())) return scheduleRefresh();
       if (takeover) {
         const remaining = takeoverRemaining();
         if (remaining === undefined) return scheduleRefresh();
@@ -2049,36 +2595,39 @@ function createPanel(prefix = '') {
       const early = Math.max(-delay, -drift);
       if (notice?.lease && (delay < 0 || drift < 0)) {
         if (!rechecked && early <= 2) {
-          refreshTimer = setTimeout(() => onTimer(true), Math.ceil(early));
+          refreshTimer = setTimeout(() => onTimer(true, batch), Math.ceil(early));
           return;
         }
         // An early wake cannot verify the scheduled read. Keep the regular cadence.
         cancelFinishRead();
-        setRefreshDeadline(refreshInterval);
-        refreshTimer = setTimeout(onTimer, refreshInterval);
+        const interval = refreshIntervalForView();
+        setRefreshDeadline(interval);
+        refreshTimer = setTimeout(batch ? () => onTimer(false, createReportBatch()) : onTimer, interval);
         return;
       }
       if (finishScheduled && !canFinishRead()) {
         cancelFinishRead();
         return scheduleRefresh();
       }
-      void refresh(true, finishScheduled, offline());
+      void refresh(true, finishScheduled, offline() || progressOnly(), batch);
     }
   }
-  async function refresh(automatic = false, finishing = false, scopedRead = false) {
+  async function refresh(automatic = false, finishing = false, scopedRead = false, batch) {
+    if (notice?.rpcRecovery && recoveringRead()) scopedRead = true;
     if (!initialized || !scope || busy || blocked || closed ||
         (scopedRead ? !canRecoverProgress() : offline()) || ((automatic || firstCheck) && !visible())) return;
-    clearTimeout(refreshTimer);
+    clearRefreshTimer();
     takeoverTick = undefined;
     if (finishing) finishReads++;
     else cancelFinishRead();
     finishScheduled = false;
     finishReading = finishing;
     const focus = focusGeneration;
-    const finishCurrent = finishing || notice?.grant?.afterFinish
+    const finishCurrent = finishing || notice?.grant?.afterFinish || notice?.grant?.deferred
       ? () => finishFocused && focus === focusGeneration : undefined;
     const source = !automatic ? 'manualRead' : firstCheck ? 'initialRead' : 'automaticRead';
     const generation = visibilityChange, network = offlineGeneration, started = Date.now();
+    const finishBatch = automatic && !scopedRead && canJoinReportBatch() ? joinReportBatch(batch) : undefined;
     let firstAttempt = firstCheck;
     if (firstAttempt) mountStage('first-read');
     firstCheck = false;
@@ -2087,14 +2636,14 @@ function createPanel(prefix = '') {
       wakeRequested = undefined;
       wakeUsed = true;
     }
-    if (!scopedRead) {
+    if (!scopedRead || scopedQueries) {
       resumeRequested = false;
       retryDelay = undefined;
     }
     let deferred = false, followup;
     render();
     try {
-      let verifyTask = scopedRead ? !!task && groupVersion === 1 :
+      let verifyTask = scopedRead || scopedQueries ? !!task && maxGroupPanels > 1 :
         !!groupIndex || resultCheckUnverified || (!!task && !!notice?.recover);
       let prefixPosition = continuation && { cursor, continuation };
       let data, reportCheck;
@@ -2117,17 +2666,22 @@ function createPanel(prefix = '') {
       catch (error) {
         checkRecoveryReply();
         if (error.message === 'continuationExpired') {
+          if (notice?.grant?.deferred) stopNotice();
           checkpointExpired = true;
           if (finishing) finishReads = finishLimit;
         }
-        const terminalRead = !automatic && !notice && binding && view?.verified && terminal.has(view.status);
+        const terminalRead = !scopedQueries && !automatic && !notice && binding && view?.verified && terminal.has(view.status);
+        const unreadTerminal = view?.terminalSeen && view.notices.includes('eventMore') && !view.notices.includes('threadFault');
+        const freshRead = scopedQueries && !!binding && openingScopeMatches && !!view &&
+          (view.status === 'inProgress' && !view.terminalSeen || terminal.has(view.status) || unreadTerminal);
         if (firstAttempt) mountStage('first-read-failed');
         firstAttempt = false;
-        if (closed || error.message !== 'continuationExpired' || !continuation ||
-            (!terminalRead && (!notice?.recover || notice.grant) && (view?.status !== 'inProgress' || view?.terminalSeen)) ||
+        const legacyFreshRead = !scopedQueries && (terminalRead || (notice?.recover && !notice.grant) ||
+          (view?.status === 'inProgress' && !view.terminalSeen));
+        if (closed || error.message !== 'continuationExpired' || !continuation || !(freshRead || legacyFreshRead) ||
             view?.notices.includes('conflictingStatus') ||
             view?.notices.includes('conflictingDuration')) throw error;
-        if (scopedRead) {
+        if (scopedRead && !freshRead) {
           // Leave any report position to its original recovery path. A plain
           // eligible retry may start without the expired pair on the next check.
           if (!notice) {
@@ -2137,6 +2691,12 @@ function createPanel(prefix = '') {
           throw new Error('readFailed');
         }
         const interruptedNetwork = network !== offlineGeneration || offline();
+        if (freshRead) {
+          if (interruptedNetwork) throw new Error('offline');
+          scopedRead = true;
+          reportCheck = undefined;
+          verifyTask = !!task && maxGroupPanels > 1;
+        }
         if (interruptedNetwork && !notice?.recover) throw new Error('offline');
         // Re-read the original scope. The recovered position must independently
         // prove continuity before it can be used for report control.
@@ -2155,7 +2715,7 @@ function createPanel(prefix = '') {
           deferred = true;
           return;
         }
-        if (notice?.recover) { readStart = Date.now(); readTick = performance.now(); }
+        if (notice?.recover || freshRead) { readStart = Date.now(); readTick = performance.now(); }
         data = await read();
       }
       if (closed) return;
@@ -2164,6 +2724,7 @@ function createPanel(prefix = '') {
           binding.expectedAdmissionGeneration !== data.admissionGeneration)) ||
           ((scopedRead || verifyTask || notice?.recover) && !equalJson(task, data.task))) {
         if (firstAttempt) mountStage('first-read-failed');
+        openingScopeMatches = false;
         readFailure('scopeChanged');
       } else if (scopedRead) {
         apply(data, source);
@@ -2171,9 +2732,12 @@ function createPanel(prefix = '') {
         messageScopeChecked = recoveryScopeChecked = !!messageScope;
         checkpointExpired = false;
         if (data.reportClaimed === true && terminal.has(view.status)) reportClaimed = true;
+        if (notice?.rpcRecovery && (reportClaimed || data.resultRequest === 'occupied' ||
+            (terminal.has(view.status) && data.resultRequest !== 'available'))) stopNotice();
         readWhileOffline = offline() && view.status === 'inProgress';
         wakeRequested = undefined;
         wakeUsed = false;
+        if (scopedQueries) readRetries = 0;
         if (firstAttempt) mountStage('first-read-applied');
         firstAttempt = false;
       } else {
@@ -2210,6 +2774,10 @@ function createPanel(prefix = '') {
         if (firstAttempt) mountStage('first-read-applied');
         firstAttempt = false;
         if (notice && !withinRequestTime(readStart, readTick)) stopNotice();
+        // A running or provisional peer may still need a separate renewal or another page.
+        // The terminal grants in this round do not wait for that work.
+        const claimBatch = finishBatch && terminal.has(data.status) && !registrationBlocker(data, true) ? finishBatch : undefined;
+        if (!claimBatch) finishBatch?.();
         if (notice) {
           followup = await checkNotice(data, automatic, generation, started, prefixPosition?.cursor,
             automatic && prefixPosition && (!notice.recover || !notice.prefixRechecked)
@@ -2217,7 +2785,7 @@ function createPanel(prefix = '') {
                 const proof = await readSnapshot(prefixPosition, verifyTask);
                 if (notice?.recover && generation === visibilityChange) notice.prefixRechecked = true;
                 return proof;
-              } : undefined, finishCurrent);
+              } : undefined, finishCurrent, claimBatch);
           if (!automatic && terminal.has(view.status) && noticeCanWait()) followup = terminalCheckDelay;
         }
       }
@@ -2225,20 +2793,25 @@ function createPanel(prefix = '') {
       if (firstAttempt) mountStage('first-read-failed');
       if (!closed) {
         readFailure(error.message);
-        if (!scopedRead && notice?.recover && retryable(error.message)) {
+        if ((!scopedRead || scopedQueries) && notice?.recover &&
+            (retryable(error.message) || (error.message === 'rpcFailed' && notice.rpcRecovery))) {
           if (readRetries < retryDelays.length) retryDelay = retryDelays[readRetries++];
           else stopNotice();
+        } else if (retryProgressOnly() && readRetries < retryDelays.length) {
+          retryDelay = retryDelays[readRetries++];
         }
       }
     } finally {
+      finishBatch?.();
       busy = false;
       finishReading = false;
       if (!closed) {
         const canFinish = !scopedRead && automatic && generation === visibilityChange && (!finishCurrent || finishCurrent()) && canFinishRead();
         if (finishing && !canFinish) finishReads = finishLimit;
         finishScheduled = canFinish && !deferred && retryDelay === undefined && followup === undefined;
-        setRefreshDeadline(scopedRead ? refreshInterval :
-          deferred ? 0 : retryDelay ?? followup ?? (finishScheduled ? finishDelay : refreshInterval));
+        const interval = refreshIntervalForView();
+        setRefreshDeadline(scopedRead && !scopedQueries ? interval :
+          deferred ? 0 : retryDelay ?? followup ?? (finishScheduled ? finishDelay : interval));
         render();
         scheduleRefresh();
       }
@@ -2246,15 +2819,22 @@ function createPanel(prefix = '') {
   }
   elements.refresh.addEventListener('click', event => {
     if (!event.isTrusted) return;
+    if (scopedQueries && !busy && !blocked && !notice) readRetries = 0;
     if (offline()) return refresh(false, false, true);
     if (busy && notice && !notice.recover && !controlStage && !notice.lease) stopNotice();
     return refresh();
   });
   elements.messageRefresh.addEventListener('click', event => {
-    if (event.isTrusted) return recoveringChatRead() ? sendIntent('inspect', true) : sendIntent('refreshProgress');
+    if (!event.isTrusted) return;
+    if (historyFallback()) {
+      if (!resultPreflightFailed) return sendQuery('inspectHistory');
+      return;
+    }
+    return recoveringChatRead() ? sendIntent('inspect', true) : sendIntent('refreshProgress');
   });
   function onOffline() {
     if (closed) return;
+    diagnose('network', 'offline');
     if (!sawOffline || readWhileOffline) {
       wakeRequested = undefined;
       wakeUsed = false;
@@ -2270,6 +2850,7 @@ function createPanel(prefix = '') {
   }
   function onOnline() {
     if (closed) return;
+    diagnose('network', offline() ? 'offline' : 'online');
     if (!offline()) {
       if (sawOffline && !busy) wakeUsed = false;
       sawOffline = readWhileOffline = false;
@@ -2284,6 +2865,7 @@ function createPanel(prefix = '') {
   }
   function onVisibility() {
     const current = visible();
+    if (!closed) diagnose('visibility', current ? 'visible' : pageSuspended ? 'suspended' : 'hidden');
     const changed = wasVisible !== current;
     if (changed) {
       wasVisible = current;
@@ -2297,17 +2879,22 @@ function createPanel(prefix = '') {
     }
   }
   return { open, decodeResult, groupSnapshots, rejectOpening, close, onVisibility, onOnline, onOffline,
+    setLanguage(next) {
+      language = next;
+      if (!closed) render();
+    },
     onBlur() {
       if (!finishScheduled) return;
       cancelFinishRead();
       scheduleRefresh();
     },
     onFocus() {
-      if (!offline() && notice?.grant?.afterFinish) return scheduleRefresh();
+      if (!offline() && (notice?.grant?.afterFinish || notice?.grant?.deferred)) return scheduleRefresh();
       if (recoveringRead() || (offline() && !readWhileOffline)) requestWake('focus');
     },
     start(data) {
-      if (!pickedLanguage) language = locale(data.hostContext.locale) ?? language;
+      if (namedProgress) language = appLanguage;
+      else if (!pickedLanguage) language = locale(data.hostContext.locale) ?? language;
       const { hostCapabilities } = data;
       canMessage = record(hostCapabilities.message?.text) && record(hostCapabilities.experimental?.['openai/message']);
       mountStage('awaiting-result');
@@ -2371,18 +2958,30 @@ function createPanel(prefix = '') {
   let opened = false, originalInput, initialization;
   function openProgress(result) {
     if (opened) return;
+    progressDiagnostics = namedProgress && (originalInput?.diagnostics === true ||
+      result?._meta?.['codexBridge/progressDiagnostics'] === true);
     try {
       const data = primary.decodeResult(result, true);
       if (Object.hasOwn(data, 'additionalTurns')) {
-        const [first, second] = primary.groupSnapshots(data, originalInput);
-        const extra = createPanel('second-');
-        panels.push(extra);
-        extra.start(initialization);
+        const rows = primary.groupSnapshots(data, originalInput);
+        const meta = result._meta;
+        const list = meta?.['codexBridge/reportOffers'];
+        const offers = rows.length > 2 ? (Array.isArray(list) && list.length === rows.length ? list : []) :
+          [meta?.['codexBridge/reportOffer'], meta?.['codexBridge/additionalReportOffer']];
+        const englishTitles = namedProgress && groupTitles(rows, 'en');
+        const chineseTitles = namedProgress && groupTitles(rows, 'zh-CN');
+        for (let index = 1; index < rows.length; index++) {
+          const panel = createPanel(panelPrefix(index));
+          panels.push(panel);
+          panel.start(initialization);
+        }
         opened = true;
-        primary.open(first, result._meta, 1);
-        extra.open(second, { 'codexBridge/reportOffer': result._meta?.['codexBridge/additionalReportOffer'],
-          'codexBridge/reportRecovery': result._meta?.['codexBridge/reportRecovery'],
-          'codexBridge/reportRelativeHold': result._meta?.['codexBridge/reportRelativeHold'] }, 2);
+        for (const [index, row] of rows.entries()) {
+          panels[index].open(row, { 'codexBridge/reportOffer': offers[index],
+            'codexBridge/reportRecovery': meta?.['codexBridge/reportRecovery'],
+            'codexBridge/reportRelativeHold': meta?.['codexBridge/reportRelativeHold'] }, index + 1, undefined,
+            namedProgress ? { en: englishTitles[index], 'zh-CN': chineseTitles[index] } : undefined);
+        }
       } else {
         if (originalInput?.additionalTurns !== undefined) throw new Error('scopeChanged');
         opened = true;
@@ -2400,6 +2999,7 @@ function createPanel(prefix = '') {
   }
   function onPageHide(event) {
     if (!event.persisted) return closeHost();
+    pageSuspension++;
     pageSuspended = true;
     onVisibility();
   }
@@ -2450,7 +3050,10 @@ function createPanel(prefix = '') {
     if (data.method === 'ui/notifications/tool-input' && !Object.hasOwn(data, 'id') && !opened && !originalInput &&
         record(data.params?.arguments)) originalInput = data.params.arguments;
     if (data.method === 'ui/notifications/tool-result' && !Object.hasOwn(data, 'id')) openProgress(data.params);
-    if (data.method === 'ui/notifications/host-context-changed' && !Object.hasOwn(data, 'id')) applyHostAppearance(data.params);
+    if (data.method === 'ui/notifications/host-context-changed' && !Object.hasOwn(data, 'id')) {
+      applyHostAppearance(data.params);
+      applyLanguage(data.params);
+    }
     if (data.method === 'ui/resource-teardown' && (id(data.id) || number(data.id))) {
       try { post({ id: data.id, result: {} }); } finally { closeHost(); }
     }
@@ -2468,6 +3071,12 @@ function createPanel(prefix = '') {
     if (hostClosed) return;
     initialization = data;
     applyHostAppearance(data.hostContext);
+    if (namedProgress && !languageChoice) {
+      let saved;
+      try { saved = appStorage()?.getItem(languageKey); } catch { /* Use the host or browser language. */ }
+      if (saved === 'en' || saved === 'zh-CN') languageChoice = saved;
+      appLanguage = languageChoice ?? locale(data.hostContext.locale) ?? appLanguage;
+    }
     initialized = true;
     primary.start(data);
     post({ method: 'ui/notifications/initialized', params: {} });

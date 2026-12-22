@@ -31,7 +31,7 @@ WSL 中的 Linux 启动器使用同一套用户服务。[微软文档](https://l
 
 1. Bridge 运行后，选择 **+** → **Add custom MCP server**。名称示例为 **Codex Bridge (private)**，描述示例为「在已授权的项目目录使用本机 Codex」。
 2. 将 **Connection** 设为 **Tunnel**。选择已获授权的 Secure MCP Tunnel，或在 Tunnel 字段填入实际 `tunnel_id`（`tunnel_<your-id>` 是占位符）。认证选 **No authentication**。Runtime 为工具发现和调用附加 `X-Codex-Bridge-Token`，本机 Bridge 会校验。
-3. 阅读并接受风险提示后，选择 **Create as a plugin**。检查工具，并按工作区要求启用插件。打开新对话，选用该插件，或在支持时通过 `@` 提及它。请 ChatGPT 用 `codex_query` 调用 `{"method":"bridge/status"}`，预期返回 `ready: true`。本机 `codex-bridge doctor` 通过不能验证 ChatGPT 连接。
+3. 阅读并接受风险提示后，选择 **Create as a plugin**。检查工具，并按工作区要求启用插件。打开新对话，选用该插件，或在支持时通过 `@` 提及它。请 ChatGPT 使用该插件实际发现的状态工具调用 `{"method":"bridge/status"}`。工具列表提供 `codex_runtime_query` 时使用它。预期返回 `ready: true`。本机 `codex-bridge doctor` 通过不能验证 ChatGPT 连接。
 
 Runtime Key 只在本机 Bridge 的 `start` 或 `configure` 流程中输入，避免填入 ChatGPT、发送到聊天或放入截图。ChatGPT 中使用 Tunnel 字段，本机 Bridge 保持回环监听。不要在 ChatGPT 填 localhost URL 或开放公网端口。
 

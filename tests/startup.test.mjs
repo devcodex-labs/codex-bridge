@@ -848,7 +848,7 @@ for (const { sandbox, networkAccess, approvalPolicy, approvalsReviewer, defaultM
     const url = new URL(`http://127.0.0.1:${port}/mcp`);
     await client.connect(new StreamableHTTPClientTransport(url, { requestInit: { headers: { 'x-codex-bridge-token': token } } }));
     const call = async (name, args) => (await client.callTool({ name, arguments: args })).structuredContent;
-    const status = await call('codex_query', { method: 'bridge/status' });
+    const status = await call('codex_runtime_query', { method: 'bridge/status' });
     assert.equal(status.result.ready, true);
     assert.equal(status.result.userInput, true);
     assert.equal(status.result.rpcCapacity.threads.releaseThreshold, threadReleaseThreshold ?? 32);
@@ -864,23 +864,23 @@ for (const { sandbox, networkAccess, approvalPolicy, approvalsReviewer, defaultM
     if (sandbox === 'read-only') {
       assert.ok(status.result.methods.includes('collaborationMode/list'));
       assert.equal(status.result.methods.includes('thread/settings/update'), false);
-      const presets = await call('codex_query', { method: 'collaborationMode/list', expectedEpoch });
+      const presets = await call('codex_runtime_query', { method: 'collaborationMode/list', expectedEpoch });
       assert.equal(presets.state, 'ok', JSON.stringify(presets.error ?? {}));
       for (const mode of ['plan', 'default']) assert.ok(presets.result.data.some(preset => preset.mode === mode));
       assert.ok(presets.result.data.every(preset =>
         Object.keys(preset).every(key => ['name', 'mode', 'model', 'reasoning_effort'].includes(key))));
       t.diagnostic('Real native collaboration presets returned through the installed Bridge protocol');
     }
-    const loaded = await call('codex_query', { method: 'thread/loaded/list', expectedEpoch });
+    const loaded = await call('codex_thread_query', { method: 'thread/loaded/list', expectedEpoch });
     assert.equal(loaded.state, 'ok', JSON.stringify(loaded));
     assert.deepEqual(loaded.result.data, []);
-    const rejected = await call('codex_query', { method: 'fs/readFile', expectedEpoch });
-    assert.equal(rejected.state, 'error');
-    assert.match(rejected.error.message, /Method not allowed/);
-    const forbidden = await call('codex_call', { method: 'thread/start', expectedEpoch, requestKey: 'outside-workspace', params: { cwd: root } });
+    const rejected = await client.callTool({ name: 'codex_runtime_query', arguments: { method: 'fs/readFile', expectedEpoch } });
+    assert.equal(rejected.isError, true);
+    assert.equal(rejected.structuredContent, undefined);
+    const forbidden = await call('codex_thread_lifecycle', { method: 'thread/start', expectedEpoch, requestKey: 'outside-workspace', params: { cwd: root } });
     assert.equal(forbidden.state, 'error');
     assert.equal(Object.hasOwn(forbidden, 'artifactDirectory'), false);
-    const started = await call('codex_call', { method: 'thread/start', expectedEpoch, requestKey: 'native-smoke', params: { cwd } });
+    const started = await call('codex_thread_lifecycle', { method: 'thread/start', expectedEpoch, requestKey: 'native-smoke', params: { cwd } });
     if (started.state !== 'ok') {
       const probe = await spawnAppServer({ executable: nativeExecutable, cwd });
       const stopped = once(probe.child, 'close');
@@ -917,7 +917,7 @@ for (const { sandbox, networkAccess, approvalPolicy, approvalsReviewer, defaultM
       else assert.equal(progress.status, 'unknown');
       t.diagnostic('Real native Thread with no matching Turn did not verify the progress card');
     }
-    const read = await call('codex_query', { method: 'thread/read', expectedEpoch, params: { threadId, includeTurns: false } });
+    const read = await call('codex_thread_query', { method: 'thread/read', expectedEpoch, params: { threadId, includeTurns: false } });
     assert.equal(read.state, 'ok', JSON.stringify(read));
     assert.equal(read.result.thread.id, threadId);
     if (tempArtifactsDir) {
@@ -931,7 +931,7 @@ for (const { sandbox, networkAccess, approvalPolicy, approvalsReviewer, defaultM
     }
     assert.equal(Object.hasOwn(started.result, 'artifactDirectory'), false);
     assert.equal(Object.hasOwn(read.result, 'artifactDirectory'), false);
-    const after = await call('codex_query', { method: 'thread/loaded/list', expectedEpoch });
+    const after = await call('codex_thread_query', { method: 'thread/loaded/list', expectedEpoch });
     assert.equal(after.state, 'ok', JSON.stringify(after));
     assert.ok(after.result.data.includes(threadId));
   });

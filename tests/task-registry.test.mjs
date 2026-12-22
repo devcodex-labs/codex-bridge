@@ -283,7 +283,7 @@ async function bindingClient(t, f, starts) {
     const check = await task({ ...key, action: 'lookup' });
     if (check.state !== 'notFound') return check;
     const requestKey = randomUUID();
-    const receipt = await tool('codex_call', { method: 'thread/start', expectedEpoch: epoch, requestKey, params: { cwd: key.cwd } });
+    const receipt = await tool('codex_thread_lifecycle', { method: 'thread/start', expectedEpoch: epoch, requestKey, params: { cwd: key.cwd } });
     assert.equal(receipt.state, 'ok');
     assert.equal(receipt.epoch, epoch);
     assert.equal(receipt.result.thread.cwd, key.cwd);
@@ -424,14 +424,14 @@ test('MCP exposes one registry schema, requires admission for bind, and keeps se
   assert.deepEqual(registryTool.inputSchema.properties.action.enum, ['lookup', 'bind', 'update', 'archive']);
   assert.equal(registryTool.inputSchema.additionalProperties, false);
   assert.match(client.getInstructions(), /Only lookup notFound on the selected device for the exact task and cwd permits thread\/start/);
-  for (const guidance of [client.getInstructions(), registryTool.description, tools.find(x => x.name === 'codex_call').description]) {
+  for (const guidance of [client.getInstructions(), registryTool.description]) {
     assert.match(guidance, /registryFull stop creation.*Lookup reserves no slot/);
     assert.match(guidance, /Before bind.*Connector, device, epoch, task, cwd, Thread ID, requestKey and receipt reference/);
     assert.match(guidance, /bind error or missing reply, repeat only the exact lookup first/);
     assert.match(guidance, /Report the original anomaly.*Never repeat thread\/start, even on notFound/);
     assert.match(guidance, /current admission.*Repair only the binding using the current epoch/);
   }
-  assert.match(tools.find(tool => tool.name === 'codex_call').description, /never fall through to thread\/start/);
+  assert.match(tools.find(tool => tool.name === 'codex_thread_lifecycle').description, /blocked or unknown bindings never fall through to thread\/start/);
   const call = args => client.callTool({ name: 'codex_task_registry', arguments: args });
   const denied = await call({ ...f.args, threadId: randomUUID() });
   assert.equal(denied.isError, true);
@@ -601,7 +601,7 @@ test('two device connectors select a compatible device, ask on ambiguity and kee
   const a = await connector(first, 'a'.repeat(64), fixtureEpoch);
   const b = await connector(second, 'b'.repeat(64), randomUUID());
   const select = (candidates, args = {}) => a.tool('codex_device_select', { candidates, ...args });
-  const q = await a.tool('codex_query', { method: 'bridge/status' });
+  const q = await a.tool('codex_runtime_query', { method: 'bridge/status' });
   assert.equal(q.result.deviceId, a.deviceId);
 
   const [atA, outsideB] = await Promise.all([a.probe({ cwd: first.cwd, task }), b.probe({ cwd: first.cwd, task })]);
@@ -740,17 +740,17 @@ test('two device connectors select a compatible device, ask on ambiguity and kee
   const projectDevices = await Promise.all([a.probe({ task: newTask }), b.probe({ task: newTask })]);
   assert.equal(projectDevices[0].projectMatch, true);
   assert.equal((await select(projectDevices, { task: newTask })).deviceId, a.deviceId);
-  const request = { method: 'turn/start', params: { threadId: first.args.threadId },
+  const request = { params: { threadId: first.args.threadId, input: [{ type: 'text', text: 'Check the task' }] },
     expectedDeviceId: a.deviceId, expectedEpoch: a.epoch, requestKey: 'one-turn' };
-  assert.equal((await b.tool('codex_call', request)).error.code, 'scopeRejected');
+  assert.equal((await b.tool('codex_turn_start', request)).error.code, 'scopeRejected');
   assert.equal(b.calls(), 0);
-  assert.equal((await a.tool('codex_call', request)).state, 'ok');
+  assert.equal((await a.tool('codex_turn_start', request)).state, 'ok');
   assert.equal(a.calls(), 1);
 
   const { tools } = await a.listTools();
   assert.match(a.instructions(), /Never mark a historical task or an unknown dispatch outcome as new/);
   assert.match(tools.find(tool => tool.name === 'codex_device_select').description, /Unknown observations on other devices do not block this route/);
-  assert.match(tools.find(tool => tool.name === 'codex_call').description, /Only lookup notFound on the selected device/);
+  assert.match(a.instructions(), /Only lookup notFound on the selected device/);
 
   // T05: eight independent tasks use one device choice, with four dispatches in flight at once.
   b.setReady(false);
@@ -763,7 +763,7 @@ test('two device connectors select a compatible device, ask on ambiguity and kee
     const key = { ...identity, cwd: route.cwd };
     const lookup = await a.tool('codex_task_registry', { action: 'lookup', ...key, expectedDeviceId: route.deviceId });
     assert.equal(lookup.state, 'notFound');
-    const receipt = await a.tool('codex_call', { ...scope, method: 'thread/start',
+    const receipt = await a.tool('codex_thread_lifecycle', { ...scope, method: 'thread/start',
       params: { cwd: route.cwd }, requestKey: 'independent-start-' + i });
     assert.equal(receipt.state, 'ok');
     assert.equal(receipt.epoch, route.epoch);

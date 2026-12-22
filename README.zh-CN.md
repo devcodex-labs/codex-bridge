@@ -32,7 +32,7 @@ Bridge 不直接读取或同步 ChatGPT 的记忆、聊天记录或附件。在�
 
 [Codex Cloud](https://learn.chatgpt.com/docs/cloud) 提供由 OpenAI 管理的云端开发环境，适合独立开发任务和无需本地设备持续在线的工作。
 
-Codex Bridge 则面向希望自主掌控执行环境、复用现有项目及基础设施，并在 ChatGPT 中持续组织软件开发协作的用户。
+Codex Bridge 面向希望自主掌控执行环境、复用现有项目及基础设施，并在 ChatGPT 中组织实际工作的用户，软件开发是其中一个场景。协作指引从用户意图出发，仅在任务确有需要且用户已授权时使用原生 Codex 执行。
 
 | 对比维度 | Codex Cloud | Codex Bridge |
 | --- | --- | --- |
@@ -152,7 +152,7 @@ npm run start
 
 1. Bridge 运行后，选择 **+** → **Add custom MCP server**。名称示例为 **Codex Bridge (private)**，描述示例为「在已授权的项目目录使用本机 Codex」。
 2. 将 **Connection** 设为 **Tunnel**。选择已获授权的 Secure MCP Tunnel，或在 Tunnel 字段填入实际 `tunnel_id`（`tunnel_<your-id>` 是占位符）。认证选 **No authentication**。Runtime 为工具发现和调用附加 `X-Codex-Bridge-Token`，本机 Bridge 会校验。
-3. 阅读并接受风险提示后，选择 **Create as a plugin**。检查工具，并按工作区要求启用插件。打开新对话，选用该插件，或在支持时通过 `@` 提及它。请 ChatGPT 用 `codex_query` 调用 `{"method":"bridge/status"}`，预期返回 `ready: true`。本机 `codex-bridge doctor` 通过不能验证 ChatGPT 连接。
+3. 阅读并接受风险提示后，选择 **Create as a plugin**。检查工具，并按工作区要求启用插件。打开新对话，选用该插件，或在支持时通过 `@` 提及它。请 ChatGPT 使用该插件实际发现的状态工具调用 `{"method":"bridge/status"}`。工具列表提供 `codex_runtime_query` 时使用它。预期返回 `ready: true`。本机 `codex-bridge doctor` 通过不能验证 ChatGPT 连接。
 
 在 ChatGPT 的 Tunnel 字段只填 Tunnel ID。保持本机 Bridge 回环监听，无需开放公网端口或填写 localhost 地址。
 
@@ -163,7 +163,7 @@ npm run start
 
 连接就绪后，把这段话发给 ChatGPT。
 
-> 先用 `codex_query` 确认目标设备的 `bridge/status` 返回 `ready: true`。确认允许使用 `codex_call` 后，在只读工作区按目标系统只运行一条命令。Windows 用 `Write-Output 'BRIDGE-HELLO'`，Ubuntu 用 `printf '%s\n' BRIDGE-HELLO`。核对同一轮的实际输出 `BRIDGE-HELLO`、命令退出码 0 和原生终态 `completed`。如果证据不全，只查询原轮次和待处理请求，不要重复派发。
+> 先用发现的状态工具确认目标设备的 `bridge/status` 返回 `ready: true`。确认允许使用发现的轮次启动工具后（若列表提供 `codex_turn_start` 就使用它），在只读工作区按目标系统只运行一条命令。Windows 用 `Write-Output 'BRIDGE-HELLO'`，Ubuntu 用 `printf '%s\n' BRIDGE-HELLO`。核对同一轮的实际输出 `BRIDGE-HELLO`、命令退出码 0 和原生终态 `completed`。如果证据不全，只查询原轮次和待处理请求，不要重复派发。
 
 <a name="可以做什么"></a>
 
@@ -180,7 +180,7 @@ npm run start
 
 在支持的安装和客户端中，可以保存任务交接摘要，查看步骤与进度。符合条件的进度卡在核实任务结束后可以请求一次只读汇报，消息送达取决于客户端。汇报不会启动下一轮任务。[支持矩阵](docs/support-matrix.zh-CN.md#candidate)
 
-- **进度与结果**　支持的客户端在卡片可见时每 60 秒只读检查一次，核实终态后停止。关闭卡片不会取消任务。没有步骤清单时看已核实的活动。`completed` 只表示本轮结束，命令仍可能失败。卡片不含完整补丁。
+- **进度与结果**　支持的客户端在卡片可见时进行只读检查，核实终态后停止。当前源码候选每 30 秒安排一次常规读取。关闭卡片不会取消任务。没有步骤清单时看已核实的活动。`completed` 只表示本轮结束，命令仍可能失败。卡片不含完整补丁。
 - **问答与审批**　可以回答原生提问、补充说明或请求中断。需要本人批准时，按本机窗口或前台终端提示确认。点击卡片后以原生回执为准。
 - **恢复**　失败、中断或结果不明时，先在原设备查回执、文件变化和待处理请求，避免重复执行。
 - **管理会话**　达到释放建议阈值后可预览并释放空闲会话，保留历史和文件。共用连接的其他对话也会受影响。[会话释放](docs/architecture.zh-CN.md#释放和恢复-thread)
@@ -241,7 +241,7 @@ npm run start
 
 **ChatGPT 找不到 Tunnel，或者 Runtime 返回 HTTP 403？** 核对组织、工作区关联、用户和密钥主体的权限。检查网络是否允许出站访问 `api.openai.com:443`，再检查本机状态、日志及诊断结果。
 
-**能查状态，为什么启动不了任务？** 核对目标插件是否提供 `codex_call`，以及工作区是否允许调用。本机诊断、连接就绪和实际派发分别验证。不要通过扩大本机权限来解决插件授权问题。
+**能查状态，为什么启动不了任务？** 核对工作区是否允许调用目标插件实际发现的轮次启动工具（列表提供 `codex_turn_start` 时使用它）。本机诊断、连接就绪和实际派发分别验证。不要通过扩大本机权限来解决插件授权问题。
 
 [完整连接与排错指南](docs/windows-workspace.md#首次连接) · [OpenAI 自定义 MCP 帮助](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt) · [Secure MCP Tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels)
 
@@ -254,7 +254,7 @@ npm run start
 
 ### 如何升级、回退或卸载？
 
-先记录安装来源和配置，核对任务及审批，按原入口停止实例。支持自更新的全局安装可先用 `codex-bridge update --check` 查询。源码用户通过 Git 更新。保留数据目录，回退时使用兼容配置。重新启动后核对运行构建，再做[首次只读任务](#first-task)。
+先记录安装来源和配置，核对任务及审批。换包前用原启动器和原配置核实并停止旧实例，无法确认已停止时暂停升级。支持自更新的全局安装可先用 `codex-bridge update --check` 查询。源码用户通过 Git 更新。保留数据目录，回退时使用兼容配置。重新启动后核对运行构建，用插件当前发现的状态工具核实 `ready: true`，再做[首次只读任务](#first-task)。
 
 [CLI 更新与恢复](docs/support-matrix.zh-CN.md#candidate-update) · [npm 升级与卸载](docs/support-matrix.zh-CN.md#npm-upgrade) · [历史回退示例](docs/support-matrix.zh-CN.md#rollback)
 
