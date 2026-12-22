@@ -18,6 +18,7 @@
 
 ### Host verification and limits
 
+- For v1.2.7 only, the maintainer approved a macOS Apple Silicon CI exception. GitHub did not allocate a hosted runner, so Apple Silicon tests did not run and the platform remains unverified for this release.
 - Desktop Web checks observed a combined four-task report. Across two desktop Web checks of old cards after an epoch change, one attempt failed for an undetermined reason. The successful result became visible after a page refresh. Host delivery, association and page updates can still need separate verification.
 - A card interruption can still require a second confirmation. A native recoverable process may continue after the Turn is interrupted. Check the original process before retrying work.
 - Mobile Web and native Android were outside the independent acceptance for this release. Actual host token usage was unmeasured.

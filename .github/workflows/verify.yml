@@ -19,7 +19,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-15-intel, macos-15]
+        os: >-
+          ${{ fromJSON(
+            github.event_name == 'push' &&
+            github.ref == 'refs/tags/v1.2.7' &&
+            github.workflow_ref == 'devcodex-labs/codex-bridge/.github/workflows/publish.yml@refs/tags/v1.2.7' &&
+            '["ubuntu-latest","windows-latest","macos-15-intel"]' ||
+            '["ubuntu-latest","windows-latest","macos-15-intel","macos-15"]'
+          ) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     steps:
