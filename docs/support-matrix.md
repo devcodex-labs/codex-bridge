@@ -12,7 +12,7 @@ The core requires Node.js 22.13.0 or later, npm and a native Codex CLI signed in
 | Check | What it tells you |
 | --- | --- |
 | [npm package](https://www.npmjs.com/package/@devcodex/codex-bridge) | Check the registry with `npm view @devcodex/codex-bridge dist-tags.latest`. For a legacy 1.1.2 installation on Windows or Ubuntu, if the selected file is missing, `config edit` writes an advanced template with `danger-full-access` before the editor opens. Even quitting without saving leaves that file in place. Skip editing for the first check or create a new file containing only `{}` first. Preserve existing files. |
-| [Source manifest](../package.json) and [change notes](../CHANGELOG.md#127) | The current source creates `{}` for a missing file on first edit. It includes restart ownership checks, a global CLI updater and a macOS preview. Confirm publication separately in npm, [tags](https://github.com/devcodex-labs/codex-bridge/tags) and [GitHub Releases](https://github.com/devcodex-labs/codex-bridge/releases). |
+| [Source manifest](../package.json) and [change notes](../CHANGELOG.md#128) | The current source creates `{}` for a missing file on first edit. It includes restart ownership checks, a global CLI updater and a macOS preview. Confirm publication separately in npm, [tags](https://github.com/devcodex-labs/codex-bridge/tags) and [GitHub Releases](https://github.com/devcodex-labs/codex-bridge/releases). |
 | Installed CLI and running service | `codex-bridge --version` identifies the installed package. Check `status` and `doctor` through the original launcher. Compare the device, epoch and build reported by `bridge/status` with your intended target. A running service may still use an earlier build. Verify tool availability and the [read-only task](../README.md#first-task) separately. |
 
 [Platform and host verification](#candidate) · [Browser tasks](#browser) · [Upgrade and recovery](#maintenance) · [Historical evidence](#history)
@@ -89,7 +89,7 @@ Linux and macOS require a verifiable manual registration even for a login start.
 
 ### CLI update
 
-`codex-bridge update` (alias `--update`) was introduced in 1.2.0. `codex-bridge update --check` reads the official npm latest version without changing the installation or any running instance. To roll back from 1.2.7 on a compatible installation, `codex-bridge update --version 1.2.6` selects the previous release. A downgrade requires confirmation in a local terminal. Interactive start may report an available version.
+`codex-bridge update` (alias `--update`) was introduced in 1.2.0. `codex-bridge update --check` reads the official npm latest version without changing the installation or any running instance. To roll back from 1.2.8 on a compatible installation, `codex-bridge update --version 1.2.7` selects the previous release. A downgrade requires confirmation in a local terminal. Interactive start may report an available version.
 
 Self-update verifies the target package's operating system, architecture, and Node.js compatibility before opening the installation for changes. Older audited Windows or Linux packages are eligible where their launchers support the current machine. For example, the official 1.1.0 package is ineligible on macOS.
 
@@ -113,7 +113,7 @@ Remove the journal after you verify the correct prefix, stable version and CLI. 
 
 ### Upgrade or remove the installed package
 
-After confirming that 1.2.7 is available from the official registry, use the commands below on a supported installation. To roll back to 1.2.6, repeat the stop and verification steps with `npm install -g @devcodex/codex-bridge@1.2.6` and the compatible configuration.
+After confirming that 1.2.8 is available from the official registry, use the commands below on a supported installation. To roll back to 1.2.7, repeat the stop and verification steps with `npm install -g @devcodex/codex-bridge@1.2.7` and the compatible configuration.
 
 Record the current version, back up your configuration and reconcile work across chats. For the default background instance, run one line at a time. Disable login startup if enabled. Before replacing the package, use the original launcher and configuration to verify and stop the old instance. If shutdown is unconfirmed or ownership is uncertain, pause and check status and logs. After an unsuccessful upgrade, verify the installed version and restore the previous verified package and compatible configuration before starting.
 
@@ -121,7 +121,7 @@ Record the current version, back up your configuration and reconcile work across
 codex-bridge autostart disable
 codex-bridge stop
 codex-bridge status
-npm install -g @devcodex/codex-bridge@1.2.7
+npm install -g @devcodex/codex-bridge@1.2.8
 codex-bridge --version
 codex-bridge start
 codex-bridge doctor

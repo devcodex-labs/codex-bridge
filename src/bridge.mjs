@@ -841,7 +841,7 @@ export class Bridge {
       ...(!threadWrite && { threadId, ...(method === 'turn/interrupt' && { turnId }) }),
       ...(artifactDirectory !== undefined && { artifactDirectory }), recovery: 'Use scoped native history for details.' };
   }
-  async #run(kind, method, params, { signal, markDispatched, onExpire, onOversize, reportPreflight }, writeGuard) {
+  async #run(kind, method, params, { signal, markDispatched, onExpire, onOversize, reportPreflight, planEvidence }, writeGuard, planStage) {
     let prepared, t, writeThread, meta, resumeId, reserved = false, start = false, dispatched = false;
     let scopedId, admission, releaseId, transaction;
     const goalRead = method === 'thread/goal/get';
@@ -924,7 +924,7 @@ export class Bridge {
         meta = await this.#metadata(id, rpc, writeThread);
         if (reportPreflight && method === 'thread/turns/list') reportPreflight.status = meta.thread.status?.type;
         return meta.thread;
-      });
+      }, { readOnlyTurn: planStage?.role === 'reviewer' });
       if (this.nativeProxyVariables.length && (method === 'thread/start' || method === 'thread/resume')) {
         await this.#excludeNativeProxyFromShell(prepared, rpc);
       }
@@ -1007,6 +1007,7 @@ export class Bridge {
         isAdmitted: id => this.#threads.has(id), expectedCwd: meta?.cwd
       });
       signal.throwIfAborted();
+      if (planEvidence) planEvidence(result);
       const scope = eventScope(reserved && await this.#admit(method, prepared, result, signal));
       if (method === 'turn/steer' && result.turnId !== prepared.expectedTurnId) throw new Error('Native Turn scope mismatch');
       if (start && !t.isolation) {
@@ -1049,7 +1050,8 @@ export class Bridge {
           this.events.append({ source: 'bridge', method: 'bridge/pendingRequest', params: { threadId: prepared.threadId } });
         }
       }
-      const response = { state: 'ok', result: this.sanitize(publicResult(method, result)), ...scope };
+      const response = { state: 'ok', result: this.sanitize(publicResult(method, result)), ...scope,
+        ...(planStage && { threadId: prepared.threadId }) };
       // The optional hint records state at receipt time. A retained receipt is not a live status read.
       if (start && result.turn?.status === 'inProgress' && t.completedDuringStart !== result.turn.id &&
           this.#activeTurn(prepared.threadId, t, result.turn.id) &&
@@ -1215,7 +1217,7 @@ export class Bridge {
     if (step.state === 'unknown') this.#threadResources.stop(batch);
   }
 
-  async query(args, { waitMs, progress, reportPreflight, reportLookup } = {}) {
+  async query(args, { waitMs, progress, reportPreflight, reportLookup, planEvidence } = {}) {
     fields(args, ['method', 'params', 'expectedEpoch']);
     if (args.method === 'bridge/status') {
       if (args.expectedEpoch !== undefined && args.expectedEpoch !== this.epoch) throw scopeError('Stale epoch');
@@ -1263,7 +1265,7 @@ export class Bridge {
     if (!queryMethods.includes(args.method) || !this.boundary.methods.includes(args.method)) throw new BridgeRequestError('Method not allowed');
     const params = args.params ?? {};
     return this.#submit({ epoch: this.epoch, method: args.method, params, progress },
-      context => this.#run('query', args.method, params, { ...context, reportPreflight }), (_, reason) => error(reason === 'native-frame-too-large'
+      context => this.#run('query', args.method, params, { ...context, reportPreflight, planEvidence }), (_, reason) => error(reason === 'native-frame-too-large'
         ? 'Native frame exceeded the transport limit. Get the current epoch from bridge/status and retry the original read with less detail or a smaller page. A single oversized item requires local access.'
         : 'Native connection closed before the read could be verified. Get the current epoch from bridge/status before retrying.'), waitMs);
   }
@@ -1277,7 +1279,7 @@ export class Bridge {
     if (generation !== undefined && (args.method === 'thread/start' || args.method === 'thread/resume')) throw scopeError('Admission generation requires an existing Thread');
     return this.#write(args, generation);
   }
-  async #write(args, generation, ledger = this.ledger, current = () => true, writeScope = generation) {
+  async #write(args, generation, ledger = this.ledger, current = () => true, writeScope = generation, planStage) {
     const guard = generation === undefined ? undefined : (dispatch = false) => {
       const thread = this.#threads.get(args.params?.threadId);
       if (thread?.generation === generation && this.boundary.isCurrentDirectory(thread.cwd) && current(thread)) return true;
@@ -1290,8 +1292,74 @@ export class Bridge {
         const { threadId } = args.params;
         return { threadId, generation, cwd: this.#threads.get(threadId).cwd, release: args.method === unsubscribeMethod };
       }), writeScope },
-    context => this.#run('call', args.method, args.params, context, guard),
-    dispatched => dispatched ? unknownWrite() : error('Native connection closed before the write was dispatched'), this.waitMs, ledger);
+    context => this.#run('call', args.method, args.params, context, guard, planStage),
+    // A plan holds the registry lock only through a short dispatch window.
+    // An accepted write can settle later through its existing receipt.
+    dispatched => dispatched ? unknownWrite() : error('Native connection closed before the write was dispatched'),
+    planStage ? Math.min(this.waitMs, 1000) : this.waitMs, ledger);
+  }
+  planAdmission(scope) {
+    this.assertTaskRegistryAdmission({ ...scope, expectedEpoch: scope.epoch });
+    if (scope.deviceId !== this.deviceId) throw scopeError('Plan device changed');
+    const thread = this.#threads.get(scope.threadId);
+    if (thread.generation !== scope.admission) throw scopeError('Plan admission changed');
+    return { version: thread.activityVersion, active: !!thread.active || thread.starting,
+      pending: this.#reportPending(scope.threadId) };
+  }
+  async startPlanStage(scope, stage, requestKey, allowed) {
+    if (this.#accountRouting) await this.verifyAccountRouting();
+    this.planAdmission(scope);
+    if (!this.boundary.methods.includes('turn/start')) throw scopeError('Native plan dispatch is unavailable');
+    return this.#write({ method: 'turn/start', params: { threadId: scope.threadId,
+      input: [{ type: 'text', text: stage.dispatchedInput ?? stage.input }] }, requestKey }, scope.admission, this.ledger,
+    thread => thread.cwd === scope.cwd && !thread.releasing && !thread.isolation && !thread.uncertain &&
+      !this.#reportPending(scope.threadId) && allowed(thread.activityVersion), scope.admission, stage);
+  }
+  async planStageEvidence(scope, turnId, stage) {
+    const observation = this.planAdmission(scope);
+    if (observation.pending) return { state: 'pendingInteraction' };
+    if (observation.active) return { state: 'running' };
+    const options = { waitMs: Math.min(this.waitMs, 1500), reportPreflight: {} };
+    const method = 'thread/turns/list', fields = this.protocol.fields.get(method);
+    if (!fields?.has('limit') || !fields.has('sortDirection')) return { state: 'unverified' };
+    const snapshot = await this.query({ method, expectedEpoch: scope.epoch, params: {
+      threadId: scope.threadId, limit: 1, sortDirection: 'desc', ...(fields.has('itemsView') && { itemsView: 'summary' })
+    } }, options);
+    if (snapshot.state === 'pending') return { state: 'running' };
+    const latest = snapshot.result?.data?.[0];
+    if (snapshot.state !== 'ok' || options.reportPreflight.status !== 'idle' || snapshot.truncated ||
+        snapshot.result?.truncated || snapshot.result?.data?.length !== 1 || latest?.id !== turnId || latest.truncated) {
+      return { state: 'unverified' };
+    }
+    if (latest.status !== 'completed' || latest.error != null) return { state: 'failed' };
+    let gate = 'unverified';
+    const evidence = await this.query({ method: 'thread/items/list', expectedEpoch: scope.epoch, params: {
+      threadId: scope.threadId, turnId, limit: 100
+    } }, { waitMs: options.waitMs, planEvidence(result) {
+      if (result.nextCursor || result.backwardsCursor || result.truncated ||
+          result.data.some(entry => entry.truncated || entry.item?.truncated)) return;
+      const items = result.data.map(entry => entry.item);
+      const messages = items.filter(item => item?.type === 'userMessage');
+      const input = messages[0]?.content?.[0];
+      const commands = items.filter(item => item?.type === 'commandExecution' &&
+        item.command === stage.command && item.cwd === scope.cwd);
+      if (messages.length !== 1 || messages[0].content?.length !== 1 || input?.type !== 'text' ||
+          input.text !== (stage.dispatchedInput ?? stage.input) || commands.length !== 1) return;
+      gate = commands[0].status === 'completed' && commands[0].exitCode === 0 ? 'completed' : 'failed';
+      if (gate !== 'completed' || stage.role !== 'reviewer') return;
+      const finals = items.filter(item => item?.type === 'agentMessage' && item.phase === 'final_answer');
+      const text = finals[0]?.text;
+      const verdict = finals.length === 1 && typeof text === 'string' && text.length <= 256 &&
+        /^\s*\{\s*"verdict"\s*:\s*"(pass|fail)"\s*,\s*"candidateDigest"\s*:\s*"([a-f0-9]{64})"\s*\}\s*$/.exec(text);
+      if (!verdict || verdict[2] !== stage.candidateDigest) gate = 'reviewUnverified';
+      else if (verdict[1] === 'fail') gate = 'reviewRejected';
+    } });
+    if (evidence.state === 'pending') return { state: 'running' };
+    if (evidence.state !== 'ok' || evidence.truncated) return { state: 'unverified' };
+    if (gate !== 'completed') return { state: gate };
+    const current = this.planAdmission(scope);
+    if (current.active || current.pending || current.version !== observation.version) return { state: 'unverified' };
+    return { state: 'completed', version: current.version };
   }
   #receiptOptions(returnPendingAtCapacity = false) {
     return { returnPendingAtCapacity, projectScope: (scope, result) => {

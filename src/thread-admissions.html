@@ -153,6 +153,7 @@
   const version = '2026-01-26';
   let origin, scope, pending, batch, list, lastDetails, filter = {}, sequence = 0, closed = false, running = false, locked = false;
   let language = navigator.language?.startsWith('zh') ? 'zh-CN' : 'en', connecting = true, needsInspection = false, filtersDirty = false;
+  let languageOverride = false;
   let listCursor, previous = [], detailsPrevious = [];
   let mode = 'ids', oldest = 0, selectionVersion = 0, previewVersion;
   let reviewedThrough = 0, detailsState = 'readingDetails', expiryTimer, scopeInvalid = false;
@@ -222,6 +223,7 @@
   }
   $('language').addEventListener('change', event => {
     if (!event.isTrusted || closed) return;
+    languageOverride = true;
     language = $('language').value === 'zh-CN' ? 'zh-CN' : 'en'; translate();
   });
   function rpc(method, params) {
@@ -708,6 +710,10 @@
       if (Object.hasOwn(data, 'id') || !Array.isArray(result?.items) || typeof result.epoch !== 'string' ||
           !/^[a-f0-9]{64}$/.test(result.deviceId ?? '')) return;
       scope = { epoch: result.epoch, expectedDeviceId: result.deviceId };
+      if (!languageOverride && ['en', 'zh-CN'].includes(result.displayLanguage)) {
+        language = result.displayLanguage;
+        translate();
+      }
       listCursor = result.pageCursor;
       renderPage(result); $('browse').disabled = false;
     } else if (!data.method && pending && data.id === pending.id) {
@@ -727,7 +733,7 @@
       })();
       if (!validOrigin || host.protocolVersion !== version || !record(host.hostInfo) || !record(host.hostCapabilities)) throw new Error('Unsupported MCP Apps handshake');
       origin = reply.origin;
-      if (typeof host.hostContext?.locale === 'string') language = host.hostContext.locale.startsWith('zh') ? 'zh-CN' : 'en';
+      if (!languageOverride && typeof host.hostContext?.locale === 'string') language = host.hostContext.locale.startsWith('zh') ? 'zh-CN' : 'en';
       applyHostAppearance(host.hostContext); translate();
       send({ method: 'ui/notifications/initialized', params: {} });
     }).catch(error => {

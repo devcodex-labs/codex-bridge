@@ -421,6 +421,834 @@ test('SDK handoff tools require all dependencies and keep registry actions uncha
   }
 });
 
+test('F06+ task card keeps one approved plan across binding revisions and never dispatches', async t => {
+  const f = await fixture(t);
+  const progressHtml = await readFile(new URL('../src/progress.html', import.meta.url), 'utf8');
+  const native = t.mock.fn();
+  const server = buildMcp({ call: native, query: native, receive: native }, undefined, undefined,
+    progressHtml, f.registry, { deviceId }, undefined, f.store);
+  const client = new Client(clientInfo);
+  const [left, right] = InMemoryTransport.createLinkedPair();
+  await server.connect(right);
+  await client.connect(left);
+  t.after(async () => { await client.close(); await server.close(); });
+  const reviewer = randomUUID(), verifier = randomUUID(), otherThread = randomUUID();
+  await f.registry({ ...f.task, action: 'bind', expectedEpoch: randomUUID(), relatedThreadIds: [reviewer, verifier] }, () => {});
+  const { hostReport, lastOperation, restore, ...plan } = f.request;
+  const turns = [randomUUID(), randomUUID(), randomUUID()];
+  const approvedStages = [
+    { id: 'implement', name: 'Implementation', role: 'author', dependsOn: [], acceptance: 'Verify the candidate diff' },
+    { id: 'review', name: 'Check', role: 'reviewer', threadId: reviewer, dependsOn: ['implement'], acceptance: 'Check independently' },
+    { id: 'verify', name: 'Check', role: 'verifier', dependsOn: ['review'], acceptance: 'Verify the selected tests' }
+  ];
+  plan.requirements = { ...plan.requirements, approvedStages };
+  const names = approvedStages.map(stage => stage.name);
+  const scope = { projectId: f.task.projectId, taskKey: f.task.taskKey, threadId: f.task.threadId,
+    expectedDeviceId: deviceId, planRevision: plan.requirements.revision, planDigest: plan.requirements.digest };
+  const open = (args = scope) => client.callTool({ name: 'codex_task_progress_card', arguments: args });
+  const read = async (args = scope) => (await client.callTool({ name: 'codex_task_progress_read', arguments: args })).structuredContent;
+  assert.equal((await open()).isError, true);
+  assert.equal((await read()).state, 'waitingForReport');
+  assert.equal((await read({ ...scope, expectedDeviceId: hash('b') })).state, 'blocked');
+  assert.equal((await read({ ...scope, threadId: otherThread })).state, 'blocked');
+  assert.equal((await read({ ...scope, planDigest: hash('b') })).state, 'waitingForReport');
+  await f.bind('legacy');
+  const legacy = { ...plan, taskKey: 'legacy', requirements: f.request.requirements };
+  const legacyBasis = handoffBasis(legacy);
+  assert.equal((await f.store.save({ ...legacy, hostReport: { basis: legacyBasis,
+    status: 'completed', steps: [{ name: 'Review', status: 'done' }], todo: ['Original follow up'],
+    evidence: [{ basis: legacyBasis, role: 'host', scope: 'Review', threadId: f.task.threadId, turnId: turns[0],
+      kind: 'accepted', referenceDigest: hash('4') }] } })).state, 'saved');
+  const legacyView = await read({ ...scope, taskKey: 'legacy' });
+  assert.equal(legacyView.report.status, 'pending');
+  assert.equal(legacyView.finalReport, undefined);
+  const legacyNative = await f.store.progress({ ...f.exact, taskKey: 'legacy', turnId: turns[0] });
+  assert.equal(legacyNative.status, 'completed');
+  assert.deepEqual(legacyNative.todo, ['Original follow up']);
+
+  const report = (record, completed, status) => {
+    const basis = handoffBasis(record);
+    const steps = names.map((name, index) => ({ name, status: index < completed ? 'done' : 'pending' }));
+    const evidence = [f.task.threadId, reviewer, verifier, otherThread].map((threadId, index) => ({ basis,
+      role: ['author', 'reviewer', 'verifier', 'reviewer'][index], scope: names[index] ?? 'Unbound evidence',
+      threadId, turnId: turns[index] ?? randomUUID(), referenceDigest: hash('6'), kind: 'verified' }));
+    const stageRuns = approvedStages.slice(0, completed).map(({ id, role }, index) => ({ stageId: id, role, basis,
+      deviceId, threadId: evidence[index].threadId, turnId: turns[index], epoch: randomUUID(), admissionGeneration: randomUUID(),
+      acceptanceReceipt: hash(String(index + 1)), resultReceipt: hash(String(index + 4)), reviewReceipt: hash(String(index + 7)),
+      resultStatus: 'completed', status: 'done' }));
+    return { ...record, hostReport: { basis, status, steps, todo: [], evidence: evidence.slice(0, completed === 3 ? 4 : completed), stageRuns } };
+  };
+  assert.equal((await f.store.save(report(plan, 0, 'pending'))).state, 'saved');
+  const first = await open({ ...scope, displayLanguage: 'zh-CN' });
+  assert.deepEqual(first.structuredContent.scope, scope);
+  assert.equal(first.structuredContent.displayLanguage, 'zh-CN');
+  assert.equal(first.structuredContent.report.steps.length, 3);
+  assert.equal((await read({ ...scope, planDigest: hash('b') })).state, 'planChanged');
+  const card = (await client.listTools()).tools.find(item => item.name === 'codex_task_progress_card');
+  const uri = card._meta.ui.resourceUri;
+  assert.equal(uri, 'ui://codex-bridge/task-progress-v1.html');
+  assert.match((await client.readResource({ uri })).contents[0].text, /const taskProgressMode = true/);
+  assert.equal((await client.callTool({ name: 'codex_task_progress_read', arguments: { ...scope, displayLanguage: 'en' } })).isError, true);
+
+  await f.registry({ ...f.task, action: 'update', expectedRevision: 1, lastTurnId: turns[0] });
+  assert.equal((await read()).state, 'waitingForReport');
+  const next = { ...plan, bindingRevision: 2, expectedRevision: 1 };
+  assert.equal((await f.store.save({ ...f.exact, bindingRevision: 2, expectedRevision: 1, resetBinding: true })).state, 'saved');
+  assert.equal((await f.store.save(report({ ...next, expectedRevision: 2 }, 1, 'completed'))).state, 'saved');
+  const middle = await read();
+  const nativeOverall = () => f.store.progress({ ...f.exact, bindingRevision: 2, turnId: turns[0] });
+  assert.deepEqual(middle.scope, scope);
+  assert.equal(middle.bindingRevision, 2);
+  assert.equal(middle.report.status, 'pending');
+  assert.deepEqual(await nativeOverall(), middle.report);
+  assert.equal(middle.report.steps[0].status, 'done');
+  let revision = 3;
+  const regressions = [
+    ['omit two stages', row => { row.hostReport.steps.length = row.hostReport.stageRuns.length = 1; }],
+    ['missing result', row => { delete row.hostReport.stageRuns[2].resultReceipt; }],
+    ['missing acceptance evidence', row => { delete row.hostReport.stageRuns[2].reviewReceipt; }],
+    ['writer serves as reviewer', row => { row.hostReport.stageRuns[1].threadId = f.task.threadId; }],
+    ['unregistered reviewer', row => { row.hostReport.stageRuns[1].threadId = otherThread; }],
+    ['different registered participant', row => { row.hostReport.stageRuns[1].threadId = verifier; }],
+    ['wrong role', row => { row.hostReport.stageRuns[1].role = 'author'; }],
+    ['foreign device', row => { row.hostReport.stageRuns[1].deviceId = hash('b'); }],
+    ['duplicate stage and missing dependency', row => { row.hostReport.stageRuns[1].stageId = 'implement'; }],
+    ['duplicate Turn', row => { row.hostReport.stageRuns[1].turnId = turns[0]; }],
+    ['duplicate result receipt', row => { row.hostReport.stageRuns[1].resultReceipt = row.hostReport.stageRuns[0].resultReceipt; }],
+    ['failed native result', row => { row.hostReport.stageRuns[1].resultStatus = 'failed'; }],
+    ['unhandled failure', row => { row.lastOperation = { outcome: 'failed', referenceDigest: hash('5') }; }],
+    ['user decision still needed', row => { row.hostReport.waitingFor = 'User decision'; }],
+    ['unknown write', row => { row.lastOperation = { outcome: 'unknown', referenceDigest: hash('5') }; }]
+  ];
+  for (const [name, modify] of regressions) {
+    const row = report({ ...next, expectedRevision: revision }, 3, 'completed');
+    modify(row);
+    const saved = await f.store.save(row);
+    assert.equal(saved.state, 'saved', name);
+    revision = saved.revision;
+    const observed = await read();
+    assert.equal(observed.report.status, 'pending', name);
+    assert.deepEqual(observed.report.steps.map(step => step.id), approvedStages.map(stage => stage.id), name);
+    assert.equal(observed.finalReport, undefined, name);
+    assert.deepEqual(await nativeOverall(), observed.report, name);
+  }
+  const stale = report({ ...next, expectedRevision: revision }, 3, 'completed');
+  stale.lastOperation = { outcome: 'ok', referenceDigest: hash('5') };
+  stale.hostReport.stageRuns[1].basis = hash('a');
+  assert.equal((await f.store.save(stale)).state, 'invalid');
+  const shortened = { ...next, expectedRevision: revision, requirements: { ...next.requirements,
+    revision: 2, approvedStages: approvedStages.slice(0, 1) }, hostReport: null, lastOperation: { outcome: 'unknown', referenceDigest: hash('5') } };
+  assert.equal((await f.store.save(shortened)).state, 'conflict');
+  const full = report({ ...next, expectedRevision: revision, lastOperation: { outcome: 'ok', referenceDigest: hash('5') } }, 3, 'completed');
+  assert.equal((await f.store.save(full)).state, 'saved');
+  revision++;
+  const before = await Promise.all([readFile(f.file), readFile(f.bindings)]);
+  const final = await read();
+  assert.equal(final.report.status, 'completed');
+  assert.deepEqual(await nativeOverall(), final.report);
+  assert.deepEqual(final.report.groups.map(group => group.role), ['author', 'reviewer', 'verifier']);
+  for (const secret of [f.task.cwd, reviewer, verifier, otherThread, turns[0], hash('6')]) {
+    assert.ok(!JSON.stringify(final.report).includes(secret));
+  }
+  assert.deepEqual(await Promise.all([readFile(f.file), readFile(f.bindings)]), before);
+  const { id: reportId, state } = final.finalReport;
+  assert.equal(state, 'eligible');
+  const operation = { ...f.exact, bindingRevision: 2, expectedRevision: revision, reportId, action: 'reserveFinalReport' };
+  const sendFinal = async ({ action, reportId, attemptRevision, deliveryDigest, deviceId, ...target }) =>
+    (await client.callTool({ name: 'codex_handoff_save', arguments: { ...target, expectedDeviceId: deviceId,
+      request: { action, reportId, ...(attemptRevision && { attemptRevision }), ...(deliveryDigest && { deliveryDigest }) } } })).structuredContent;
+  const attempts = await Promise.all([sendFinal(operation), sendFinal(operation)]);
+  assert.deepEqual(attempts.map(value => value.state).sort(), ['conflict', 'saved']);
+  const issued = attempts.find(value => value.state === 'saved');
+  assert.equal(issued.reservedFinalReport, reportId);
+  revision++;
+  assert.equal((await f.store.save({ ...operation, expectedRevision: revision })).state, 'reportUnavailable');
+  const resolve = { ...operation, expectedRevision: revision, action: 'resolveFinalReport',
+    attemptRevision: issued.reservedFinalReportAttempt };
+  assert.equal((await sendFinal(resolve)).state, 'saved');
+  assert.equal((await read()).finalReport.state, 'unknown');
+  revision++;
+  assert.equal((await f.store.save({ ...operation, expectedRevision: revision })).state, 'reportUnavailable');
+  assert.equal((await f.store.save({ ...resolve, expectedRevision: revision, deliveryDigest: hash('f') })).state, 'saved');
+  assert.equal((await read()).finalReport.state, 'delivered');
+  revision++;
+  const revisedCandidate = { ...next, candidate: { ...next.candidate, revision: 2, diffDigest: hash('8') } };
+  assert.equal((await f.store.save({ ...revisedCandidate, expectedRevision: revision, hostReport: null })).state, 'saved');
+  assert.equal((await read()).report.status, 'pending');
+  assert.equal((await read()).finalReport, undefined);
+  const { record: history } = await f.store.read({ ...f.exact, bindingRevision: 2 });
+  assert.equal(history.finalReport, undefined);
+  assert.equal(history.finalReportHistory[0].id, reportId);
+  assert.equal(history.finalReportHistory[0].state, 'delivered');
+  revision++;
+  assert.equal((await f.store.save(report({ ...revisedCandidate, expectedRevision: revision }, 3, 'completed'))).state, 'saved');
+  const corrected = (await read()).finalReport;
+  assert.equal(corrected.state, 'eligible');
+  assert.notEqual(corrected.id, reportId);
+  revision++;
+  const changed = { ...revisedCandidate, expectedRevision: revision, requirements: { ...next.requirements, revision: 2, digest: hash('7') } };
+  assert.equal((await f.store.save({ ...changed, hostReport: null })).state, 'saved');
+  assert.equal((await read()).state, 'planChanged');
+  assert.equal((await f.registry({ ...f.task, action: 'archive', expectedRevision: 2 })).state, 'archived');
+  assert.equal((await read({ ...scope, planRevision: 2, planDigest: hash('7') })).state, 'blocked');
+  assert.equal(native.mock.callCount(), 0);
+});
+
+async function reportFixture(t) {
+  const f = await fixture(t);
+  const turnId = randomUUID();
+  await f.registry({ ...f.task, action: 'bind', expectedEpoch: randomUUID(), lastTurnId: turnId }, () => {});
+  const { lastOperation, restore, hostReport, ...plan } = f.request;
+  plan.requirements = { ...plan.requirements, approvedStages: [
+    { id: 'write', name: 'Implementation', role: 'author', dependsOn: [], acceptance: 'Verify the candidate' }
+  ] };
+  const ready = row => {
+    const basis = handoffBasis(row);
+    return { ...row, hostReport: { basis, status: 'completed', steps: [], evidence: [], todo: [],
+      stageRuns: [{ stageId: 'write', role: 'author', basis, deviceId, threadId: f.task.threadId, turnId,
+        epoch: randomUUID(), admissionGeneration: randomUUID(), status: 'done', resultStatus: 'completed',
+        acceptanceReceipt: hash('1'), resultReceipt: hash('2'), reviewReceipt: hash('3') }] } };
+  };
+  const view = (row = plan) => f.store.taskProgress({ deviceId, projectId: f.task.projectId, taskKey: f.task.taskKey,
+    threadId: f.task.threadId, planRevision: row.requirements.revision, planDigest: row.requirements.digest });
+  return { ...f, plan, ready, turnId, view };
+}
+
+test('R58-01 both progress entries gate completion on the same required work', async t => {
+  const { store, exact, plan, ready, turnId, view } = await reportFixture(t);
+  const row = ready(plan);
+  row.hostReport.todo = ['Verify the required output'];
+  assert.equal((await store.save(row)).state, 'saved');
+  const native = () => store.progress({ ...exact, turnId });
+  const pending = await view();
+  assert.equal(pending.report.status, 'pending');
+  assert.equal(pending.finalReport, undefined);
+  assert.deepEqual(await native(), pending.report);
+  assert.equal((await store.progress({ ...exact, turnId: randomUUID() })).detached, true);
+  row.expectedRevision = 1;
+  row.hostReport.todo = [];
+  row.hostReport.suggestions = ['Optional future cleanup'];
+  assert.equal((await store.save(row)).state, 'saved');
+  const complete = await view();
+  assert.equal(complete.report.status, 'completed');
+  assert.equal(complete.finalReport.state, 'eligible');
+  assert.deepEqual(complete.report.suggestions, ['Optional future cleanup']);
+  assert.deepEqual(await native(), complete.report);
+});
+
+test('R58-02 candidate and plan changes isolate delivery from every earlier attempt', async t => {
+  const { store, exact, domain, plan, ready, view } = await reportFixture(t);
+  assert.equal((await store.save(ready(plan))).state, 'saved');
+  const { id: firstId } = (await view()).finalReport;
+  const reserve = (reportId, expectedRevision) => store.save({ ...exact, reportId, expectedRevision, action: 'reserveFinalReport' });
+  const resolve = (reportId, expectedRevision, fields = {}) =>
+    store.save({ ...exact, reportId, expectedRevision, action: 'resolveFinalReport', ...fields });
+  const first = await reserve(firstId, 1);
+  assert.equal(first.state, 'saved');
+  const changed = { ...plan, expectedRevision: 2, candidate: { ...plan.candidate, revision: 2, diffDigest: hash('4') } };
+  assert.equal((await store.save({ ...changed, hostReport: null })).state, 'saved');
+  assert.equal((await view()).finalReport, undefined);
+  const [discovered] = (await store.discover(domain)).items;
+  assert.equal(discovered.historicalDeliveryNeedsReconciliation, true);
+  assert.equal(discovered.deliveryState, undefined);
+  assert.ok(!JSON.stringify(discovered).includes(firstId));
+  assert.equal((await resolve(firstId, 3, { deliveryDigest: hash('a') })).state, 'reportUnavailable');
+  assert.equal((await resolve(firstId, 2, { attemptRevision: first.reservedFinalReportAttempt, deliveryDigest: hash('a') })).state, 'conflict');
+  assert.equal((await resolve(firstId, 3, { attemptRevision: first.reservedFinalReportAttempt })).state, 'saved');
+  assert.equal((await store.save(ready({ ...changed, expectedRevision: 4 }))).state, 'saved');
+  const next = (await view()).finalReport;
+  assert.equal(next.state, 'eligible');
+  assert.notEqual(next.id, firstId);
+  const second = await reserve(next.id, 5);
+  assert.equal(second.state, 'saved');
+  assert.equal((await resolve(firstId, 6, { attemptRevision: second.reservedFinalReportAttempt, deliveryDigest: hash('a') })).state, 'reportUnavailable');
+  assert.equal((await resolve(firstId, 6, { attemptRevision: first.reservedFinalReportAttempt, deliveryDigest: hash('a') })).state, 'saved');
+  assert.equal((await view()).finalReport.state, 'reserved');
+  assert.equal((await store.discover(domain)).items[0].historicalDeliveryNeedsReconciliation, undefined);
+  const replaced = { ...changed, expectedRevision: 7, requirements: { ...plan.requirements, revision: 2, digest: hash('b') } };
+  assert.equal((await store.save({ ...replaced, hostReport: null })).state, 'saved');
+  assert.equal((await view()).state, 'planChanged');
+  assert.equal((await view(replaced)).finalReport, undefined);
+  const history = (await store.read(exact)).record.finalReportHistory;
+  assert.deepEqual(history.map(({ id, state }) => [id, state]), [[firstId, 'delivered'], [next.id, 'reserved']]);
+});
+
+test('R58-03 discovery retains a completed task with an unsettled permission', async t => {
+  const { store, exact, domain, plan, ready, view } = await reportFixture(t);
+  assert.equal((await store.save(ready(plan))).state, 'saved');
+  const { id: reportId } = (await view()).finalReport;
+  const scope = { ...exact, reportId };
+  const issued = await store.save({ ...scope, expectedRevision: 1, action: 'reserveFinalReport' });
+  assert.equal(issued.state, 'saved');
+  const resolve = { ...scope, action: 'resolveFinalReport', attemptRevision: issued.reservedFinalReportAttempt };
+  assert.deepEqual((await store.discover(domain)).items,
+    [{ taskKey: plan.taskKey, goal: plan.requirements.goal, status: 'completed', deliveryState: 'reserved' }]);
+  assert.equal((await store.save({ ...resolve, expectedRevision: 2 })).state, 'saved');
+  assert.equal((await store.discover(domain)).items[0].deliveryState, 'unknown');
+  assert.equal((await store.save({ ...scope, expectedRevision: 3, action: 'reserveFinalReport' })).state, 'reportUnavailable');
+  assert.equal((await store.save({ ...resolve, expectedRevision: 3, deliveryDigest: hash('c') })).state, 'saved');
+  assert.deepEqual((await store.discover(domain)).items, []);
+});
+
+test('R58-02 preserves pre-attempt storage and fences the original ID after a candidate change', async t => {
+  const { store, file, exact, plan, ready, view } = await reportFixture(t);
+  assert.equal((await store.save(ready(plan))).state, 'saved');
+  const { id: reportId } = (await view()).finalReport;
+  const read = async () => (await store.read(exact)).record;
+  const row = await read();
+  row.finalReport = { id: reportId, planRevision: 1, state: 'unknown' };
+  await writeFile(file, encode([row]));
+  assert.equal((await view()).finalReport.state, 'unknown');
+  const candidate = { ...plan.candidate, revision: 2, diffDigest: hash('6') };
+  await writeFile(file, encode([{ ...row, candidate, hostReport: null, revision: 2 }]));
+  assert.equal((await view()).finalReport, undefined);
+  assert.deepEqual((await read()).finalReportHistory, [row.finalReport]);
+  const result = await store.save({ ...exact, expectedRevision: 2, action: 'resolveFinalReport', reportId, deliveryDigest: hash('c') });
+  assert.equal(result.state, 'reportUnavailable');
+  assert.deepEqual((await read()).finalReportHistory, [row.finalReport]);
+});
+
+test('R58 handoff retains the approved sixteen-stage limit and rejects an oversized plan', async t => {
+  const { store, plan, view } = await reportFixture(t);
+  const approvedStages = Array.from({ length: 16 }, (_, index) => ({
+    id: 'stage-' + index, name: 'Stage ' + index, role: 'author', acceptance: 'Verify the candidate',
+    dependsOn: index ? ['stage-' + (index - 1)] : []
+  }));
+  const requirements = { ...plan.requirements, approvedStages };
+  assert.equal((await store.save({ ...plan, requirements, hostReport: null })).state, 'saved');
+  const overflow = { ...requirements, revision: 2, digest: hash('6'),
+    approvedStages: [...approvedStages, { ...approvedStages[0], id: 'stage-16' }] };
+  assert.equal((await store.save({ ...plan, expectedRevision: 1, requirements: overflow, hostReport: null })).state, 'invalid');
+  assert.equal((await view()).report.steps.length, 16);
+});
+
+for (const [start, outcome] of [['reserved', 'delivered'], ['unknown', 'notSent'], ['unknown', 'refused']]) {
+  test('P1 legacy historical ' + start + ' settles as ' + outcome + ' without a new permit', async t => {
+    const { store, registry, file, exact, domain, plan, ready, view } = await reportFixture(t);
+    assert.equal((await store.save(ready(plan))).state, 'saved');
+    const { id: reportId } = (await view()).finalReport;
+    const read = async () => (await store.read(exact)).record;
+    const row = await read();
+    row.revision = 2;
+    row.finalReport = { id: reportId, planRevision: 1, state: start };
+    await writeFile(file, encode([row]));
+    const changed = { ...plan, expectedRevision: 2, candidate: { ...plan.candidate, revision: 2, diffDigest: hash('6') } };
+    assert.equal((await store.save({ ...changed, hostReport: null })).state, 'saved');
+    assert.equal((await store.save(ready({ ...changed, expectedRevision: 3 }))).state, 'saved');
+    const next = (await view()).finalReport;
+    assert.equal(next.state, 'eligible');
+    assert.notEqual(next.id, reportId);
+    assert.equal((await store.discover(domain)).items[0].historicalDeliveryNeedsReconciliation, true);
+    const resolve = { ...exact, expectedRevision: 4, action: 'resolveFinalReport', reportId };
+    const evidence = outcome === 'delivered' ? { deliveryDigest: hash('c') } :
+      { nonDelivery: { state: outcome, evidenceDigest: hash('d') } };
+    assert.equal((await store.save({ ...resolve, ...evidence })).state, 'reportUnavailable');
+    assert.equal((await store.save({ ...resolve, ...evidence, attemptRevision: 4 })).state, 'reportUnavailable');
+    const settle = { ...resolve, ...evidence, legacyPlanRevision: 1 };
+    for (const invalid of [
+      { reportId: next.id }, { legacyPlanRevision: 2 }, { expectedRevision: 3 },
+      { threadId: randomUUID() }, { attemptRevision: 4 }, { projectId: 'other' },
+      { nonDelivery: undefined, deliveryDigest: undefined }, { deliveryDigest: 'not-evidence' }
+    ]) {
+      assert.notEqual((await store.save({ ...settle, ...invalid })).state, 'saved');
+    }
+    const stored = JSON.parse(await readFile(file, 'utf8'));
+    stored.records[0].finalReportHistory.push({ ...row.finalReport });
+    await writeFile(file, encode(stored.records));
+    assert.equal((await store.save(settle)).state, 'reportUnavailable');
+    stored.records[0].finalReportHistory.pop();
+    await writeFile(file, encode(stored.records));
+    const client = await memoryClient(t, registry, { deviceId }, store);
+    const { deviceId: expectedDeviceId, ...target } = exact;
+    const submit = async () => (await client.callTool({ name: saveTool, arguments: {
+      ...target, expectedDeviceId, expectedRevision: 4,
+      request: { action: 'resolveFinalReport', reportId, legacyPlanRevision: 1, ...evidence }
+    } })).structuredContent;
+    const attempts = await Promise.all([submit(), submit()]);
+    assert.deepEqual(attempts.map(x => x.state).sort(), ['conflict', 'saved']);
+    assert.deepEqual((await view()).finalReport, next);
+    const [settled] = (await read()).finalReportHistory;
+    assert.equal(settled.state, outcome);
+    assert.equal(settled.attemptRevision, undefined);
+    assert.equal(settled.id, reportId);
+    assert.deepEqual((await store.discover(domain)).items, []);
+    assert.equal((await store.save({ ...settle, expectedRevision: 5 })).state, 'reportUnavailable');
+    assert.equal((await store.save({ ...exact, expectedRevision: 5, action: 'reserveFinalReport', reportId,
+      retryFrom: 2, authorityDigest: hash('a') })).state, 'reportUnavailable');
+  });
+}
+
+// Allocate exact byte budgets with valid multibyte report labels.
+function paddedReportRow(row, target) {
+  row.hostReport.steps = Array.from({ length: 16 }, () => ({ name: 'x', status: 'done' }));
+  row.hostReport.evidence = Array.from({ length: 16 }, () => ({
+    basis: row.hostReport.basis, role: 'host', scope: 'x', threadId: row.threadId,
+    turnId: randomUUID(), kind: 'accepted', referenceDigest: hash('c')
+  }));
+  let remaining = target - bytes(row);
+  for (const [items, field] of [[row.hostReport.steps, 'name'], [row.hostReport.evidence, 'scope']]) {
+    for (const item of items) {
+      const count = Math.min(remaining, 537);
+      item[field] += '界'.repeat(Math.floor(count / 3)) + 'x'.repeat(count % 3);
+      remaining -= count;
+    }
+  }
+  assert.equal(bytes(row), target);
+  return row;
+}
+
+test('P2-01 a verified registry archive releases only its future delivery bytes', async t => {
+  const { store, registry, bindings, options, file, exact, bind, plan, ready } = await reportFixture(t);
+  await bind('other');
+  const cwd = path.join(plan.cwd, 'archived');
+  await mkdir(cwd);
+  const archivedScope = { ...exact, taskKey: 'archived', cwd };
+  const { bindingRevision, deviceId: ignoredDevice, ...archiveTarget } = archivedScope;
+  await registry({ ...archiveTarget, action: 'bind', expectedEpoch: randomUUID() }, () => {});
+  const first = ready({ ...plan, ...archivedScope });
+  const { expectedRevision, ...body } = first;
+  await writeFile(file, encode([{ ...body, revision: 8 }]));
+  const aId = handoffBasis({ ...body, bindingRevision: null });
+  const a = await store.save({ ...archivedScope, expectedRevision: 8, action: 'reserveFinalReport', reportId: aId });
+  assert.equal(a.state, 'saved');
+  const archivedRow = (await store.read(archivedScope)).record;
+  const makeRow = (taskKey, revision) => {
+    const { expectedRevision, ...content } = ready({ ...plan, taskKey });
+    return { ...content, revision };
+  };
+  const b = makeRow('other', 20);
+  const bId = handoffBasis({ ...b, bindingRevision: null });
+  const largest = { id: bId, planRevision: 1, candidateRevision: 1, bindingRevision: 1, attemptRevision: 22,
+    state: 'delivered', deliveryDigest: hash('d') };
+  const committedGrowth = bytes({ ...b, revision: 24, finalReportHistory: [largest] }) - bytes(b);
+  b.hostReport.suggestions = ['xx'];
+  const rows = [archivedRow, b];
+  const max = 4 * 1024 * 1024;
+  const target = max - committedGrowth + 1;
+  const fillerCount = 256;
+  const budget = target - Buffer.byteLength(encode(rows)) - fillerCount;
+  for (let i = 0; i < fillerCount; i++) {
+    rows.push(paddedReportRow(makeRow('filler-' + i, 1), Math.floor(budget / fillerCount) + Number(i < budget % fillerCount)));
+  }
+  const snapshot = encode(rows);
+  assert.equal(Buffer.byteLength(snapshot), target);
+  await writeFile(file, snapshot);
+  const second = { ...exact, taskKey: 'other', reportId: bId, action: 'reserveFinalReport', expectedRevision: 20 };
+  assert.equal((await store.save(second)).state, 'full');
+  assert.equal((await registry({ ...archiveTarget, action: 'archive', expectedRevision: 1 })).state, 'archived');
+  assert.equal((await store.read({ ...archivedScope, bindingRevision: 2 })).state, 'blocked');
+  assert.equal((await store.save(second)).state, 'full');
+  assert.equal(await readFile(file, 'utf8'), snapshot);
+  b.hostReport.suggestions = ['x'];
+  assert.equal((await store.save({ ...plan, taskKey: 'other', expectedRevision: 20, hostReport: b.hostReport })).state, 'saved');
+  const registrySnapshot = JSON.parse(await readFile(bindings, 'utf8'));
+  const archived = registrySnapshot.records.find(b => b.taskKey === archivedScope.taskKey);
+  const remaining = registrySnapshot.records.filter(b => b !== archived);
+  const reserve = { ...second, expectedRevision: 21 };
+  for (const impostor of [
+    null, { ...archived, threadId: randomUUID() }, { ...archived, deviceId: undefined },
+    { ...archived, revision: 1 }, { ...archived, archivedAt: null }
+  ]) {
+    await writeFile(bindings, encode(impostor ? [...remaining, impostor] : remaining));
+    assert.equal((await store.save(reserve)).state, impostor?.archivedAt === null ? 'unavailable' : 'full');
+  }
+  await writeFile(bindings, encode(registrySnapshot.records));
+  const inaccessible = createTaskHandoffs({ ...options, isCurrentDirectory: dir => dir !== cwd && options.isCurrentDirectory(dir) });
+  assert.equal((await inaccessible.save(reserve)).state, 'full');
+  const issued = await store.save(reserve);
+  assert.equal(issued.state, 'saved');
+  assert.equal(issued.reservedFinalReportAttempt, 22);
+  const stored = await readFile(file, 'utf8');
+  assert.equal(Buffer.byteLength(stored), 4194210);
+  const resolve = { ...reserve, action: 'resolveFinalReport', attemptRevision: issued.reservedFinalReportAttempt };
+  assert.equal((await store.save({ ...resolve, expectedRevision: 22 })).state, 'saved');
+  assert.equal((await store.save({ ...resolve, expectedRevision: 23, deliveryDigest: hash('d') })).state, 'saved');
+  assert.equal(Buffer.byteLength(await readFile(file)), max - 9);
+  assert.deepEqual(JSON.parse(await readFile(file, 'utf8')).records[0], archivedRow);
+});
+
+test('P2-02 a fresh receipt requires its original attempt revision even before the first outcome', async t => {
+  const { store, exact, plan, ready, view } = await reportFixture(t);
+  const { revision } = await store.save(ready(plan));
+  const { id: reportId } = (await view()).finalReport;
+  const reserve = { ...exact, reportId, action: 'reserveFinalReport', expectedRevision: revision };
+  const issued = await store.save(reserve);
+  assert.equal(issued.state, 'saved');
+  const resolve = { ...reserve, action: 'resolveFinalReport', expectedRevision: issued.revision };
+  const delivery = { deliveryDigest: hash('d') };
+  assert.equal((await store.save({ ...resolve, ...delivery })).state, 'reportUnavailable');
+  for (const state of ['notSent', 'refused']) {
+    assert.equal((await store.save({ ...resolve, nonDelivery: { state, evidenceDigest: hash('e') } })).state,
+      'reportUnavailable');
+  }
+  assert.equal((await store.save(resolve)).state, 'reportUnavailable');
+  assert.equal((await store.save({ ...resolve, legacyPlanRevision: plan.requirements.revision, ...delivery })).state, 'reportUnavailable');
+  assert.equal((await store.save({ ...resolve, attemptRevision: issued.reservedFinalReportAttempt + 1, ...delivery })).state,
+    'reportUnavailable');
+  const original = { ...resolve, attemptRevision: issued.reservedFinalReportAttempt };
+  assert.equal((await store.save(original)).state, 'saved');
+  assert.equal((await view()).finalReport.state, 'unknown');
+  const next = { ...original, expectedRevision: issued.revision + 1 };
+  assert.equal((await store.save({ ...resolve, expectedRevision: next.expectedRevision, ...delivery })).state, 'reportUnavailable');
+  assert.equal((await store.save({ ...next, legacyPlanRevision: plan.requirements.revision, ...delivery })).state, 'reportUnavailable');
+  assert.equal((await store.save({ ...next, ...delivery, expectedRevision: issued.revision })).state, 'conflict');
+  assert.equal((await store.save({ ...reserve, expectedRevision: next.expectedRevision })).state, 'reportUnavailable');
+  const outcomes = await Promise.all([store.save({ ...next, ...delivery }), store.save({ ...next, ...delivery })]);
+  assert.deepEqual(outcomes.map(x => x.state).sort(), ['conflict', 'saved']);
+  assert.equal((await view()).finalReport.state, 'delivered');
+  assert.equal((await store.save({ ...next, expectedRevision: next.expectedRevision + 1, ...delivery })).state, 'reportUnavailable');
+});
+
+test('P2-revision a legacy promise at the limit preserves its last revision for an observed outcome', async t => {
+  const { store, file, exact, plan, ready, view } = await reportFixture(t);
+  const max = Number.MAX_SAFE_INTEGER;
+  await store.save(ready(plan));
+  const { record } = await store.read(exact);
+  const { id: reportId } = (await view()).finalReport;
+  record.revision = max - 1;
+  record.finalReport = { id: reportId, planRevision: 1, state: 'reserved' };
+  const before = encode([record]);
+  await writeFile(file, before);
+  assert.equal((await store.save(ready({ ...plan, expectedRevision: max - 1 }))).state, 'full');
+  assert.equal(await readFile(file, 'utf8'), before);
+  const resolve = { ...exact, reportId, action: 'resolveFinalReport', expectedRevision: max - 1 };
+  assert.equal((await store.save(resolve)).state, 'full');
+  assert.equal((await store.save({ ...resolve, legacyPlanRevision: 1, deliveryDigest: hash('d') })).revision, max);
+  assert.equal((await view()).finalReport.state, 'delivered');
+  assert.equal((await store.save(ready({ ...plan, expectedRevision: max }))).state, 'full');
+});
+
+test('P2-02 a genuinely old current attempt can still reconcile without a new permit', async t => {
+  const { store, file, exact, plan, ready, view } = await reportFixture(t);
+  assert.equal((await store.save(ready(plan))).state, 'saved');
+  const { record } = await store.read(exact);
+  const { id: reportId } = (await view()).finalReport;
+  record.finalReport = { id: reportId, planRevision: 1, state: 'reserved' };
+  await writeFile(file, encode([record]));
+  const resolve = { ...exact, reportId, action: 'resolveFinalReport', expectedRevision: 1 };
+  assert.equal((await store.save(resolve)).state, 'saved');
+  assert.equal((await view()).finalReport.state, 'unknown');
+  assert.equal((await store.save({ ...resolve, expectedRevision: 2, attemptRevision: 1, deliveryDigest: hash('d') })).state,
+    'reportUnavailable');
+  assert.equal((await store.save({ ...resolve, expectedRevision: 2, deliveryDigest: hash('d') })).state, 'saved');
+  assert.equal((await view()).finalReport.state, 'delivered');
+  assert.equal((await store.save({ ...exact, reportId, action: 'reserveFinalReport', expectedRevision: 3 })).state, 'reportUnavailable');
+});
+
+test('P2-revision a new permit requires both possible outcome writes within safe integer range', async t => {
+  const { store, file, exact, plan, ready, view } = await reportFixture(t);
+  const max = Number.MAX_SAFE_INTEGER;
+  assert.equal((await store.save(ready(plan))).state, 'saved');
+  const { record } = await store.read(exact);
+  const { id: reportId } = (await view()).finalReport;
+  const reserve = { ...exact, reportId, action: 'reserveFinalReport', expectedRevision: max - 2 };
+  await writeFile(file, encode([{ ...record, revision: max - 2 }]));
+  assert.equal((await store.save(reserve)).state, 'full');
+  assert.equal((await store.save({ ...reserve, expectedRevision: max + 1 })).state, 'invalid');
+  await writeFile(file, encode([{ ...record, revision: max - 3 }]));
+  const issued = await store.save({ ...reserve, expectedRevision: max - 3 });
+  assert.equal(issued.reservedFinalReportAttempt, max - 2);
+  assert.equal((await store.save(ready({ ...plan, expectedRevision: max - 2 }))).state, 'full');
+  const resolve = { ...reserve, action: 'resolveFinalReport', attemptRevision: issued.reservedFinalReportAttempt };
+  assert.equal((await store.save(resolve)).revision, max - 1);
+  assert.equal((await store.save({ ...resolve, expectedRevision: max - 1, deliveryDigest: hash('d') })).revision, max);
+  assert.equal((await view()).finalReport.state, 'delivered');
+});
+
+test('P2-revision verified recovery reduces multiple legacy obligations while healthy tasks can reserve', async t => {
+  const { store, file, exact, bind, plan, ready, view } = await reportFixture(t);
+  await bind('other');
+  const max = Number.MAX_SAFE_INTEGER;
+  assert.equal((await store.save(ready(plan))).state, 'saved');
+  const { record } = await store.read(exact);
+  const { id: reportId } = (await view()).finalReport;
+  record.revision = max - 1;
+  record.finalReport = { id: reportId, planRevision: 1, state: 'reserved', attemptRevision: 99 };
+  record.finalReportHistory = [{ id: hash('5'), planRevision: 1, state: 'unknown', attemptRevision: 98 }];
+  await writeFile(file, encode([record]));
+  const other = { ...exact, taskKey: 'other' };
+  assert.equal((await store.save(ready({ ...plan, taskKey: 'other' }))).state, 'saved');
+  const otherId = handoffBasis({ ...(await store.read(other)).record, bindingRevision: null });
+  assert.equal((await store.save({ ...other, expectedRevision: 1, reportId: otherId, action: 'reserveFinalReport' })).state, 'saved');
+  const resolve = { ...exact, reportId, action: 'resolveFinalReport', expectedRevision: max - 1, attemptRevision: 99 };
+  assert.equal((await store.save(resolve)).state, 'full');
+  assert.equal((await store.save({ ...resolve, nonDelivery: { state: 'refused', evidenceDigest: hash('d') } })).revision, max);
+  const saved = (await store.read(exact)).record;
+  assert.deepEqual(saved.finalReportHistory, record.finalReportHistory);
+  assert.equal(saved.finalReport.state, 'refused');
+  assert.equal((await store.save({ ...resolve, expectedRevision: max, reportId: hash('5'), attemptRevision: 98,
+    deliveryDigest: hash('e') })).state, 'full');
+});
+
+test('P2 a revision-exhausted row counts only stored bytes at the exact file limit', async t => {
+  const { store, file, exact, bind, plan, ready, view } = await reportFixture(t);
+  const maxRevision = Number.MAX_SAFE_INTEGER;
+  const maxBytes = 4 * 1024 * 1024;
+  assert.equal((await store.save(ready(plan))).state, 'saved');
+  const a = (await store.read(exact)).record;
+  const aId = (await view()).finalReport.id;
+  // Seed the old revision shortfall. Reach the ceiling through a real settlement.
+  a.revision = maxRevision - 1;
+  const authorityDigest = hash('a');
+  a.finalReport = { id: aId, planRevision: 1, state: 'reserved', attemptRevision: 99, authorityDigest };
+  const pending = { id: hash('5'), planRevision: 1, state: 'unknown', attemptRevision: 98 };
+  a.finalReportHistory = [pending];
+  await writeFile(file, encode([a]));
+
+  const bScope = { ...exact, taskKey: 'other' };
+  assert.equal((await bind(bScope.taskKey)).state, 'bound');
+  const bPlan = { ...plan, taskKey: bScope.taskKey };
+  const bInput = ready(bPlan);
+  bInput.hostReport.suggestions = ['xx'];
+  assert.equal((await store.save(bInput)).state, 'saved');
+  const b = (await store.read(bScope)).record;
+  const bId = handoffBasis({ ...b, bindingRevision: null });
+  const largest = { id: bId, planRevision: 1, candidateRevision: 1, bindingRevision: 1, attemptRevision: 3,
+    state: 'delivered', deliveryDigest: hash('d') };
+  const bGrowth = bytes({ ...b, revision: 5, finalReportHistory: [largest] }) - bytes(b);
+  const nonDelivery = { state: 'refused', evidenceDigest: hash('e') };
+  const exhausted = { ...a, revision: maxRevision, finalReport: { ...a.finalReport, ...nonDelivery } };
+  const rows = [a, b];
+  const fillerCount = 256;
+  const budget = maxBytes - bGrowth + 1 - Buffer.byteLength(encode([exhausted, b])) - fillerCount;
+  for (let i = 0; i < fillerCount; i++) {
+    const taskKey = 'filler-' + i;
+    assert.equal((await bind(taskKey)).state, 'bound');
+    const { expectedRevision, ...content } = ready({ ...plan, taskKey });
+    rows.push(paddedReportRow({ ...content, revision: 1 }, Math.floor(budget / fillerCount) + Number(i < budget % fillerCount)));
+  }
+  const snapshot = encode(rows);
+  await writeFile(file, snapshot);
+  const reserve = { ...bScope, reportId: bId, action: 'reserveFinalReport', expectedRevision: 1 };
+  assert.equal((await store.save(reserve)).state, 'full');
+  assert.equal(await readFile(file, 'utf8'), snapshot);
+  const settleA = { ...exact, action: 'resolveFinalReport', reportId: aId, attemptRevision: 99, expectedRevision: maxRevision - 1 };
+  assert.equal((await store.save({ ...settleA, nonDelivery })).revision, maxRevision);
+  assert.deepEqual((await store.read(exact)).record, exhausted);
+
+  const overLimit = await readFile(file, 'utf8');
+  assert.equal(Buffer.byteLength(overLimit) + bGrowth, maxBytes + 1);
+  assert.equal((await store.save(reserve)).state, 'full');
+  assert.equal(await readFile(file, 'utf8'), overLimit);
+  const hostReport = { ...b.hostReport, suggestions: ['x'] };
+  assert.equal((await store.save({ ...bPlan, hostReport, expectedRevision: 1 })).state, 'saved');
+  assert.equal(Buffer.byteLength(await readFile(file)) + bGrowth, maxBytes);
+  const issued = await store.save({ ...reserve, expectedRevision: 2 });
+  assert.equal(issued.state, 'saved');
+  assert.equal(issued.reservedFinalReportAttempt, largest.attemptRevision);
+  assert.equal(Buffer.byteLength(await readFile(file)), 4194210);
+  const resolveB = { ...bScope, reportId: bId, action: 'resolveFinalReport', attemptRevision: issued.reservedFinalReportAttempt };
+  assert.equal((await store.save({ ...resolveB, expectedRevision: 3 })).state, 'saved');
+  assert.equal((await store.save({ ...resolveB, expectedRevision: 4, deliveryDigest: hash('d') })).state, 'saved');
+  assert.deepEqual((await store.read(bScope)).record.finalReport, largest);
+  const after = await readFile(file, 'utf8');
+  assert.equal(Buffer.byteLength(after), maxBytes - 9);
+  assert.ok(after.endsWith('\n'));
+
+  assert.equal((await store.save({ ...settleA, expectedRevision: maxRevision, reportId: pending.id,
+    attemptRevision: pending.attemptRevision, deliveryDigest: hash('d') })).state, 'full');
+  assert.equal((await store.save({ ...exact, expectedRevision: maxRevision, reportId: aId,
+    action: 'reserveFinalReport', retryFrom: 99, authorityDigest })).state, 'full');
+  assert.deepEqual((await store.read(exact)).record, exhausted);
+  assert.equal(await readFile(file, 'utf8'), after);
+});
+
+test('P2-revision concurrent current and historical obligations fit exactly across 99 to 100', async t => {
+  const { store, file, exact, plan, ready, view } = await reportFixture(t);
+  assert.equal((await store.save(ready(plan))).state, 'saved');
+  const { record } = await store.read(exact);
+  await writeFile(file, encode([{ ...record, revision: 95 }]));
+  const reserve = (reportId, expectedRevision) => store.save({ ...exact, reportId,
+    action: 'reserveFinalReport', expectedRevision });
+  const aId = (await view()).finalReport.id;
+  const a = await reserve(aId, 95);
+  assert.equal(a.reservedFinalReportAttempt, 96);
+  const changed = { ...plan, candidate: { ...plan.candidate, revision: 2, diffDigest: hash('b') } };
+  assert.equal((await store.save({ ...changed, expectedRevision: 96, hostReport: null })).state, 'saved');
+  assert.equal((await store.save(ready({ ...changed, expectedRevision: 97 }))).state, 'saved');
+  const bId = (await view()).finalReport.id;
+  const b = await reserve(bId, 98);
+  assert.equal(b.reservedFinalReportAttempt, 99);
+  const before = (await store.read(exact)).record;
+  before.hostReport.suggestions = ['x'];
+  const delivered = report => ({ ...report, state: 'delivered', deliveryDigest: hash('d') });
+  const peak = { ...before, revision: 103, finalReport: delivered(before.finalReport),
+    finalReportHistory: before.finalReportHistory.map(delivered) };
+  await writeFile(file, encode([paddedReportRow(before, 16384 - (bytes(peak) - bytes(before)))]));
+  const hostReport = { ...before.hostReport, suggestions: ['xx'] };
+  assert.equal((await store.save({ ...changed, expectedRevision: 99, hostReport })).state, 'full');
+  const resolve = { ...exact, action: 'resolveFinalReport' };
+  assert.equal((await store.save({ ...resolve, reportId: bId, expectedRevision: 99, attemptRevision: 99 })).revision, 100);
+  assert.equal((await store.save({ ...resolve, reportId: aId, expectedRevision: 100, attemptRevision: 96,
+    deliveryDigest: hash('d') })).revision, 101);
+  assert.equal((await store.save({ ...resolve, reportId: bId, expectedRevision: 101, attemptRevision: 99,
+    deliveryDigest: hash('d') })).revision, 102);
+  assert.equal(bytes((await store.read(exact)).record), 16384);
+});
+
+test('P2 refuses a row reservation when the settlement will exceed 16 KiB', async t => {
+  const { store, file, exact, plan, ready, view } = await reportFixture(t);
+  const { expectedRevision, ...body } = ready(plan);
+  const row = { ...body, revision: 8 };
+  const reportId = handoffBasis({ ...row, bindingRevision: null });
+  const finalReport = { id: reportId, planRevision: 1, candidateRevision: 1, bindingRevision: 1,
+    attemptRevision: 9, state: 'reserved' };
+  const sized = paddedReportRow(row, 16350 - (bytes({ ...row, finalReport }) - bytes(row)));
+  const before = encode([sized]);
+  await writeFile(file, before);
+  assert.equal((await view()).finalReport.state, 'eligible');
+  const reservation = await store.save({ ...exact, expectedRevision: 8, action: 'reserveFinalReport', reportId });
+  assert.equal(reservation.state, 'full');
+  assert.equal(await readFile(file, 'utf8'), before);
+});
+
+test('P2 the exact row budget covers the largest outcome, archival and a revision digit change', async t => {
+  const { store, file, exact, plan, ready, view } = await reportFixture(t);
+  await store.save(ready(plan));
+  const { record } = await store.read(exact);
+  record.revision = 8;
+  const reportId = handoffBasis({ ...record, bindingRevision: null });
+  const settled = { id: reportId, planRevision: 1, candidateRevision: 1, bindingRevision: 1,
+    attemptRevision: 9, state: 'delivered', deliveryDigest: hash('d') };
+  const budget = 16384 - (bytes({ ...record, revision: 11, finalReportHistory: [settled] }) - bytes(record));
+  await writeFile(file, encode([paddedReportRow(structuredClone(record), budget + 1)]));
+  const reserve = { ...exact, expectedRevision: 8, action: 'reserveFinalReport', reportId };
+  assert.equal((await store.save(reserve)).state, 'full');
+  await writeFile(file, encode([paddedReportRow(record, budget)]));
+  const { reservedFinalReportAttempt: attemptRevision } = await store.save(reserve);
+  assert.equal(attemptRevision, 9);
+  const resolve = { ...exact, action: 'resolveFinalReport', reportId, attemptRevision };
+  assert.equal((await store.save({ ...resolve, expectedRevision: 9 })).state, 'saved');
+  assert.equal((await view()).finalReport.state, 'unknown');
+  assert.equal((await store.save({ ...resolve, expectedRevision: 10, deliveryDigest: hash('d') })).state, 'saved');
+  assert.deepEqual((await store.read(exact)).record.finalReport, settled);
+});
+
+test('P2 file-wide budgeting protects a pending outcome from a competing reserve and another task update', async t => {
+  const { store, file, exact, bind, plan, ready } = await reportFixture(t);
+  await bind('other');
+  const make = (taskKey, revision) => {
+    const { expectedRevision, ...body } = ready({ ...plan, taskKey });
+    return { ...body, revision };
+  };
+  const rows = [make('one', 8), make('other', 8)];
+  const claims = rows.map(row => ({ ...exact, taskKey: row.taskKey, reportId: handoffBasis({ ...row, bindingRevision: null }),
+    action: 'reserveFinalReport', expectedRevision: 8 }));
+  const storageCost = claims.map(({ reportId }, i) =>
+    bytes({ ...rows[i], finalReport: { id: reportId, planRevision: 1, candidateRevision: 1, bindingRevision: 1,
+      attemptRevision: 9, state: 'reserved' } }) - bytes(rows[i]));
+  const target = 4 * 1024 * 1024 - storageCost[0] - storageCost[1] - 40;
+  const fillerCount = 256;
+  const budget = target - Buffer.byteLength(encode(rows)) - fillerCount;
+  for (let i = 0; i < fillerCount; i++) {
+    rows.push(paddedReportRow(make('filler-' + i, 1), Math.floor(budget / fillerCount) + Number(i < budget % fillerCount)));
+  }
+  const data = encode(rows);
+  assert.equal(Buffer.byteLength(data), target);
+  await writeFile(file, data);
+  const outcomes = await Promise.all(claims.map(args => store.save(args)));
+  assert.deepEqual(outcomes.map(x => x.state).sort(), ['full', 'saved']);
+  const winner = outcomes.findIndex(x => x.state === 'saved');
+  const loser = 1 - winner;
+  const attemptRevision = outcomes[winner].reservedFinalReportAttempt;
+  const contender = ready({ ...plan, taskKey: rows[loser].taskKey, expectedRevision: 8 });
+  contender.hostReport.suggestions = ['界'.repeat(50)];
+  assert.equal((await store.save(contender)).state, 'full');
+  const resolve = { ...claims[winner], action: 'resolveFinalReport', attemptRevision };
+  assert.equal((await store.save({ ...resolve, expectedRevision: 9 })).state, 'saved');
+  assert.equal((await store.save({ ...resolve, expectedRevision: 10, deliveryDigest: hash('d') })).state, 'saved');
+  const after = await readFile(file, 'utf8');
+  assert.ok(Buffer.byteLength(after) <= 4 * 1024 * 1024);
+  assert.ok(after.endsWith('\n'));
+});
+
+test('P2 legacy size recovery compacts settled history and preserves all pending attempts and evidence', async t => {
+  const { store, file, exact, plan, ready } = await reportFixture(t);
+  const { expectedRevision, ...body } = ready(plan);
+  const row = { ...body, revision: 9 };
+  const reportId = handoffBasis({ ...row, bindingRevision: null });
+  row.finalReport = { id: reportId, planRevision: 1, state: 'unknown' };
+  const proof = { id: hash('a'), planRevision: 1, attemptRevision: 6, candidateRevision: 1,
+    bindingRevision: 1, retry: true, authorityDigest: hash('c'), state: 'delivered', deliveryDigest: hash('d') };
+  const pending = { id: hash('b'), planRevision: 1, attemptRevision: 5, candidateRevision: 1, state: 'reserved' };
+  row.finalReportHistory = [proof, pending];
+  await writeFile(file, encode([paddedReportRow(row, 16331)]));
+  const resolve = { ...exact, expectedRevision: 9, action: 'resolveFinalReport', reportId,
+    legacyPlanRevision: 1, nonDelivery: { state: 'refused', evidenceDigest: hash('e') } };
+  assert.equal((await store.save(resolve)).state, 'saved');
+  const { record } = await store.read(exact);
+  assert.ok(bytes(record) <= 16384);
+  const { candidateRevision, bindingRevision, retry, ...audit } = proof;
+  assert.deepEqual(record.finalReportHistory, [audit, pending]);
+  assert.equal(record.finalReport.evidenceDigest, hash('e'));
+  assert.equal((await store.save({ ...exact, expectedRevision: 10, action: 'reserveFinalReport', reportId,
+    retryFrom: 9, authorityDigest: hash('c') })).state, 'reportUnavailable');
+});
+
+test('P2 a physically full legacy row remains readable and can settle after authorized space recovery', async t => {
+  const { store, file, exact, domain, plan, ready } = await reportFixture(t);
+  const { expectedRevision, ...body } = ready(plan);
+  const row = { ...body, revision: 9 };
+  const reportId = handoffBasis({ ...row, bindingRevision: null });
+  row.finalReport = { id: reportId, planRevision: 1, state: 'unknown' };
+  const before = encode([paddedReportRow(row, 16384)]);
+  await writeFile(file, before);
+  const resolve = { ...exact, reportId, expectedRevision: 9, action: 'resolveFinalReport',
+    legacyPlanRevision: 1, deliveryDigest: hash('d') };
+  assert.equal((await store.save(resolve)).state, 'full');
+  assert.equal(await readFile(file, 'utf8'), before);
+  assert.equal((await store.read(exact)).record.finalReport.state, 'unknown');
+  assert.equal((await store.discover(domain)).items[0].deliveryState, 'unknown');
+  assert.equal((await store.save({ ...exact, reportId, expectedRevision: 9, action: 'reserveFinalReport' })).state, 'reportUnavailable');
+  // The host may shorten its replaceable display text while leaving the original attempt and evidence intact.
+  const hostReport = structuredClone(row.hostReport);
+  hostReport.steps[0].name = 'Implementation';
+  assert.equal((await store.save({ ...plan, expectedRevision: 9, hostReport })).state, 'saved');
+  assert.equal((await store.save({ ...resolve, expectedRevision: 10 })).state, 'saved');
+  assert.equal((await store.read(exact)).record.finalReport.deliveryDigest, hash('d'));
+});
+
+test('R58-03 completed reports remain discoverable and only proven non-delivery permits one retry', async t => {
+  const { store, exact, domain, plan, ready, view, registry } = await reportFixture(t);
+  assert.equal((await store.save(ready(plan))).state, 'saved');
+  const { id: reportId } = (await view()).finalReport;
+  const client = await memoryClient(t, registry, { deviceId }, store);
+  const { deviceId: expectedDeviceId, ...target } = exact;
+  const call = async (expectedRevision, action, fields) => (await client.callTool({ name: saveTool, arguments: {
+    ...target, expectedDeviceId, expectedRevision, request: { action, reportId, ...fields }
+  } })).structuredContent;
+  const reserve = (revision, fields) => call(revision, 'reserveFinalReport', fields);
+  const resolve = (revision, fields) => call(revision, 'resolveFinalReport', fields);
+  const authorityDigest = hash('a');
+  const first = await reserve(1, { authorityDigest });
+  assert.equal(first.state, 'saved');
+  const discovery = async () => (await store.discover(domain)).items;
+  assert.deepEqual(await discovery(), [{ taskKey: plan.taskKey, goal: plan.requirements.goal, status: 'completed', deliveryState: 'reserved' }]);
+  assert.deepEqual((await store.discover({ ...domain, projectId: 'other' })).items, []);
+  const retryFrom = first.reservedFinalReportAttempt;
+  const nonDelivery = { state: 'notSent', evidenceDigest: hash('b') };
+  assert.equal((await reserve(2, { retryFrom, authorityDigest })).state, 'reportUnavailable');
+  assert.equal((await resolve(2, { nonDelivery })).state, 'reportUnavailable');
+  assert.equal((await resolve(2, { attemptRevision: retryFrom })).state, 'saved');
+  assert.equal((await discovery())[0].deliveryState, 'unknown');
+  assert.equal((await reserve(3, { retryFrom, authorityDigest })).state, 'reportUnavailable');
+  assert.equal((await resolve(3, { attemptRevision: retryFrom, nonDelivery, deliveryDigest: hash('c') })).state, 'reportUnavailable');
+  assert.equal((await resolve(3, { attemptRevision: retryFrom, nonDelivery })).state, 'saved');
+  assert.equal((await view()).finalReport.state, 'notSent');
+  assert.equal((await discovery())[0].deliveryState, 'notSent');
+  assert.equal((await reserve(4, { authorityDigest })).state, 'reportUnavailable');
+  assert.equal((await reserve(4, { retryFrom })).state, 'reportUnavailable');
+  assert.equal((await reserve(4, { retryFrom, authorityDigest: hash('c') })).state, 'reportUnavailable');
+  const race = await Promise.all([reserve(4, { retryFrom, authorityDigest }), reserve(4, { retryFrom, authorityDigest })]);
+  assert.deepEqual(race.map(x => x.state).sort(), ['conflict', 'saved']);
+  const { reservedFinalReportAttempt: retry } = race.find(x => x.state === 'saved');
+  assert.equal((await resolve(5, { deliveryDigest: hash('c') })).state, 'reportUnavailable');
+  assert.equal((await resolve(5, { attemptRevision: retryFrom, deliveryDigest: hash('c') })).state, 'reportUnavailable');
+  assert.equal((await resolve(5, { attemptRevision: retry, nonDelivery: { state: 'refused', evidenceDigest: hash('d') } })).state, 'saved');
+  assert.equal((await discovery())[0].deliveryState, 'refused');
+  assert.equal((await reserve(6, { retryFrom: retry, authorityDigest })).state, 'reportUnavailable');
+});
+
 test('SDK handoff loopback creates and resets reports, preserves unknowns and never dispatches', async t => {
   const f = await fixture(t);
   const { discover, read, save } = inputs(f);

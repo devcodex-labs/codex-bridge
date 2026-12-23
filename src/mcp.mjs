@@ -1,16 +1,17 @@
 import { createServer } from 'node:http';
-import { timingSafeEqual } from 'node:crypto';
+import { randomUUID, timingSafeEqual } from 'node:crypto';
 import {
-  automaticReport, browserScope, cardMessageScope, collaborationInstructions, executorInput, interruption, modelCatalog, modelChoice, modelDispatch,
+  automaticReport, browserScope, cardLanguage, cardMessageScope, collaborationInstructions, executorInput, interruption, modelCatalog, modelChoice, modelDispatch,
   nativePending, planReview, progressActions, progressDisplay, progressDisplayLead, progressFollowUp, reportCheckGuidance, reportLookupMethod, rulesMethod, stepEvidence,
-  taskRouting, timingReport, toolIntentDetail, toolIntentLead, toolIntro, toolRules, turnAcceptance, turnDispatch, turnDisplay, turnTiming, writeConfirmation
+  taskRouting, textHandoff, timingReport, toolIntentDetail, toolIntentLead, toolIntro, toolRules, turnAcceptance, turnDispatch, turnDisplay, turnTiming, writeConfirmation
 } from './collaboration-rules.mjs';
 import { bridgeVersion } from './deployment.mjs';
 import { BridgeRequestError, queryMethods } from './boundary.mjs';
 import { nativeCardKind } from './elicitation.mjs';
 import { progressComponents, progressContinuationLimit, progressFacts, reportTaskNumber, reportTaskNumberPattern } from './progress.mjs';
 import { deviceIdentifier, taskRegistryActionFields, taskRegistryInput } from './task-registry.mjs';
-import { handoffReadInput, handoffSaveInput, progressTask } from './task-handoff.mjs';
+import { handoffReadInput, handoffSaveInput, progressTask, taskProgressInput } from './task-handoff.mjs';
+import { planSessionMs, registerTaskPlan } from './task-plan.mjs';
 import { deviceProbeInput, deviceSelectInput, probeDevice, selectDevice } from './device-routing.mjs';
 import { admissionList, releaseAction } from './thread-resources.mjs';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -46,6 +47,7 @@ const progressV15 = 'ui://codex-bridge/progress-v15.html';
 const progressV16 = 'ui://codex-bridge/progress-v16.html';
 const progressV17 = 'ui://codex-bridge/progress-v17.html';
 const progressV18 = 'ui://codex-bridge/progress-v18.html';
+const progressV19 = 'ui://codex-bridge/progress-v19.html';
 const maxProgressPanels = 4;
 const progressPanelBytes = 64 * 1024;
 // Leave room for the JSON-RPC envelope around the serialized MCP result.
@@ -83,6 +85,7 @@ const reportOperation = z.discriminatedUnion('operation', [
 ]);
 const progressOpenFields = { ...progressScope, ...progressBinding, components: progressLayout.optional(),
   autoReport: z.strictObject(reportVersion, { error: 'Invalid automatic report fields' }).optional() };
+const cardPresentation = { displayLanguage: z.enum(['en', 'zh-CN']).optional() };
 function groupProgressResource(html, original, panelCount = 2) {
   const marker = 'const groupVersion = 0;';
   if (!original.includes(marker)) return;
@@ -127,7 +130,7 @@ const tools = [
     'Read native Thread metadata, saved or loaded Threads, Goal metadata, Turn history, items or admitted Threads. Use the current epoch for this Connector. ' +
     'Check bridge/status for supported methods. When the task requires Goal metadata, read thread/goal/get if advertised by bridge/status, using an admitted threadId and the current epoch. ' +
     'bridge/thread_admissions requires the expected device identity. Use codex_thread_resources for the separately confirmed release preview when available. ' +
-    'thread/read defaults to metadata only and can include the read-only artifactDirectory. ' +
+    'thread/read defaults to metadata only and can include the read-only artifactDirectory, a device path. For a requested file, deliver the existing original if the host can make it openable. State access limits and offer an authorized fallback. ' +
     'Page native history with thread/turns/list or thread/items/list. For a partial result, follow recovery using the original native page position. ' + planReview + ' ' + timingReport,
     z.strictObject({ method: z.enum([...queryMethods.filter(method => method.startsWith('thread/')), 'bridge/thread_admissions']), ...queryScope }).meta({
       if: { properties: { method: { const: 'bridge/thread_admissions' } } }, then: { required: ['expectedDeviceId'] }
@@ -165,7 +168,9 @@ const tools = [
 
 function turnStartTool(progressHtml, taskRegistry) {
   return ['codex_turn_start', 'call', false,
-    [toolIntentLead, toolRules, turnDispatch, 'Each executor input requires local tools and forbids unauthorized redispatch.',
+    [toolIntentLead, toolRules, turnDispatch, textHandoff,
+      'Compare the actual handoff input with the confirmed source before dispatch. Pause on missing, clipped or conflicting text.',
+      'Each executor input requires local tools and forbids unauthorized redispatch.',
       'Multi-step input: include update_plan and CB_STEPS_V1 fallback.', ...(progressHtml ? [progressDisplayLead] : []),
       executorInput, toolIntentDetail, ...(progressHtml ? [progressDisplay.slice(progressDisplayLead.length + 1)] : []),
       'Start one authorized Turn in an admitted Thread. A ready bridge/status confirms a read. Check host access even for a read-only command. Keep the local sandbox and approvals intact. ' +
@@ -200,7 +205,7 @@ const reportLookupTool = ['codex_report_lookup', 'query', true,
     params: z.preprocess(preserveQueryParams, z.strictObject({ reportTaskNumber: z.string().regex(reportTaskNumberPattern) })) }),
   undefined, reportLookupMethod];
 
-export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRegistry, deviceRouting, admissionsHtml, taskHandoffs, pageHtml) {
+export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRegistry, deviceRouting, admissionsHtml, taskHandoffs, pageHtml, planSession) {
   const mcp = new McpServer({ name: 'codex-bridge', version: bridgeVersion }, {
     instructions: collaborationInstructions({ deviceRouting, taskRegistry, progressHtml })
   });
@@ -214,6 +219,11 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
     }
   }
   const readStatus = args => queryStatus ? queryStatus(args) : bridge.query(args);
+  if (planSession && typeof taskRegistry?.withPlanBinding === 'function' && deviceRouting &&
+      progressHtml?.includes('const taskPlanMode = false;')) {
+    registerTaskPlan(mcp, { bridge, registry: taskRegistry, routing: deviceRouting, session: planSession,
+      html: progressHtml.replace('const taskPlanMode = false;', 'const taskPlanMode = true;'), envelope });
+  }
   if (deviceRouting) {
     const annotations = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
     mcp.registerTool('codex_device_probe', {
@@ -255,6 +265,8 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
   }
   const hasHandoffs = typeof taskRegistry === 'function' && deviceIdentifier.safeParse(deviceRouting?.deviceId).success &&
     ['discover', 'read', 'save'].every(key => typeof taskHandoffs?.[key] === 'function');
+  const taskProgressMarker = 'const taskProgressMode = false;';
+  const hasTaskProgress = hasHandoffs && typeof taskHandoffs.taskProgress === 'function' && progressHtml?.includes(taskProgressMarker);
   if (hasHandoffs) {
     const handoff = writing => async ({ expectedDeviceId, request, ...scope }) => {
       const reply = result => ({ ...envelope(result),
@@ -281,10 +293,47 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
       description: 'Save authorized handoffs. Skip routine reads. No originals/logs/code/secrets. ' +
         'Set expectedRevision to read revision (stale for repair, 0 on exact notFound). Start hostReport null. Returned basis only for report/evidence. ' +
         'On change pause affected work, reconcile, reset and reverify. Authorized stale repair uses current bindingRevision and request {resetBinding:true}. Keep unresolved refs. Read back. ' +
+        'For a single task card, pin approvedStages and link stageRuns to the current candidate. Put required work in todo and optional follow-ups in suggestions. ' +
+        'Reserve the exact current report only with live delivery authority. Resolve from observed evidence. New receipts require the original attemptRevision. ' +
+        'If the exact old report has no attemptRevision, use its legacyPlanRevision with verified outcome evidence. Legacy settlement grants no retry. ' +
+        'Only proven nonDelivery can get one manual retry with retryFrom and the same reverified authorityDigest. ' +
         'Report errors/unknowns. Offer private handoff. Check exact record and scoped original receipts. Never replay.',
       inputSchema: handoffSaveInput,
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }
     }, handoff(true));
+  }
+  if (hasTaskProgress) {
+    const resourceUri = 'ui://codex-bridge/task-progress-v1.html';
+    const text = progressHtml.replace(taskProgressMarker, 'const taskProgressMode = true;')
+      .replace('const progressVersion = 16;', 'const progressVersion = 18;')
+      .replace('const namedProgress = false;', 'const namedProgress = true;')
+      .replace('<ul id="overallGroups"></ul>', '<details id="taskEvidence" hidden><summary id="taskEvidenceLabel"></summary><ul id="overallGroups"></ul></details>');
+    mcp.registerResource('codex-task-progress-v1', resourceUri, { mimeType: appMimeType }, async () => ({
+      contents: [{ uri: resourceUri, mimeType: appMimeType, text }]
+    }));
+    const readTaskProgress = async scope => {
+      if (scope.expectedDeviceId !== deviceRouting.deviceId) return { state: 'blocked' };
+      const { expectedDeviceId, ...plan } = scope;
+      const result = await taskHandoffs.taskProgress({ ...plan, deviceId: expectedDeviceId });
+      return { ...result, scope };
+    };
+    const inputSchema = taskProgressInput;
+    const annotations = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
+    mcp.registerTool('codex_task_progress_card', {
+      description: 'Open one overall card for the original tracked task after the user approves its plan and the host verifies its saved handoff. ' +
+        'Use the exact device, primary Thread, plan revision and digest. Keep this card across stages. Native controls stay in their original Turn or request flow. ' +
+        'This card displays the host’s scoped report and starts no work. For the initial display, pass displayLanguage only when the conversation language is known. ' +
+        'User language selection takes priority. Use text if the host cannot render the card. ' + cardLanguage,
+      inputSchema: inputSchema.extend(cardPresentation), annotations, _meta: { ui: { resourceUri } }
+    }, async ({ displayLanguage, ...scope }) => {
+      const result = await readTaskProgress(scope);
+      return { ...envelope({ ...result, ...(displayLanguage && { displayLanguage }) }), ...(result.state !== 'ready' && { isError: true }) };
+    });
+    mcp.registerTool('codex_task_progress_read', {
+      description: 'Read the original task card plan on the same device and primary Thread without opening a card or starting work. ' +
+        'Use the original plan revision and digest. Treat the overall report as host evidence. Resolve a changed plan or unknown operation in the original conversation.',
+      inputSchema, annotations, _meta: { ui: { visibility: ['model', 'app'] } }
+    }, async scope => envelope(await readTaskProgress(scope)));
   }
   const exposedTools = [...tools, turnStartTool(progressHtml, taskRegistry), ...(deviceRouting ? [reportLookupTool] : [])];
   if (admissionsHtml && deviceRouting) {
@@ -300,10 +349,10 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
       }));
     }
     const scope = { epoch: id, expectedDeviceId: deviceIdentifier };
-    const wrap = handler => async ({ epoch, expectedDeviceId, request }) => {
+    const wrap = handler => async ({ epoch, expectedDeviceId, request, displayLanguage }) => {
       try {
         checkDevice(expectedDeviceId);
-        return envelope({ ...await handler(epoch, request), epoch, deviceId: expectedDeviceId });
+        return envelope({ ...await handler(epoch, request), epoch, deviceId: expectedDeviceId, ...(displayLanguage && { displayLanguage }) });
       } catch (cause) {
         return { ...envelope({ state: 'error', error: { code: cause instanceof BridgeRequestError ? cause.code : 'requestRejected',
           message: cause instanceof BridgeRequestError ? cause.message : 'Thread resource request failed' } }), isError: true };
@@ -311,8 +360,8 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
     };
     const list = async (epoch, params) => (await bridge.query({ method: 'bridge/thread_admissions', expectedEpoch: epoch, params })).result;
     mcp.registerTool('codex_thread_admissions_card', {
-      description: 'Open the local Thread resource list on explicit request to view or manage it. Pass the exact device and epoch. For ordinary counts, use a scoped read and text. Viewing changes no admissions.',
-      inputSchema: z.strictObject(scope), annotations: { readOnlyHint: true }, _meta: { ui: { resourceUri } }
+      description: 'Open the local Thread resource list on explicit request to view or manage it. Pass the exact device and epoch. For ordinary counts, use a scoped read and text. Viewing changes no admissions. ' + cardLanguage,
+      inputSchema: z.strictObject({ ...scope, ...cardPresentation }), annotations: { readOnlyHint: true }, _meta: { ui: { resourceUri } }
     }, wrap(epoch => list(epoch, {})));
     mcp.registerTool('codex_thread_resources', {
       description: 'List scoped admissions or manage a fixed release preview. Confirm once after explaining the selection and its effects on other Chats. Release preserves history, task bindings and files. Send one index at a time. Stop further sends on request and inspect the outstanding item. Once the fixed release preview is terminal and any outstanding receipt has been checked, call close on that original preview to free its execution slot. After a timeout inspect the original preview before continuing. If the card is unavailable, present the same preview, confirmation and receipts in text.',
@@ -366,6 +415,8 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
     ? groupProgressResource(upgraded, progressHtml, maxProgressPanels)
       .replace('const progressVersion = 16;', 'const progressVersion = 18;')
       .replace('const namedProgress = false;', 'const namedProgress = true;') : undefined;
+  const statefulProgress = latestProgress?.includes('const widgetDisplayState = false;') &&
+    latestProgress.replace('const widgetDisplayState = false;', 'const widgetDisplayState = true;');
   const additionalProgressTurn = z.strictObject({ ...progressOpenFields,
     expectedDeviceId: deviceIdentifier, expectedAdmissionGeneration: id, ...(latestProgress && { title: progressTitle }) });
   if (progressHtml) {
@@ -405,6 +456,9 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
     if (latestProgress) mcp.registerResource('codex-progress-card-v18', progressV18, { mimeType: appMimeType }, async () => ({
       contents: [{ uri: progressV18, mimeType: appMimeType, text: latestProgress }]
     }));
+    if (statefulProgress) mcp.registerResource('codex-progress-card-v19', progressV19, { mimeType: appMimeType }, async () => ({
+      contents: [{ uri: progressV19, mimeType: appMimeType, text: statefulProgress }]
+    }));
     mcp.registerTool('codex_progress_report', {
       description: 'Progress app only. Arm with the original offer and signed position. A recovery-capable card can renew or recover its registration on arm. Claim with attemptId, lease and a fresh signed position, or request manual permission with the original terminal state and fresh signed position. A recovery-capable mount can check its exact known grant with verifyGrant before an interrupted first send. ' +
         'Manual and automatic sends share one permission. Only the original mount may request manual permission again after an explicit host refusal. Never replay or use for native actions.',
@@ -438,11 +492,11 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
         (latestProgress ? 'Optional additionalTurns accepts one to three fully scoped Turns on distinct Threads on the same device and epoch. Give each panel its own title and admission. Request autoReport independently when eligible. diagnostics: true is only for an explicitly requested local diagnostic. ' :
           grouped ? 'Optional additionalTurns accepts exactly one fully scoped Turn on another Thread with the same device and epoch. Both panels require an explicit admission and may request autoReport independently. ' : '') +
         stepEvidence + ' Refresh an existing card with codex_progress_read. Request autoReport only for an eligible authorized running panel when the user’s preferences permit. Never request it for history. ' +
-        'An eligible opening returns reportTaskNumber with report.ref in each panel’s tool result. Neither proves registration, delivery or authorization to disclose. Reuse the original scoped text check if the card or messaging is unavailable.',
-        z.strictObject({ ...progressOpenFields,
+        'An eligible opening returns reportTaskNumber with report.ref in each panel’s tool result. Neither proves registration, delivery or authorization to disclose. Reuse the original scoped text check if the card or messaging is unavailable. ' + cardLanguage,
+        z.strictObject({ ...progressOpenFields, ...cardPresentation,
           ...(latestProgress && { title: progressTitle, diagnostics: z.literal(true).optional() }),
           ...(grouped && { additionalTurns: z.array(additionalProgressTurn).min(1).max(latestProgress ? maxProgressPanels - 1 : 1).optional() }) },
-          { error: 'Invalid progress fields' }), { ui: { resourceUri: latestProgress ? progressV18 : pairedProgress ? progressV17 : progressV16 } }],
+          { error: 'Invalid progress fields' }), { ui: { resourceUri: statefulProgress ? progressV19 : latestProgress ? progressV18 : pairedProgress ? progressV17 : progressV16 } }],
       ['codex_progress_read', 'progress', true,
         'Read a bounded snapshot for the exact native Turn without opening a card or dispatching work. ' + turnTiming + ' ' +
         (latestProgress ? 'For a v18 group notice verify each original reportCheck. Never use single-notice lookup for a group. ' : '') +
@@ -481,8 +535,8 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
   }
   if (questionUi) {
     exposedTools.push(
-      ['codex_interaction_card', 'userInputCard', true, 'Open the selected actionable native question using its exact request and Turn scope. Never request or disclose credentials in native questions or text fallback.',
-        z.object(questionScope).strict(), { ui: { resourceUri: questionResource } }],
+      ['codex_interaction_card', 'userInputCard', true, 'Open the selected actionable native question using its exact request and Turn scope. Never request or disclose credentials in native questions or text fallback. ' + cardLanguage,
+        z.object({ ...questionScope, ...cardPresentation }).strict(), { ui: { resourceUri: questionResource } }],
       ['codex_interaction_read', 'userInputRead', true, 'Read the current question or its retained reply status using the original scope.',
         z.object(questionScope).strict(), { ui: { visibility: ['app'] } }],
       ['codex_interaction_answer', 'userInputAnswer', false, 'Submit the answers selected by the user for this native question.',
@@ -493,8 +547,8 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
   if (bridge.browserApprovals) {
     exposedTools.push(
       ['codex_approval_card', 'browserApprovalCard', true,
-        'Open the existing card for one verified pending native approval or supported MCP elicitation. Match the original Connector, Thread, Turn and request handle from codex_thread_events. Review the available actions. Allow requires independent local confirmation.',
-        z.object(approvalScope).strict(), { ui: { resourceUri: approvalUi } }],
+        'Open the existing card for one verified pending native approval or supported MCP elicitation. Match the original Connector, Thread, Turn and request handle from codex_thread_events. Review the available actions. Allow requires independent local confirmation. ' + cardLanguage,
+        z.object({ ...approvalScope, ...cardPresentation }).strict(), { ui: { resourceUri: approvalUi } }],
       ['codex_approval_read', 'browserApprovalCard', true,
         'Read a bounded preview or status for the existing approval card.',
         z.object(approvalScope).strict(), { ui: { visibility: ['app'] } }],
@@ -544,9 +598,10 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
     return panel;
   }
 
-  function progressOpening(panels, diagnostics) {
+  function progressOpening(panels, diagnostics, displayLanguage) {
     const [primary, ...additional] = panels;
-    const facts = { ...primary.facts, ...(additional.length && { additionalTurns: additional.map(panel => panel.facts) }) };
+    const facts = { ...primary.facts, ...(additional.length && { additionalTurns: additional.map(panel => panel.facts) }),
+      ...(displayLanguage && { displayLanguage }) };
     const offers = panels.map(panel => panel.offer ?? null);
     const hasOffer = offers.some(Boolean);
     // Keep the original metadata for one and two panels. The v18 list is positional
@@ -557,9 +612,14 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
         ...(offers[0] && { 'codexBridge/reportOffer': offers[0] }),
         ...(offers[1] && { 'codexBridge/additionalReportOffer': offers[1] })
       }),
-      ...(diagnostics && { 'codexBridge/progressDiagnostics': true })
+      ...(diagnostics && { 'codexBridge/progressDiagnostics': true }),
+      ...(statefulProgress && { 'codexBridge/displayPanels': panels.map(() => randomUUID()) })
     };
     const reply = { ...envelope(facts), ...(Object.keys(meta).length && { _meta: meta }) };
+    if (statefulProgress && Buffer.byteLength(JSON.stringify(reply)) > progressOpeningBytes) {
+      delete meta['codexBridge/displayPanels'];
+      if (!Object.keys(meta).length) delete reply._meta;
+    }
     if (latestProgress && Buffer.byteLength(JSON.stringify(reply)) > progressOpeningBytes) {
       throw new BridgeRequestError('Progress opening exceeds the reply budget. Use scoped text checks.', 'requestRejected');
     }
@@ -572,10 +632,10 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
       annotations: { readOnlyHint, destructiveHint: !readOnlyHint, idempotentHint: readOnlyHint, openWorldHint: !readOnlyHint } }, async args => {
       try {
         if (method === 'progress') {
-          const { additionalTurns, diagnostics, ...original } = args;
+          const { additionalTurns, diagnostics, displayLanguage, ...original } = args;
           const isCard = name === 'codex_progress_card';
           if (!isCard) return envelope((await progressSnapshot(original, false)).facts);
-          if (!additionalTurns) return progressOpening([await openProgressPanel(original)], diagnostics);
+          if (!additionalTurns) return progressOpening([await openProgressPanel(original)], diagnostics, displayLanguage);
           const turns = [original, ...additionalTurns];
           const tasks = turns.filter(turn => turn.task).map(({ task }) => JSON.stringify([task.projectId, task.taskKey]));
           if (!original.expectedDeviceId || turns.some(turn => !turn.expectedAdmissionGeneration ||
@@ -593,9 +653,9 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
             }
             return panel;
           }));
-          return progressOpening(panels, diagnostics);
+          return progressOpening(panels, diagnostics, displayLanguage);
         }
-        const { expectedDeviceId, ...request } = args;
+        const { expectedDeviceId, displayLanguage, ...request } = args;
         if (nativeMethod) request.method = nativeMethod;
         if (method === 'query' && request.method === reportLookupMethod) {
           return envelope(await bridge.query(request, { reportLookup: {
@@ -629,7 +689,7 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
             turnId: result.pageRequest.scope.turnId });
           if (cards.length) result = { ...result, cards };
         }
-        return envelope(result);
+        return envelope(displayLanguage ? { ...result, displayLanguage } : result);
       } catch (e) { return rejected(e); }
     });
   }
@@ -654,22 +714,77 @@ export async function startMcp({ bridge, capture = () => ({ bridge }), token, po
   if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{32,128}$/.test(token)) throw new Error('Independent random loopback token required');
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('Invalid port');
   let active = 0;
+  const planSessions = new Map();
+  const plansEnabled = !makeServer && typeof taskRegistry?.withPlanBinding === 'function' && deviceRouting &&
+    progressHtml?.includes('const taskPlanMode = false;');
+  function closePlan(id) {
+    const entry = planSessions.get(id);
+    if (!entry) return;
+    planSessions.delete(id);
+    clearTimeout(entry.timer);
+    entry.session.onClose?.();
+    void entry.server.close().catch(() => {});
+  }
   const http = createServer(async (req, res) => {
-    if (req.url !== '/mcp') return void res.writeHead(404).end();
+    const plans = req.url === '/mcp/plan' && plansEnabled;
+    if (req.url !== '/mcp' && !plans) return void res.writeHead(404).end();
     const localPort = req.socket.localPort;
     const host = localPort === 80 ? '127.0.0.1' : `127.0.0.1:${localPort}`;
     if (req.headers.host !== host || (req.headers.origin !== undefined && req.headers.origin !== `http://${host}`)) {
       return void res.writeHead(403).end();
     }
     if (!authorized(req.headers['x-codex-bridge-token'], token)) return void res.writeHead(401).end();
-    if (req.method !== 'POST') return void res.writeHead(405, { Allow: 'POST' }).end();
-    if (!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] ?? '')) return void res.writeHead(415).end();
+    if (req.method !== 'POST' && !(plans && req.method === 'DELETE')) {
+      return void res.writeHead(405, { Allow: plans ? 'POST, DELETE' : 'POST' }).end();
+    }
+    if (req.method === 'POST' && !/^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] ?? '')) {
+      return void res.writeHead(415).end();
+    }
     if (Number(req.headers['content-length']) > 256 * 1024) return void res.writeHead(413).end();
     if (active >= 32) return void res.writeHead(503).end();
     active++;
     let mcp;
     res.once('close', () => { active--; if (mcp) void mcp.close().catch(() => {}); });
     try {
+      if (plans) {
+        const id = req.headers['mcp-session-id'];
+        if (id !== undefined) {
+          const entry = planSessions.get(id);
+          if (!entry || entry.session.deadline <= Date.now()) {
+            closePlan(id);
+            return void res.writeHead(404).end();
+          }
+          const parsed = req.method === 'POST' ? await body(req) : undefined;
+          if (res.destroyed || !planSessions.has(id)) return void res.end();
+          res.once('close', () => { if (!res.writableFinished) closePlan(id); });
+          return await entry.transport.handleRequest(req, res, parsed);
+        }
+        if (req.method !== 'POST') return void res.writeHead(400).end();
+        const parsed = await body(req);
+        if (res.destroyed) return;
+        if (parsed?.method !== 'initialize') return void res.writeHead(400).end();
+        if (planSessions.size >= 8) return void res.writeHead(503).end();
+        const { bridge, queryStatus } = capture();
+        const sessionId = randomUUID();
+        const session = { deadline: Date.now() + planSessionMs, matches: id => id === sessionId };
+        const server = buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRegistry, deviceRouting,
+          admissionsHtml, taskHandoffs, undefined, session);
+        const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: () => sessionId,
+          onsessionclosed: closePlan });
+        const timer = setTimeout(() => closePlan(sessionId), planSessionMs);
+        timer.unref();
+        planSessions.set(sessionId, { session, server, transport, timer });
+        res.once('close', () => { if (!res.writableFinished || !transport.sessionId) closePlan(sessionId); });
+        try {
+          await server.connect(transport);
+          if (res.destroyed) return closePlan(sessionId);
+          await transport.handleRequest(req, res, parsed);
+        } catch (error) {
+          closePlan(sessionId);
+          throw error;
+        }
+        return;
+      }
       const generation = makeServer ? null : capture();
       const parsed = await body(req);
       if (res.destroyed) return;
@@ -683,6 +798,7 @@ export async function startMcp({ bridge, capture = () => ({ bridge }), token, po
       else if (!res.destroyed) res.end();
     }
   });
+  http.once('close', () => { for (const id of planSessions.keys()) closePlan(id); });
   http.requestTimeout = 35000;
   http.headersTimeout = 10000;
   await new Promise((resolve, reject) => { http.once('error', reject); http.listen(port, '127.0.0.1', resolve); });

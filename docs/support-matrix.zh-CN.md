@@ -12,7 +12,7 @@
 | 核对位置 | 能确认什么 |
 | --- | --- |
 | [npm 发行包](https://www.npmjs.com/package/@devcodex/codex-bridge) | 用 `npm view @devcodex/codex-bridge dist-tags.latest` 核对发布渠道。在 Windows 或 Ubuntu 上使用历史版本 1.1.2 时，若选定的文件不存在，`config edit` 会在打开编辑器前写入启用 `danger-full-access` 的高级模板。即使退出时不保存，文件也会保留。首次只读检查先跳过编辑，或先新建只包含 `{}` 的文件。保留已有配置。 |
-| [源码清单](../package.json)和[变更说明](../CHANGELOG.md#127) | 当前源码首次编辑缺失的配置时创建 `{}`，包含重启归属检查、全局 CLI 更新和 macOS 预览。是否已发布需要分别核对 npm、[标签](https://github.com/devcodex-labs/codex-bridge/tags)和 [GitHub Releases](https://github.com/devcodex-labs/codex-bridge/releases)。 |
+| [源码清单](../package.json)和[变更说明](../CHANGELOG.md#128) | 当前源码首次编辑缺失的配置时创建 `{}`，包含重启归属检查、全局 CLI 更新和 macOS 预览。是否已发布需要分别核对 npm、[标签](https://github.com/devcodex-labs/codex-bridge/tags)和 [GitHub Releases](https://github.com/devcodex-labs/codex-bridge/releases)。 |
 | 已安装的 CLI 和运行实例 | `codex-bridge --version` 显示安装包版本。用原启动入口检查 `status` 和 `doctor`，再核对 `bridge/status` 返回的设备、连接代次和构建。运行实例可能仍使用此前的构建。另行核对工具权限和[只读任务](../README.zh-CN.md#first-task)。 |
 
 [平台和宿主验证](#candidate) · [浏览器任务](#browser) · [升级与恢复](#maintenance) · [历史证据](#history)
@@ -89,7 +89,7 @@ Linux 和 macOS 即使当前是登录自启，也需要能核实手动启动登�
 
 ### CLI 更新
 
-`codex-bridge update`（快捷别名 `--update`）在 1.2.0 引入。`codex-bridge update --check` 只读查询 npm 官方 latest。兼容的安装从 1.2.7 回退时，可用 `codex-bridge update --version 1.2.6` 选择上一版。回退需在本机终端确认。交互启动时可能提示有新版本。
+`codex-bridge update`（快捷别名 `--update`）在 1.2.0 引入。`codex-bridge update --check` 只读查询 npm 官方 latest。兼容的安装从 1.2.8 回退时，可用 `codex-bridge update --version 1.2.7` 选择上一版。回退需在本机终端确认。交互启动时可能提示有新版本。
 
 自动更新会在修改安装前验证目标发行包对当前操作系统、架构和 Node.js 的支持。已核验的历史包只能用于其启动器支持的平台。例如官方 1.1.0 不能作为 macOS 的回退目标。
 
@@ -113,7 +113,7 @@ npm install --global --prefix "YOUR_PREFIX" --ignore-scripts --registry https://
 
 ### 升级或移除已安装的包
 
-确认官方 registry 已提供 1.2.7 后，可在受支持的安装上执行下面的升级步骤。回退到 1.2.6 时，按相同步骤停机和复核，将安装命令换成 `npm install -g @devcodex/codex-bridge@1.2.6` 并使用兼容配置。
+确认官方 registry 已提供 1.2.8 后，可在受支持的安装上执行下面的升级步骤。回退到 1.2.7 时，按相同步骤停机和复核，将安装命令换成 `npm install -g @devcodex/codex-bridge@1.2.7` 并使用兼容配置。
 
 记录当前版本，备份配置，核对各对话中的在途操作。以下默认后台实例命令请逐行执行，已启用自启时才关闭自启。更换安装包前，用原启动器和原配置核实并停止旧实例。旧实例停机未确认或归属不明时，暂停操作并核对状态和日志。升级失败时核对实际版本，恢复已验证的旧包和兼容配置后再启动。
 
@@ -121,7 +121,7 @@ npm install --global --prefix "YOUR_PREFIX" --ignore-scripts --registry https://
 codex-bridge autostart disable
 codex-bridge stop
 codex-bridge status
-npm install -g @devcodex/codex-bridge@1.2.7
+npm install -g @devcodex/codex-bridge@1.2.8
 codex-bridge --version
 codex-bridge start
 codex-bridge doctor

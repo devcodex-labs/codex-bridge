@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+## 1.2.8
+
+### Task progress and handoffs
+
+- Add a read-only task progress card for an approved tracked plan. The same card follows the plan across Turns within its verified task binding. Stage evidence and outstanding work determine the reported status.
+- Scope final-report reservations and delivery records to the approved plan and candidate. Preserve the original reservation for read-only reconciliation when delivery is uncertain.
+- Add an optional `/mcp/plan` connection for compatible clients that can present server-initiated confirmation and retain an MCP session. A confirmed plan binds implementation, independent review, and verification to the approved inputs and candidate. Each stage checks its native result and command receipt before advancing. Final acceptance stays with the user.
+
+### Progress cards and verification
+
+- Open new progress cards with v19. On hosts with per-card widget state, the card restores its selected language and closed panels for scoped manual reads. Earlier card resources remain available.
+- The Ubuntu Test source candidate passed 34 targeted engineering checks. After the Test restart and ChatGPT tool refresh, the connector reported Ready and the expected revision 60 rules digest. This check covered connector tool refresh and status. The optional plan flow still requires separate host verification.
+
 ## 1.2.7
 
 ### Connector tools and migration

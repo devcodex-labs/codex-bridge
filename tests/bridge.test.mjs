@@ -13,6 +13,8 @@ import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { ElicitRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import Ajv from 'ajv';
 import { JsonlReader, NativeConnection, NativeWriteSkipped, idKey as nativeIdKey } from '../src/app-server.mjs';
 import { createBoundary, queryMethods } from '../src/boundary.mjs';
@@ -1078,6 +1080,280 @@ async function fixture(t, { sandbox, approvalPolicy, approvalsReviewer, networkA
 
 const progressPosition = ({ cursor, continuation }) => ({ cursor, continuation });
 
+test('AP-02 carries one real SDK elicitation across the bounded HTTP session before three native fixture stages', async t => {
+  const accepted = { action: 'accept', content: { decision: 'Approve the exact plan' } };
+  for (const mode of ['advance', 'decline', 'cancel', 'forged', 'unsupported', 'binding', 'scope', 'expiry',
+    'revoke', 'pendingReceipt', 'lateCancel', 'lostAfterCancel', 'failed', 'wrongInput', 'unknown',
+    'reviewFail', 'reviewMissing', 'reviewMismatch', 'reviewAmbiguous', 'candidateChanged', 'candidateAtDispatch',
+    'candidateLink', 'verifierChange', 'taskChanged']) {
+    await t.test(mode, async t => {
+      const deviceId = 'd'.repeat(64), epoch = randomUUID(), token = 'isolated-task-plan-fixture-token-1234';
+      const { bridge, connection, a, b, start } = await fixture(t, { deviceId, epoch, sandbox: 'workspace-write',
+        ...(['pendingReceipt', 'lateCancel', 'lostAfterCancel'].includes(mode) && { waitMs: 30 }) });
+      connection.makeId = randomUUID;
+      const threadIds = await Promise.all(['writer', 'reviewer', 'verifier'].map(() => start(a)));
+      const home = await mkdtemp(join(tmpdir(), 'bridge-plan-bindings-'));
+      t.after(() => rm(home, { recursive: true, force: true }));
+      const registry = createTaskRegistry({ dataRoot: home, directory: bridge.boundary.directory,
+        sanitize: bridge.sanitize, deviceId });
+      const task = { projectId: 'fixture', taskKey: 'one-plan', cwd: a };
+      assert.equal((await registry({ ...task, action: 'bind', expectedEpoch: epoch, threadId: threadIds[0],
+        relatedThreadIds: threadIds.slice(1) }, scope => bridge.assertTaskRegistryAdmission(scope))).state, 'bound');
+      let unrelated;
+      if (mode === 'advance') {
+        unrelated = { projectId: 'fixture', taskKey: 'ordinary', cwd: b, threadId: await start(b) };
+        assert.equal((await registry({ ...unrelated, action: 'bind', expectedEpoch: epoch },
+          scope => bridge.assertTaskRegistryAdmission(scope))).state, 'bound');
+      }
+      const { result: { items: admissions } } = await bridge.query({ method: 'bridge/thread_admissions', expectedEpoch: epoch });
+      const stages = ['writer', 'reviewer', 'verifier'].map((role, index) => ({
+        role, threadId: threadIds[index], admission: admissions.find(row => row.threadId === threadIds[index]).generation,
+        input: 'Exact fixture input for ' + role, command: 'fixture gate for ' + role
+      }));
+      const candidate = join(a, 'candidate.txt');
+      await writeFile(candidate, 'Approved output scope');
+      const progressHtml = await readFile(new URL('../src/progress.html', import.meta.url), 'utf8');
+      const http = await startMcp({ bridge, token, port: 0, progressHtml, taskRegistry: registry,
+        deviceRouting: { deviceId, sanitize: bridge.sanitize, directory: bridge.boundary.directory, defaultCwd: a } });
+      t.after(() => { http.close(); http.closeAllConnections(); });
+      if (mode === 'advance') {
+        const refused = await fetch('http://127.0.0.1:' + http.address().port + '/mcp/plan', { method: 'POST' });
+        assert.equal(refused.status, 401);
+      }
+      const connect = async (path, capability) => {
+        const client = new Client({ name: 'fixture-client', version: '1' },
+          capability ? { capabilities: { elicitation: { form: {} } } } : {});
+        const transport = new StreamableHTTPClientTransport(new URL(path, 'http://127.0.0.1:' + http.address().port),
+          { requestInit: { headers: { 'x-codex-bridge-token': token } } });
+        t.after(() => client.close());
+        await client.connect(transport);
+        return client;
+      };
+      const client = await connect('/mcp/plan', mode !== 'unsupported');
+      const starts = () => connection.history.filter(row => row.method === 'turn/start');
+      let respond, prompt;
+      const prompted = new Promise(resolve => { prompt = resolve; });
+      if (mode !== 'unsupported') client.setRequestHandler(ElicitRequestSchema,
+        request => { prompt(request.params); return new Promise(resolve => { respond = resolve; }); });
+      const input = { ...task, deviceId, epoch, bindingRevision: 1, stages, candidatePaths: ['candidate.txt'],
+        ...(mode === 'expiry' && { deadline: Date.now() - 1 }),
+        ...(mode === 'scope' && { cwd: b }) };
+      const opening = await client.callTool({ name: 'codex_task_plan_card', arguments: input });
+      if (['unsupported', 'expiry', 'scope'].includes(mode)) {
+        assert.equal(opening.structuredContent.state, mode === 'unsupported' ? 'confirmationUnavailable' : 'scopeChanged');
+        assert.equal(starts().length, 0);
+        return;
+      }
+      assert.equal(opening.structuredContent.state, 'prepared');
+      if (mode === 'advance') {
+        assert.equal((await client.callTool({ name: 'codex_task_plan_card',
+          arguments: { ...input, candidatePaths: ['../outside'] } })).isError, true);
+      }
+      assert.equal(opening.structuredContent.planId, undefined);
+      const identity = { planId: opening._meta['codexBridge/taskPlanId'], digest: opening.structuredContent.digest };
+      const action = (operation, revision, args = {}) => client.callTool({ name: 'codex_task_plan_action',
+        arguments: { ...identity, operation, revision, ...args } });
+      const state = async () => (await client.callTool({ name: 'codex_task_plan_read', arguments: identity })).structuredContent;
+      assert.equal((await action('advance', 0)).structuredContent.state, 'prepared');
+      assert.equal((await action('confirm', 0, { digest: '0'.repeat(64) })).structuredContent.state, 'planUnavailable');
+      assert.equal((await action('advance', 0, { approved: true })).isError, true);
+      const confirm = action('confirm', 0);
+      const offered = await prompted;
+      assert.ok(offered.message.includes(identity.digest));
+      assert.ok(stages.every(stage => offered.message.includes(stage.input) && offered.message.includes(stage.command)));
+      assert.equal((await action('advance', 1)).structuredContent.state, 'confirming');
+      assert.equal(starts().length, 0);
+      if (mode === 'binding') {
+        assert.equal((await registry({ ...task, action: 'archive', threadId: threadIds[0], expectedRevision: 1 })).state, 'archived');
+      }
+      respond(mode === 'decline' ? { action: 'decline' } : mode === 'cancel' ? { action: 'cancel' }
+        : mode === 'forged' ? { action: 'accept' } : accepted);
+      const confirmed = (await confirm).structuredContent;
+      const outcomes = { decline: 'declined', cancel: 'cancelled', forged: 'cancelled', binding: 'scopeChanged' };
+      assert.equal(confirmed.state, outcomes[mode] ?? 'approved');
+      if (outcomes[mode]) {
+        assert.equal((await action('advance', confirmed.revision)).structuredContent.state, outcomes[mode]);
+        assert.equal((await action('confirm', confirmed.revision)).structuredContent.state, outcomes[mode]);
+        assert.equal(starts().length, 0);
+        return;
+      }
+      if (mode === 'advance') {
+        const other = await connect('/mcp/plan', false);
+        assert.equal((await other.callTool({ name: 'codex_task_plan_read', arguments: identity })).structuredContent.state, 'planUnavailable');
+        const legacy = await connect('/mcp', false);
+        assert.equal((await legacy.listTools()).tools.some(tool => tool.name.startsWith('codex_task_plan_')), false);
+        assert.equal((await client.readResource({ uri: 'ui://codex-bridge/task-plan-v1.html' })).contents[0].text
+          .includes('const taskPlanMode = true;'), true);
+      }
+      if (mode === 'revoke') {
+        const request = connection.request.bind(connection);
+        let continueMetadata, metadataRequested;
+        const observed = new Promise(resolve => { metadataRequested = resolve; });
+        t.mock.method(connection, 'request', (method, params, ...rest) => {
+          const result = request(method, params, ...rest);
+          if (method !== 'thread/read' || params.threadId !== stages[0].threadId) return result;
+          return { ...result, promise: result.promise.then(metadata => new Promise(resolve => {
+            continueMetadata = () => resolve(metadata);
+            metadataRequested();
+          })) };
+        });
+        const run = action('advance', confirmed.revision);
+        await observed;
+        assert.equal((await action('cancel', confirmed.revision)).structuredContent.state, 'cancelled');
+        continueMetadata();
+        assert.equal((await run).structuredContent.state, 'cancelled');
+        assert.equal(starts().length, 0);
+        return;
+      }
+      let replyToPending;
+      if (['pendingReceipt', 'lateCancel', 'lostAfterCancel'].includes(mode)) {
+        const request = connection.request.bind(connection);
+        t.mock.method(connection, 'request', (method, params, ...rest) => {
+          const result = request(method, params, ...rest);
+          if (method !== 'turn/start' || params.threadId !== stages[0].threadId) return result;
+          return { ...result, promise: result.promise.then(reply => new Promise(resolve => {
+            replyToPending = () => resolve(reply);
+          })) };
+        });
+      }
+      connection.malformedTurn = mode === 'unknown';
+      await Promise.all([action('advance', confirmed.revision), action('advance', confirmed.revision)]);
+      assert.equal(starts().length, 1);
+      let view = await state();
+      if (['pendingReceipt', 'lateCancel', 'lostAfterCancel'].includes(mode)) {
+        assert.equal(view.state, 'acceptancePending');
+        assert.ok(view.stages[0].rpcId);
+        if (mode !== 'pendingReceipt') {
+          const { rpcId } = view.stages[0];
+          const cancelled = (await action('cancel', view.revision)).structuredContent;
+          assert.equal(cancelled.state, 'cancelled');
+          if (mode === 'lostAfterCancel') {
+            t.mock.method(bridge, 'receive', async () => { throw Error('Receipt unavailable'); });
+          }
+          replyToPending();
+          view = await state();
+          assert.equal(view.state, 'cancelled');
+          assert.equal(view.revision, cancelled.revision);
+          assert.equal(view.stages[0].rpcId, rpcId);
+          assert.equal(view.stages[0].receiptState, mode === 'lateCancel' ? 'accepted' : 'unknown');
+          assert.equal(!!view.stages[0].turnId, mode === 'lateCancel');
+          assert.equal((await action('advance', view.revision)).structuredContent.state, 'cancelled');
+          assert.equal(starts().length, 1);
+          return;
+        }
+        replyToPending();
+        view = (await action('advance', view.revision)).structuredContent;
+        assert.equal(view.state, 'running');
+        assert.equal(starts().length, 1);
+      }
+      if (mode === 'unknown') {
+        assert.equal(view.state, 'unknown');
+        assert.ok(view.stages[0].rpcId);
+        await action('advance', view.revision);
+        assert.equal(starts().length, 1);
+        return;
+      }
+      assert.equal(view.state, 'running');
+      if (mode === 'advance') {
+        const { threadId, turnId } = view.stages[0];
+        const waiting = nativeRequest(91, threadId, turnId);
+        waiting.params.cwd = a;
+        connection.emit('request', waiting);
+        await new Promise(resolve => setImmediate(resolve));
+        view = (await action('advance', view.revision)).structuredContent;
+        assert.equal(view.state, 'pendingInteraction');
+        assert.equal(starts().length, 1);
+        connection.emit('notification', { method: 'serverRequest/resolved', params: { threadId, requestId: waiting.id } });
+      }
+      for (let index = 0; index < stages.length; index++) {
+        const stage = stages[index], turnId = view.stages[index].turnId;
+        const nativeInput = starts()[index].p.input;
+        if (index === 0) assert.deepEqual(nativeInput, [{ type: 'text', text: stage.input }]);
+        else {
+          assert.ok(nativeInput[0].text.startsWith(stage.input + '\n\n'));
+          assert.ok(nativeInput[0].text.includes(view.candidateDigest));
+        }
+        assert.equal(starts()[index].p.threadId, stage.threadId);
+        assert.equal(starts()[index].p.sandboxPolicy.type, index === 1 ? 'readOnly' : 'workspaceWrite');
+        assert.equal(starts()[index].p.approvalPolicy, index === 1 ? 'never' : 'on-request');
+        const thread = connection.threads.get(stage.threadId);
+        const items = [
+          { type: 'userMessage', id: 'input', content: mode === 'wrongInput' ? [{ type: 'text', text: 'Changed input' }] : nativeInput },
+          { type: 'commandExecution', id: 'gate', command: stage.command, cwd: a, status: 'completed', exitCode: mode === 'failed' ? 1 : 0 }
+        ];
+        if (index === 1 && mode !== 'reviewMissing') {
+          const verdict = mode === 'reviewFail' ? 'fail' : 'pass';
+          const candidateDigest = mode === 'reviewMismatch' ? '0'.repeat(64) : view.candidateDigest;
+          items.push({ type: 'agentMessage', id: 'verdict', phase: 'final_answer', text: JSON.stringify({ verdict, candidateDigest }) });
+          if (mode === 'reviewAmbiguous') items.push({ ...items.at(-1), id: 'second-verdict' });
+        }
+        thread.turns = [{ id: turnId, status: 'completed', items }];
+        connection.complete(stage.threadId, turnId);
+        assert.equal((await state()).state, view.state);
+        assert.equal(starts().length, index + 1);
+        if (mode === 'candidateLink' && index === 0) {
+          await unlink(candidate);
+          await writeFile(join(b, 'outside.txt'), 'Out of scope');
+          await symlink(join(b, 'outside.txt'), candidate);
+        }
+        if (mode === 'candidateChanged' && index === 1) {
+          await writeFile(candidate, 'Changed while in review');
+          await writeFile(candidate, 'Approved output scope');
+        }
+        if (mode === 'verifierChange' && index === 2) await writeFile(candidate, 'Changed during verification');
+        if (mode === 'taskChanged' && index === 1) {
+          assert.equal((await registry({ ...task, action: 'update', threadId: stages[0].threadId, expectedRevision: 1,
+            status: 'active' })).state, 'updated');
+        }
+        if (mode === 'candidateAtDispatch' && index === 1) {
+          const request = connection.request.bind(connection);
+          t.mock.method(connection, 'request', (method, params, ...rest) => {
+            const result = request(method, params, ...rest);
+            if (method !== 'thread/read' || params.threadId !== stages[2].threadId) return result;
+            return { ...result, promise: result.promise.then(async metadata => {
+              await writeFile(candidate, 'Changed in the verifier dispatch window');
+              return metadata;
+            }) };
+          });
+        }
+        if (unrelated && index === 0) {
+          const request = connection.request.bind(connection);
+          let releaseRead, notifyRead;
+          const readBegan = new Promise(resolve => { notifyRead = resolve; });
+          const held = t.mock.method(connection, 'request', (method, params, ...rest) => {
+            const result = request(method, params, ...rest);
+            if (method !== 'thread/turns/list' || params.threadId !== stage.threadId) return result;
+            return { ...result, promise: result.promise.then(metadata => new Promise(resolve => {
+              releaseRead = () => resolve(metadata);
+              notifyRead();
+            })) };
+          });
+          const advancing = action('advance', view.revision);
+          await readBegan;
+          try {
+            const update = await registry({ ...unrelated, action: 'update', expectedRevision: 1, status: 'active' });
+            assert.equal(update.state, 'updated');
+          } finally { releaseRead(); held.mock.restore(); }
+          view = (await advancing).structuredContent;
+        } else view = (await action('advance', view.revision)).structuredContent;
+        const stopAfterWriter = { failed: 'failed', wrongInput: 'unverified', candidateLink: 'candidateUnverified' };
+        const stopAfterReviewer = { reviewFail: 'reviewRejected', reviewMissing: 'reviewUnverified', reviewMismatch: 'reviewUnverified',
+          reviewAmbiguous: 'reviewUnverified', candidateChanged: 'candidateChanged', candidateAtDispatch: 'candidateChanged', taskChanged: 'scopeChanged' };
+        const stopped = index === 0 ? stopAfterWriter[mode] : index === 1 ? stopAfterReviewer[mode] :
+          mode === 'verifierChange' ? 'candidateChanged' : undefined;
+        assert.equal(view.state, stopped ?? (index === 2 ? 'completed' : 'running'));
+        if (stopped) {
+          assert.equal((await action('advance', view.revision)).structuredContent.state, stopped);
+          assert.equal(starts().length, index + 1);
+          return;
+        }
+      }
+      await action('advance', view.revision);
+      assert.equal(starts().length, 3);
+    });
+  }
+});
+
 test('Native App Server proxy preserves local shell exclusions and remains private to the Bridge', async t => {
   const nativeProtocol = {
     ...protocol,
@@ -1423,7 +1699,7 @@ test('collaboration rules are a scoped local SDK read with the full initializati
     assert.match(guidance, /present invalid or unverified block never qualifies as absent.*existing manual identification path.*Never use codex_report_lookup or reportCheck for this exception/);
     assert.match(guidance, /can send inspectHistory from the original panel.*without a successful progress read or a send permit.*Verify provenance first, then original native acceptance and historical task ownership.*current access and disclosure authorization.*cannot establish original ownership on their own/);
     assert.match(guidance, /For a number-bearing automatic notice.*Require a matching claimed result before reading results/);
-    assert.match(guidance, /An explicit inspectResult click on v17 or v18.*without a send permit/);
+    assert.match(guidance, /An explicit inspectResult click on v17, v18 or v19.*without a send permit/);
     assert.match(guidance, /legacy manual result request.*both blocks of the same message.*existing send permission/);
     assert.match(guidance, /codex_report_lookup only for the verified numbered widget notice.*disclosure authorization.*Omit method on codex_report_lookup/);
     assert.match(guidance, /Keep dedicated device, model, native question, approval and local confirmation flows/);
@@ -1447,9 +1723,9 @@ test('collaboration rules are a scoped local SDK read with the full initializati
   assert.equal(instructions.match(/Before ending each reply,/g)?.length, 1);
   assert.equal(reply.structuredContent.result.rules.match(/Before ending each reply,/g)?.length, 1);
   assert.equal(instructions.split('\n\n').length, 41);
-  assert.equal(Buffer.byteLength(instructions, 'utf8'), 70106);
-  assert.equal(digest, '0dbd0e5531dbf5ae12f4f6e20de4129ad5d523fb7b52e0bde4afbe96f599a8b3');
-  const expected = { epoch: before.epoch, state: 'ok', result: { revision: '55', digest, rules: instructions } };
+  assert.equal(Buffer.byteLength(instructions, 'utf8'), 74992);
+  assert.equal(digest, 'e4acab4b73e92f11f67fea602ab4fd57aa6262bc3c160ec6bfdd91b935d2584e');
+  const expected = { epoch: before.epoch, state: 'ok', result: { revision: '60', digest, rules: instructions } };
   assert.deepEqual(reply.structuredContent, expected);
   assert.deepEqual(JSON.parse(reply.content[0].text), expected);
   assert.deepEqual((await query({ ...scope, params: {} })).structuredContent, expected);
@@ -1613,7 +1889,8 @@ test('full MCP discovery retains tools and advertises the current progress and a
   const bridge = { browserApprovals: true, protocol: { supportsUserInput: true }, userInputCard() {} };
   const progressHtml = await readFile(new URL('../src/progress.html', import.meta.url), 'utf8');
   const server = buildMcp(bridge, undefined, '<title>Approval</title>', progressHtml,
-    () => {}, { deviceId: 'a'.repeat(64) }, '<title>Threads</title>', { discover() {}, read() {}, save() {} });
+    () => {}, { deviceId: 'a'.repeat(64) }, '<title>Threads</title>',
+    { discover() {}, read() {}, save() {}, taskProgress() {} });
   const client = new Client({ name: 'progress-discovery', version: '1' });
   const [left, right] = InMemoryTransport.createLinkedPair();
   await server.connect(right);
@@ -1623,7 +1900,7 @@ test('full MCP discovery retains tools and advertises the current progress and a
   assert.deepEqual(tools.map(tool => tool.name).sort(), [
     'runtime_query', 'thread_query', 'report_lookup', 'thread_lifecycle', 'turn_start', 'turn_control',
     'rpc_receipt', 'thread_events', 'respond', 'device_probe', 'device_select', 'task_registry', 'handoff_read', 'handoff_save',
-    'thread_admissions_card', 'thread_resources', 'progress_card', 'progress_read', 'progress_report',
+    'thread_admissions_card', 'thread_resources', 'progress_card', 'progress_read', 'progress_report', 'task_progress_card', 'task_progress_read',
     'approval_card', 'approval_read', 'approval_submit', 'interaction_card', 'interaction_read', 'interaction_answer'
   ].map(name => 'codex_' + name).sort());
   const description = name => tools.find(tool => tool.name === name).description;
@@ -1631,6 +1908,9 @@ test('full MCP discovery retains tools and advertises the current progress and a
   for (const text of [client.getInstructions(), ...tools.map(tool => tool.description)]) {
     assert.doesNotMatch(text, /\bcodex_(?:call|query|receive)\b/);
     for (const name of text.match(/\bcodex_[a-z_]+\b/g) ?? []) assert.ok(advertised.has(name), name);
+  }
+  for (const name of ['codex_task_progress_card', 'codex_task_progress_read']) {
+    assert.equal(tools.find(tool => tool.name === name).annotations.readOnlyHint, true);
   }
   assert.match(client.getInstructions().slice(0, 512), /Every verified turn\/start success is async\. Do not wait\./);
   const startTool = tools.find(tool => tool.name === 'codex_turn_start');
@@ -1667,8 +1947,8 @@ test('full MCP discovery retains tools and advertises the current progress and a
   assert.deepEqual(resources.map(resource => resource.uri).sort(),
     ['approval-v4', 'approval-v5', 'approval-v6', 'approval-v7', 'approval-v8', 'progress', 'progress-v2', 'progress-v3', 'progress-v4',
       'progress-v5', 'progress-v6', 'progress-v7', 'progress-v8', 'progress-v9', 'progress-v10', 'progress-v11', 'progress-v12',
-      'progress-v13', 'progress-v14', 'progress-v15', 'progress-v16', 'progress-v17', 'progress-v18',
-      'thread-admissions', 'thread-admissions-v2', 'thread-admissions-v3', 'thread-admissions-v4']
+      'progress-v13', 'progress-v14', 'progress-v15', 'progress-v16', 'progress-v17', 'progress-v18', 'progress-v19',
+      'thread-admissions', 'thread-admissions-v2', 'thread-admissions-v3', 'thread-admissions-v4', 'task-progress-v1']
       .map(name => 'ui://codex-bridge/' + name + '.html').sort());
   const appOnly = tools.filter(tool => tool._meta?.ui?.visibility?.join() === 'app');
   assert.deepEqual(appOnly.map(tool => tool.name).sort(), [
@@ -3697,8 +3977,9 @@ test('V36 progress opening keeps one to four named Turns in order with separate 
   const [first, second, third, fourth] = scopes;
   const { tools } = await client.listTools();
   const card = tools.find(tool => tool.name === 'codex_progress_card');
-  assert.equal(card._meta.ui.resourceUri, 'ui://codex-bridge/progress-v18.html');
+  assert.equal(card._meta.ui.resourceUri, 'ui://codex-bridge/progress-v19.html');
   const accepts = new Ajv({ strict: false }).compile(card.inputSchema);
+  const seenDisplayIds = new Set();
   for (let count = 1; count <= scopes.length; count++) {
     const args = { ...first, ...(count > 1 && { additionalTurns: scopes.slice(1, count) }) };
     assert.equal(accepts(args), true);
@@ -3709,6 +3990,13 @@ test('V36 progress opening keeps one to four named Turns in order with separate 
     assert.deepEqual(rows.map(row => row.scope.turnId), scopes.slice(0, count).map(scope => scope.turnId));
     assert.deepEqual(rows.map(row => row.title), scopes.slice(0, count).map(scope => scope.title));
     assert.equal(new Set(rows.map(row => row.reportTaskNumber)).size, count);
+    const displayPanels = opening._meta['codexBridge/displayPanels'];
+    assert.equal(new Set(displayPanels).size, count);
+    assert.ok(displayPanels.every(id => !opening.content[0].text.includes(id)));
+    for (const id of displayPanels) {
+      assert.equal(seenDisplayIds.has(id), false);
+      seenDisplayIds.add(id);
+    }
     const offers = count <= 2 ? [opening._meta['codexBridge/reportOffer'], opening._meta['codexBridge/additionalReportOffer']]
       .slice(0, count) : opening._meta['codexBridge/reportOffers'];
     assert.deepEqual(offers.map(offer => offer.ref), rows.map(row => row.report.ref));

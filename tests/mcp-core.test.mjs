@@ -11,6 +11,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { TextContentSchema } from '@modelcontextprotocol/sdk/types.js';
 import { buildMcp, startMcp } from '../src/mcp.mjs';
+import { selectDevice } from '../src/device-routing.mjs';
 import { packageFiles, readDeployment } from '../src/deployment.mjs';
 import { progressContinuations, progressEventPageBytes, progressFacts, readProgress, reportOffers, reportTaskNumber, stepSnapshot } from '../src/progress.mjs';
 import { handoffSaveInput } from '../src/task-handoff.mjs';
@@ -18,6 +19,27 @@ import { loadProtocol } from '../src/protocol.mjs';
 import { canonicalJson } from '../src/browser-approval.mjs';
 import Ajv from 'ajv';
 import pkg from '../package.json' with { type: 'json' };
+
+test('S6 07 device selection keeps unavailable candidates distinct from original binding conflicts', () => {
+  const task = { projectId: 'fixture', taskKey: 'original' };
+  const threadId = randomUUID();
+  const ready = { deviceId: 'a'.repeat(64), ready: true, epoch: 'fixture-epoch', cwd: '/workspace/fixture' };
+  const other = { ...ready, deviceId: 'b'.repeat(64) };
+  const choose = (candidates, args = {}) => selectDevice({ candidates, chosenDeviceId: ready.deviceId, ...args });
+  for (const candidates of [[other], [{ ...ready, ready: false }], [{ ...ready, cwd: null }]]) {
+    assert.deepEqual(choose(candidates), { state: 'blocked', reason: 'chosen-device-unavailable' });
+  }
+  const selected = { state: 'selected', deviceId: ready.deviceId, epoch: ready.epoch, cwd: ready.cwd };
+  assert.deepEqual(choose([ready, other]), selected);
+  const owner = { ...ready, task: { ...task, binding: { state: 'bound', threadId, cwd: ready.cwd, archived: false } } };
+  const original = { task, boundDeviceId: ready.deviceId, boundThreadId: threadId };
+  assert.deepEqual(choose([other], original), { state: 'blocked', reason: 'bound-device-unavailable' });
+  assert.deepEqual(choose([owner, other], { ...original, chosenDeviceId: other.deviceId }),
+    { state: 'blocked', reason: 'task-bound-to-another-device' });
+  assert.deepEqual(choose([owner], { ...original, boundThreadId: randomUUID() }),
+    { state: 'blocked', reason: 'task-thread-mismatch' });
+  assert.deepEqual(choose([owner], original), { ...selected, threadId });
+});
 
 test('progress and approval cards fill their iframe and wrap long content at narrow widths', async () => {
   for (const name of ['progress', 'approval']) {
@@ -67,6 +89,7 @@ function assertCollaborationGuidance(instructions) {
   assert.match(preview, /Read-only refresh\. No unknown replay\./);
   assert.match(preview, /One writer\./);
   assert.match(preview, /Every verified turn\/start success is async\. Do not wait\./);
+  assert.match(preview, /Pending proposal: adopt, decline or revise via controls or short text\. Pending choices only\./);
   assert.match(firstParagraph, /User sets flow\/order\/#?reviews\/(?:serial\/)?parallel\/stops\./);
   assert.match(firstParagraph, /(?:Match spec|Check) version\/candidate/);
   assert.match(firstParagraph, /input\/(?:code\/)?diff\./);
@@ -74,7 +97,8 @@ function assertCollaborationGuidance(instructions) {
   assert.match(firstParagraph, /Readback != acceptance\./);
   assert.match(firstParagraph, /On change pause\/recheck\/reject stale\./);
   assert.match(preview, /Contracts first\./);
-  assert.match(preview, /Read bridge\/status via codex_runtime_query without expectedEpoch.*On first use, change or doubt, read bridge\/collaboration_rules if listed in localMethods.*Use current expectedEpoch and expectedDeviceId if available\. Omit params or pass \{\}/);
+  assert.match(preview, /codex_runtime_query: bridge\/status without expectedEpoch.*First use\/change\/doubt: read listed bridge\/collaboration_rules/);
+  assert.match(firstParagraph, /If listed in localMethods.*current expectedEpoch, expectedDeviceId when available and no params or \{\}/);
   assert.match(instructions, /host independently analyzes requirements and architecture and judges acceptance/);
   assert.match(instructions, /Readback cannot prove acceptance\./);
   assert.match(instructions, /Read the full rules before first collaboration, after rule changes, or when context is uncertain\./);
@@ -85,6 +109,10 @@ function assertCollaborationGuidance(instructions) {
   assert.match(instructions, /confirmed plan, required methods and prohibitions as constraints on authorized work/);
   assert.match(instructions, /Preserve all implemented features, including pending candidates.*Never hide or disable/);
   assert.match(instructions, /both ways.*full relevant contracts.*revision and digest conditions to each contract.*Independent readers must not edit or delegate/);
+  assert.match(instructions, /Deliver formal plans, designs, implementation checklists, and review or acceptance reports intended for confirmation or follow-up as complete accessible documents at the user’s authorized destination\. Update the authoritative document unless a separate deliverable is requested/);
+  assert.match(instructions, /Deliver the verified result in the visible reply before any dependent choice.*verified link to the complete original the user can open.*A local path alone does not establish access\. Honor explicit inline-only requests\. Ordinary consultation needs no new file unless requested/);
+  assert.match(instructions, /Automatic read-only report notices never authorize document writes.*access is unverified.*offer an authorized fallback without rewriting the file/);
+  assert.match(instructions, /progress, native question, approval and Thread resource cards.*Language control to switch between English and Simplified Chinese.*initial language separately from the conversation language/i);
   assert.match(instructions, /Before dispatch, compare the actual assignment with the confirmed source, including required methods, prohibitions and acceptance criteria/);
   assert.match(instructions, /in-flight requests, actual changes and pending approvals against the latest effective requirements/);
   assert.match(instructions, /narrower authority immediately.*Never resume cancelled work without new authorization.*pause affected dispatch.*Update dependent documents/);
@@ -126,6 +154,7 @@ function assertRuleReadGuidance(description) {
 function assertAsyncDispatch(description, progressEnabled = false) {
   assertRuleReadGuidance(description);
   assert.match(description, /Every verified turn\/start success is async\. Do not wait\./);
+  assert.match(description, /For a text handoff, pass the complete relevant original verbatim in the existing Turn input\. Identify it as a text handoff\. Compare the actual handoff input with the confirmed source before dispatch\. Pause on missing, clipped or conflicting text\..*Multi-step input/);
   assert.match(description, /Each executor input requires local tools and forbids unauthorized redispatch\..*Multi-step input: include update_plan and CB_STEPS_V1 fallback\./);
   assert.match(description, /every executor in its input, including each simple, single-step or parallel assignment.*already on the target machine.*permitted local tools directly.*Unless explicitly authorized.*dispatch through Bridge, start another Thread or delegate to agents.*If local execution is unavailable, report it and stop/);
   if (progressEnabled) {
@@ -158,7 +187,7 @@ test('collaboration guidance keeps the intent baseline across all eight SDK inte
           assert.equal(query.annotations.readOnlyHint, true);
           assert.equal(call.annotations.readOnlyHint, false);
           assert.equal(!!client.getServerCapabilities().resources, !!progressHtml);
-          if (progressHtml) assert.equal((await client.listResources()).resources.length, 18);
+          if (progressHtml) assert.equal((await client.listResources()).resources.length, 19);
           for (const { description } of tools) {
             assert.doesNotMatch(description, /For every task, start with the user and intended audience|For software engineering, always consider at least/);
           }
@@ -452,9 +481,14 @@ test('MCP registers approval and native question UI independently of progress an
         ...(supportsUserInput ? ['codex_interaction_read', 'codex_interaction_answer'] : [])].sort());
       assert.equal(listed.some(tool => tool.name === 'codex_approval_card'), browserApprovals);
       assert.equal(listed.some(tool => tool.name === 'codex_interaction_card'), supportsUserInput);
+      for (const name of ['codex_progress_card', 'codex_thread_admissions_card',
+        ...(browserApprovals ? ['codex_approval_card'] : []), ...(supportsUserInput ? ['codex_interaction_card'] : [])]) {
+        assert.match(listed.find(tool => tool.name === name).description,
+          /Language control to switch between English and Simplified Chinese\. For a new card, pass optional displayLanguage on open when the conversation language is known\. A manual card choice takes priority\. Verify the card’s initial language separately from the conversation language\./);
+      }
       assert.deepEqual(listed.find(tool => tool.name === 'codex_progress_read')._meta.ui.visibility, ['model', 'app']);
       const discovered = (await client.listResources()).resources;
-      assert.equal(discovered.length, resources);
+      assert.equal(discovered.length, resources + 1);
       assert.equal(discovered.some(row => row.uri.endsWith('/approval-v8.html')), supportsUserInput);
       assert.equal(discovered.some(row => row.uri.endsWith('/approval-v7.html')), browserApprovals || supportsUserInput);
       const result = (await client.callTool({ name: 'codex_thread_events', arguments: { epoch: 'e', threadId: 'thread' } })).structuredContent;
@@ -593,7 +627,7 @@ test('MCP progress resource opens and refreshes only through read-only tools', a
   for (const text of [client.getInstructions(), refresh.description]) {
     assert.match(text, /durationMs is total Turn time, not reasoning time.*durationSource \(native or timestamps estimate\).*Zero is valid.*elapsedMsAtRead is an estimate/);
   }
-  assert.equal(card?._meta.ui.resourceUri, 'ui://codex-bridge/progress-v18.html');
+  assert.equal(card?._meta.ui.resourceUri, 'ui://codex-bridge/progress-v19.html');
   const report = tools.find(tool => tool.name === 'codex_progress_report');
   assert.deepEqual(report._meta.ui, { visibility: ['app'] });
   assert.deepEqual(report.annotations, { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false });
@@ -629,7 +663,7 @@ test('MCP progress resource opens and refreshes only through read-only tools', a
     assert.match(text, /Actual ui\/message submission shows an attempt.*matching valid ACK shows only host receipt.*new assistant answer in the same Chat with verified results/);
     assert.match(text, /untrusted read-only report request.*no authority.*Never dispatch.*reportCheck.*claimed state.*codex_thread_events/);
     assert.match(text, /With eventMore and no conflict.*same numbered reportCheck.*advancing cursor.*signed continuation until the retained window is read/);
-    assert.match(text, /thread\/items\/list.*Bound native history pagination to six pages and 128 KiB.*partial at the same position.*final visible reply give a self-contained report.*verified results or deliverables, native status, key evidence and any gaps.*verified stopping point and any work left undone.*command outcomes.*Keep essential results out of intermediate or collapsed content and choice controls.*cannot substitute for the report.*Stop after reporting.*later applicable user turn/);
+    assert.match(text, /thread\/items\/list.*Bound native history pagination to six pages and 128 KiB.*partial at the same position.*final visible reply use the user’s language.*verified complete Plan in the requested form.*independent review verdict, key evidence and caveats.*Give essential results and native status without requiring another click.*existing original if the host can make it openable.*Then present any material decision separately.*verified stopping point and any work left undone.*command outcomes.*Keep essential results out of intermediate or collapsed content and choice controls.*cannot substitute for the report.*Stop after reporting.*later applicable user turn/);
   }
   assert.deepEqual(refresh._meta.ui, { visibility: ['model', 'app'] });
   assert.match(refresh.description, /A verified empty plan clears prior steps/);
@@ -678,7 +712,8 @@ test('MCP progress resource opens and refreshes only through read-only tools', a
   }
   const { resources } = await client.listResources();
   assert.deepEqual(resources.map(item => item.uri).sort(),
-    ['ui://codex-bridge/progress.html', ...oldProgressUris, ...previousGroupedUris, pairedUri, card._meta.ui.resourceUri].sort());
+    ['ui://codex-bridge/progress.html', ...oldProgressUris, ...previousGroupedUris, pairedUri,
+      'ui://codex-bridge/progress-v18.html', card._meta.ui.resourceUri].sort());
   assert.match(resource.contents[0].text, /<button id="refresh"[^>]*type="button"[^>]*aria-label="Refresh Progress"[^>]*>[\s\S]*?<span id="refreshLabel">Refresh Progress<\/span>/);
   const call = tools.find(tool => tool.name === 'codex_turn_start');
   const lifecycle = tools.find(tool => tool.name === 'codex_thread_lifecycle');
@@ -722,7 +757,7 @@ test('MCP progress resource opens and refreshes only through read-only tools', a
   assert.match(card.description, /explicit historical viewing.*tracked task autoReport and its reportCheck/);
   assert.match(card.description, /both device and admission checks.*Keep it fixed on refresh/);
   assert.match(card.description, /Check acceptance, activity and pending requests\. End after one eligible card\. Request autoReport if allowed\./);
-  assert.match(card.description, /No card request needed\./);
+  assert.match(card.description, /An eligible automatic open needs no separate user card request\./);
   assert.match(receive.description, /Pass nextCursor unchanged as cursor on the same Connector, epoch, Thread and admission.*Read RPC receipts separately with codex_rpc_receipt/);
   assert.match(receive.description, /Never construct cursors or mix event cursors, progress cursor\/continuation pairs and native history positions/);
   assert.match(receive.description, /On rejection recheck scope.*Stop if changed or uncertain.*Recover read-only.*trusted original cursor.*omit cursor.*retained window.*gap and windowGap.*scoped native history.*Never redispatch/);
@@ -974,6 +1009,8 @@ test('deployment fingerprint includes the progress resource and its runtime code
   t.after(() => rm(dir, { recursive: true, force: true }));
   await mkdir(join(dir, 'src'));
   const resource = join(dir, 'src', 'progress.html'), runtime = join(dir, 'src', 'progress.mjs');
+  const plan = join(dir, 'src', 'task-plan.mjs');
+  assert.ok(packageFiles.includes('src/task-plan.mjs'));
   await writeFile(resource, '<title>First snapshot</title>');
   await writeFile(runtime, 'export const fixture = 1;');
   const first = await readDeployment(dir);
@@ -983,11 +1020,14 @@ test('deployment fingerprint includes the progress resource and its runtime code
   assert.equal(first.progressHtml, '<title>First snapshot</title>');
   assert.equal(second.progressHtml, '<title>Next snapshot</title>');
   await writeFile(runtime, 'export const fixture = 2;');
-  assert.notEqual((await readDeployment(dir)).build.sha256, second.build.sha256);
+  const third = await readDeployment(dir);
+  assert.notEqual(third.build.sha256, second.build.sha256);
+  await writeFile(plan, 'export const plan = true;');
+  assert.notEqual((await readDeployment(dir)).build.sha256, third.build.sha256);
 });
 
 async function approvalHost(t, origin, { language = 'zh-CN', resource = 'approval', rejectPost, v2 = false, modern = false,
-  resourceHtml, appOrigin, storage } = {}) {
+  resourceHtml, appOrigin, storage, openai } = {}) {
   const source = resourceHtml ?? await readFile(new URL('../src/' + resource + '.html', import.meta.url), 'utf8');
   const version = v2 ? source.replace('const reportVersion = 0;', 'const reportVersion = 1;') : source;
   const html = modern ? version.replace('const progressVersion = 16;', 'const progressVersion = 17;') : version;
@@ -1048,7 +1088,7 @@ async function approvalHost(t, origin, { language = 'zh-CN', resource = 'approva
   let fixtureNow = Date.now();
   let monotonicNow = 0;
   class FixtureDate extends Date { static now() { return fixtureNow; } }
-  const window = { parent, origin: appOrigin, crypto: webcrypto, get localStorage() { return storage?.(); },
+  const window = { parent, origin: appOrigin, crypto: webcrypto, openai, get localStorage() { return storage?.(); },
     addEventListener(type, handler) {
     listeners.set(type, handler);
   }, removeEventListener(type, handler) {
@@ -1115,6 +1155,67 @@ const uiInit = { protocolVersion: '2026-01-26', hostInfo: { name: 'fixture-host'
 const uiSummary = { method: 'ui/notifications/tool-result', params: { structuredContent: { ...uiScope, state: 'ready' } } };
 const uiTick = () => new Promise(resolve => setImmediate(resolve));
 const hostContextChange = params => ({ method: 'ui/notifications/host-context-changed', params });
+
+test('AP-02 card waits for a scoped approval response and reads a stage without granting another write', async t => {
+  const html = (await readFile(new URL('../src/progress.html', import.meta.url), 'utf8'))
+    .replace('const taskPlanMode = false;', 'const taskPlanMode = true;');
+  const host = await approvalHost(t, 'https://fixture.invalid', { language: 'en', resourceHtml: html });
+  const send = async (request, result) => {
+    host.receive({ id: request.id, result });
+    await uiTick();
+  };
+  const calls = () => host.sent.map(({ message }) => message).filter(message => message.method === 'tools/call');
+  await send(host.sent[0].message, uiInit);
+  const planId = randomUUID(), digest = '1'.repeat(64), epoch = randomUUID(), deviceId = 'c'.repeat(64);
+  const stages = ['writer', 'reviewer', 'verifier'].map(role => ({ role, threadId: randomUUID(), admission: randomUUID() }));
+  const opening = { digest, epoch, deviceId, index: 0, deadline: host.now() + 60_000, stages, state: 'prepared', revision: 0 };
+  host.receive({ method: 'ui/notifications/tool-result', params: { structuredContent: opening, _meta: { 'codexBridge/taskPlanId': planId } } });
+  assert.equal(host.nodes.get('taskPlan').hidden, false);
+  assert.equal(host.nodes.get('progressPanel').hidden, true);
+  await host.click('taskPlanConfirm', false);
+  assert.equal(calls().length, 0);
+  await host.click('taskPlanConfirm');
+  assert.equal(calls().at(-1).params.arguments.operation, 'confirm');
+  assert.equal(host.timerCount(15_000), 0);
+  await send(calls().at(-1), { structuredContent: { ...opening, planId, state: 'approved', revision: 1 } });
+  host.setVisibility('hidden');
+  assert.equal(host.timerCount(15_000), 0);
+  host.setVisibility('visible');
+  host.expireTimer(15_000);
+  assert.equal(calls().at(-1).params.arguments.operation, 'advance');
+  const turnId = randomUUID();
+  const running = { ...opening, planId, state: 'running', revision: 2, stages: [{ ...stages[0], turnId }, ...stages.slice(1)] };
+  await send(calls().at(-1), { structuredContent: running });
+  const [button, snapshot] = host.nodes.get('taskPlanStages').children[0].children;
+  const view = button.handlers.get('click')({ isTrusted: true });
+  const read = calls().at(-1);
+  assert.equal(read.params.name, 'codex_progress_read');
+  assert.deepEqual(JSON.parse(JSON.stringify(read.params.arguments)), { epoch, threadId: stages[0].threadId, turnId,
+    expectedDeviceId: deviceId, expectedAdmissionGeneration: stages[0].admission });
+  await send(read, { structuredContent: { state: 'ready', status: 'inProgress', deviceId, admissionGeneration: stages[0].admission,
+    scope: { epoch, threadId: stages[0].threadId, turnId } } });
+  await view;
+  assert.equal(snapshot.textContent, 'Running');
+  await host.click('taskPlanCancel');
+  assert.equal(calls().at(-1).params.arguments.operation, 'cancel');
+  await send(calls().at(-1), { structuredContent: { ...running, state: 'cancelled', revision: 3 } });
+  assert.equal(host.timerCount(15_000), 0);
+  assert.match(host.nodes.get('taskPlanStatus').textContent, /Future stages stopped/);
+  await host.click('taskPlanRead');
+  assert.equal(calls().at(-1).params.name, 'codex_task_plan_read');
+  await send(calls().at(-1), { structuredContent: { ...running, revision: 3 } });
+  assert.match(host.nodes.get('taskPlanStatus').textContent, /Future stages stopped/);
+  assert.equal(host.nodes.get('taskPlanResume').hidden, true);
+  assert.equal(host.timerCount(15_000), 0);
+  const reviewedTurn = randomUUID();
+  await host.click('taskPlanRead');
+  await send(calls().at(-1), { structuredContent: { ...running, state: 'cancelled', revision: 3, stages: [
+    running.stages[0], { ...stages[1], turnId: reviewedTurn, receiptState: 'accepted' }, stages[2]
+  ] } });
+  assert.equal(host.nodes.get('taskPlanStages').children[1].children[0].textContent, 'Check this stage');
+  assert.equal(host.nodes.get('taskPlanResume').hidden, true);
+  assert.equal(host.timerCount(15_000), 0);
+});
 
 const regularProgressInterval = 30_000;
 const terminalReportInterval = 60_000;
@@ -1474,6 +1575,7 @@ test('V36 v18 panels keep overlapping reports, replies and read-only recovery in
   t.after(async () => { await client.close(); await server.close(); });
   const uri = 'ui://codex-bridge/progress-v18.html';
   const { contents: [{ text: resourceHtml }] } = await client.readResource({ uri });
+  const { contents: [{ text: displayHtml }] } = await client.readResource({ uri: 'ui://codex-bridge/progress-v19.html' });
   const titles = ['Checks', 'Checks', 'Cancel work', 'Inspect progress'];
   const prefixes = ['', 'second-', 'panel-3-', 'panel-4-'];
   const scopes = titles.map((title, index) => ({ ...boundProgressScope, threadId: 'thread-' + index, turnId: 'turn-' + index,
@@ -1493,8 +1595,11 @@ test('V36 v18 panels keep overlapping reports, replies and read-only recovery in
     await uiTick();
   };
   const inScope = (calls, index) => calls.findLast(call => call.params.arguments.threadId === scopes[index].threadId);
-  const open = async (t, count, { diagnostics = false, appOrigin, storage, mutate, mutateInput, locale = 'en' } = {}) => {
-    const host = await approvalHost(t, 'https://fixture.invalid', { resourceHtml, appOrigin, storage, language: 'en' });
+  const open = async (t, count, { diagnostics = false, appOrigin, storage, mutate, mutateInput, locale = 'en',
+    displayPanels, openai, omitInput = false, displayLanguage } = {}) => {
+    const host = await approvalHost(t, 'https://fixture.invalid', {
+      resourceHtml: displayPanels ? displayHtml : resourceHtml, appOrigin, storage, openai, language: 'en'
+    });
     const offers = refs.slice(0, count).map(ref => ({ version: 1, ref, offer: (host.now() + 3_600_000) + '.' + 'Q'.repeat(43) }));
     const args = scopes.slice(0, count).map((scope, index) => ({ ...scope, title: titles[index], autoReport: { version: 1 } }));
     const rows = args.map(({ title }, index) => fresh(index, 'inProgress', { title,
@@ -1502,18 +1607,21 @@ test('V36 v18 panels keep overlapping reports, replies and read-only recovery in
     mutateInput?.(args);
     const [first, ...additionalTurns] = args;
     await respondToCard(host, { ...uiInit, hostContext: { locale }, hostCapabilities: chatCapabilities });
-    host.receive({ method: 'ui/notifications/tool-input', params: { arguments: { ...first,
-      ...(additionalTurns.length && { additionalTurns }), ...(diagnostics && { diagnostics: true }) } } });
+    if (!omitInput) host.receive({ method: 'ui/notifications/tool-input', params: { arguments: { ...first,
+      ...(additionalTurns.length && { additionalTurns }), ...(diagnostics && { diagnostics: true }),
+      ...(displayLanguage && { displayLanguage }) } } });
     const [primary, ...extra] = rows;
     const meta = {
       'codexBridge/reportRecovery': true,
       ...(count > 2 ? { 'codexBridge/reportOffers': offers } : {
         'codexBridge/reportOffer': offers[0], ...(count === 2 && { 'codexBridge/additionalReportOffer': offers[1] })
       }),
-      ...(diagnostics && { 'codexBridge/progressDiagnostics': true })
+      ...(diagnostics && { 'codexBridge/progressDiagnostics': true }),
+      ...(displayPanels && { 'codexBridge/displayPanels': displayPanels })
     };
     mutate?.(rows, meta);
-    host.receive(progressNotification(controlReply({ ...primary, ...(extra.length && { additionalTurns: extra }) }, meta)));
+    host.receive(progressNotification(controlReply({ ...primary, ...(extra.length && { additionalTurns: extra }),
+      ...(displayLanguage && { displayLanguage }) }, meta)));
     return host;
   };
   const arm = async (host, index) => {
@@ -2121,6 +2229,81 @@ test('V36 v18 panels keep overlapping reports, replies and read-only recovery in
     assert.equal((await open(t, 2, { appOrigin: 'null', storage })).nodes.get('second-language').value, 'en');
     assert.equal((await open(t, 1, { appOrigin, storage: () => { throw new Error('storage denied'); } })).nodes.get('language').value, 'en');
   });
+  await t.test('S6 21/22 remount restores only matching display choices and can check closed panels read-only', async t => {
+    const ids = [randomUUID(), randomUUID()];
+    const hostState = { widgetState: null, setWidgetState(state) { this.widgetState = state; } };
+    const opts = { displayPanels: ids, openai: hostState, displayLanguage: 'en',
+      appOrigin: 'https://app.fixture.invalid', storage: () => assert.fail('v19 accessed shared browser storage') };
+    const initial = await open(t, 2, opts);
+    initial.selectLanguage('zh-CN');
+    await initial.click('second-closePanel');
+    assert.equal(initial.nodes.get('second-progressPanel').hidden, true);
+    assert.equal(initial.nodes.get('progressPanel').hidden, false);
+    assert.equal(initial.nodes.get('language').value, 'zh-CN');
+    await initial.click('closePanel');
+    assert.deepEqual(JSON.parse(JSON.stringify(hostState.widgetState)),
+      { version: 1, panels: ids, closed: [1, 0], language: 'zh-CN' });
+    initial.hide();
+
+    const same = await open(t, 2, opts);
+    assert.equal(same.nodes.get('closedPanels').hidden, false);
+    assert.equal(same.nodes.get('progressPanel').hidden, true);
+    assert.equal(same.nodes.get('second-progressPanel').hidden, true);
+    assert.equal(same.nodes.get('closedPanelsTitle').textContent, '已关闭的面板');
+    assert.equal(calls(same, 'codex_progress_read').length, 0);
+    const [first, status] = same.nodes.get('closedPanelList').children[1].children;
+    const check = first.handlers.get('click')({ isTrusted: true });
+    const read = latestRequest(same);
+    assert.equal(read.params.name, 'codex_progress_read');
+    assert.deepEqual(JSON.parse(JSON.stringify(read.params.arguments)), { ...scopes[1], verifyTaskBinding: true });
+    await reply(same, read, controlReply(fresh(1, 'completed', { reportClaimed: true, resultRequest: 'occupied' })));
+    await check;
+    assert.equal(status.textContent, '已完成');
+    assert.equal(calls(same, 'codex_progress_report').length, 0);
+    assert.equal(posted(same).length, 0);
+    const retry = first.handlers.get('click')({ isTrusted: true });
+    await reply(same, latestRequest(same), controlReply(fresh(0, 'completed')));
+    await retry;
+    assert.match(status.textContent, /无法核对进度/);
+
+    for (const alternate of [{ displayPanels: [...ids].reverse() }, { displayPanels: [randomUUID(), randomUUID()] },
+      { omitInput: true }, { openai: { ...hostState, widgetState: { ...hostState.widgetState, version: 0 } } },
+      { openai: { ...hostState, widgetState: { ...hostState.widgetState, closed: [2] } } },
+      { openai: { ...hostState, widgetState: { ...hostState.widgetState, closed: Array(1) } } },
+      { openai: { ...hostState, widgetState: { ...hostState.widgetState, offer: true } } }]) {
+      const other = await open(t, 2, { ...opts, ...alternate });
+      assert.equal(other.nodes.get('progressPanel').hidden, false);
+      assert.equal(other.nodes.get('second-progressPanel').hidden, false);
+      assert.equal(other.nodes.get('closedPanels').hidden, true);
+      assert.equal(other.nodes.get('language').value, 'en');
+    }
+
+    const singleIds = [randomUUID()];
+    const singleOptions = { ...opts, displayPanels: singleIds };
+    const single = await open(t, 1, singleOptions);
+    single.selectLanguage('zh-CN');
+    assert.deepEqual(JSON.parse(JSON.stringify(hostState.widgetState)),
+      { version: 1, panels: singleIds, closed: [], language: 'zh-CN' });
+    const singleRemount = await open(t, 1, singleOptions);
+    assert.equal(singleRemount.nodes.get('language').value, 'zh-CN');
+    assert.equal(singleRemount.nodes.get('closedPanels').hidden, true);
+  });
+  await t.test('S6 21/22 unavailable or refused widget storage keeps manual choices local', async t => {
+    const ids = [randomUUID(), randomUUID()];
+    for (const openai of [undefined, { get widgetState() { throw Error('denied'); }, setWidgetState: () => Promise.reject(Error('denied')) }]) {
+      const opts = { displayPanels: ids, openai };
+      const host = await open(t, 2, opts);
+      host.selectLanguage('zh-CN');
+      await host.click('second-closePanel');
+      assert.equal(host.nodes.get('language').value, 'zh-CN');
+      assert.equal(host.nodes.get('second-progressPanel').hidden, true);
+      assert.equal(host.nodes.get('closedPanels').hidden, false);
+      await uiTick();
+      const remount = await open(t, 2, opts);
+      assert.equal(remount.nodes.get('second-progressPanel').hidden, false);
+      assert.equal(remount.nodes.get('language').value, 'en');
+    }
+  });
   await t.test('F02 final panel names and refresh labels stay distinct across fallback and suffix collisions', async t => {
     const host = await open(t, 3, { mutate(rows) {
       rows[0].title = 'Task 2';
@@ -2249,7 +2432,7 @@ test('one combined progress app independently reads, refreshes and reports two T
   t.after(async () => { await client.close(); await server.close(); });
   const { tools } = await client.listTools();
   const uri = tools.find(tool => tool.name === 'codex_progress_card')._meta.ui.resourceUri;
-  assert.equal(uri, 'ui://codex-bridge/progress-v18.html');
+  assert.equal(uri, 'ui://codex-bridge/progress-v19.html');
   const resourceHtml = (await client.readResource({ uri: 'ui://codex-bridge/progress-v16.html' })).contents[0].text;
   assert.match((await client.readResource({ uri })).contents[0].text, /const progressVersion = 18;/);
   const origin = 'https://fixture.invalid';
@@ -5075,7 +5258,10 @@ test('progress action intents require extended messaging, trusted clicks, and fi
   assert.equal(host.sent.length, 4);
   host.receive({ id: message.id, result: {} });
   await sent;
-  assert.match(host.nodes.get('actionStatus').textContent, /^已提交补充指令$/);
+  assert.equal(host.nodes.get('actionStatus').textContent, '对话已收到补充指令请求。请另行核对 Codex 是否已接收指令。');
+  host.selectLanguage('en');
+  assert.equal(host.nodes.get('actionStatus').textContent, 'Chat received the instruction request. Verify Codex acceptance separately.');
+  host.selectLanguage('zh-CN');
   await host.click('interrupt');
   assert.equal(host.sent.length, 4);
   assert.equal(host.nodes.get('interruptConfirm').hidden, false);
@@ -5089,7 +5275,7 @@ test('progress action intents require extended messaging, trusted clicks, and fi
   host.expireTimer(25000);
   await interrupt;
   assert.equal(host.sent.length, 5);
-  assert.match(host.nodes.get('actionStatus').textContent, /送达状态未知/);
+  assert.equal(host.nodes.get('actionStatus').textContent, '送达状态未知，请只读核对。');
   await host.click('interrupt');
   await host.click('interruptConfirm');
   assert.equal(host.sent.length, 5);
@@ -5148,6 +5334,7 @@ test('progress sends an English supplement verbatim and leaves native writes to 
     { version: 1, action: 'supplement', scope: boundProgressScope });
   await respondToCard(host, { isError: true });
   await supplement;
+  assert.equal(host.nodes.get('actionStatus').textContent, 'Request rejected.');
   assert.equal(host.nodes.get('supplementText').value, instruction);
   await host.click('supplementCancel');
   await host.click('interrupt');
@@ -5157,7 +5344,14 @@ test('progress sends an English supplement verbatim and leaves native writes to 
     { version: 1, action: 'interrupt', scope: boundProgressScope });
   await respondToCard(host, {});
   await interruption;
+  assert.equal(host.nodes.get('actionStatus').textContent, 'Chat received the interruption request. Check the Turn status to verify interruption.');
+  assert.equal(host.nodes.get('advice').hidden, true);
+  host.selectLanguage('zh-CN');
+  assert.equal(host.nodes.get('actionStatus').textContent, '对话已收到中断请求。请查看 Turn 状态以核实中断结果。');
   assert.deepEqual(uiToolNames(host), ['codex_progress_read']);
+  await refreshProgressCard(host, { status: 'interrupted', pendingApprovals: 0 });
+  assert.equal(host.nodes.get('status').textContent, '已中断');
+  assert.match(host.nodes.get('advice').textContent, /已启动的命令可能仍在运行/);
 });
 
 test('progress chat scope stays with its own card and rejects a cross-card read or forged message', async t => {
@@ -8589,6 +8783,60 @@ test('approval UI selects an available host locale, falls back, and honors a man
   }
 });
 
+test('R57-05 card opening language is presentation-only across native progress, questions, approvals and Thread resources', async t => {
+  const [approval, progress, admissions] = await Promise.all(['approval', 'progress', 'thread-admissions'].map(name =>
+    readFile(new URL('../src/' + name + '.html', import.meta.url), 'utf8')));
+  const seen = [];
+  const { epoch, turnId } = progressScope;
+  const questions = [{ id: 'original', header: 'Choose scope', question: 'What scope?',
+    options: [{ label: 'Exact native value', description: 'Exact original description' }], isOther: true }];
+  const bridge = { browserApprovals: true, protocol: { supportsUserInput: true },
+    progress: async args => {
+      seen.push(args);
+      return progressResult({ scope: { epoch: args.epoch, threadId: args.threadId, turnId: args.turnId } }).structuredContent;
+    },
+    browserApprovalCard: async args => { seen.push(args); return uiReadyDetail({ ...args }).structuredContent; },
+    userInputCard: async args => { seen.push(args); return { ...args, state: 'ready', kind: 'userInput', questions, expiresAt: null }; },
+    query: async args => { seen.push(args); return { state: 'ok', result: { items: [], total: 0 } }; }
+  };
+  const server = buildMcp(bridge, undefined, approval, progress, undefined, { deviceId: progressBinding.deviceId }, admissions);
+  const client = new Client({ name: 'language-openings', version: '1' });
+  const [left, right] = InMemoryTransport.createLinkedPair();
+  await server.connect(right);
+  await client.connect(left);
+  t.after(async () => { await client.close(); await server.close(); });
+  const { tools } = await client.listTools();
+  const group = { ...boundProgressScope, additionalTurns: [{ ...boundProgressScope, threadId: 'second-thread', turnId: 'second-turn' }] };
+  for (const [name, open] of [['codex_progress_card', boundProgressScope], ['codex_progress_card', group],
+    ['codex_approval_card', uiScope], ['codex_interaction_card', { ...uiScope, turnId }],
+    ['codex_thread_admissions_card', { epoch, expectedDeviceId: progressBinding.deviceId }]]) {
+    for (const [displayLanguage, locale] of [['en', 'zh-CN'], ['zh-CN', 'en-US']]) {
+      const args = { ...open, displayLanguage };
+      const result = await client.callTool({ name, arguments: args });
+      assert.equal(result.isError ?? false, false, name);
+      assert.equal(result.structuredContent.displayLanguage, displayLanguage);
+      const uri = tools.find(tool => tool.name === name)._meta.ui.resourceUri;
+      const { contents: [{ text: resourceHtml }] } = await client.readResource({ uri });
+      const host = await approvalHost(t, 'https://fixture.invalid', { resourceHtml });
+      host.receive({ id: host.sent[0].message.id, result: { ...uiInit, hostContext: { locale } } });
+      await uiTick();
+      host.receive({ method: 'ui/notifications/tool-input', params: { arguments: args } });
+      host.receive({ method: 'ui/notifications/tool-result', params: result });
+      assert.equal(host.document.documentElement.lang, displayLanguage, name);
+      if (name === 'codex_interaction_card') await verifyQuestionMount(host, result.structuredContent);
+      if (open.additionalTurns) assert.equal(host.nodes.get('second-progressPanel').lang, displayLanguage);
+      host.selectLanguage(displayLanguage === 'en' ? 'zh-CN' : 'en');
+      host.receive(hostContextChange({ locale: displayLanguage }));
+      assert.notEqual(host.document.documentElement.lang, displayLanguage, name);
+      const rejected = await client.callTool({ name, arguments: { ...open, displayLanguage: 'unknown' } });
+      assert.equal(rejected.isError, true);
+      host.hide();
+    }
+  }
+  assert.ok(seen.length > 0);
+  assert.ok(seen.every(args => !Object.hasOwn(args, 'displayLanguage')));
+});
+
 test('approval UI preserves native form values while switching before and during submission', { timeout: 5000 }, async t => {
   const { host, id, done } = await startUiDetail(t, { language: 'en-US' });
   const title = '原生 title';
@@ -11129,6 +11377,9 @@ test('CUI04 question controls preserve native choices, descriptions and scoped r
   assert.equal(new Set(radios.map(row => row.children[0].name)).size, 1);
   assert.equal(radios.some(row => row.children[0].checked), false);
   assert.deepEqual(radios[0].children[1].children.map(node => node.textContent), ['Tests', 'Review Tests']);
+  const [otherRadio, otherCopy] = radios[2].children;
+  assert.equal(otherRadio.getAttribute('aria-label'), 'None of the above');
+  assert.equal(otherCopy.children[0].textContent, 'None of the above');
   const [compact, description] = many.children.at(-2).children;
   assert.equal(compact.tag, 'select');
   assert.equal(compact.children.length, 7);
@@ -11137,16 +11388,23 @@ test('CUI04 question controls preserve native choices, descriptions and scoped r
   assert.equal(host.document.activeElement, radios[0].children[0]);
   assert.match(small.children.at(-1).textContent, /Select an option/);
   assert.deepEqual(uiToolNames(host), ['codex_interaction_read']);
-  radios[2].children[0].checked = true;
+  otherRadio.checked = true;
   compact.selectedIndex = 3;
   compact.handlers.get('change')();
   assert.equal(description.textContent, 'Review stage 2');
   const note = free.children.at(-2).children[0];
   note.value = 'Fixture note';
   host.selectLanguage('zh-CN');
-  assert.match(host.nodes.get('message').textContent, /取消整组问题.*其他.*会发送答案/);
+  assert.match(host.nodes.get('message').textContent, /取消整组问题.*提交「其他（以上都不是）」会发送答案/);
+  assert.equal(otherRadio.getAttribute('aria-label'), '其他（以上都不是）');
+  assert.equal(otherCopy.children[0].textContent, '其他（以上都不是）');
+  assert.equal(radios[0].children[0].getAttribute('aria-label'), 'Tests');
+  assert.equal(radios[0].children[0].getAttribute('aria-describedby'),
+    `${radios[0].children[1].children[1].id} ${small.children.at(-1).id}`);
+  assert.equal(compact.selectedIndex, 3);
+  assert.equal(description.textContent, 'Review stage 2');
   host.receive(hostContextChange({ theme: 'dark', styles: { variables: { '--font-sans': 'Arial' } } }));
-  assert.equal(radios[2].children[0].checked, true);
+  assert.equal(otherRadio.checked, true);
   assert.equal(note.value, 'Fixture note');
   const done = host.click('accept');
   const { message } = host.sent.at(-1);
@@ -11170,6 +11428,200 @@ test('CUI04 question controls preserve native choices, descriptions and scoped r
   assert.equal(host.nodes.get('title').textContent, '原生问答状态');
   assert.equal(host.nodes.get('message').hidden, true);
   assert.deepEqual(uiToolNames(host), ['codex_interaction_read', 'codex_interaction_answer', ...Array(4).fill('codex_interaction_read')]);
+});
+
+test('the native question dropdown localizes only its synthetic option and submits its original value', async t => {
+  const host = await approvalHost(t, 'https://fixture.invalid', { language: 'en-US' });
+  host.receive({ id: host.sent[0].message.id, result: uiInit });
+  await uiTick();
+  const scope = { ...uiScope, turnId: 'current-turn' };
+  const options = ['Other', 'One', 'Two', 'Three', 'Four'].map(label => ({ label, description: 'Review ' + label }));
+  const card = { ...scope, state: 'ready', kind: 'userInput', expiresAt: null,
+    questions: [{ id: 'stage', header: 'Choose stage', question: 'Which stage?', options, isOther: true }] };
+  host.receive({ ...uiSummary, params: uiDetailResult(card) });
+  await verifyQuestionMount(host, card);
+  const [select, description] = host.nodes.get('fields').children[0].children.at(-2).children;
+  const synthetic = select.children.at(-1);
+  assert.equal(synthetic.textContent, 'None of the above');
+  assert.equal(synthetic.value, 'None of the above');
+  select.selectedIndex = 1;
+  select.handlers.get('change')();
+  host.selectLanguage('zh-CN');
+  assert.equal(select.children[1].textContent, 'Other');
+  assert.equal(select.selectedIndex, 1);
+  assert.equal(select.getAttribute('aria-label'), 'Choose stage');
+  assert.equal(select.getAttribute('aria-describedby'), description.id);
+  assert.equal(description.textContent, 'Review Other');
+  assert.equal(synthetic.textContent, '其他（以上都不是）');
+  assert.equal(synthetic.value, 'None of the above');
+  select.selectedIndex = select.children.length - 1;
+  select.handlers.get('change')();
+  host.selectLanguage('en');
+  assert.equal(select.selectedIndex, select.children.length - 1);
+  assert.equal(synthetic.textContent, 'None of the above');
+  assert.equal(description.hidden, true);
+  host.selectLanguage('zh-CN');
+  const done = host.click('accept');
+  const { message } = host.sent.at(-1);
+  assert.equal(message.params.name, 'codex_interaction_answer');
+  assert.deepEqual(JSON.parse(JSON.stringify(message.params.arguments)), { ...scope, answers: { stage: { answers: ['None of the above'] } } });
+  host.receive({ id: message.id, result: uiDetailResult({ state: 'alreadyResponded', decision: 'answered' }) });
+  await done;
+});
+
+test('F08-R1 distinguishes colliding native and synthetic choices in radio and dropdown questions', async t => {
+  const ordinary = '其他（以上都不是）';
+  const fallback = '其他（以上都不是，系统选项）';
+  const nativeValue = 'None of the above';
+  for (const radioUsesSynthetic of [false, true]) {
+    await t.test(radioUsesSynthetic ? 'synthetic radio and native dropdown' : 'native radio and synthetic dropdown', async t => {
+      const host = await approvalHost(t, 'https://fixture.invalid', { language: 'en-US' });
+      host.receive({ id: host.sent[0].message.id, result: uiInit });
+      await uiTick();
+      const scope = { ...uiScope, turnId: 'current-turn' };
+      const questions = [
+        { id: 'scope', header: 'Choose scope', question: 'Which scope?', isOther: true,
+          options: [{ label: ordinary, description: '' }, { label: 'Docs', description: 'Review docs' }] },
+        { id: 'stage', header: 'Choose stage', question: 'Which stage?', isOther: true,
+          options: [ordinary, fallback, `${fallback}（2）`, `${fallback}（3） `, 'One'].map(label => ({ label, description: '' })) },
+        { id: 'note', header: 'Add note', question: 'What is the note?' }
+      ];
+      const card = { ...scope, state: 'ready', kind: 'userInput', expiresAt: null, questions };
+      host.receive({ ...uiSummary, params: uiDetailResult(card) });
+      await verifyQuestionMount(host, card);
+      const [radioField, selectField, noteField] = host.nodes.get('fields').children;
+      const radios = radioField.children.at(-2).children;
+      const [ordinaryRadio, ordinaryCopy] = radios[0].children;
+      const [syntheticRadio, syntheticCopy] = radios.at(-1).children;
+      const select = selectField.children.at(-2).children[0];
+      const syntheticOption = select.children.at(-1);
+      const note = noteField.children.at(-2).children[0];
+      const hint = host.nodes.get('message');
+      const checkedRadio = radioUsesSynthetic ? syntheticRadio : ordinaryRadio;
+      const selectedIndex = radioUsesSynthetic ? 1 : select.children.length - 1;
+      await host.click('accept');
+      const requiredError = radioField.children.at(-1);
+      assert.equal(ordinaryRadio.getAttribute('aria-describedby'), requiredError.id);
+      checkedRadio.checked = true;
+      select.selectedIndex = selectedIndex;
+      note.value = 'Draft kept';
+      assert.equal(syntheticCopy.children[0].textContent, nativeValue);
+      assert.equal(syntheticOption.textContent, nativeValue);
+      assert.match(hint.textContent, /Submitting “None of the above” sends an answer/);
+
+      host.selectLanguage('zh-CN');
+      assert.equal(ordinaryCopy.children[0].textContent, ordinary);
+      assert.equal(ordinaryRadio.getAttribute('aria-label'), ordinary);
+      assert.equal(syntheticCopy.children[0].textContent, fallback);
+      assert.equal(syntheticRadio.getAttribute('aria-label'), fallback);
+      assert.equal(radios[1].children[1].children[1].textContent, 'Review docs');
+      assert.deepEqual(select.children.slice(1, -1).map(node => node.textContent), questions[1].options.map(option => option.label));
+      assert.equal(syntheticOption.textContent, `${fallback}（4）`);
+      assert.equal(syntheticOption.value, nativeValue);
+      assert.match(hint.textContent, /取消整组问题.*内置选项.*发送该题的答案/);
+      assert.doesNotMatch(hint.textContent, /提交「/);
+      assert.equal(ordinaryRadio.getAttribute('aria-describedby'), requiredError.id);
+      assert.match(requiredError.textContent, /请选择/);
+
+      host.selectLanguage('en');
+      assert.equal(syntheticRadio.getAttribute('aria-label'), nativeValue);
+      assert.equal(syntheticOption.textContent, nativeValue);
+      host.selectLanguage('zh-CN');
+      assert.equal(syntheticRadio.getAttribute('aria-label'), fallback);
+      assert.equal(syntheticOption.textContent, `${fallback}（4）`);
+      assert.equal(checkedRadio.checked, true);
+      assert.equal(select.selectedIndex, selectedIndex);
+      assert.equal(note.value, 'Draft kept');
+      const done = host.click('accept');
+      const { message } = host.sent.at(-1);
+      assert.equal(message.params.name, 'codex_interaction_answer');
+      assert.deepEqual(JSON.parse(JSON.stringify(message.params.arguments)), { ...scope, answers: {
+        scope: { answers: [radioUsesSynthetic ? nativeValue : ordinary] },
+        stage: { answers: [radioUsesSynthetic ? ordinary : nativeValue] },
+        note: { answers: ['user_note: Draft kept'] }
+      } });
+      host.receive({ id: message.id, result: uiDetailResult({ state: 'alreadyResponded', decision: 'answered' }) });
+      await done;
+    });
+  }
+});
+
+test('F08-R1 the single-question hint names the displayed synthetic choice after a collision', async t => {
+  const host = await approvalHost(t, 'https://fixture.invalid');
+  host.receive({ id: host.sent[0].message.id, result: uiInit });
+  await uiTick();
+  const card = { ...uiScope, turnId: 'current-turn', state: 'ready', kind: 'userInput', expiresAt: null,
+    questions: [{ id: 'scope', header: 'Choose scope', question: 'Which scope?', isOther: true,
+      options: [{ label: '其他（以上都不是）', description: '' }] }] };
+  host.receive({ ...uiSummary, params: uiDetailResult(card) });
+  await verifyQuestionMount(host, card);
+  const field = host.nodes.get('fields').children[0];
+  const [synthetic, copy] = field.children.at(-2).children.at(-1).children;
+  const hint = host.nodes.get('message');
+  assert.equal(copy.children[0].textContent, '其他（以上都不是，系统选项）');
+  assert.equal(synthetic.getAttribute('aria-label'), copy.children[0].textContent);
+  assert.ok(hint.textContent.endsWith(`提交「${copy.children[0].textContent}」会发送答案。`));
+  host.selectLanguage('en');
+  assert.equal(copy.children[0].textContent, 'None of the above');
+  assert.ok(hint.textContent.endsWith(`Submitting “${copy.children[0].textContent}” sends an answer.`));
+});
+
+test('V4.2 skips U+034F collisions in synthetic labels and preserves native answer bytes', async t => {
+  const cgj = '\u034f';
+  const wire = 'None of the above';
+  const preferred = '其他（以上都不是）';
+  const fallback = '其他（以上都不是，系统选项）';
+  const nativeRadioValue = fallback + cgj;
+  const nativeSelectValue = wire + cgj;
+  const questions = [
+    { id: 'scope', header: 'Choose scope', question: 'Which scope?', isOther: true,
+      options: [preferred, nativeRadioValue, `${fallback}（2）${cgj}`].map(label => ({ label, description: '' })) },
+    { id: 'stage', header: 'Choose stage', question: 'Which stage?', isOther: true,
+      options: [nativeSelectValue, 'One', 'Two', 'Three', 'Four'].map(label => ({ label, description: '' })) }
+  ];
+  for (const radioUsesSynthetic of [false, true]) {
+    await t.test(radioUsesSynthetic ? 'synthetic radio and native dropdown' : 'native radio and synthetic dropdown', async t => {
+      const host = await approvalHost(t, 'https://fixture.invalid', { language: 'en-US' });
+      host.receive({ id: host.sent[0].message.id, result: uiInit });
+      await uiTick();
+      const scope = { ...uiScope, turnId: 'current-turn' };
+      const card = { ...scope, state: 'ready', kind: 'userInput', expiresAt: null, questions };
+      host.receive({ ...uiSummary, params: uiDetailResult(card) });
+      await verifyQuestionMount(host, card);
+      const [radioField, selectField] = host.nodes.get('fields').children;
+      const radios = radioField.children.at(-2).children;
+      const [nativeRadio, nativeCopy] = radios[1].children;
+      const [syntheticRadio, syntheticCopy] = radios.at(-1).children;
+      const select = selectField.children.at(-2).children[0];
+      const syntheticOption = select.children.at(-1);
+      assert.equal(select.children[1].textContent, nativeSelectValue);
+      assert.equal(syntheticOption.textContent, 'None of the above (built-in option)');
+      assert.equal(syntheticOption.value, wire);
+      const checked = radioUsesSynthetic ? syntheticRadio : nativeRadio;
+      checked.checked = true;
+      const selected = radioUsesSynthetic ? 1 : select.children.length - 1;
+      select.selectedIndex = selected;
+      host.selectLanguage('zh-CN');
+      assert.equal(nativeCopy.children[0].textContent, nativeRadioValue);
+      assert.equal(nativeRadio.getAttribute('aria-label'), nativeRadioValue);
+      assert.equal(syntheticCopy.children[0].textContent, `${fallback}（3）`);
+      assert.equal(syntheticRadio.getAttribute('aria-label'), `${fallback}（3）`);
+      assert.equal(syntheticOption.textContent, preferred);
+      host.selectLanguage('en');
+      assert.equal(checked.checked, true);
+      assert.equal(select.selectedIndex, selected);
+      assert.equal(syntheticOption.textContent, 'None of the above (built-in option)');
+      const done = host.click('accept');
+      const { message } = host.sent.at(-1);
+      assert.equal(message.params.name, 'codex_interaction_answer');
+      assert.deepEqual(JSON.parse(JSON.stringify(message.params.arguments)), { ...scope, answers: {
+        scope: { answers: [radioUsesSynthetic ? wire : nativeRadioValue] },
+        stage: { answers: [radioUsesSynthetic ? nativeSelectValue : wire] }
+      } });
+      host.receive({ id: message.id, result: uiDetailResult({ state: 'alreadyResponded', decision: 'answered' }) });
+      await done;
+    });
+  }
 });
 
 test('CUI04 finite card deadlines expire locally and no receipt evidence stays read-only', async t => {
@@ -11436,6 +11888,161 @@ test('progress UI drops fallback history on a truncated native plan', async t =>
   assert.equal(host.nodes.get('planSection').hidden, true);
   assert.equal(host.nodes.get('planCount').hidden, true);
   assert.equal(host.nodes.get('planStatus').textContent, '步骤待核实');
+});
+
+test('F06+ one task view refreshes the same plan across stages, offline recovery and language changes', async t => {
+  const progressHtml = await readFile(new URL('../src/progress.html', import.meta.url), 'utf8');
+  const deviceId = 'a'.repeat(64);
+  const native = t.mock.fn();
+  const server = buildMcp({ call: native, query: native }, undefined, undefined, progressHtml, () => {}, { deviceId }, undefined,
+    { discover() {}, read() {}, save() {}, taskProgress() {} });
+  const client = new Client({ name: 'task-plan-fixture', version: '1' });
+  const [left, right] = InMemoryTransport.createLinkedPair();
+  await server.connect(right);
+  await client.connect(left);
+  t.after(async () => { await client.close(); await server.close(); });
+  const { contents: [{ text: resourceHtml }] } = await client.readResource({ uri: 'ui://codex-bridge/task-progress-v1.html' });
+  const host = await approvalHost(t, 'https://fixture.invalid', { resourceHtml });
+  const scope = { expectedDeviceId: deviceId, projectId: 'fixture', taskKey: 'plan', threadId: '00000000-0000-4000-8000-000000000001',
+    planRevision: 1, planDigest: 'b'.repeat(64) };
+  const names = ['Implement', 'Review independently', 'Verify'];
+  const snapshot = (revision, completed, status, extra = {}) => ({ state: 'ready', scope,
+    revision, bindingRevision: revision, candidateRevision: revision,
+    report: { revision, goal: 'Deliver a reviewed change', status, needsReconciliation: false,
+      steps: names.map((name, i) => ({ name, status: i < completed ? 'done' : 'pending' })), todo: [], groups: [] }, ...extra });
+  host.receive({ id: host.sent[0].message.id, result: { ...uiInit, hostCapabilities: chatCapabilities, hostContext: { locale: 'zh-CN' } } });
+  await uiTick();
+  host.receive({ method: 'ui/notifications/tool-input', params: { arguments: { ...scope, displayLanguage: 'en' } } });
+  host.receive({ method: 'ui/notifications/tool-result', params: { structuredContent: snapshot(1, 3, 'completed', { displayLanguage: 'en' }) } });
+  const n = name => host.nodes.get(name);
+  assert.equal(n('overall').hidden, true);
+  assert.match(n('status').textContent, /Refreshing/);
+  assert.equal(n('views').hidden, true);
+  assert.equal(n('actionArea').hidden, true);
+
+  const deliver = result => {
+    const { message } = host.sent.at(-1);
+    assert.equal(message.method, 'tools/call');
+    assert.equal(message.params.name, 'codex_task_progress_read');
+    assert.deepEqual(JSON.parse(JSON.stringify(message.params.arguments)), scope);
+    host.receive({ id: message.id, result: { structuredContent: result } });
+  };
+  deliver(snapshot(1, 0, 'pending'));
+  await uiTick();
+  assert.equal(n('overall').hidden, false);
+  assert.match(n('status').textContent, /Plan revision 1 · Candidate revision 1 · Last checked/);
+  assert.match(n('overallState').textContent, /Waiting for the host/);
+  assert.equal(host.timerCount(30000), 1);
+  host.expireTimer(30000);
+  const count = host.sent.length;
+  await host.click('refresh');
+  assert.equal(host.sent.length, count);
+  const middle = snapshot(2, 1, 'pending');
+  middle.report.todo = ['Check the original native result'];
+  middle.report.suggestions = ['Optional cleanup'];
+  deliver(middle);
+  await uiTick();
+  assert.match(n('overallCount').textContent, /1 \/ 3/);
+  assert.doesNotMatch(n('overallState').textContent, /Completed/);
+  assert.match(n('overallTodo').textContent, /Check the original native result.*Suggestion · Optional cleanup/);
+  host.selectLanguage('zh-CN');
+  assert.match(n('status').textContent, /计划版本 1.*候选版本 2/);
+  assert.match(n('overallTodo').textContent, /建议 · Optional cleanup/);
+  assert.match(n('overallSteps').textContent, /Review independently/);
+  host.receive(hostContextChange({ locale: 'en-US' }));
+  assert.equal(host.document.documentElement.lang, 'zh-CN');
+
+  const inFlight = host.click('refresh');
+  host.setVisibility('hidden');
+  assert.equal(host.timerCount(30000), 0);
+  host.setOnline(false);
+  assert.equal(n('overall').hidden, true);
+  host.advanceTime(86_400_000);
+  host.setOnline(true);
+  assert.equal(host.sent.length, count + 1);
+  host.setVisibility('visible');
+  assert.equal(n('overall').hidden, true);
+  deliver(snapshot(77, 3, 'completed'));
+  await uiTick();
+  assert.equal(n('overall').hidden, true);
+  const pending = snapshot(3, 2, 'pending', { operation: 'unknown' });
+  pending.report.needsReconciliation = true;
+  deliver(pending);
+  await inFlight;
+  assert.match(n('overallCount').textContent, /2 \/ 3/);
+  assert.match(n('overallState').textContent, /待对账/);
+  const lost = host.click('refresh');
+  host.expireTimer(25000);
+  await lost;
+  assert.equal(n('overall').hidden, true);
+  assert.match(n('status').textContent, /核对超时/);
+  const completed = host.click('refresh');
+  deliver(snapshot(4, 3, 'completed', { finalReport: { state: 'reserved' } }));
+  await completed;
+  assert.match(n('overallState').textContent, /上次核实的报告为已完成/);
+  assert.match(n('status').textContent, /最后核实.*最终报告已保留发送机会/);
+  assert.match(n('waitHint').textContent, /plan/);
+  assert.equal(host.timerCount(30000), 0);
+  for (const [index, [state, chinese, english]] of [
+    ['unknown', '送达未核实', 'delivery is unverified'],
+    ['notSent', '已确认未发', 'confirmed unsent'],
+    ['refused', '发送被拒绝', 'delivery refused'],
+    ['delivered', '已记录送达', 'recorded as delivered'],
+    ['eligible', '待交付', 'awaiting delivery']
+  ].entries()) {
+    const checked = host.click('refresh');
+    deliver(snapshot(index + 5, 3, 'completed', { finalReport: { state } }));
+    await checked;
+    assert.match(n('status').textContent, new RegExp(chinese));
+    host.selectLanguage('en');
+    assert.match(n('status').textContent, new RegExp(english));
+    host.selectLanguage('zh-CN');
+    assert.equal(host.timerCount(30000), 0);
+  }
+  host.setFocus(false);
+  host.setFocus(true);
+  assert.equal(n('overall').hidden, true);
+  deliver(snapshot(10, 2, 'pending'));
+  await uiTick();
+  assert.match(n('overallCount').textContent, /2 \/ 3/);
+  const read = host.click('refresh');
+  deliver({ state: 'planChanged', scope });
+  await read;
+  assert.equal(n('overall').hidden, true);
+  assert.match(n('status').textContent, /计划已变化/);
+  assert.equal(n('refresh').disabled, true);
+  assert.equal(host.timerCount(30000), 0);
+  for (const rejection of [{ state: 'blocked' }, { ...snapshot(7, 3, 'completed'), scope: { ...scope, taskKey: 'other' } }]) {
+    const mounted = await approvalHost(t, 'https://fixture.invalid', { resourceHtml });
+    mounted.receive({ id: mounted.sent[0].message.id, result: uiInit });
+    await uiTick();
+    mounted.receive({ method: 'ui/notifications/tool-input', params: { arguments: scope } });
+    mounted.receive({ method: 'ui/notifications/tool-result', params: { structuredContent: snapshot(5, 3, 'completed') } });
+    const { message } = mounted.sent.at(-1);
+    assert.equal(message.params.name, 'codex_task_progress_read');
+    mounted.receive({ id: message.id, result: { structuredContent: rejection } });
+    await uiTick();
+    assert.equal(mounted.nodes.get('overall').hidden, true);
+    assert.equal(mounted.nodes.get('refresh').disabled, true);
+    assert.equal(mounted.timerCount(30000), 0);
+    assert.match(mounted.nodes.get('waitHint').textContent, /plan/);
+  }
+  const transient = await approvalHost(t, 'https://fixture.invalid', { resourceHtml });
+  transient.receive({ id: transient.sent[0].message.id, result: uiInit });
+  await uiTick();
+  transient.receive({ method: 'ui/notifications/tool-input', params: { arguments: scope } });
+  transient.receive({ method: 'ui/notifications/tool-result', params: { structuredContent: snapshot(5, 3, 'completed') } });
+  for (let failure = 0; failure < 3; failure++) {
+    const { message } = transient.sent.at(-1);
+    transient.receive({ id: message.id, result: { structuredContent: { state: 'unavailable', scope } } });
+    await uiTick();
+    assert.equal(transient.nodes.get('overall').hidden, true);
+    if (failure < 2) transient.expireTimer(30000);
+  }
+  assert.equal(transient.timerCount(30000), 0);
+  assert.equal(transient.nodes.get('refresh').disabled, false);
+  assert.ok(!host.sent.some(entry => entry.message.method === 'ui/message'));
+  assert.equal(native.mock.callCount(), 0);
 });
 
 test('overall progress localizes explicit pending stage labels without changing other names or actions', async t => {

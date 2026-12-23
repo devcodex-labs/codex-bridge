@@ -1,7 +1,7 @@
 {
   "name": "@devcodex/codex-bridge",
   "description": "Connect ChatGPT to local Codex for collaborative software development, task execution, and verification.",
-  "version": "1.2.7",
+  "version": "1.2.8",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -122,6 +122,7 @@
     "src/progress.mjs",
     "src/protocol.mjs",
     "src/task-handoff.mjs",
+    "src/task-plan.mjs",
     "src/task-registry.mjs",
     "src/thread-admissions.html",
     "src/thread-resources.mjs",

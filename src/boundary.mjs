@@ -202,7 +202,7 @@ export async function createBoundary({ allowedRoots, nativeFields, sandbox = 're
     if (sandbox === 'read-only') return { type: sandboxType, networkAccess: false };
     return { type: sandboxType, writableRoots: [], networkAccess, excludeTmpdirEnvVar: true, excludeSlashTmp: true };
   }
-  async function prepare(kind, method, params = {}, resolveThread) {
+  async function prepare(kind, method, params = {}, resolveThread, { readOnlyTurn = false } = {}) {
     const fields = kind === 'query' ? queryFields : kind === 'call' ? callFields : null;
     if (!fields || !Object.hasOwn(fields, method) || !nativeFields.has(method)) fail('Method not allowed');
     only(params, fields[method]);
@@ -246,7 +246,9 @@ export async function createBoundary({ allowedRoots, nativeFields, sandbox = 're
     }
     if (method === 'turn/start') {
       return native(method, {
-        threadId: p.threadId, input: input(p.input), ...settings, cwd, sandboxPolicy: turnPolicy(), approvalPolicy, ...reviewer(method)
+        threadId: p.threadId, input: input(p.input), ...settings, cwd,
+        sandboxPolicy: readOnlyTurn ? { type: 'readOnly', networkAccess: false } : turnPolicy(),
+        approvalPolicy: readOnlyTurn ? 'never' : approvalPolicy, ...reviewer(method)
       });
     }
     if (method === 'turn/steer') return native(method, { threadId: p.threadId, expectedTurnId: text(p.expectedTurnId), input: input(p.input) });

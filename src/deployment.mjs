@@ -57,7 +57,7 @@ const files = [
   'src/device-routing.mjs', 'src/diagnostics.mjs', 'src/elicitation.mjs', 'src/index.mjs', 'src/mcp.mjs',
   'src/messages.mjs', 'src/native-controller.mjs', 'src/progress.html', 'src/progress.mjs', 'src/protocol.mjs',
   'src/thread-admissions.html', 'src/thread-resources.mjs',
-  'src/task-handoff.mjs', 'src/task-registry.mjs', 'src/user-input.mjs'
+  'src/task-handoff.mjs', 'src/task-plan.mjs', 'src/task-registry.mjs', 'src/user-input.mjs'
 ];
 const sha256 = data => createHash('sha256').update(data).digest('hex');
 const exec = promisify(execFile);

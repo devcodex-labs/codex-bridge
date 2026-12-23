@@ -267,10 +267,28 @@
   </section>
   <button id="closePanel" class="refresh rule" type="button" hidden></button>
 </main>
+<section id="closedPanels" class="rule" aria-labelledby="closedPanelsTitle" hidden>
+  <h2 id="closedPanelsTitle"></h2>
+  <div id="closedPanelList"></div>
+</section>
+<main id="taskPlan" aria-labelledby="taskPlanTitle" hidden>
+  <h1 id="taskPlanTitle"></h1>
+  <ol id="taskPlanStages"></ol>
+  <p id="taskPlanStatus" role="status"></p>
+  <div class="rule">
+    <button id="taskPlanConfirm" type="button" hidden></button>
+    <button id="taskPlanRead" type="button" hidden></button>
+    <button id="taskPlanResume" type="button" hidden></button>
+    <button id="taskPlanCancel" type="button" hidden></button>
+  </div>
+</main>
 <script type="module">
 const groupVersion = 0;
 const progressVersion = 16;
 const namedProgress = false;
+const widgetDisplayState = false;
+const taskProgressMode = false;
+const taskPlanMode = false;
 const maxGroupPanels = groupVersion === 2 ? 4 : groupVersion === 1 ? 2 : 1;
 const panelPrefix = index => index === 0 ? '' : index === 1 ? 'second-' : `panel-${index + 1}-`;
 const safeProgressTitle = /^[\p{L}\p{M}\p{N}\p{Zs}().,&+_\/\-'’：:·、（）]+$/u;
@@ -310,7 +328,7 @@ function locale(value) {
   try { return new Intl.Locale(value).language === 'zh' ? 'zh-CN' : 'en'; } catch { return undefined; }
 }
 const languageKey = 'codexBridge.progress.language';
-let languageChoice, appLanguage = locale(navigator.language) ?? 'en';
+let languageChoice, openingLanguage, appLanguage = locale(navigator.language) ?? 'en';
 function appStorage() {
   // Storage is optional and belongs to the embedded app's own origin.
   if (hostOrigin !== undefined && window.origin !== hostOrigin && window.origin !== 'null' && validOrigin(window.origin)) {
@@ -318,15 +336,18 @@ function appStorage() {
   }
 }
 function applyLanguage(context) {
-  if (namedProgress && !languageChoice && locale(context?.locale)) {
+  if (namedProgress && !languageChoice && !openingLanguage && locale(context?.locale)) {
     appLanguage = locale(context.locale);
     for (const panel of panels) panel.setLanguage(appLanguage);
+    renderClosedPanels();
   }
 }
 function selectAppLanguage(language) {
   languageChoice = appLanguage = language;
-  try { appStorage()?.setItem(languageKey, language); } catch { /* A sandbox or browser can deny storage. */ }
+  if (widgetDisplayState) saveDisplayState();
+  else try { appStorage()?.setItem(languageKey, language); } catch { /* A sandbox or browser can deny storage. */ }
   for (const panel of panels) panel.setLanguage(language);
+  renderClosedPanels();
 }
 // An embedded card may start without keyboard focus. Honor observable focus loss.
 let finishFocused = true, focusGeneration = 0;
@@ -578,6 +599,29 @@ function createPanel(prefix = '') {
     stepsChanged: ['Steps revised', '步骤已调整'],
     hostReport: ['Host report', '宿主上报'], reconcile: ['Reconciliation needed', '待对账'],
     overallNote: ['Card actions apply to this turn.', '卡片操作仅针对本轮。'],
+    taskPlanTitle: ['Task plan', '任务计划'],
+    taskPlanRevision: ['Plan revision', '计划版本'],
+    taskCandidateRevision: ['Candidate revision', '候选版本'],
+    taskWaitingHost: ['Waiting for the host to continue', '等待宿主继续'],
+    taskWaitingReport: ['Waiting for a report on the current binding', '等待当前绑定的阶段报告'],
+    taskPlanChanged: ['The approved plan changed. Check the original conversation.', '已批准的计划已变化，请回到原对话核对。'],
+    taskReadRejected: ['The original task could not be verified for this card.', '此卡无法核实原任务作用域。'],
+    taskReadTimeout: ['The task check timed out.', '任务核对超时。'],
+    taskCheckedAt: ['Last checked', '最后核实'],
+    taskHistoricalComplete: ['Completed in the last checked report', '上次核实的报告为已完成'],
+    taskRecovery: ['In the original conversation, ask for a read-only check of task', '请在原对话只读核对任务'],
+    taskReadUnavailable: ['Current task progress is unavailable. Check the original conversation.', '当前任务进度不可核实，请回到原对话核对。'],
+    taskPlanNote: ['Read-only host report. For verified results or to resolve a blocker, ask in the original conversation.',
+      '此处只读显示宿主上报。要核对结果或解决阻塞，请回到原对话。'],
+    taskPlanEvidence: ['Reported stage evidence', '上报的阶段证据'],
+    taskOperationFailed: ['A recorded operation failed', '有操作记录为失败'],
+    taskDeliveryEligible: ['Final report awaiting delivery', '最终报告待交付'],
+    taskDeliveryReserved: ['Final report reserved for delivery', '最终报告已保留发送机会'],
+    taskDeliveryUnknown: ['Final report delivery is unverified', '最终报告送达未核实'],
+    taskDeliveryNotSent: ['Final report confirmed unsent', '最终报告已确认未发'],
+    taskDeliveryRefused: ['Final report delivery refused', '最终报告发送被拒绝'],
+    taskDeliveryDelivered: ['Final report recorded as delivered', '最终报告已记录送达'],
+    suggestion: ['Suggestion', '建议'],
     openReport: ['Open', '待处理'], waitingReport: ['Waiting', '等待中'], blocked: ['Blocked', '阻塞'],
     prerequisites: ['Authorized, awaiting prerequisites', '已授权待前置'],
     authorization: ['Awaiting user authorization', '待用户授权'],
@@ -641,8 +685,10 @@ function createPanel(prefix = '') {
       '请使用顶部刷新，或在当前对话中指明原任务并请求查询。'],
     actionSending: ['Submitting request…', '正在提交请求…'],
     actionAccepted: ['Request submitted.', '已提交请求'],
-    interruptAccepted: ['Interruption requested.', '已提交中断请求'],
-    supplementAccepted: ['Instruction submitted.', '已提交补充指令'],
+    interruptAccepted: ['Chat received the interruption request. Check the Turn status to verify interruption.',
+      '对话已收到中断请求。请查看 Turn 状态以核实中断结果。'],
+    supplementAccepted: ['Chat received the instruction request. Verify Codex acceptance separately.',
+      '对话已收到补充指令请求。请另行核对 Codex 是否已接收指令。'],
     actionRejected: ['Request rejected.', '请求被拒绝。'],
     actionUnknown: ['Delivery unknown. Check without resending.', '送达状态未知，请只读核对。'],
     historyPending: ['A native history query is pending. Wait and refresh manually.', '原生历史查询仍在等待。稍后手动刷新。'],
@@ -803,7 +849,9 @@ function createPanel(prefix = '') {
     (!issues.length || recoveringRead());
   const retryProgressOnly = () => scopedQueries && !notice && !!binding && openingScopeMatches &&
     view?.status === 'inProgress' && !view.terminalSeen && recoveringRead();
-  let task, openingReportTaskNumber, latestRevision = 0, withdrawnThrough = 0, overallSelected = false;
+  let task, openingReportTaskNumber, latestRevision = 0, withdrawnThrough = 0, overallSelected = taskProgressMode;
+  let taskPlanScope, taskSnapshot, taskReadStatus = 'loading', taskBindingRevision = 0;
+  let taskCheckedAt, taskReadQueued = false, taskReadFailures = 0, taskFocusLost = false;
   const validReportTaskNumber = value => typeof value === 'string' && /^CB-[A-Za-z0-9_-]{16}$/.test(value);
   const messageId = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,511}$/.test(value);
   const validTask = value => record(value) && Object.keys(value).length === 3 &&
@@ -826,20 +874,23 @@ function createPanel(prefix = '') {
         ...(titled && canMessage && { _meta: { 'openai/title': label('reportContextTitle') } }) }
     ] };
   }
-  function overallReport(data) {
-    const report = data.overall;
-    if (!task || !equalJson(task, data.task) || !record(report) ||
-        !number(report.revision) || report.revision <= withdrawnThrough || report.revision < latestRevision) return;
-    latestRevision = report.revision;
+  function validOverallReport(report) {
     const text = s => typeof s === 'string' && s.length <= 180 && /^[\p{L}\p{M}\p{N} .,_()，。、（）-]+$/u.test(s);
     const list = (items, limit, valid) => Array.isArray(items) && items.length <= limit && items.every(valid);
-    if (text(report.goal) && ['pending', 'waiting', 'blocked', 'completed'].includes(report.status) &&
+    return record(report) && number(report.revision) && text(report.goal) && ['pending', 'waiting', 'blocked', 'completed'].includes(report.status) &&
         typeof report.needsReconciliation === 'boolean' && (report.waitingFor === undefined || text(report.waitingFor)) &&
-        list(report.todo, 8, text) && list(report.steps, 16, s => text(s?.name) &&
-          ['pending', 'active', 'done', 'blocked'].includes(s.status)) &&
+        list(report.todo, 8, text) && (report.suggestions === undefined || list(report.suggestions, 8, text)) &&
+        list(report.steps, 16, s => text(s?.name) && ['pending', 'active', 'done', 'blocked'].includes(s.status)) &&
         list(report.groups, 16, g => text(g?.scope) && number(g.session) && g.session > 0 && g.session <= 16 &&
           ['author', 'reviewer', 'verifier', 'host'].includes(g.role) && list(g.kinds, 6, k =>
-            ['received', 'inputCompared', 'understandingChecked', 'verified', 'correction', 'accepted'].includes(k)))) return report;
+            ['received', 'inputCompared', 'understandingChecked', 'verified', 'correction', 'accepted'].includes(k)));
+  }
+  function overallReport(data) {
+    const report = data.overall;
+    if (!task || !equalJson(task, data.task) || !record(report) || !number(report.revision) ||
+        report.revision <= withdrawnThrough || report.revision < latestRevision) return;
+    latestRevision = report.revision;
+    if (validOverallReport(report)) return report;
   }
   for (const key of ['currentTask', 'overallTask']) elements[key].addEventListener('click', event => {
     if (!event.isTrusted || elements.views.hidden) return;
@@ -971,7 +1022,7 @@ function createPanel(prefix = '') {
   }
   function renderOverall(report) {
     const selected = overallSelected && !!report;
-    elements.views.hidden = !report;
+    elements.views.hidden = taskProgressMode || !report;
     for (const key of ['currentTask', 'overallTask']) {
       elements[key].textContent = label(key);
       elements[key].setAttribute('aria-pressed', String(key === 'overallTask' ? selected : !selected));
@@ -984,9 +1035,10 @@ function createPanel(prefix = '') {
       return;
     }
     elements.planStatus.hidden = true;
-    const { status, goal, steps, todo, waitingFor, groups, needsReconciliation } = report;
+    const { status, goal, steps, todo, suggestions = [], waitingFor, groups, needsReconciliation } = report;
     elements.overallGoal.textContent = label('hostReport') + ' · ' + displayText(goal);
-    const state = status === 'waiting' ? 'waitingReport' : status === 'pending' ? 'openReport' : status;
+    const state = taskProgressMode && status === 'completed' ? 'taskHistoricalComplete' : status === 'waiting' ? 'waitingReport' : status === 'pending'
+      ? taskProgressMode && !steps.some(step => step.status === 'active') ? 'taskWaitingHost' : 'openReport' : status;
     elements.overallState.textContent = [label(state), waitingFor && displayText(waitingFor), needsReconciliation && label('reconcile')].filter(Boolean).join(' · ');
     elements.overallNote.textContent = [label('overallNote'), scopedQueries && status === 'completed' &&
       steps.some(step => step.status !== 'done') && label('priorPlan')].filter(Boolean).join(' · ');
@@ -1004,11 +1056,152 @@ function createPanel(prefix = '') {
       segment.setAttribute('data-step', elements.overallSteps.children[i].getAttribute('data-step'));
       return segment;
     }));
-    elements.overallTodo.hidden = !todo.length;
-    elements.overallTodo.replaceChildren(...todo.map(s => row(label('todo') + ' · ' + displayText(s))));
+    elements.overallTodo.hidden = !todo.length && !suggestions.length;
+    elements.overallTodo.replaceChildren(...todo.map(s => row(label('todo') + ' · ' + displayText(s))),
+      ...suggestions.map(s => row(label('suggestion') + ' · ' + displayText(s))));
     elements.overallGroups.hidden = !groups.length;
     elements.overallGroups.replaceChildren(...groups.map(g => row([label('session') + ' ' + g.session,
       label(g.role), displayText(g.scope), ...g.kinds.map(label)].join(' · '))));
+  }
+
+  const taskDeliveryLabels = { eligible: 'taskDeliveryEligible', reserved: 'taskDeliveryReserved',
+    unknown: 'taskDeliveryUnknown', notSent: 'taskDeliveryNotSent', refused: 'taskDeliveryRefused', delivered: 'taskDeliveryDelivered' };
+  function renderTaskProgress() {
+    document.documentElement.lang = root.lang = language;
+    document.title = elements.title.textContent = label('taskPlanTitle');
+    elements.language.value = language;
+    elements.language.setAttribute('aria-label', label('language'));
+    elements.refreshLabel.textContent = label(busy ? 'refreshing' : 'refreshCard');
+    elements.refresh.setAttribute('aria-label', elements.refreshLabel.textContent);
+    elements.refresh.disabled = !taskPlanScope || closed || blocked || busy || offline();
+    const delivery = taskSnapshot?.finalReport?.state;
+    const detail = taskSnapshot && [label('taskPlanRevision') + ' ' + taskPlanScope.planRevision,
+      label('taskCandidateRevision') + ' ' + taskSnapshot.candidateRevision,
+      label('taskCheckedAt') + ' ' + new Date(taskCheckedAt).toLocaleString(language),
+      taskSnapshot.operation === 'failed' && label('taskOperationFailed'),
+      Object.hasOwn(taskDeliveryLabels, delivery) && label(taskDeliveryLabels[delivery]),
+      ['pending', 'unknown'].includes(taskSnapshot.operation) && !taskSnapshot.report?.needsReconciliation && label('reconcile')].filter(Boolean);
+    elements.status.textContent = closed ? label('closed') : busy ? label('refreshing') : offline() ? label('taskReadUnavailable') :
+      detail ? [...(!taskSnapshot.report ? [label(taskReadStatus)] : []), ...detail].join(' · ') :
+        label(screen === 'hostUnavailable' ? 'taskReadUnavailable' : taskReadStatus);
+    const report = !closed && !offline() && !busy ? taskSnapshot?.report : undefined;
+    renderOverall(report);
+    if (report) elements.overallNote.textContent = label('taskPlanNote');
+    elements.components.hidden = elements.updated.hidden = true;
+    getNode('taskEvidence').hidden = !report?.groups.length;
+    getNode('taskEvidenceLabel').textContent = label('taskPlanEvidence');
+    const needsDeliveryCheck = ['reserved', 'unknown', 'notSent', 'refused'].includes(delivery);
+    elements.waitHint.hidden = !taskPlanScope || closed || busy || (!!report && !report.needsReconciliation && !needsDeliveryCheck &&
+      (report.status === 'completed' || report.steps.some(step => step.status === 'active')));
+    elements.waitHint.textContent = elements.waitHint.hidden ? '' :
+      [label('taskRecovery') + ' ' + taskPlanScope.taskKey, label('taskPlanRevision') + ' ' + taskPlanScope.planRevision].join(' · ');
+  }
+
+  function rejectTaskProgress(reason) {
+    taskSnapshot = undefined;
+    blocked = true;
+    taskReadStatus = reason;
+  }
+  function applyTaskProgress(data) {
+    if (data.state === 'blocked' && data.scope === undefined && Object.keys(data).length === 1) {
+      return rejectTaskProgress('taskReadRejected');
+    }
+    if (!equalJson(data.scope, taskPlanScope)) return rejectTaskProgress('taskReadRejected');
+    if (data.state !== 'ready') {
+      taskSnapshot = undefined;
+      if (data.state === 'planChanged') return rejectTaskProgress('taskPlanChanged');
+      if (data.state === 'blocked') return rejectTaskProgress('taskReadRejected');
+      if (data.state === 'unavailable') throw new Error('readFailed');
+      taskReadStatus = 'taskWaitingReport';
+      return;
+    }
+    if (!number(data.bindingRevision) || data.bindingRevision < Math.max(1, taskBindingRevision) ||
+        !number(data.revision) || data.revision < Math.max(1, latestRevision) || !number(data.candidateRevision) || !data.candidateRevision ||
+        (data.operation !== undefined && !['pending', 'ok', 'failed', 'unknown'].includes(data.operation)) ||
+        (data.report !== undefined && (!validOverallReport(data.report) || data.report.revision !== data.revision))) throw new Error('invalidResponse');
+    taskBindingRevision = data.bindingRevision;
+    latestRevision = data.revision;
+    taskSnapshot = data;
+    taskCheckedAt = Date.now();
+    taskReadStatus = 'taskWaitingReport';
+  }
+
+  function openTaskProgress(result, input) {
+    const digest = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+    try {
+      if (!record(input)) throw new Error('scopeChanged');
+      const { displayLanguage, ...original } = input;
+      if (Object.keys(original).length !== 6 || !uuid(original.threadId) ||
+          !digest(original.planDigest) || !digest(original.expectedDeviceId) || !number(original.planRevision) || !original.planRevision ||
+          !validTask({ projectId: original.projectId, taskKey: original.taskKey, bindingRevision: 1 })) throw new Error('scopeChanged');
+      const initial = decodeResult(result, true);
+      taskPlanScope = original;
+      if (initial.state === 'blocked' && initial.scope === undefined) {
+        return rejectTaskProgress('taskReadRejected');
+      }
+      if (displayLanguage !== initial.displayLanguage ||
+          (displayLanguage !== undefined && !['en', 'zh-CN'].includes(displayLanguage)) ||
+          !equalJson(initial.scope, original)) return rejectTaskProgress('taskReadRejected');
+      openingLanguage = displayLanguage;
+      if (openingLanguage && !languageChoice) appLanguage = language = openingLanguage;
+      if (initial.state !== 'ready') applyTaskProgress(initial);
+    } catch {
+      rejectTaskProgress('taskReadRejected');
+    } finally {
+      render();
+    }
+    void refreshTaskProgress();
+  }
+
+  function scheduleTaskRead() {
+    clearRefreshTimer();
+    if (taskPlanScope && !closed && !blocked && !busy && !offline() && visible() && taskReadFailures <= 2 &&
+        taskSnapshot?.report?.status !== 'completed') {
+      refreshTimer = setTimeout(refreshTaskProgress, refreshInterval);
+    }
+  }
+  async function refreshTaskProgress() {
+    if (!taskPlanScope || closed || blocked || busy || offline() || !visible()) return;
+    clearRefreshTimer();
+    busy = true;
+    taskSnapshot = undefined;
+    const round = visibilityChange;
+    const current = () => !closed && !offline() && visible() && visibilityChange === round;
+    render();
+    try {
+      const reply = await ask('tools/call', { name: 'codex_task_progress_read', arguments: taskPlanScope });
+      if (current()) {
+        applyTaskProgress(decodeResult(reply));
+        taskReadFailures = 0;
+      }
+    } catch (error) {
+      if (current()) {
+        if (['invalidResponse', 'rpcUnavailable', 'rpcParameters'].includes(error.message)) rejectTaskProgress('taskReadRejected');
+        else {
+          taskReadFailures++;
+          taskReadStatus = error.message === 'timedOut' ? 'taskReadTimeout' : 'taskReadUnavailable';
+        }
+      }
+    } finally {
+      busy = false;
+      if (taskReadQueued) {
+        taskReadQueued = false;
+        if (!closed && !blocked && !offline() && visible()) return refreshTaskProgress();
+      }
+      if (!closed) render();
+      scheduleTaskRead();
+    }
+  }
+  function updateTaskVisibility() {
+    if (closed) return;
+    visibilityChange++;
+    clearRefreshTimer();
+    taskSnapshot = undefined;
+    if (!blocked) taskReadStatus = 'taskReadUnavailable';
+    taskReadFailures = 0;
+    taskReadQueued = busy && visible() && !offline();
+    render();
+    return refreshTaskProgress();
   }
   const since = tick => Math.max(0, performance.now() - tick);
   // The server checks the signed cursor and scope before reporting expiry. This exception is display-only.
@@ -1065,6 +1258,7 @@ function createPanel(prefix = '') {
     elements.refresh.setAttribute('title', refreshLabel);
   }
   function render() {
+    if (taskProgressMode) return renderTaskProgress();
     if (!prefix) {
       document.documentElement.lang = language;
       document.title = label('title');
@@ -1549,10 +1743,12 @@ function createPanel(prefix = '') {
     }
     render();
   }
+  let onDisplayClose;
   elements.closePanel.addEventListener('click', event => {
     if (event.isTrusted && groupIndex && !closed) {
       close();
       root.hidden = true;
+      onDisplayClose?.();
     }
   });
 
@@ -1764,6 +1960,15 @@ function createPanel(prefix = '') {
       }
     }
     const data = structuredContent ?? textData;
+    if (taskPlanMode) {
+      if (!record(data)) throw new Error('invalidResponse');
+      return data;
+    }
+    if (taskProgressMode) {
+      if (!record(data) || (isError && data.state === 'ready') ||
+          !['ready', 'waitingForReport', 'planChanged', 'blocked', 'unavailable'].includes(data.state)) throw new Error('invalidResponse');
+      return data;
+    }
     if (isError) {
       if (data && (data.state !== 'error' || !record(data.error) || Object.hasOwn(data, 'scope'))) {
         throw new Error('invalidResponse');
@@ -2402,7 +2607,8 @@ function createPanel(prefix = '') {
     readFailure(error.message);
     render();
   }
-  function open(data, meta, index, input, titles) {
+  function open(data, meta, index, input, titles, onClose) {
+    onDisplayClose = onClose;
     groupIndex = index;
     displayTitle = namedProgress && validTitle(data.title) ? data.title : undefined;
     groupedTitles = titles;
@@ -2819,6 +3025,10 @@ function createPanel(prefix = '') {
   }
   elements.refresh.addEventListener('click', event => {
     if (!event.isTrusted) return;
+    if (taskProgressMode) {
+      if (!busy) taskReadFailures = 0;
+      return refreshTaskProgress();
+    }
     if (scopedQueries && !busy && !blocked && !notice) readRetries = 0;
     if (offline()) return refresh(false, false, true);
     if (busy && notice && !notice.recover && !controlStage && !notice.lease) stopNotice();
@@ -2834,6 +3044,7 @@ function createPanel(prefix = '') {
   });
   function onOffline() {
     if (closed) return;
+    if (taskProgressMode) return updateTaskVisibility();
     diagnose('network', 'offline');
     if (!sawOffline || readWhileOffline) {
       wakeRequested = undefined;
@@ -2850,6 +3061,7 @@ function createPanel(prefix = '') {
   }
   function onOnline() {
     if (closed) return;
+    if (taskProgressMode) return updateTaskVisibility();
     diagnose('network', offline() ? 'offline' : 'online');
     if (!offline()) {
       if (sawOffline && !busy) wakeUsed = false;
@@ -2864,6 +3076,7 @@ function createPanel(prefix = '') {
     scheduleRefresh();
   }
   function onVisibility() {
+    if (taskProgressMode) return updateTaskVisibility();
     const current = visible();
     if (!closed) diagnose('visibility', current ? 'visible' : pageSuspended ? 'suspended' : 'hidden');
     const changed = wasVisible !== current;
@@ -2878,17 +3091,34 @@ function createPanel(prefix = '') {
       scheduleRefresh();
     }
   }
-  return { open, decodeResult, groupSnapshots, rejectOpening, close, onVisibility, onOnline, onOffline,
+  return { open, openTaskProgress, decodeResult, groupSnapshots, rejectOpening, close, onVisibility, onOnline, onOffline,
+    matchesDisplayScope(data, input) {
+      return record(data.scope) && scopeKeys.every(key => data.scope[key] === input[key]) &&
+        !!data.deviceId && data.deviceId === input.expectedDeviceId &&
+        !!data.admissionGeneration && data.admissionGeneration === input.expectedAdmissionGeneration &&
+        equalJson(data.task, input.task);
+    },
+    setOpeningLanguage() {
+      if (!languageChoice && !pickedLanguage && openingLanguage) language = openingLanguage;
+    },
     setLanguage(next) {
       language = next;
       if (!closed) render();
     },
     onBlur() {
+      if (taskProgressMode) { taskFocusLost = true; return; }
       if (!finishScheduled) return;
       cancelFinishRead();
       scheduleRefresh();
     },
     onFocus() {
+      if (taskProgressMode) {
+        if (taskFocusLost) {
+          taskFocusLost = false;
+          return updateTaskVisibility();
+        }
+        return;
+      }
       if (!offline() && (notice?.grant?.afterFinish || notice?.grant?.deferred)) return scheduleRefresh();
       if (recoveringRead() || (offline() && !readWhileOffline)) requestWake('focus');
     },
@@ -2956,15 +3186,294 @@ function createPanel(prefix = '') {
   const primary = createPanel();
   const panels = [primary];
   let opened = false, originalInput, initialization;
+  const closedPanelViews = new Map();
+  let displayPanels;
+  const displayId = value => typeof value === 'string' &&
+    /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(value);
+  function displayStateHost() {
+    try {
+      const host = window.openai;
+      if (typeof host?.setWidgetState === 'function') return host;
+    } catch { /* Presentation persistence is optional. */ }
+  }
+  function restoreDisplayState(ids, rows, inputs) {
+    if (!widgetDisplayState || !Array.isArray(ids) || ids.length !== rows.length ||
+        ![...ids].every(displayId) || new Set(ids).size !== ids.length || inputs.length !== rows.length ||
+        !rows.every((row, index) => inputs[index] && primary.matchesDisplayScope(row, inputs[index]))) return [];
+    // The opaque IDs describe this opening and its panel order only.
+    displayPanels = ids.slice();
+    try {
+      const state = displayStateHost()?.widgetState;
+      if (!record(state) || state.version !== 1 ||
+          !Object.keys(state).every(key => ['version', 'panels', 'closed', 'language'].includes(key)) ||
+          !Array.isArray(state.panels) || state.panels.length !== ids.length ||
+          !ids.every((id, index) => state.panels[index] === id) ||
+          !Array.isArray(state.closed) || state.closed.length > (ids.length > 1 ? ids.length : 0) ||
+          ![...state.closed].every(index => number(index) && index < ids.length) || new Set(state.closed).size !== state.closed.length ||
+          (state.language !== undefined && !['en', 'zh-CN'].includes(state.language))) return [];
+      if (state.language && !languageChoice) appLanguage = languageChoice = state.language;
+      return state.closed;
+    } catch { return []; }
+  }
+  function saveDisplayState() {
+    if (!displayPanels) return;
+    try {
+      Promise.resolve(displayStateHost()?.setWidgetState({
+        version: 1, panels: displayPanels.slice(), closed: [...closedPanelViews.keys()],
+        ...(languageChoice && { language: languageChoice })
+      })).catch(() => {});
+    } catch { /* Keep this mount's choices if persistence is refused. */ }
+  }
+  const closedStatus = {
+    inProgress: ['Running', '运行中'], completed: ['Completed', '已完成'], failed: ['Failed', '失败'],
+    interrupted: ['Interrupted', '已中断'], checking: ['Checking progress', '正在核对进度'],
+    unavailable: ['Progress is unavailable. Ask in the original conversation for a read-only check of this task.',
+      '无法核对进度。可在原对话请求只读查询此任务。']
+  };
+  function renderClosedPanels() {
+    if (!closedPanelViews.size) return;
+    const zh = Number(appLanguage === 'zh-CN');
+    document.getElementById('closedPanels').lang = appLanguage;
+    document.getElementById('closedPanelsTitle').textContent = zh ? '已关闭的面板' : 'Closed panels';
+    for (const entry of closedPanelViews.values()) {
+      entry.button.textContent = (zh ? '只读核对 · ' : 'Check progress · ') + entry.titles[appLanguage];
+      entry.status.textContent = closedStatus[entry.outcome]?.[zh] ?? '';
+    }
+  }
+  function showClosedPanel(index, row, titles) {
+    const section = document.getElementById('closedPanels');
+    const container = document.createElement('div');
+    const button = document.createElement('button');
+    const status = document.createElement('p');
+    button.type = 'button';
+    status.setAttribute('role', 'status');
+    container.append(button, status);
+    document.getElementById('closedPanelList').append(container);
+    section.hidden = false;
+    const entry = { button, status, titles };
+    closedPanelViews.set(index, entry);
+    const target = { ...row.scope, expectedDeviceId: row.deviceId, expectedAdmissionGeneration: row.admissionGeneration,
+      ...(row.task && { task: row.task, verifyTaskBinding: true }) };
+    button.addEventListener('click', async event => {
+      if (!event.isTrusted || button.disabled || hostClosed) return;
+      button.disabled = true;
+      entry.outcome = 'checking';
+      renderClosedPanels();
+      try {
+        const data = primary.decodeResult(await requestHost(entry, 'tools/call', { name: 'codex_progress_read', arguments: target }));
+        const verified = primary.matchesDisplayScope(data, target) && data.state === 'ready' && !data.terminalUnconfirmed &&
+          !data.notices?.some(code => ['eventMore', 'threadFault', 'conflictingStatus'].includes(code)) &&
+          ['inProgress', 'completed', 'failed', 'interrupted'].includes(data.status) &&
+          (data.status === 'inProgress' ? data.activeTurnVerified === true : data.activeTurnVerified !== true);
+        entry.outcome = verified ? data.status : 'unavailable';
+      } catch { entry.outcome = 'unavailable'; }
+      if (!hostClosed) {
+        button.disabled = false;
+        renderClosedPanels();
+      }
+    });
+    renderClosedPanels();
+  }
+  let planView, planTimer, planAuto = false, planBusy = false, planCancelling = false, planNotice, planTicks = 0;
+  let planCancelRequested = false;
+  const planEnd = ['completed', 'declined', 'cancelled', 'expired', 'failed', 'unverified', 'scopeChanged', 'unknown',
+    'candidateChanged', 'candidateUnverified', 'reviewRejected', 'reviewUnverified'];
+  const planLive = ['approved', 'running', 'acceptancePending', 'pendingInteraction'];
+  const planText = {
+    prepared: ['Review the complete plan in the host confirmation.', '请在宿主确认窗口审阅完整计划。'],
+    confirming: ['Waiting for the host’s confirmation.', '正在等待宿主确认。'],
+    approved: ['Approved. Ready for the next stage.', '已批准。下一阶段已就绪。'],
+    running: ['Native stage is running.', '原生阶段正在运行。'],
+    dispatching: ['Waiting for a native receipt.', '正在等待原生回执。'],
+    acceptancePending: ['Checking the original native receipt.', '正在核对原原生回执。'],
+    pendingInteraction: ['Answer the original native question or approval using its existing controls.', '请通过原入口处理原生问题或审批。'],
+    completed: ['The three native gates passed. Check the actual results before accepting the work.', '三个原生门禁已通过。请核对实际结果后再验收。'],
+    declined: ['Approval declined. Continued work requires a new plan and approval.', '批准已拒绝。如需继续，请提交新计划并单独批准。'],
+    cancelled: ['Future stages stopped. A native Turn already accepted can still finish.', '后续阶段已停止。已接纳的原生 Turn 仍可能完成。'],
+    stopUnconfirmed: ['Automatic advancement is paused. The server has not confirmed the stop. Check state or request the stop again.',
+      '自动推进已暂停。服务端尚未确认停止。可以查询状态或再次请求停止。'],
+    expired: ['The plan expired. Check the original native receipts.', '计划已过期。请核对原原生回执。'],
+    failed: ['A native stage failed. No later stage was started.', '原生阶段失败。尚未启动后续阶段。'],
+    unverified: ['The expected native input or command outcome could not be verified.', '无法核实预期原生输入或命令结果。'],
+    scopeChanged: ['The original task or Thread scope changed.', '原任务或 Thread 作用域已变化。'],
+    candidateChanged: ['The candidate changed. This plan has stopped. Review the new candidate before approving a new plan.',
+      '候选已变化，此计划已停止。请先复审新候选，再批准新计划。'],
+    candidateUnverified: ['The candidate files could not be verified. This plan has stopped.', '无法核实候选文件，此计划已停止。'],
+    reviewRejected: ['The independent reviewer rejected this candidate. Verification was not started.',
+      '独立复审未通过，验证阶段尚未启动。'],
+    reviewUnverified: ['A matching independent verdict could not be verified. Verification was not started.',
+      '无法核实同一候选的独立裁决，验证阶段尚未启动。'],
+    unknown: ['Native outcome is unknown. Check the original receipt without replaying.', '原生结果未知。请按原回执只读核对，勿重发。'],
+    unavailable: ['This host could not complete the plan request. Check state before taking another action.',
+      '宿主无法完成计划请求。请先查询当前状态。'],
+    bounded: ['This card stopped automatic checks. Check the original state before continuing.',
+      '此卡已停止自动核对。继续前请查看原状态。']
+  };
+  function renderPlan() {
+    const zh = Number((planView?.language ?? appLanguage) === 'zh-CN');
+    const label = (en, cn) => zh ? cn : en;
+    const at = name => document.getElementById('taskPlan' + name);
+    document.getElementById('taskPlan').lang = zh ? 'zh-CN' : 'en';
+    at('Title').textContent = label('Approved task plan', '任务执行计划');
+    const statusKey = planCancelRequested && !planEnd.includes(planView?.state) ? 'stopUnconfirmed' : planNotice ?? planView?.state;
+    at('Status').textContent = planText[statusKey]?.[zh] ?? '';
+    const names = [['Implementation', '实施'], ['Independent review', '独立复审'], ['Verification', '验证']];
+    at('Stages').replaceChildren(...(planView?.stages ?? []).map((stage, i) => {
+      const node = document.createElement('li');
+      const status = i < planView.index ? label(' · verified native gate', ' · 原生门禁已核对') :
+        stage.turnId ? label(' · accepted', ' · 已接纳') :
+        stage.receiptState === 'pending' ? label(' · receipt pending', ' · 回执待核对') :
+        stage.receiptState === 'unknown' ? label(' · receipt unknown', ' · 回执未知') : '';
+      node.textContent = names[i][zh] + status;
+      if (stage.turnId) {
+        const button = document.createElement('button');
+        const snapshot = document.createElement('p');
+        button.type = 'button';
+        button.textContent = label('Check this stage', '查询此阶段');
+        snapshot.setAttribute('role', 'status');
+        button.addEventListener('click', async event => {
+          if (!event.isTrusted || button.disabled || hostClosed) return;
+          button.disabled = true;
+          try {
+            const { threadId, turnId, admission } = stage;
+            const { epoch, deviceId } = planView;
+            const reply = await requestHost(stage, 'tools/call', { name: 'codex_progress_read', arguments: {
+              epoch, threadId, turnId, expectedDeviceId: deviceId, expectedAdmissionGeneration: admission
+            } }, true);
+            const data = primary.decodeResult(reply);
+            if (reply.isError || data.state !== 'ready' || data.deviceId !== deviceId ||
+                data.admissionGeneration !== admission || data.scope?.epoch !== epoch ||
+                data.scope?.threadId !== threadId || data.scope?.turnId !== turnId || data.terminalUnconfirmed ||
+                data.notices?.some(code => ['eventMore', 'threadFault', 'conflictingStatus'].includes(code))) throw new Error('scopeChanged');
+            snapshot.textContent = closedStatus[data.status]?.[zh] ?? closedStatus.unavailable[zh];
+          } catch { snapshot.textContent = closedStatus.unavailable[zh]; }
+          finally { button.disabled = false; }
+        });
+        node.append(button, snapshot);
+      }
+      return node;
+    }));
+    at('Confirm').hidden = !planView || planView.state !== 'prepared' || !!planNotice || planCancelRequested;
+    at('Confirm').textContent = label('Review and approve', '审阅并批准');
+    at('Read').hidden = !planView;
+    at('Read').textContent = label('Check state only', '仅查询状态');
+    at('Resume').hidden = !planView || planAuto || !!planNotice || planCancelRequested || !planLive.includes(planView.state);
+    at('Resume').textContent = label('Resume the approved plan', '继续已批准计划');
+    at('Cancel').hidden = !planView || planEnd.includes(planView.state);
+    at('Cancel').textContent = label('Stop future stages', '停止后续阶段');
+    at('Confirm').disabled = at('Read').disabled = at('Resume').disabled = planBusy || planCancelling;
+    at('Cancel').disabled = planCancelling;
+  }
+  function syncPlan(reply) {
+    const opening = !planView;
+    const body = primary.decodeResult(reply, opening);
+    const data = opening ? { ...body, planId: reply._meta?.['codexBridge/taskPlanId'] } : body;
+    if (reply.isError || !record(data) || !/^[a-f0-9-]{36}$/.test(data.planId) ||
+        !/^[a-f0-9]{64}$/.test(data.digest) || !number(data.revision) || !number(data.deadline) ||
+        !['prepared', 'confirming', 'dispatching', ...planLive, ...planEnd].includes(data.state) ||
+        !Array.isArray(data.stages) || data.stages.length !== 3 || !number(data.index) || data.index > 3 ||
+        (planView && (data.planId !== planView.planId || data.digest !== planView.digest || data.revision < planView.revision ||
+          (planEnd.includes(planView.state) && data.state !== planView.state)))) {
+      throw new Error('invalidResponse');
+    }
+    planView = data;
+  }
+  function schedulePlan() {
+    clearTimeout(planTimer);
+    if (!planAuto || planCancelRequested || !visible() || offline() || !planLive.includes(planView?.state)) return;
+    if (Date.now() >= planView.deadline || planTicks >= 120) {
+      planAuto = false;
+      planNotice = 'bounded';
+      renderPlan();
+    } else planTimer = setTimeout(() => {
+      if (visible() && !offline() && !hostClosed) { planTicks++; void requestPlan('advance'); }
+    }, 15_000);
+  }
+  async function requestPlan(operation) {
+    if (planBusy || planCancelling || !planView || hostClosed || (operation !== 'read' && planCancelRequested) ||
+        (operation === 'advance' && (!planAuto || !visible()))) return;
+    clearTimeout(planTimer);
+    planBusy = true;
+    if (operation === 'confirm') planNotice = 'confirming';
+    renderPlan();
+    try {
+      const { planId, digest, revision } = planView;
+      const read = operation === 'read';
+      syncPlan(await requestHost(planOwner, 'tools/call', { name: read ? 'codex_task_plan_read' : 'codex_task_plan_action',
+        arguments: { planId, digest, ...(!read && { revision, operation }) } }));
+      planNotice = undefined;
+      if (operation === 'confirm' && !planCancelRequested && planView.state === 'approved') planAuto = true;
+    } catch {
+      planAuto = false;
+      if (!planView || !planEnd.includes(planView.state)) planNotice = 'unavailable';
+    } finally {
+      planBusy = false;
+      if (!hostClosed) { renderPlan(); schedulePlan(); }
+    }
+  }
+  const planOwner = {};
+  const cancelPlanOwner = {};
+  async function cancelPlan() {
+    if (!planView || planCancelling || hostClosed) return;
+    clearTimeout(planTimer);
+    planAuto = false;
+    planCancelRequested = true;
+    planCancelling = true;
+    renderPlan();
+    try {
+      const { planId, digest, revision } = planView;
+      syncPlan(await requestHost(cancelPlanOwner, 'tools/call', {
+        name: 'codex_task_plan_action', arguments: { planId, digest, revision, operation: 'cancel' }
+      }));
+      planNotice = undefined;
+    } catch { planNotice = 'unavailable'; }
+    finally { planCancelling = false; if (!hostClosed) renderPlan(); }
+  }
+  if (taskPlanMode) {
+    document.getElementById('progressPanel').hidden = true;
+    document.getElementById('taskPlan').hidden = false;
+    for (const [button, operation] of [['Confirm', 'confirm'], ['Read', 'read']]) {
+      document.getElementById('taskPlan' + button).addEventListener('click', event => {
+        if (event.isTrusted) void requestPlan(operation);
+      });
+    }
+    document.getElementById('taskPlanCancel').addEventListener('click', event => {
+      if (event.isTrusted) void cancelPlan();
+    });
+    document.getElementById('taskPlanResume').addEventListener('click', event => {
+      if (!event.isTrusted || planCancelRequested || !planLive.includes(planView?.state) || !!planNotice) return;
+      planAuto = true;
+      renderPlan();
+      schedulePlan();
+    });
+    renderPlan();
+  }
   function openProgress(result) {
     if (opened) return;
+    if (taskPlanMode) {
+      opened = true;
+      try { syncPlan(result); } catch { planNotice = 'unavailable'; }
+      renderPlan();
+      return;
+    }
+    if (taskProgressMode) {
+      opened = true;
+      return primary.openTaskProgress(result, originalInput);
+    }
     progressDiagnostics = namedProgress && (originalInput?.diagnostics === true ||
       result?._meta?.['codexBridge/progressDiagnostics'] === true);
     try {
       const data = primary.decodeResult(result, true);
+      if (['en', 'zh-CN'].includes(data.displayLanguage) &&
+          (!originalInput || originalInput.displayLanguage === data.displayLanguage)) {
+        openingLanguage = data.displayLanguage;
+        if (!languageChoice) appLanguage = openingLanguage;
+      }
       if (Object.hasOwn(data, 'additionalTurns')) {
         const rows = primary.groupSnapshots(data, originalInput);
         const meta = result._meta;
+        const closed = restoreDisplayState(meta?.['codexBridge/displayPanels'], rows,
+          originalInput ? [originalInput, ...originalInput.additionalTurns] : []);
         const list = meta?.['codexBridge/reportOffers'];
         const offers = rows.length > 2 ? (Array.isArray(list) && list.length === rows.length ? list : []) :
           [meta?.['codexBridge/reportOffer'], meta?.['codexBridge/additionalReportOffer']];
@@ -2977,21 +3486,32 @@ function createPanel(prefix = '') {
         }
         opened = true;
         for (const [index, row] of rows.entries()) {
+          const titles = namedProgress ? { en: englishTitles[index], 'zh-CN': chineseTitles[index] } : undefined;
+          if (closed.includes(index)) {
+            document.getElementById(panelPrefix(index) + 'progressPanel').hidden = true;
+            showClosedPanel(index, row, titles);
+            continue;
+          }
+          panels[index].setOpeningLanguage();
+          if (languageChoice) panels[index].setLanguage(languageChoice);
           panels[index].open(row, { 'codexBridge/reportOffer': offers[index],
             'codexBridge/reportRecovery': meta?.['codexBridge/reportRecovery'],
             'codexBridge/reportRelativeHold': meta?.['codexBridge/reportRelativeHold'] }, index + 1, undefined,
-            namedProgress ? { en: englishTitles[index], 'zh-CN': chineseTitles[index] } : undefined);
+            titles, widgetDisplayState ? () => { showClosedPanel(index, row, titles); saveDisplayState(); } : undefined);
         }
       } else {
         if (originalInput?.additionalTurns !== undefined) throw new Error('scopeChanged');
+        restoreDisplayState(result._meta?.['codexBridge/displayPanels'], [data], originalInput ? [originalInput] : []);
         opened = true;
+        primary.setOpeningLanguage();
+        if (languageChoice) primary.setLanguage(languageChoice);
         primary.open(data, result._meta, undefined, originalInput);
       }
     } catch (error) { primary.rejectOpening(error); }
   }
-  const onVisibility = () => panels.forEach(panel => panel.onVisibility());
-  const onOnline = () => panels.forEach(panel => panel.onOnline());
-  const onOffline = () => panels.forEach(panel => panel.onOffline());
+  const onVisibility = () => taskPlanMode ? schedulePlan() : panels.forEach(panel => panel.onVisibility());
+  const onOnline = () => taskPlanMode ? schedulePlan() : panels.forEach(panel => panel.onOnline());
+  const onOffline = () => taskPlanMode ? clearTimeout(planTimer) : panels.forEach(panel => panel.onOffline());
   function onFocusChange(event) {
     finishFocused = event.type === 'focus';
     focusGeneration++;
@@ -3011,6 +3531,7 @@ function createPanel(prefix = '') {
   function closeHost() {
     if (hostClosed) return;
     hostClosed = true;
+    if (taskPlanMode) clearTimeout(planTimer);
     for (const panel of panels) panel.close();
     for (const requestId of requests.keys()) settle(requestId)?.reject(new Error('closed'));
     observer?.disconnect();
@@ -3066,19 +3587,22 @@ function createPanel(prefix = '') {
   window.addEventListener('focus', onFocusChange);
   window.addEventListener('blur', onFocusChange);
   document.addEventListener?.('visibilitychange', onVisibility);
-  primary.initializing();
+  if (!taskPlanMode) primary.initializing();
   requestHost(null, 'ui/initialize', { appInfo: { name: 'codex-progress', version: '0.2.0' }, appCapabilities: {}, protocolVersion }).then(data => {
     if (hostClosed) return;
     initialization = data;
     applyHostAppearance(data.hostContext);
     if (namedProgress && !languageChoice) {
       let saved;
-      try { saved = appStorage()?.getItem(languageKey); } catch { /* Use the host or browser language. */ }
+      if (!widgetDisplayState) {
+        try { saved = appStorage()?.getItem(languageKey); } catch { /* Use the host or browser language. */ }
+      }
       if (saved === 'en' || saved === 'zh-CN') languageChoice = saved;
       appLanguage = languageChoice ?? locale(data.hostContext.locale) ?? appLanguage;
     }
     initialized = true;
-    primary.start(data);
+    if (taskPlanMode) { appLanguage = locale(data.hostContext.locale) ?? appLanguage; renderPlan(); }
+    else primary.start(data);
     post({ method: 'ui/notifications/initialized', params: {} });
     if (!window.ResizeObserver || hostClosed) return;
     let height;
@@ -3089,7 +3613,11 @@ function createPanel(prefix = '') {
       post({ method: 'ui/notifications/size-changed', params: { height } });
     });
     observer.observe(document.body, { box: 'border-box' });
-  }).catch(() => { if (!hostClosed) primary.connectionFailed(); });
+  }).catch(() => {
+    if (hostClosed) return;
+    if (taskPlanMode) { planNotice = 'unavailable'; renderPlan(); }
+    else primary.connectionFailed();
+  });
 </script>
 </body>
 </html>

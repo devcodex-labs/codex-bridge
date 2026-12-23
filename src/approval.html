@@ -229,7 +229,12 @@
     questionFields: ['Native questions','原生问题'],
     cancelQuestionHint: ['To request cancellation, identify this question in the original conversation.', '如需取消，请在原对话中明确指定并请求取消本题。'],
     cancelQuestionGroupHint: ['To request cancellation, ask in the original conversation to cancel this entire question group.', '如需取消，请在原对话中明确请求取消整组问题。'],
-    otherIsAnswer: [' Submitting “None of the above” sends an answer.', '提交「None of the above」（其他）会发送答案。'],
+    otherOption: ['None of the above', '其他（以上都不是）'],
+    otherOptionFallback: ['None of the above (built-in option)', '其他（以上都不是，系统选项）'],
+    otherOptionNumbered: ['{0} ({1})', '{0}（{1}）'],
+    otherIsAnswer: [' Submitting “{0}” sends an answer.', '提交「{0}」会发送答案。'],
+    otherGroupIsAnswer: [' Submitting a built-in option for no matching choice sends an answer for its question.',
+      '如果某题提供表示以上都不适用的内置选项，提交该选项会发送该题的答案。'],
     localDetail: ['Check the original details in the local Codex session.','请在本机 Codex 会话中核对原始详情。'],
     deadline: ['Time remaining: {0} s','剩余时间：{0} 秒'],
     title: ["Codex Bridge approval request","Codex Bridge 授权请求"],
@@ -478,11 +483,15 @@
         const input = element('input');
         input.type = 'radio';
         input.name = 'native-question-' + field.name;
-        input.setAttribute('aria-label', option.label);
         const wrapper = element('label');
         wrapper.className = 'choice';
         const copy = element('span');
-        copy.append(element('span', option.label));
+        const title = element('span', option.label);
+        if (option.syntheticOtherLabel) {
+          localize(title, option.syntheticOtherLabel);
+          localize(input, option.syntheticOtherLabel, 'aria-label');
+        } else input.setAttribute('aria-label', option.label);
+        copy.append(title);
         if (option.description) {
           const description = element('small', option.description);
           description.id = input.name + '-description-' + controls.children.length;
@@ -506,8 +515,14 @@
       const options = field.options ?? [{ value: true }, { value: false }];
       select.append(localize(element('option'), () => translate('choose')));
       for (const option of options) {
-        select.append(field.options ? element('option', option.label)
-          : localize(element('option'), () => translate(option.value ? 'yes' : 'no')));
+        if (nativeQuestion && option.syntheticOtherLabel) {
+          const entry = localize(element('option'), option.syntheticOtherLabel);
+          entry.value = option.value;
+          select.append(entry);
+        } else {
+          select.append(field.options ? element('option', option.label)
+            : localize(element('option'), () => translate(option.value ? 'yes' : 'no')));
+        }
       }
       select.selectedIndex = hasDefault ? options.findIndex(option => option.value === field.default) + 1 : 0;
       controls.append(select);
@@ -598,17 +613,37 @@
     elements.restriction.hidden = false;
   }
 
+  // Ignore the invisible combining grapheme joiner and collapsed spaces only for display comparison.
+  const otherLabelKey = label => label.replaceAll('\u034f', '').replace(/ +/g, ' ').replace(/^ | $/g, '');
+
+  function uniqueOtherLabel(labels) {
+    const preferred = translate('otherOption');
+    if (!labels.has(otherLabelKey(preferred))) return preferred;
+    const fallback = translate('otherOptionFallback');
+    let label = fallback;
+    // Each numbered label is distinct, so at most labels.size collisions can occur.
+    for (let number = 2; labels.has(otherLabelKey(label)); number++) label = translate('otherOptionNumbered', fallback, number);
+    return label;
+  }
+
   function renderQuestions(questions) {
     questionReaders.length = 0;
+    const otherLabels = [];
     for (const [index, question] of questions.entries()) {
       const choices = question.options ?? [];
       const options = choices.length ? choices.map(option => ({ ...option, value: option.label })) : undefined;
-      if (options && question.isOther) options.push({ value: "None of the above", label: "None of the above" });
+      if (options && question.isOther) {
+        const labels = new Set(choices.map(({ label }) => otherLabelKey(label)));
+        const syntheticOtherLabel = () => uniqueOtherLabel(labels);
+        options.push({ value: 'None of the above', syntheticOtherLabel });
+        otherLabels.push(syntheticOtherLabel);
+      }
       renderField({ name: String(index), title: question.header, description: question.question,
         type: "string", required: true, minLength: 1, maxLength: 512, ...(options && { options }) }, true);
       questionReaders.push({ id: question.id, choice: !!options });
     }
     elements.fields.hidden = false;
+    return otherLabels;
   }
 
   function renderCard(data) {
@@ -669,9 +704,13 @@
     }
     if (questionCard) {
       setHeading('opQuestion', 'form');
-      renderQuestions(data.questions);
-      localize(elements.message, () => translate(data.questions.length === 1 ? 'cancelQuestionHint' : 'cancelQuestionGroupHint') +
-        (data.questions.some(question => question.isOther && question.options?.length) ? translate('otherIsAnswer') : ''));
+      const otherLabels = renderQuestions(data.questions);
+      localize(elements.message, () => {
+        const hint = translate(data.questions.length === 1 ? 'cancelQuestionHint' : 'cancelQuestionGroupHint');
+        if (!otherLabels.length) return hint;
+        const [first, ...rest] = otherLabels.map(label => label());
+        return hint + (rest.every(label => label === first) ? translate('otherIsAnswer', first) : translate('otherGroupIsAnswer'));
+      });
     } else if (data.mode === 'url') {
       setHeading('opUrl', 'external');
       restriction('unsafeUrl');
@@ -826,6 +865,10 @@
     }
     const { epoch, threadId, requestHandle } = summary;
     if (epoch && threadId && requestHandle) scope = { epoch, threadId, requestHandle };
+    if (scope && !languageOverride && ['en', 'zh-CN'].includes(summary.displayLanguage)) {
+      language = summary.displayLanguage;
+      applyLanguage();
+    }
     if (scope && summary.kind === 'userInput' && typeof summary.turnId === 'string') {
       questionCard = true;
       scope.turnId = summary.turnId;

@@ -207,5 +207,21 @@ export function createTaskRegistry({ dataRoot, directory, sanitize, deviceId }) 
       if (release) await release().catch(() => { throw unavailable(); });
     }
   }
+  apply.withPlanBinding = async ({ projectId, taskKey, cwd, revision, threadIds }, run) => {
+    if (!await stateDirectory(root, dataRoot)) throw unavailable();
+    const release = await platform.lock(lock, 5000);
+    try {
+      if (!await stateDirectory(root, dataRoot)) throw unavailable();
+      const record = (await read()).find(row => row.projectId === projectId && row.taskKey === taskKey);
+      if (!deviceId || record?.deviceId !== deviceId || record.cwd !== cwd || record.revision !== revision ||
+          !['idle', 'active'].includes(record.status) || await directory(cwd) !== cwd ||
+          record.threadId !== threadIds[0] || !threadIds.slice(1).every(id => record.relatedThreadIds.includes(id))) {
+        throw new BridgeRequestError('The plan no longer matches the original task binding', 'scopeRejected');
+      }
+      return await run(record);
+    } finally {
+      await release();
+    }
+  };
   return apply;
 }
