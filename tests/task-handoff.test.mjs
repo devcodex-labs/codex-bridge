@@ -807,7 +807,7 @@ test('P2-01 a verified registry archive releases only its future delivery bytes'
   await registry({ ...archiveTarget, action: 'bind', expectedEpoch: randomUUID() }, () => {});
   const first = ready({ ...plan, ...archivedScope });
   const { expectedRevision, ...body } = first;
-  await writeFile(file, encode([{ ...body, revision: 8 }]));
+  await writeFile(file, encode([{ ...body, revision: 8 }]), { flag: 'wx', mode: 0o600 });
   const aId = handoffBasis({ ...body, bindingRevision: null });
   const a = await store.save({ ...archivedScope, expectedRevision: 8, action: 'reserveFinalReport', reportId: aId });
   assert.equal(a.state, 'saved');
@@ -1095,7 +1095,7 @@ test('P2 refuses a row reservation when the settlement will exceed 16 KiB', asyn
     attemptRevision: 9, state: 'reserved' };
   const sized = paddedReportRow(row, 16350 - (bytes({ ...row, finalReport }) - bytes(row)));
   const before = encode([sized]);
-  await writeFile(file, before);
+  await writeFile(file, before, { flag: 'wx', mode: 0o600 });
   assert.equal((await view()).finalReport.state, 'eligible');
   const reservation = await store.save({ ...exact, expectedRevision: 8, action: 'reserveFinalReport', reportId });
   assert.equal(reservation.state, 'full');
@@ -1145,7 +1145,7 @@ test('P2 file-wide budgeting protects a pending outcome from a competing reserve
   }
   const data = encode(rows);
   assert.equal(Buffer.byteLength(data), target);
-  await writeFile(file, data);
+  await writeFile(file, data, { flag: 'wx', mode: 0o600 });
   const outcomes = await Promise.all(claims.map(args => store.save(args)));
   assert.deepEqual(outcomes.map(x => x.state).sort(), ['full', 'saved']);
   const winner = outcomes.findIndex(x => x.state === 'saved');
@@ -1172,7 +1172,7 @@ test('P2 legacy size recovery compacts settled history and preserves all pending
     bindingRevision: 1, retry: true, authorityDigest: hash('c'), state: 'delivered', deliveryDigest: hash('d') };
   const pending = { id: hash('b'), planRevision: 1, attemptRevision: 5, candidateRevision: 1, state: 'reserved' };
   row.finalReportHistory = [proof, pending];
-  await writeFile(file, encode([paddedReportRow(row, 16331)]));
+  await writeFile(file, encode([paddedReportRow(row, 16331)]), { flag: 'wx', mode: 0o600 });
   const resolve = { ...exact, expectedRevision: 9, action: 'resolveFinalReport', reportId,
     legacyPlanRevision: 1, nonDelivery: { state: 'refused', evidenceDigest: hash('e') } };
   assert.equal((await store.save(resolve)).state, 'saved');
@@ -1192,7 +1192,7 @@ test('P2 a physically full legacy row remains readable and can settle after auth
   const reportId = handoffBasis({ ...row, bindingRevision: null });
   row.finalReport = { id: reportId, planRevision: 1, state: 'unknown' };
   const before = encode([paddedReportRow(row, 16384)]);
-  await writeFile(file, before);
+  await writeFile(file, before, { flag: 'wx', mode: 0o600 });
   const resolve = { ...exact, reportId, expectedRevision: 9, action: 'resolveFinalReport',
     legacyPlanRevision: 1, deliveryDigest: hash('d') };
   assert.equal((await store.save(resolve)).state, 'full');

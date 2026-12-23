@@ -1092,9 +1092,9 @@ test('AP-02 carries one real SDK elicitation across the bounded HTTP session bef
         ...(['pendingReceipt', 'lateCancel', 'lostAfterCancel'].includes(mode) && { waitMs: 30 }) });
       connection.makeId = randomUUID;
       const threadIds = await Promise.all(['writer', 'reviewer', 'verifier'].map(() => start(a)));
-      const home = await mkdtemp(join(tmpdir(), 'bridge-plan-bindings-'));
-      t.after(() => rm(home, { recursive: true, force: true }));
-      const registry = createTaskRegistry({ dataRoot: home, directory: bridge.boundary.directory,
+      const dataRoot = await realpath(await mkdtemp(join(process.platform === 'win32' ? b : homedir(), 'bridge-plan-bindings-')));
+      t.after(() => rm(dataRoot, { recursive: true, force: true }));
+      const registry = createTaskRegistry({ dataRoot, directory: bridge.boundary.directory,
         sanitize: bridge.sanitize, deviceId });
       const task = { projectId: 'fixture', taskKey: 'one-plan', cwd: a };
       assert.equal((await registry({ ...task, action: 'bind', expectedEpoch: epoch, threadId: threadIds[0],
