@@ -1086,10 +1086,10 @@ test('AP-02 carries one real SDK elicitation across the bounded HTTP session bef
     'revoke', 'pendingReceipt', 'lateCancel', 'lostAfterCancel', 'failed', 'wrongInput', 'unknown',
     'reviewFail', 'reviewMissing', 'reviewMismatch', 'reviewAmbiguous', 'candidateChanged', 'candidateReplaced', 'candidateAtDispatch',
     'candidateLink', 'verifierChange', 'taskChanged']) {
-    await t.test(mode, async t => {
+    const holdsWriterReceipt = ['pendingReceipt', 'lateCancel', 'lostAfterCancel'].includes(mode);
+    await t.test(mode, holdsWriterReceipt ? { timeout: 30_000 } : {}, async t => {
       const deviceId = 'd'.repeat(64), epoch = randomUUID(), token = 'isolated-task-plan-fixture-token-1234';
-      const { bridge, connection, a, b, start } = await fixture(t, { deviceId, epoch, sandbox: 'workspace-write',
-        ...(['pendingReceipt', 'lateCancel', 'lostAfterCancel'].includes(mode) && { waitMs: 30 }) });
+      const { bridge, connection, a, b, start } = await fixture(t, { deviceId, epoch, sandbox: 'workspace-write' });
       connection.makeId = randomUUID;
       const threadIds = await Promise.all(['writer', 'reviewer', 'verifier'].map(() => start(a)));
       const dataRoot = await realpath(await mkdtemp(join(process.platform === 'win32' ? b : homedir(), 'bridge-plan-bindings-')));
@@ -1219,22 +1219,37 @@ test('AP-02 carries one real SDK elicitation across the bounded HTTP session bef
         assert.equal(starts().length, 0);
         return;
       }
-      let replyToPending;
-      if (['pendingReceipt', 'lateCancel', 'lostAfterCancel'].includes(mode)) {
+      let settleWriter;
+      if (holdsWriterReceipt) {
+        const held = Promise.withResolvers(), release = Promise.withResolvers();
+        t.after(() => release.resolve());
         const request = connection.request.bind(connection);
         t.mock.method(connection, 'request', (method, params, ...rest) => {
           const result = request(method, params, ...rest);
           if (method !== 'turn/start' || params.threadId !== stages[0].threadId) return result;
-          return { ...result, promise: result.promise.then(reply => new Promise(resolve => {
-            replyToPending = () => resolve(reply);
-          })) };
+          return { ...result, promise: result.promise.then(async reply => {
+            held.resolve();
+            await release.promise;
+            return reply;
+          }) };
         });
+        const receive = bridge.ledger.receive.bind(bridge.ledger);
+        // Read the real pending receipt only after the fixture has dispatched and held its reply.
+        const pending = t.mock.method(bridge.ledger, 'receive', async (args, options) => {
+          pending.mock.restore();
+          await held.promise;
+          return receive({ ...args, waitMs: 0 }, options);
+        });
+        settleWriter = async rpcId => {
+          release.resolve();
+          assert.equal((await receive({ epoch, rpcId })).state, 'ok');
+        };
       }
       connection.malformedTurn = mode === 'unknown';
       await Promise.all([action('advance', confirmed.revision), action('advance', confirmed.revision)]);
       assert.equal(starts().length, 1);
       let view = await state();
-      if (['pendingReceipt', 'lateCancel', 'lostAfterCancel'].includes(mode)) {
+      if (holdsWriterReceipt) {
         assert.equal(view.state, 'acceptancePending');
         assert.ok(view.stages[0].rpcId);
         if (mode !== 'pendingReceipt') {
@@ -1244,7 +1259,7 @@ test('AP-02 carries one real SDK elicitation across the bounded HTTP session bef
           if (mode === 'lostAfterCancel') {
             t.mock.method(bridge, 'receive', async () => { throw Error('Receipt unavailable'); });
           }
-          replyToPending();
+          await settleWriter(rpcId);
           view = await state();
           assert.equal(view.state, 'cancelled');
           assert.equal(view.revision, cancelled.revision);
@@ -1255,7 +1270,7 @@ test('AP-02 carries one real SDK elicitation across the bounded HTTP session bef
           assert.equal(starts().length, 1);
           return;
         }
-        replyToPending();
+        await settleWriter(view.stages[0].rpcId);
         view = (await action('advance', view.revision)).structuredContent;
         assert.equal(view.state, 'running');
         assert.equal(starts().length, 1);
