@@ -1740,6 +1740,17 @@ test('collaboration rules are a scoped local SDK read with the full initializati
     assert.match(guidance, /legacy manual result request.*both blocks of the same message.*existing send permission/);
     assert.match(guidance, /codex_report_lookup only for the verified numbered widget notice.*disclosure authorization.*Omit method on codex_report_lookup/);
     assert.match(guidance, /Keep dedicated device, model, native question, approval and local confirmation flows/);
+    // The ordinary approved path can finish its execution steps in the original Turn without a card.
+    assert.match(guidance, /user requests automatic execution and the authorized scope is clear.*prefer one native Turn for the approved implementation, tests, fixes and retests/);
+    assert.match(guidance, /execution status and evidence separately from the approved plan version.*optional progress card for read-only display.*without a card, refresh, automatic notice or another host message.*Keep MCP dispatch asynchronous/);
+    // Review, execution authority, native records and final acceptance are separate gates.
+    assert.match(guidance, /independently reviews the complete plan at the version proposed for execution.*Plan review grants no implementation authority/);
+    assert.match(guidance, /Verify the original task, applicable authorization, role, current baseline and candidate.*Reuse its verified Thread/);
+    assert.match(guidance, /Require implementation authorization before dispatching implementation\. Separately authorized read-only investigation may proceed without implementation permission/);
+    assert.match(guidance, /must not dispatch through Bridge.*Never record steps in the same Turn as separate stageRuns or invent receipts.*original native approval or decision flow.*Never automatically redispatch/);
+    assert.match(guidance, /host independently judges acceptance against the real user goal.*Executor reports cannot satisfy independent review or host acceptance/);
+    assert.match(guidance, /For cross-Turn host continuation or final delivery.*active, capable host session.*Never promise unattended follow-up/);
+    assert.match(guidance, /A card refresh, ACK or automatic result notice cannot advance a stage/);
   }
   assert.match(instructions, /intended user who has not read the instructions or learned the implementation.*ordinary language and actions.*what the user sees and understands.*how they recover.*Codex performs authorized implementation and execution.*The user controls decisions/);
   assert.match(instructions, /Challenge technically correct designs that fail the user.*first use, routine use, return after a long absence or to history.*smallest adequate fix that preserves capabilities.*confirmed defects, risks, untested behavior/);
@@ -1760,9 +1771,9 @@ test('collaboration rules are a scoped local SDK read with the full initializati
   assert.equal(instructions.match(/Before ending each reply,/g)?.length, 1);
   assert.equal(reply.structuredContent.result.rules.match(/Before ending each reply,/g)?.length, 1);
   assert.equal(instructions.split('\n\n').length, 41);
-  assert.equal(Buffer.byteLength(instructions, 'utf8'), 74992);
-  assert.equal(digest, 'e4acab4b73e92f11f67fea602ab4fd57aa6262bc3c160ec6bfdd91b935d2584e');
-  const expected = { epoch: before.epoch, state: 'ok', result: { revision: '60', digest, rules: instructions } };
+  assert.equal(Buffer.byteLength(instructions, 'utf8'), 77343);
+  assert.equal(digest, '0857e57bb2fb366af1806a92032c18a11b22517839b0ca70c00cb547fcbeb4f6');
+  const expected = { epoch: before.epoch, state: 'ok', result: { revision: '61', digest, rules: instructions } };
   assert.deepEqual(reply.structuredContent, expected);
   assert.deepEqual(JSON.parse(reply.content[0].text), expected);
   assert.deepEqual((await query({ ...scope, params: {} })).structuredContent, expected);
