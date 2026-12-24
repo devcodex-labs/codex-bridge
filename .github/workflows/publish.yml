@@ -248,8 +248,8 @@ jobs:
           node -e 'const v=process.argv[1]; if (!/^\d+\.\d+\.\d+$/.test(v)) process.exit(1); const [a,b,c]=v.split(".").map(Number); if (a<11 || (a===11 && (b<5 || (b===5 && c<1)))) process.exit(1)' "$(npm --version)"
           expected_proof="$GITHUB_RUN_ID:$GITHUB_RUN_ATTEMPT:$COMMIT:$TAG_OBJECT:$VERSION:$FREEZE_DIGEST"
           case "$GITHUB_EVENT_NAME" in
-            push) [[ "$RECOVERY" == false && "$GITHUB_REF" == "$ref" ]] ;;
-            workflow_dispatch) [[ "$RECOVERY" == true && "$GITHUB_REF" == refs/heads/main ]] ;;
+            push) [[ "$RECOVERY" == false && "$GITHUB_REF" == "$ref" ]] || exit 1 ;;
+            workflow_dispatch) [[ "$RECOVERY" == true && "$GITHUB_REF" == refs/heads/main ]] || exit 1 ;;
             *) exit 1 ;;
           esac
           [[ "$GITHUB_REPOSITORY" == devcodex-labs/codex-bridge &&
