@@ -246,11 +246,16 @@ test('failed, malformed, truncated, redirected and overlapping Actions pages fai
   }
   const main = Array.from({ length: 21 }, (_, index) => run(mainSpec, { id: 100 + index }));
   assert.deepEqual((await fixture({ main })()).missing, []);
+  const numeric = ({ body, link }) => Response.json(body,
+    { headers: { link: link.replace(root, '/repositories/' + repo.id) } });
+  assert.deepEqual((await fixture({ main, change: details => details.path.endsWith('/1/runs') && details.link ?
+    numeric(details) : undefined })()).missing, []);
   for (const change of [
     ({ body }) => Response.json({ ...body, total_count: 1000 }),
     ({ body }) => Response.json({ ...body, workflow_runs: body.workflow_runs.slice(1) }),
     ({ body }) => Response.json(body),
     ({ body, link }) => Response.json(body, { headers: { link: link.replace('api.github.com', 'example.test') } }),
+    ({ body, link }) => Response.json(body, { headers: { link: link.replace(root, '/repositories/99') } }),
     ({ body, link }) => Response.json(body, { headers: { link: link.replace('page=2', 'page=3') } })
   ]) {
     await assert.rejects(fixture({ main, change: details => details.path.endsWith('/1/runs') &&

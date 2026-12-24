@@ -35,7 +35,7 @@ export function checkHostedRunner(platform, environment, os, arch) {
     targets[platform][0] === os && targets[platform][1] === arch, 'Unexpected regression runner environment or architecture');
 }
 
-async function pages(get, endpoint, key) {
+async function pages(get, repositoryId, endpoint, key) {
   const size = 20;
   const entries = new Map();
   const scope = new URL(endpoint, 'https://api.github.com');
@@ -62,8 +62,9 @@ async function pages(get, endpoint, key) {
     if (!next.length) return [...entries.values()];
     const url = next[0];
     // GitHub may use the numeric repository route in links. Construct our own scoped requests.
+    const numericPath = '/repositories/' + repositoryId + scope.pathname.slice(api.length);
     assert(url.origin === 'https://api.github.com' && !url.username && !url.password && !url.hash &&
-      (url.pathname === scope.pathname || url.pathname.replace(/^\/repositories\/[0-9]+\//u, api + '/') === scope.pathname) &&
+      (url.pathname === scope.pathname || url.pathname === numericPath) &&
       url.searchParams.size === scope.searchParams.size + 2 &&
       [...scope.searchParams].every(([name, value]) => url.searchParams.get(name) === value) &&
       url.searchParams.get('page') === String(page + 1) && url.searchParams.get('per_page') === String(size),
@@ -194,7 +195,7 @@ export async function releaseEvidence({ scope, token, request = fetch, planned, 
   ];
   assert(sources[0].id !== sources[1].id, 'Regression and publication workflow identities overlap');
   const list = async source => {
-    const runs = await pages(get, api + '/actions/workflows/' + source.id + '/runs?event=push&branch=' +
+    const runs = await pages(get, scope.repositoryId, api + '/actions/workflows/' + source.id + '/runs?event=push&branch=' +
       source.branch + '&head_sha=' + scope.commit, 'workflow_runs');
     for (const run of runs) checkRun(run, scope, source.id, source.path, source.branch);
     return runs;
@@ -224,7 +225,7 @@ export async function releaseEvidence({ scope, token, request = fetch, planned, 
           (active ? run.status !== 'completed' : run.status === 'completed') &&
           (active || attempt !== summary.run_attempt || run.conclusion === summary.conclusion),
         'GitHub Actions attempt changed or does not match the listed run');
-        const jobs = inspectJobs(await pages(get, path + '/jobs', 'jobs'), run, scope, main);
+        const jobs = inspectJobs(await pages(get, scope.repositoryId, path + '/jobs', 'jobs'), run, scope, main);
         if (active) currentJobs = jobs;
         observations.push(...jobs.values());
       }
