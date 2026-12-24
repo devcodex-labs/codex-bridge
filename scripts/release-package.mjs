@@ -5,6 +5,7 @@ import { appendFile, mkdir, readFile, readdir, realpath, stat, writeFile } from 
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { checkLauncherDeclaration, packageFiles } from '../src/deployment.mjs';
+import { checkRecoveryWorkflow, releaseRecovery } from './release-recovery.mjs';
 
 const repository = 'devcodex-labs/codex-bridge';
 const origin = 'https://github.com/' + repository;
@@ -161,10 +162,17 @@ export async function checkReleaseInventory(version, token, request = fetch) {
   return { installationScoped: true, pages, releases: releases.length, drafts: releases.filter(r => r.draft).length };
 }
 
-export function inventoryProof({ GITHUB_RUN_ID: run, GITHUB_RUN_ATTEMPT: attempt, GITHUB_REF: ref,
-  GITHUB_REPOSITORY: repo, COMMIT: commit, TAG_OBJECT: tagObject, VERSION: version, FREEZE_DIGEST: digest }) {
+export function inventoryProof(env) {
+  const { GITHUB_RUN_ID: run, GITHUB_RUN_ATTEMPT: attempt, GITHUB_REF: ref,
+    GITHUB_REPOSITORY: repo, COMMIT: commit, TAG_OBJECT: tagObject, VERSION: version, FREEZE_DIGEST: digest } = env;
   parts(version);
-  assert(repo === repository && ref === 'refs/tags/v' + version, 'Unexpected release proof scope');
+  if (env.GITHUB_EVENT_NAME === 'workflow_dispatch') {
+    checkRecoveryWorkflow(env, repository);
+    assert(version === releaseRecovery.version && commit === releaseRecovery.commit && tagObject === releaseRecovery.tagObject,
+      'Unexpected recovery proof scope');
+  } else {
+    assert(repo === repository && ref === 'refs/tags/v' + version, 'Unexpected release proof scope');
+  }
   const fields = [run, attempt, commit, tagObject, digest];
   const formats = [/^[1-9][0-9]*$/, /^[1-9][0-9]*$/, hex, hex, /^[a-f0-9]{64}$/];
   assert(fields.every((field, i) => typeof field === 'string' && field.match(formats[i])?.[0] === field),
@@ -177,7 +185,8 @@ async function proveInventory(env) {
   assert(env.GITHUB_ACTIONS === 'true' && env.RUNNER_ENVIRONMENT === 'github-hosted' &&
     env.GITHUB_WORKFLOW_REF === repository + '/.github/workflows/publish.yml@' + env.GITHUB_REF,
   'Expected the canonical GitHub-hosted publishing workflow');
-  assert.equal(run('git', ['rev-parse', 'HEAD'], process.cwd()), env.COMMIT, 'Unexpected inventory checkout');
+  const expectedCheckout = env.GITHUB_EVENT_NAME === 'workflow_dispatch' ? env.GITHUB_SHA : env.COMMIT;
+  assert.equal(run('git', ['rev-parse', 'HEAD'], process.cwd()), expectedCheckout, 'Unexpected inventory checkout');
   const inventory = await checkReleaseInventory(env.VERSION, env.GH_TOKEN);
   console.log(JSON.stringify(inventory));
   await appendFile(env.GITHUB_OUTPUT, 'proof=' + proof + '\n');
@@ -219,26 +228,41 @@ function run(executable, args, cwd, env = process.env) {
 async function guard() {
   const env = process.env;
   const event = await readJson(env.GITHUB_EVENT_PATH);
-  const pkg = await readJson('package.json');
-  const lock = await readJson('package-lock.json');
-  const version = releaseVersion({ ref: env.GITHUB_REF, repo: env.GITHUB_REPOSITORY,
-    event: env.GITHUB_EVENT_NAME, created: event.created, forced: event.forced, after: event.after }, pkg, lock);
-  assert.equal(event.ref, env.GITHUB_REF);
-  assert.equal(event.deleted, false);
+  const recovering = env.GITHUB_EVENT_NAME === 'workflow_dispatch';
+  let version;
+  if (recovering) {
+    checkRecoveryWorkflow(env, repository);
+    assert.equal(event.inputs?.tag, 'v' + releaseRecovery.version, 'Only the pinned v1.2.9 tag can be recovered');
+    version = releaseRecovery.version;
+  } else {
+    version = releaseVersion({ ref: env.GITHUB_REF, repo: env.GITHUB_REPOSITORY,
+      event: env.GITHUB_EVENT_NAME, created: event.created, forced: event.forced, after: event.after },
+    await readJson('package.json'), await readJson('package-lock.json'));
+    assert.equal(event.ref, env.GITHUB_REF);
+    assert.equal(event.deleted, false);
+  }
   const tagRef = 'refs/tags/v' + version;
   const git = (...args) => run('git', args, process.cwd());
   git('fetch', '--no-tags', origin + '.git', 'refs/heads/main:refs/remotes/release/main', tagRef + ':' + tagRef);
   const commit = git('rev-parse', '--verify', tagRef + '^{commit}');
   const tagObject = git('rev-parse', '--verify', tagRef);
-  assert(hex.test(commit) && hex.test(tagObject) && [commit, tagObject].includes(event.after), 'Remote tag target differs from push event');
-  assert.equal(git('rev-parse', 'HEAD'), commit);
+  if (recovering) {
+    assert(commit === releaseRecovery.commit && tagObject === releaseRecovery.tagObject, 'Recovery tag or source changed');
+    assert.equal(git('rev-parse', 'HEAD'), env.GITHUB_SHA, 'Unexpected recovery workflow checkout');
+    assert.equal(git('rev-parse', 'refs/remotes/release/main'), env.GITHUB_SHA, 'Recovery main changed after dispatch');
+    checkPackage(JSON.parse(git('show', commit + ':package.json')), JSON.parse(git('show', commit + ':package-lock.json')), version);
+  } else {
+    assert(hex.test(commit) && hex.test(tagObject) && [commit, tagObject].includes(event.after), 'Remote tag target differs from push event');
+    assert.equal(git('rev-parse', 'HEAD'), commit);
+  }
   git('merge-base', '--is-ancestor', commit, 'refs/remotes/release/main');
   const [npm] = await Promise.all([
     fetch(registryPackage, { headers: { accept: 'application/vnd.npm.install-v1+json' }, redirect: 'error', signal: AbortSignal.timeout(20_000) }),
     checkGitHubReleaseGuard(version, env.GH_TOKEN)
   ]);
   checkRegistry(npm.status, npm.ok ? await npm.json() : null, version);
-  await appendFile(env.GITHUB_OUTPUT, 'version=' + version + '\ncommit=' + commit + '\ntag_object=' + tagObject + '\n');
+  await appendFile(env.GITHUB_OUTPUT, 'version=' + version + '\ncommit=' + commit + '\ntag_object=' + tagObject +
+    '\nrecovery=' + String(recovering) + '\n');
 }
 
 async function pack(stage, output, expectedVersion) {

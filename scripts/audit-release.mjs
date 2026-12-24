@@ -6,6 +6,7 @@ import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { checkPackBytes, githubRequest, packageName, registry, registryPackage, repository } from './release-package.mjs';
+import { releaseRecovery } from './release-recovery.mjs';
 
 const idPattern = /^[1-9][0-9]{0,15}$/;
 const shaPattern = /^[0-9a-f]{40}$/;
@@ -37,10 +38,11 @@ export async function auditSource(env, get) {
     valid(idPattern, runId) && ['workflow_run', 'workflow_dispatch'].includes(env.GITHUB_EVENT_NAME),
   'Expected a canonical audit event and numeric release run ID');
   const run = await get('/actions/runs/' + runId);
+  const recovery = run.event === 'workflow_dispatch' && run.head_branch === 'main' && run.conclusion === 'success';
   assert(String(run.id) === runId && run.repository?.full_name === repository &&
     Number.isSafeInteger(run.repository.id) && run.head_repository?.id === run.repository.id &&
-    run.path === '.github/workflows/publish.yml' && run.event === 'push' && run.status === 'completed' &&
-    valid(stableTag, run.head_branch) && valid(shaPattern, run.head_sha) &&
+    run.path === '.github/workflows/publish.yml' && run.status === 'completed' &&
+    (recovery || run.event === 'push' && valid(stableTag, run.head_branch)) && valid(shaPattern, run.head_sha) &&
     Number.isSafeInteger(run.run_attempt) && run.run_attempt >= 1,
   'Run is not a completed canonical stable tag publication');
   if (env.GITHUB_EVENT_NAME === 'workflow_run') {
@@ -53,6 +55,11 @@ export async function auditSource(env, get) {
   for (let attempt = run.run_attempt; attempt >= Math.max(1, run.run_attempt - 9); attempt--) {
     const { jobs, total_count: total } = await get('/actions/runs/' + runId + '/attempts/' + attempt + '/jobs?per_page=100');
     assert(Array.isArray(jobs) && jobs.length === total && total <= 100, 'Release job inventory is incomplete');
+    if (recovery && attempt === run.run_attempt) {
+      assert(['guard', 'regression-gate', 'release', 'publication-gate'].every(name =>
+        jobs.filter(job => job.name === name && job.status === 'completed' && job.conclusion === 'success').length === 1),
+      'Recovery audit requires the completed recovery publication gates');
+    }
     const npm = jobs.filter(job => job.name === 'npm');
     if (!npm.length) continue;
     const builds = jobs.filter(job => job.name === 'build');
@@ -80,7 +87,8 @@ export async function auditSource(env, get) {
     source.head_repository_id === run.repository.id && source.head_branch === run.head_branch &&
     source.head_sha === run.head_sha && created >= Date.parse(build.started_at) && created <= Date.parse(build.completed_at),
   'Frozen artifact does not belong to the successful publishing attempt');
-  return { runId, runAttempt: run.run_attempt, publishAttempt, tag: run.head_branch, commit: run.head_sha, artifact };
+  return { runId, runAttempt: run.run_attempt, publishAttempt, tag: recovery ? 'v' + releaseRecovery.version : run.head_branch,
+    commit: recovery ? releaseRecovery.commit : run.head_sha, ...(recovery && { workflowCommit: run.head_sha }), artifact };
 }
 
 export function checkTagRefs(refs, tag, commit) {
@@ -169,12 +177,13 @@ async function main(env) {
     assert(response.ok, 'GitHub audit metadata request failed (HTTP ' + response.status + ')');
     return json(await limitedBytes(response, 4 * maxMetadata), 'Invalid GitHub audit metadata JSON');
   };
-  const { artifact, tag, commit, runId, runAttempt, publishAttempt } = await auditSource(env, get);
+  const { artifact, tag, commit, workflowCommit, runId, runAttempt, publishAttempt } = await auditSource(env, get);
   const tagRef = 'refs/tags/' + tag;
   const readTag = () => checkTagRefs(execFileSync('git', ['ls-remote', '--exit-code',
     'https://github.com/' + repository + '.git', tagRef, tagRef + '^{}'],
   { encoding: 'utf8', timeout: 20000, stdio: ['ignore', 'pipe', 'pipe'] }), tag, commit);
   const tagObject = readTag();
+  if (workflowCommit) assert.equal(tagObject, releaseRecovery.tagObject, 'Original recovery tag object changed');
   const dir = await mkdtemp(path.join(env.RUNNER_TEMP, 'bridge-npm-audit-'));
   const zip = path.join(dir, 'artifact.zip');
   try {
@@ -197,7 +206,7 @@ async function main(env) {
       pkg.name === packageName && pkg.version === version, 'Frozen package identity differs from the publication');
     const result = await auditRegistry(version, tarballBytes);
     assert(readTag() === tagObject, 'Release tag changed during the audit');
-    console.log(JSON.stringify({ version, runId, runAttempt, publishAttempt, commit, tagObject, artifactId: artifact.id,
+    console.log(JSON.stringify({ version, runId, runAttempt, publishAttempt, commit, workflowCommit, tagObject, artifactId: artifact.id,
       archiveDigest: artifact.digest, freezeDigest, ...result }));
   } finally {
     await unlink(zip).catch(error => { if (error.code !== 'ENOENT') throw error; });

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { checkHostedRunner, platforms, releaseEvidence } from '../scripts/release-regression.mjs';
+import { releaseRecovery } from '../scripts/release-recovery.mjs';
 
 const repo = { id: 29, full_name: 'devcodex-labs/codex-bridge' };
 const root = '/repos/' + repo.full_name;
@@ -69,11 +70,13 @@ function fixture({ main = [run(mainSpec)], publication = [run(publishSpec)], job
     else if (path === '/actions/workflows/1/runs' || path === '/actions/workflows/2/runs') {
       const isMain = path.includes('/1/');
       if (isMain) filteredMainReads++;
-      assert.equal(url.searchParams.get('branch'), isMain ? 'main' : tag);
+      assert.equal(url.searchParams.get('branch'), isMain ? 'main' : active.ref.slice('refs/tags/'.length));
       assert.equal(url.searchParams.get('head_sha'), active.commit);
       assert.equal(url.searchParams.get('event'), 'push');
       key = 'workflow_runs';
       entries = summaries(isMain ? main : publication);
+    } else if (path === '/actions/runs/' + releaseRecovery.runId + '/artifacts') {
+      body = { total_count: 0, artifacts: [] };
     } else {
       const [, id, attempt, list] = /^\/actions\/runs\/(\d+)\/attempts\/(\d+)(\/jobs)?$/u.exec(path) ?? [];
       body = saved.get(id + ':' + attempt);
@@ -109,6 +112,35 @@ test('same-candidate main push evidence covers the four platforms with no supple
   assert(planned.results.every(result => result.state === 'passed' && result.decision.source === 'main'));
   assert.deepEqual((await check({ planned: [], verifyResult: 'skipped' })).missing, []);
   await assert.rejects(check({ planned: [], verifyResult: 'success' }), /Supplemental/);
+});
+
+test('pinned recovery reuses verified main evidence only after the original run proves no publication', async () => {
+  const recoveryScope = { ...scope, runId: releaseRecovery.runId, ref: releaseRecovery.ref, commit: releaseRecovery.commit };
+  const stable = run(mainSpec, { id: releaseRecovery.regressionRunId, head_sha: recoveryScope.commit });
+  const original = run(publishSpec, { id: recoveryScope.runId, head_sha: recoveryScope.commit,
+    head_branch: 'v' + releaseRecovery.version, status: 'completed', conclusion: 'success', referenced_workflows: [] });
+  const originals = ['guard', 'regression-plan', 'regression-gate', 'verify', 'build', 'release-inventory', 'npm', 'release']
+    .map((name, index) => {
+      const row = platformJob(original, platforms[0], { conclusion: index < 3 ? 'success' : 'skipped' });
+      const id = row.id + index;
+      return { ...row, id, name, check_run_url: 'https://api.github.com' + root + '/check-runs/' + id };
+    });
+  const create = ({ rows = originals, mainJobs, change, ...extra } = {}) => {
+    const jobs = new Map([[original.id + ':1', rows]]);
+    if (mainJobs) jobs.set(stable.id + ':1', mainJobs);
+    return fixture({ main: [stable], publication: [original], scope: recoveryScope, jobs, change, ...extra });
+  };
+  const options = { recovery: true, planned: [], verifyResult: 'skipped' };
+  assert.deepEqual((await create()(options)).missing, []);
+  await assert.rejects(create()({ ...options, verifyResult: 'success' }), /Supplemental/);
+  await assert.rejects(create({ scope: { ...recoveryScope, commit: 'e'.repeat(40) } })(options), /Unexpected original recovery/);
+  await assert.rejects(create({ rows: originals.map(job => job.name === 'npm' ? { ...job, conclusion: 'success' } : job) })(options),
+    /did not conclusively stop/);
+  await assert.rejects(create({ change: ({ path }) => path.endsWith('/artifacts') ? Response.json({ total_count: 1 }) : undefined })(options),
+    /did not conclusively stop/);
+  await assert.rejects(create({ main: [{ ...stable, conclusion: 'failure' }],
+    mainJobs: platforms.map((platform, index) => platformJob(stable, platform, index === 3 ? { conclusion: 'cancelled' } : {}))
+  })(options), /all four original platform results/);
 });
 
 test('a cancelled runner leaves only its platform to supplement with real release evidence', async () => {
@@ -277,7 +309,7 @@ test('workflow wiring preserves hosted architecture, the four-platform default a
   assert.match(verify, /Verify hosted runner platform and checkout[\s\S]+npm ci[\s\S]+npm test/);
   for (const smoke of smokes) assert.ok(verify.includes(smoke), smoke);
   assert.match(publish, /regression-gate:\n    needs: \[guard, regression-plan, verify\][\s\S]+VERIFY_RESULT: \$\{\{ needs\.verify\.result \}\}/);
-  assert.match(publish, /build:\n    needs: \[guard, regression-gate\]\n    runs-on: windows-latest/);
+  assert.match(publish, /build:\n    needs: \[guard, regression-gate\]\n    if: [^\n]+\n    runs-on: windows-latest/);
   for (const job of ['regression-plan', 'regression-gate']) {
     const block = publish.split('\n  ' + job + ':\n')[1].split(/\n  [\w-]+:\n/u)[0];
     assert.match(block, /permissions:\n      actions: read\n      contents: read/);

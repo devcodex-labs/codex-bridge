@@ -5,11 +5,13 @@ import assert from 'node:assert/strict';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { runInNewContext } from 'node:vm';
 import { launcherArchitectures, launcherPlatforms, packageFiles } from '../src/deployment.mjs';
 import { checkGitHubReleaseGuard, checkPackage, checkInstalledIdentity, checkPackBytes, checkPackFiles, checkRegistry, checkReleaseInventory, githubRequest, inventoryProof, releaseVersion } from '../scripts/release-package.mjs';
 import { platforms } from '../src/launcher/platform/index.mjs';
 import { runtimeSpec } from '../src/launcher/runtime.mjs';
 import { auditArchive, auditRegistry, auditSource, checkFrozenFiles, checkTagRefs } from '../scripts/audit-release.mjs';
+import { releaseRecovery } from '../scripts/release-recovery.mjs';
 
 const readJson = name => JSON.parse(readFileSync(new URL('../' + name, import.meta.url)));
 const release = '1.0.2';
@@ -21,6 +23,7 @@ lock.packages[''].version = release;
 const push = { ref: 'refs/tags/v' + release, repo: 'devcodex-labs/codex-bridge', event: 'push',
   created: true, forced: false, after: 'a'.repeat(40) };
 const workflow = () => readFileSync(new URL('../.github/workflows/publish.yml', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
+const workflowJob = name => workflow().split('\n  ' + name + ':\n')[1]?.split(/\n  [\w-]+:\n/)[0];
 function runBash(script, env) {
   const gitPath = process.platform === 'win32' ? execFileSync('git', ['--exec-path'], { encoding: 'utf8' }).trim() : null;
   const bash = gitPath ? path.resolve(gitPath, '../../../bin/bash.exe') : 'bash';
@@ -132,9 +135,9 @@ test('archive and installed artifact checks fail closed on altered metadata, pat
   assert.throws(() => checkInstalledIdentity({ ...identity, dependencies: 'mismatch' }, push.after));
 });
 
-test('release workflow is tag-only and grants write privileges in separate jobs', () => {
+test('release workflow retains stable tag pushes and grants write privileges in separate jobs', () => {
   const yaml = workflow();
-  assert.match(yaml, /^on:\n  push:\n    tags: \['v\*\.\*\.\*'\]\n\npermissions:\n  contents: read$/m);
+  assert.match(yaml, /^on:\n  push:\n    tags: \['v\*\.\*\.\*'\]\n  workflow_dispatch:[\s\S]+options: \['v1\.2\.9'\]\n\npermissions:\n  contents: read$/m);
   assert.match(yaml, /cancel-in-progress: false/);
   const npm = yaml.slice(yaml.indexOf('\n  npm:\n'), yaml.indexOf('\n  release:\n'));
   const releaseJob = yaml.slice(yaml.indexOf('\n  release:\n'));
@@ -151,6 +154,57 @@ test('release workflow is tag-only and grants write privileges in separate jobs'
   assert.equal((yaml.match(/contents: write/g) ?? []).length, 2);
   assert.doesNotMatch(npm + releaseJob, /actions\/checkout|--clobber|NPM_TOKEN|NODE_AUTH_TOKEN/);
   for (const job of [npm, releaseJob]) assert.match(job, /sha256sum --check --strict verified\.sha256/);
+});
+
+test('actual publication conditions distinguish reused and fresh regression from failed or missing evidence', () => {
+  const canRun = (name, needs, cancelled = false) => {
+    const condition = workflowJob(name)?.match(/^    if: \$\{\{ (.+) \}\}$/m)?.[1];
+    assert.ok(condition, name + ' must override implicit dependency-chain success');
+    return runInNewContext(condition.replace(/needs\.([\w-]+)/g, "needs['$1']"), {
+      needs, cancelled: () => cancelled, always: () => true
+    }, { timeout: 500 });
+  };
+  const state = result => ({ result });
+  const success = state('success');
+  for (const verify of ['skipped', 'success']) {
+    assert(canRun('regression-gate', { guard: success, 'regression-plan': success, verify: state(verify) }));
+    // The regression script separately validates SKIP only for an empty, verified matrix.
+    const chain = {
+      build: { guard: success, 'regression-gate': success },
+      'release-inventory': { guard: success, build: success },
+      npm: { guard: success, build: success, 'release-inventory': success },
+      release: { guard: success, build: success, npm: success }
+    };
+    for (const [job, needs] of Object.entries(chain)) {
+      assert(canRun(job, needs), job);
+      assert(!canRun(job, needs, true), job + ' cancelled workflow');
+      for (const need of Object.keys(needs)) {
+        for (const result of ['failure', 'cancelled', 'skipped', undefined]) {
+          assert(!canRun(job, { ...needs, [need]: state(result) }), job + ' / ' + need + ' / ' + result);
+        }
+      }
+    }
+  }
+  assert(!canRun('regression-gate', { guard: success, 'regression-plan': state('failure'), verify: state('skipped') }));
+  assert.match(workflowJob('build'), /Verify frozen artifact identity[\s\S]+ARTIFACT_ID[\s\S]+FREEZE_DIGEST[\s\S]+throw/);
+});
+
+test('actual terminal publication check fails when a required job did not produce success', {
+  skip: process.platform !== 'linux' && 'The publication check runs on Ubuntu with jq'
+}, () => {
+  const block = workflowJob('publication-gate');
+  const names = block.match(/^    needs: \[(.+)\]$/m)[1].split(', ');
+  const script = block.split('        run: |\n')[1].replace(/^ {10}/gm, '');
+  assert.deepEqual(names, ['guard', 'regression-gate', 'build', 'release-inventory', 'npm', 'release']);
+  const results = Object.fromEntries(names.map(name => [name, { result: 'success' }]));
+  assert.equal(runBash(script, { PUBLICATION_RESULTS: JSON.stringify(results) }).status, 0);
+  for (const name of names) {
+    for (const result of ['failure', 'skipped', 'cancelled']) {
+      const check = runBash(script, { PUBLICATION_RESULTS: JSON.stringify({ ...results, [name]: { result } }) });
+      assert.equal(check.status, 1, name + ' / ' + result);
+    }
+  }
+  assert.equal(runBash(script, { PUBLICATION_RESULTS: '{}' }).status, 1);
 });
 
 test('guard authenticates canonical GitHub reads and requires a definite 404', async () => {
@@ -249,6 +303,39 @@ test('audit binds the completed canonical tag run and original artifact to the s
   assert.throws(() => checkTagRefs(refs, tag, object), /publication commit/);
 });
 
+test('recovery audit distinguishes the workflow commit from the original frozen tag', async () => {
+  const controller = 'c'.repeat(40);
+  const env = { GITHUB_REPOSITORY: push.repo, GITHUB_REF: 'refs/heads/main', GITHUB_EVENT_NAME: 'workflow_run',
+    RELEASE_RUN_ID: '567', EXPECTED_ATTEMPT: '1', EXPECTED_RELEASE_SHA: controller };
+  const run = { id: 567, repository: { id: 1, full_name: push.repo }, head_repository: { id: 1 },
+    path: '.github/workflows/publish.yml', event: 'workflow_dispatch', status: 'completed', conclusion: 'success',
+    head_branch: 'main', head_sha: controller, run_attempt: 1 };
+  const names = ['guard', 'regression-gate', 'build', 'npm', 'release', 'publication-gate'];
+  const jobs = names.map(name => ({ name, status: 'completed', conclusion: 'success',
+    started_at: '2026-12-24T15:00:00Z', completed_at: '2026-12-24T15:10:00Z' }));
+  const artifact = { id: 234, name: 'verified-release', digest: 'sha256:' + 'a'.repeat(64), expired: false,
+    size_in_bytes: 123, created_at: '2026-12-24T15:05:00Z', expires_at: '2099-01-01T00:00:00Z',
+    workflow_run: { id: run.id, repository_id: 1, head_repository_id: 1, head_branch: 'main', head_sha: controller } };
+  const replies = {
+    '/actions/runs/567': run,
+    '/actions/runs/567/attempts/1/jobs?per_page=100': { total_count: jobs.length, jobs },
+    '/actions/runs/567/artifacts?name=verified-release&per_page=100': { total_count: 1, artifacts: [artifact] },
+    '/actions/artifacts/234': artifact
+  };
+  const check = (overrides = {}) => auditSource(env, async route => {
+    assert(Object.hasOwn(replies, route), route);
+    return overrides[route] ?? replies[route];
+  });
+  assert.deepEqual(await check(), { runId: '567', runAttempt: 1, publishAttempt: 1, tag: 'v1.2.9',
+    commit: releaseRecovery.commit, workflowCommit: controller, artifact });
+  await assert.rejects(check({ '/actions/runs/567': { ...run, head_branch: 'other' } }), /canonical stable tag/);
+  await assert.rejects(check({ '/actions/runs/567/attempts/1/jobs?per_page=100': { total_count: jobs.length - 1,
+    jobs: jobs.filter(job => job.name !== 'publication-gate') } }), /recovery publication gates/);
+  await assert.rejects(check({ '/actions/artifacts/234': { ...artifact, workflow_run: {
+    ...artifact.workflow_run, head_sha: releaseRecovery.commit
+  } } }), /successful publishing attempt/);
+});
+
 test('audit downloads without forwarding credentials and verifies the exact frozen files', async () => {
   const bytes = Buffer.from('frozen archive');
   const hash = data => createHash('sha256').update(data).digest('hex');
@@ -341,7 +428,7 @@ test('GitHub latest decision follows stable SemVer and refuses an unrelated late
 test('GitHub Release retries only an empty inventory match and publishes the verified draft ID', {
   skip: process.platform !== 'linux' && 'The Release job runs on Ubuntu with GNU tools and jq'
 }, async t => {
-  const job = workflow().split('\n  release:\n')[1];
+  const job = workflowJob('release');
   const body = job?.split('        run: |\n')[1]?.replace(/^ {10}/gm, '');
   assert.ok(body, 'Missing GitHub Release job script');
   const repo = push.repo;
@@ -441,7 +528,8 @@ test('actual npm workflow gate only reaches the publish stub with fresh, scoped 
   const script = 'set -euo pipefail\nregistry=https://registry.npmjs.org\nref="refs/tags/v$VERSION"\nnpm() { printf "%s %s\\n" "$1" "$2"; }\n' +
     gate.replace(/^ {10}/gm, '');
   const scope = {
-    GITHUB_REPOSITORY: push.repo, GITHUB_REF: push.ref, GITHUB_RUN_ID: '87364', GITHUB_RUN_ATTEMPT: '4',
+    GITHUB_REPOSITORY: push.repo, GITHUB_REF: push.ref, GITHUB_EVENT_NAME: 'push', RECOVERY: 'false',
+    GITHUB_RUN_ID: '87364', GITHUB_RUN_ATTEMPT: '4',
     COMMIT: 'a'.repeat(40), TAG_OBJECT: 'b'.repeat(40), VERSION: release, FREEZE_DIGEST: 'c'.repeat(64)
   };
   const fresh = inventoryProof(scope);
@@ -464,6 +552,23 @@ test('actual npm workflow gate only reaches the publish stub with fresh, scoped 
     assert.equal(result.status, label === 'fresh' ? 0 : 1, label + ': ' + result.stderr);
     if (label === 'fresh') assert.equal(result.stdout.trim(), 'publish ./devcodex-codex-bridge-1.0.2.tgz');
     else assert.doesNotMatch(result.stdout, /^publish /m, label);
+  }
+  const recovery = { ...scope, GITHUB_REF: 'refs/heads/main', GITHUB_EVENT_NAME: 'workflow_dispatch', RECOVERY: 'true',
+    GITHUB_SHA: 'd'.repeat(40), GITHUB_ACTIONS: 'true', RUNNER_ENVIRONMENT: 'github-hosted',
+    GITHUB_WORKFLOW_REF: push.repo + '/.github/workflows/publish.yml@refs/heads/main',
+    VERSION: releaseRecovery.version, COMMIT: releaseRecovery.commit, TAG_OBJECT: releaseRecovery.tagObject };
+  const recoveryProof = inventoryProof(recovery);
+  const result = runBash(script, { ...recovery, INVENTORY_PROOF: recoveryProof });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout.trim(), 'publish ./devcodex-codex-bridge-1.2.9.tgz');
+  for (const change of [{ GITHUB_REF: push.ref }, { COMMIT: push.after }, { TAG_OBJECT: 'f'.repeat(40) },
+    { VERSION: release }, { GITHUB_WORKFLOW_REF: 'other/repo/.github/workflows/publish.yml@refs/heads/main' }]) {
+    assert.throws(() => inventoryProof({ ...recovery, ...change }), /recovery/);
+  }
+  for (const change of [{ GITHUB_REF: push.ref }, { RECOVERY: 'false' }, { VERSION: release }]) {
+    const rejected = runBash(script, { ...recovery, ...change, INVENTORY_PROOF: recoveryProof });
+    assert.equal(rejected.status, 1);
+    assert.doesNotMatch(rejected.stdout, /^publish /m);
   }
 });
 

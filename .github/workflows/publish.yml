@@ -3,6 +3,13 @@ name: Publish stable release
 on:
   push:
     tags: ['v*.*.*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Recover the original unpublished v1.2.9 tag
+        required: true
+        type: choice
+        options: ['v1.2.9']
 
 permissions:
   contents: read
@@ -22,6 +29,7 @@ jobs:
       version: ${{ steps.tag.outputs.version }}
       commit: ${{ steps.tag.outputs.commit }}
       tag_object: ${{ steps.tag.outputs.tag_object }}
+      recovery: ${{ steps.tag.outputs.recovery }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -49,7 +57,7 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          ref: ${{ needs.guard.outputs.commit }}
+          ref: ${{ github.sha }}
           persist-credentials: false
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
@@ -82,7 +90,7 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          ref: ${{ needs.guard.outputs.commit }}
+          ref: ${{ github.sha }}
           persist-credentials: false
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
@@ -97,6 +105,7 @@ jobs:
 
   build:
     needs: [guard, regression-gate]
+    if: ${{ !cancelled() && needs.guard.result == 'success' && needs.regression-gate.result == 'success' }}
     runs-on: windows-latest
     timeout-minutes: 15
     env:
@@ -151,9 +160,19 @@ jobs:
             ${{ runner.temp }}/release-artifact/THIRD-PARTY-LICENSES.md
             ${{ runner.temp }}/release-artifact/release-notes.md
             ${{ runner.temp }}/release-artifact/verified.sha256
+      - name: Verify frozen artifact identity
+        shell: pwsh
+        env:
+          ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
+          FREEZE_DIGEST: ${{ steps.pack.outputs.digest }}
+        run: |
+          if ($env:ARTIFACT_ID -cnotmatch '^[1-9][0-9]*$' -or $env:FREEZE_DIGEST -cnotmatch '^[0-9a-f]{64}$') {
+            throw 'The verified package did not produce a frozen artifact identity'
+          }
 
   release-inventory:
     needs: [guard, build]
+    if: ${{ !cancelled() && needs.guard.result == 'success' && needs.build.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -164,7 +183,7 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          ref: ${{ needs.guard.outputs.commit }}
+          ref: ${{ github.sha }}
           persist-credentials: false
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
@@ -182,6 +201,7 @@ jobs:
 
   npm:
     needs: [guard, build, release-inventory]
+    if: ${{ !cancelled() && needs.guard.result == 'success' && needs.build.result == 'success' && needs.release-inventory.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment: npm-release
@@ -207,6 +227,7 @@ jobs:
           TAG_OBJECT: ${{ needs.guard.outputs.tag_object }}
           FREEZE_DIGEST: ${{ needs.build.outputs.digest }}
           INVENTORY_PROOF: ${{ needs.release-inventory.outputs.proof }}
+          RECOVERY: ${{ needs.guard.outputs.recovery }}
         run: |
           set -euo pipefail
           [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
@@ -226,13 +247,19 @@ jobs:
           [[ "$status" == 404 ]] || { echo "Target version is not confirmed absent (HTTP $status)"; exit 1; }
           node -e 'const v=process.argv[1]; if (!/^\d+\.\d+\.\d+$/.test(v)) process.exit(1); const [a,b,c]=v.split(".").map(Number); if (a<11 || (a===11 && (b<5 || (b===5 && c<1)))) process.exit(1)' "$(npm --version)"
           expected_proof="$GITHUB_RUN_ID:$GITHUB_RUN_ATTEMPT:$COMMIT:$TAG_OBJECT:$VERSION:$FREEZE_DIGEST"
-          [[ "$GITHUB_REPOSITORY" == devcodex-labs/codex-bridge && "$GITHUB_REF" == "$ref" &&
+          case "$GITHUB_EVENT_NAME" in
+            push) [[ "$RECOVERY" == false && "$GITHUB_REF" == "$ref" ]] ;;
+            workflow_dispatch) [[ "$RECOVERY" == true && "$GITHUB_REF" == refs/heads/main ]] ;;
+            *) exit 1 ;;
+          esac
+          [[ "$GITHUB_REPOSITORY" == devcodex-labs/codex-bridge &&
              -n "${INVENTORY_PROOF:-}" && "$INVENTORY_PROOF" == "$expected_proof" ]] ||
             { echo "Release inventory is missing or stale; rerun the entire workflow"; exit 1; }
           npm publish "./devcodex-codex-bridge-$VERSION.tgz" --ignore-scripts --access public --registry "$registry/" --provenance
 
   release:
     needs: [guard, build, npm]
+    if: ${{ !cancelled() && needs.guard.result == 'success' && needs.build.result == 'success' && needs.npm.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -359,3 +386,18 @@ jobs:
           gh api --method PATCH "repos/$repo/releases/$draft_id" --field draft=false \
             --raw-field "tag_name=$tag" --raw-field "make_latest=$latest" --jq .html_url
           echo "GitHub Release published from the frozen build. Check the separate npm package audit for Registry delivery."
+
+  publication-gate:
+    needs: [guard, regression-gate, build, release-inventory, npm, release]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require all publication results
+        shell: bash
+        env:
+          PUBLICATION_RESULTS: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          jq -e 'length == 6 and all(.[]; .result == "success")' <<<"$PUBLICATION_RESULTS" >/dev/null ||
+            { echo "Stable publication did not finish all required jobs"; exit 1; }
