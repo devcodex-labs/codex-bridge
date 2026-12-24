@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+## 1.2.9
+
+### Collaboration and execution
+
+- Develop an executable plan jointly in ChatGPT and Codex, then review the exact plan before dispatch. Keep plan review, permission to implement, execution evidence, and final acceptance separate.
+- For automatic execution within a clear approved scope, keep implementation, tests, fixes, and retests in one native Turn. An optional progress card can display this execution without driving the Turn. Native approvals and blockers keep their existing controls.
+
+### Verification
+
+- On desktop ChatGPT Web, Ubuntu-Test completed a three-step diagnostic in one native Turn without a progress card. A user request in the same conversation retrieved the result. Separate checks observed default card opening and manual refresh. Android and mobile Web were outside this verification.
+
+### Release verification
+
+- Reuse successful hosted regression evidence for the exact release commit and run supplemental checks for platforms without a valid pass. All four platform gates continue to apply.
+
 ## 1.2.8
 
 ### Task progress and handoffs
