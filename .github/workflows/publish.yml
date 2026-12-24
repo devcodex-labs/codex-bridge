@@ -37,16 +37,66 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/release-package.mjs guard
 
-  verify:
+  regression-plan:
     needs: guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      missing: ${{ steps.regression.outputs.missing }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ needs.guard.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24.22.2'
+          package-manager-cache: false
+      - id: regression
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_COMMIT: ${{ needs.guard.outputs.commit }}
+        run: node scripts/release-regression.mjs plan
+
+  verify:
+    needs: [guard, regression-plan]
+    if: ${{ needs.regression-plan.outputs.missing != '' && needs.regression-plan.outputs.missing != '[]' }}
     uses: ./.github/workflows/verify.yml
     with:
       commit: ${{ needs.guard.outputs.commit }}
+      platforms: ${{ needs.regression-plan.outputs.missing }}
     permissions:
       contents: read
 
+  regression-gate:
+    needs: [guard, regression-plan, verify]
+    if: ${{ always() && !cancelled() && needs.guard.result == 'success' && needs.regression-plan.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ needs.guard.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24.22.2'
+          package-manager-cache: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_COMMIT: ${{ needs.guard.outputs.commit }}
+          MISSING_PLATFORMS: ${{ needs.regression-plan.outputs.missing }}
+          VERIFY_RESULT: ${{ needs.verify.result }}
+        run: node scripts/release-regression.mjs gate
+
   build:
-    needs: [guard, verify]
+    needs: [guard, regression-gate]
     runs-on: windows-latest
     timeout-minutes: 15
     env:

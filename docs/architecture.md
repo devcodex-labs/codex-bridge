@@ -522,7 +522,11 @@ Check card placement, message delivery, interactions and write counts in the tar
 
 ### Stable package releases
 
-After tag and version checks, the workflow verifies and freezes the build, then checks the GitHub Release inventory. After npm accepts the package, the GitHub Release uses those same files. Existing stable GitHub releases determine whether it is marked latest.
+After tag and version checks, the publish workflow reads the canonical GitHub Actions records for the exact candidate commit. Completed main pushes and prior supplemental runs for the same tag and commit can supply individual platform results. Ubuntu, Windows, macOS Intel and macOS Apple Silicon each require a successful hosted job with the required regression and native smoke steps. Pull requests, workflow titles and skipped jobs cannot establish that evidence.
+
+The release runs the shared regression workflow only for platforms still missing a valid pass. A later failure or unverified terminal result requires a successful check started after that result. A cancelled job with no recorded runner is reported separately from a failed test. Cancellation supplies no pass. If candidate CI is still running or the GitHub evidence cannot be read completely, the release is blocked. The release checks the four-platform record again before building.
+
+The Windows build freezes the package before the GitHub Release inventory check. After npm accepts the frozen package through Trusted Publishing, the GitHub Release uses those same files. Existing stable GitHub releases determine whether it is marked latest.
 
 The separate **Audit published npm package** workflow checks whether npm serves the expected metadata and exact tarball. Registry visibility can lag. Check the audit result separately, or run the audit with the original publish run ID to check again.
 

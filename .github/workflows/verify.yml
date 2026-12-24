@@ -10,6 +10,9 @@ on:
       commit:
         required: true
         type: string
+      platforms:
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -19,14 +22,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: >-
-          ${{ fromJSON(
-            github.event_name == 'push' &&
-            github.ref == 'refs/tags/v1.2.7' &&
-            github.workflow_ref == 'devcodex-labs/codex-bridge/.github/workflows/publish.yml@refs/tags/v1.2.7' &&
-            '["ubuntu-latest","windows-latest","macos-15-intel"]' ||
-            '["ubuntu-latest","windows-latest","macos-15-intel","macos-15"]'
-          ) }}
+        os: ${{ fromJSON(inputs.platforms || '["ubuntu-latest","windows-latest","macos-15-intel","macos-15"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     steps:
@@ -38,6 +34,11 @@ jobs:
         with:
           node-version: '22.16.0'
           package-manager-cache: false
+      - name: Verify hosted runner platform and checkout
+        env:
+          EXPECTED_PLATFORM: ${{ matrix.os }}
+          EXPECTED_COMMIT: ${{ inputs.commit || github.sha }}
+        run: node scripts/release-regression.mjs runner
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - if: runner.os != 'macOS'
         run: npm test

@@ -522,7 +522,11 @@ Bridge 只检查 `thread/items/list` 明确降序返回的最新一页（最多 
 
 ### 稳定版包发布
 
-标签和版本检查通过后，工作流验证并冻结构建产物，再核对 GitHub Release 清单。npm 接受包后，GitHub Release 使用同一份冻结文件。已有稳定版决定新 Release 是否标记为 latest。
+标签和版本检查通过后，发布工作流读取确切候选提交在正式仓库中的 GitHub Actions 记录。同一提交的已完成 main push，以及同一标签和提交的既往补验，都可以为单个平台提供证据。Ubuntu、Windows、macOS Intel 和 macOS Apple Silicon 各自都需要托管作业成功，并且所需回归和原生 smoke 步骤均通过。PR、工作流标题和已跳过的作业都无法建立此证据。
+
+发布只为缺少有效通过证据的平台调用共用回归工作流。后续失败或终态无法核实，需要一次在该结果之后开始且通过的重新验证。取消且没有 runner 记录的作业与测试失败分别报告，取消不构成通过。候选 CI 尚在运行或 GitHub 证据无法完整读取时，发布门禁阻断。发布在构建前再次核对四平台记录。
+
+Windows 构建先冻结发行包，再核对 GitHub Release 清单。npm 通过 Trusted Publishing 接受冻结包后，GitHub Release 使用同一份文件。已有稳定版决定新 Release 是否标记为 latest。
 
 独立的 **Audit published npm package** 工作流核对 npm 实际提供的元数据和包字节。Registry 可见性可能延迟。请单独查看核验结果，也可以用原发布 run ID 再查一次。
 
