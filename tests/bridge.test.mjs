@@ -6,7 +6,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { createTaskRegistry } from '../src/task-registry.mjs';
 import { createTaskHandoffs, handoffBasis } from '../src/task-handoff.mjs';
 import { localConfirmation, productionBrowserApproval } from '../src/index.mjs';
-import { access, mkdtemp, mkdir, readFile, realpath, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises';
+import { access, lstat, mkdtemp, mkdir, open, readFile, realpath, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { homedir, tmpdir } from 'node:os';
 import { pathToFileURL } from 'node:url';
@@ -1084,7 +1084,7 @@ test('AP-02 carries one real SDK elicitation across the bounded HTTP session bef
   const accepted = { action: 'accept', content: { decision: 'Approve the exact plan' } };
   for (const mode of ['advance', 'decline', 'cancel', 'forged', 'unsupported', 'binding', 'scope', 'expiry',
     'revoke', 'pendingReceipt', 'lateCancel', 'lostAfterCancel', 'failed', 'wrongInput', 'unknown',
-    'reviewFail', 'reviewMissing', 'reviewMismatch', 'reviewAmbiguous', 'candidateChanged', 'candidateAtDispatch',
+    'reviewFail', 'reviewMissing', 'reviewMismatch', 'reviewAmbiguous', 'candidateChanged', 'candidateReplaced', 'candidateAtDispatch',
     'candidateLink', 'verifierChange', 'taskChanged']) {
     await t.test(mode, async t => {
       const deviceId = 'd'.repeat(64), epoch = randomUUID(), token = 'isolated-task-plan-fixture-token-1234';
@@ -1111,7 +1111,21 @@ test('AP-02 carries one real SDK elicitation across the bounded HTTP session bef
         input: 'Exact fixture input for ' + role, command: 'fixture gate for ' + role
       }));
       const candidate = join(a, 'candidate.txt');
-      await writeFile(candidate, 'Approved output scope');
+      const candidateText = 'Approved output scope';
+      await writeFile(candidate, candidateText);
+      let expectedCandidateDigest;
+      if (mode === 'advance') {
+        const onPath = await lstat(candidate, { bigint: true });
+        const handle = await open(candidate, 'r');
+        try {
+          const opened = await handle.stat({ bigint: true });
+          const differences = ['dev', 'ino', 'mode', 'size', 'mtimeNs', 'ctimeNs', 'nlink']
+            .filter(field => onPath[field] !== opened[field]);
+          if (differences.length) t.diagnostic('Unchanged candidate path and handle stats differ in: ' + differences.join(', '));
+        } finally { await handle.close(); }
+        const contentDigest = createHash('sha256').update(candidateText).digest('hex');
+        expectedCandidateDigest = createHash('sha256').update(JSON.stringify([['candidate.txt', String(onPath.mode), contentDigest]])).digest('hex');
+      }
       const progressHtml = await readFile(new URL('../src/progress.html', import.meta.url), 'utf8');
       const http = await startMcp({ bridge, token, port: 0, progressHtml, taskRegistry: registry,
         deviceRouting: { deviceId, sanitize: bridge.sanitize, directory: bridge.boundary.directory, defaultCwd: a } });
@@ -1267,11 +1281,13 @@ test('AP-02 carries one real SDK elicitation across the bounded HTTP session bef
       }
       for (let index = 0; index < stages.length; index++) {
         const stage = stages[index], turnId = view.stages[index].turnId;
+        assert.equal(starts().length, index + 1, 'Expected native dispatch for ' + stage.role);
         const nativeInput = starts()[index].p.input;
         if (index === 0) assert.deepEqual(nativeInput, [{ type: 'text', text: stage.input }]);
         else {
           assert.ok(nativeInput[0].text.startsWith(stage.input + '\n\n'));
           assert.ok(nativeInput[0].text.includes(view.candidateDigest));
+          if (expectedCandidateDigest) assert.equal(view.candidateDigest, expectedCandidateDigest);
         }
         assert.equal(starts()[index].p.threadId, stage.threadId);
         assert.equal(starts()[index].p.sandboxPolicy.type, index === 1 ? 'readOnly' : 'workspaceWrite');
@@ -1298,7 +1314,12 @@ test('AP-02 carries one real SDK elicitation across the bounded HTTP session bef
         }
         if (mode === 'candidateChanged' && index === 1) {
           await writeFile(candidate, 'Changed while in review');
-          await writeFile(candidate, 'Approved output scope');
+          await writeFile(candidate, candidateText);
+        }
+        if (mode === 'candidateReplaced' && index === 1) {
+          const replacement = join(a, 'replacement.txt');
+          await writeFile(replacement, candidateText);
+          await rename(replacement, candidate);
         }
         if (mode === 'verifierChange' && index === 2) await writeFile(candidate, 'Changed during verification');
         if (mode === 'taskChanged' && index === 1) {
@@ -1338,7 +1359,8 @@ test('AP-02 carries one real SDK elicitation across the bounded HTTP session bef
         } else view = (await action('advance', view.revision)).structuredContent;
         const stopAfterWriter = { failed: 'failed', wrongInput: 'unverified', candidateLink: 'candidateUnverified' };
         const stopAfterReviewer = { reviewFail: 'reviewRejected', reviewMissing: 'reviewUnverified', reviewMismatch: 'reviewUnverified',
-          reviewAmbiguous: 'reviewUnverified', candidateChanged: 'candidateChanged', candidateAtDispatch: 'candidateChanged', taskChanged: 'scopeChanged' };
+          reviewAmbiguous: 'reviewUnverified', candidateChanged: 'candidateChanged', candidateReplaced: 'candidateChanged',
+          candidateAtDispatch: 'candidateChanged', taskChanged: 'scopeChanged' };
         const stopped = index === 0 ? stopAfterWriter[mode] : index === 1 ? stopAfterReviewer[mode] :
           mode === 'verifierChange' ? 'candidateChanged' : undefined;
         assert.equal(view.state, stopped ?? (index === 2 ? 'completed' : 'running'));

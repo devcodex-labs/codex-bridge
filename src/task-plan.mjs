@@ -29,7 +29,9 @@ const schema = { type: 'object', properties: { decision: { type: 'string', enum:
 // Read only the explicitly approved files at stage boundaries and at dispatch.
 // Metadata catches replacements and writes that restore the original bytes.
 function candidateSnapshot({ cwd, candidatePaths }) {
-  const statKey = stat => [stat.dev, stat.ino, stat.mode, stat.size, stat.mtimeNs, stat.ctimeNs, stat.nlink].join(':');
+  const windows = process.platform === 'win32';
+  const statKey = (stat, device = stat.dev) => [device, stat.ino, stat.mode, stat.size, stat.mtimeNs, stat.ctimeNs, stat.nlink].join(':');
+  const readFlags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
   const content = [], observations = [];
   const buffer = Buffer.allocUnsafe(64 * 1024);
   let remaining = 4 * 1024 * 1024;
@@ -41,15 +43,24 @@ function candidateSnapshot({ cwd, candidatePaths }) {
     }
     return stat;
   };
+  const pathKey = path => {
+    const stat = observe(path);
+    return stat ? statKey(stat) : null;
+  };
   for (const name of [...candidatePaths].sort()) {
     const path = join(cwd, ...name.split('/'));
     const stat = observe(path);
-    if (!stat) { content.push([name, null]); observations.push([path, null]); continue; }
+    if (!stat) { content.push([name, null]); observations.push({ path, before: null, openedKey: null }); continue; }
     if (stat.size > BigInt(remaining)) throw Error('Candidate byte limit');
     const before = statKey(stat), hash = createHash('sha256');
-    const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+    const fd = openSync(path, readFlags);
+    let openedKey;
     try {
-      if (statKey(fstatSync(fd, { bigint: true })) !== before) throw Error('Candidate changed during read');
+      const opened = fstatSync(fd, { bigint: true });
+      openedKey = statKey(opened);
+      // Windows can report different volume IDs for path and handle stats of the same file.
+      // Compare their other fields here, and check both volume IDs through their own APIs below.
+      if ((windows ? statKey(opened, stat.dev) : openedKey) !== before) throw Error('Candidate changed during read');
       let left = Number(stat.size);
       remaining -= left;
       while (left > 0) {
@@ -58,17 +69,24 @@ function candidateSnapshot({ cwd, candidatePaths }) {
         hash.update(buffer.subarray(0, bytes));
         left -= bytes;
       }
-      if (statKey(fstatSync(fd, { bigint: true })) !== before) throw Error('Candidate changed during read');
+      if (statKey(fstatSync(fd, { bigint: true })) !== openedKey) throw Error('Candidate changed during read');
     } finally { closeSync(fd); }
     content.push([name, String(stat.mode), hash.digest('hex')]);
-    observations.push([path, before]);
+    observations.push({ path, before, openedKey: windows ? openedKey : null });
   }
-  for (const [path, before] of observations) {
-    const after = observe(path);
-    if ((after ? statKey(after) : null) !== before) throw Error('Candidate changed during read');
+  for (const { path, before, openedKey } of observations) {
+    if (pathKey(path) !== before) throw Error('Candidate changed during read');
+    if (openedKey !== null) {
+      const fd = openSync(path, readFlags);
+      try {
+        if (statKey(fstatSync(fd, { bigint: true })) !== openedKey || pathKey(path) !== before) {
+          throw Error('Candidate changed during read');
+        }
+      } finally { closeSync(fd); }
+    }
   }
   return { digest: createHash('sha256').update(JSON.stringify(content)).digest('hex'),
-    identity: JSON.stringify(observations.map(([, stat]) => stat)) };
+    identity: JSON.stringify(observations.map(({ before, openedKey }) => [before, openedKey])) };
 }
 
 // This store belongs to one negotiated MCP session. A plan ID is a locator,
