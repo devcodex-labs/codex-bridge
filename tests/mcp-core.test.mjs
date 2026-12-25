@@ -265,6 +265,7 @@ test('MCP attributes fixed and chunked oversize, rejects invalid UTF-8 and bound
   assert.equal(calls, 0);
 
   const first = send(payload(nativeWriteBufferBytes * 3 / 4));
+  first.catch(() => {});
   await entered.promise;
   const more = payload(Math.floor(nativeWriteBufferBytes / 3));
   const overflow = await send(more);

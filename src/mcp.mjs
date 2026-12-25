@@ -709,18 +709,25 @@ class McpBodyCapacityError extends Error {
     this.status = status;
   }
 }
-function rejectBody(res, error) {
+function rejectBody(req, res, error) {
+  req.resume();
   res.writeHead(error.status, { 'Content-Type': 'text/plain; charset=utf-8', Connection: 'close' }).end(error.message);
 }
 async function body(req, reserve) {
-  const chunks = []; let size = 0;
+  const chunks = []; let size = 0, exhausted = false;
   // An oversized chunked POST still needs an HTTP response before closing the socket.
   for await (const chunk of req.iterator({ destroyOnReturn: false })) {
     size += chunk.length;
     if (size > nativeWriteBufferBytes) throw new McpBodyCapacityError(413);
-    reserve(chunk.length);
-    chunks.push(chunk);
+    if (exhausted) continue;
+    if (reserve(chunk.length)) chunks.push(chunk);
+    else {
+      // Finish the bounded upload without retaining it so clients can read the 503.
+      chunks.length = 0;
+      exhausted = true;
+    }
   }
+  if (exhausted) throw new McpBodyCapacityError(503);
   return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks, size)));
 }
 // MCP exchanges own only their SDK transport, never the native connection or Thread.
@@ -754,7 +761,7 @@ export async function startMcp({ bridge, capture = () => ({ bridge }), token, po
     if (req.method === 'POST' && !/^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] ?? '')) {
       return void res.writeHead(415).end();
     }
-    if (Number(req.headers['content-length']) > nativeWriteBufferBytes) return rejectBody(res, new McpBodyCapacityError(413));
+    if (Number(req.headers['content-length']) > nativeWriteBufferBytes) return rejectBody(req, res, new McpBodyCapacityError(413));
     if (active >= 32) return void res.writeHead(503).end();
     active++;
     let mcp;
@@ -765,9 +772,10 @@ export async function startMcp({ bridge, capture = () => ({ bridge }), token, po
       reserved = 0;
     };
     const parseBody = () => body(req, bytes => {
-      if (inFlightBodyBytes + bytes > nativeWriteBufferBytes) throw new McpBodyCapacityError(503);
+      if (inFlightBodyBytes + bytes > nativeWriteBufferBytes) return false;
       inFlightBodyBytes += bytes;
       reserved += bytes;
+      return true;
     });
     res.once('close', () => {
       active--;
@@ -824,7 +832,7 @@ export async function startMcp({ bridge, capture = () => ({ bridge }), token, po
       if (res.destroyed) { await mcp.close(); return; }
       await transport.handleRequest(req, res, parsed);
     } catch (error) {
-      if (!res.headersSent && !res.destroyed && error instanceof McpBodyCapacityError) rejectBody(res, error);
+      if (!res.headersSent && !res.destroyed && error instanceof McpBodyCapacityError) rejectBody(req, res, error);
       else if (!res.headersSent && !res.destroyed) res.writeHead(400).end();
       else if (!res.destroyed) res.end();
     } finally {

@@ -6698,23 +6698,25 @@ test('F01-R01 progress advances past a page without the scoped Turn', async t =>
   assert.equal(itemReads, 1);
 });
 
-test('F01-R02 progress collects the original admitted history receipt without dispatching a replacement', async t => {
+test('F01-R02 progress collects the original admitted history receipt without dispatching a replacement', { timeout: 10000 }, async t => {
   const { bridge, connection, a, start } = await fixture(t);
   const threadId = await start(a);
   const scope = { epoch: 'e', threadId, turnId: 'late-turn' };
   const holds = [];
+  const dispatched = Promise.withResolvers();
   const request = connection.request.bind(connection);
   connection.request = (method, params, guard) => {
     if (method === 'thread/items/list') return { promise: Promise.resolve({ result: { data: [] } }) };
     if (method !== 'thread/turns/list') return request(method, params, guard);
     const next = Promise.withResolvers();
     holds.push(next);
+    dispatched.resolve(next);
     return { promise: next.promise };
   };
   bridge.waitMs = 15;
   const first = await bridge.progress(scope);
   assert.ok(first.notices.includes('historyPending'));
-  holds[0].resolve({ result: { data: [{ id: scope.turnId, status: 'completed' }] } });
+  (await dispatched.promise).resolve({ result: { data: [{ id: scope.turnId, status: 'completed' }] } });
   await new Promise(resolve => setImmediate(resolve));
   const second = await bridge.progress({ ...scope, ...(first.cursor && { cursor: first.cursor }),
     ...(first.continuation && { continuation: first.continuation }) });
