@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { randomBytes, randomUUID, webcrypto } from 'node:crypto';
 import { EventEmitter, once } from 'node:events';
 import { mkdtemp, mkdir, readFile, writeFile, rm } from 'node:fs/promises';
+import { request } from 'node:http';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { runInNewContext } from 'node:vm';
@@ -247,6 +248,17 @@ test('MCP attributes fixed and chunked oversize, rejects invalid UTF-8 and bound
     params: { name: 'codex_runtime_query', arguments: { method: 'bridge/status' } } }));
   const payload = size => { const bytes = Buffer.alloc(size, 32); command.copy(bytes); return bytes; };
   const send = (body, options = {}) => fetch(url, { method: 'POST', headers, body, ...options });
+  const declaredOversize = request(url, { method: 'POST', agent: false,
+    headers: { ...headers, 'content-length': nativeWriteBufferBytes * 2 } });
+  t.after(() => declaredOversize.destroy());
+  const earlyResponse = once(declaredOversize, 'response');
+  declaredOversize.flushHeaders();
+  const [early] = await earlyResponse;
+  assert.equal(early.statusCode, 413);
+  let earlyBody = '';
+  for await (const chunk of early.setEncoding('utf8')) earlyBody += chunk;
+  assert.match(earlyBody, /Bridge MCP request exceeds/);
+
   const tooLarge = payload(nativeWriteBufferBytes + 1);
   const fixed = await send(tooLarge);
   assert.equal(fixed.status, 413);

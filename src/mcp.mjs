@@ -713,21 +713,21 @@ function rejectBody(req, res, error) {
   req.resume();
   res.writeHead(error.status, { 'Content-Type': 'text/plain; charset=utf-8', Connection: 'close' }).end(error.message);
 }
-async function body(req, reserve) {
-  const chunks = []; let size = 0, exhausted = false;
-  // An oversized chunked POST still needs an HTTP response before closing the socket.
+async function body(req, reserve, declaredSize, drainLimit) {
+  const chunks = [];
+  let size = 0;
+  let rejection = declaredSize > nativeWriteBufferBytes ? 413 : undefined;
   for await (const chunk of req.iterator({ destroyOnReturn: false })) {
     size += chunk.length;
-    if (size > nativeWriteBufferBytes) throw new McpBodyCapacityError(413);
-    if (exhausted) continue;
-    if (reserve(chunk.length)) chunks.push(chunk);
-    else {
-      // Finish the bounded upload without retaining it so clients can read the 503.
+    if (size > drainLimit) throw new McpBodyCapacityError(413);
+    if (size > nativeWriteBufferBytes) rejection = 413;
+    if (rejection || !reserve(chunk.length)) {
+      // Discard the bounded remainder so a socket reset cannot hide the response.
+      rejection ??= 503;
       chunks.length = 0;
-      exhausted = true;
-    }
+    } else chunks.push(chunk);
   }
-  if (exhausted) throw new McpBodyCapacityError(503);
+  if (rejection) throw new McpBodyCapacityError(rejection);
   return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks, size)));
 }
 // MCP exchanges own only their SDK transport, never the native connection or Thread.
@@ -761,7 +761,10 @@ export async function startMcp({ bridge, capture = () => ({ bridge }), token, po
     if (req.method === 'POST' && !/^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] ?? '')) {
       return void res.writeHead(415).end();
     }
-    if (Number(req.headers['content-length']) > nativeWriteBufferBytes) return rejectBody(req, res, new McpBodyCapacityError(413));
+    const declaredSize = Number(req.headers['content-length']);
+    // Allow one stream read window of discarded bytes for uploads just over the limit.
+    const drainLimit = nativeWriteBufferBytes + req.readableHighWaterMark;
+    if (declaredSize > drainLimit) return rejectBody(req, res, new McpBodyCapacityError(413));
     if (active >= 32) return void res.writeHead(503).end();
     active++;
     let mcp;
@@ -776,7 +779,7 @@ export async function startMcp({ bridge, capture = () => ({ bridge }), token, po
       inFlightBodyBytes += bytes;
       reserved += bytes;
       return true;
-    });
+    }, declaredSize, drainLimit);
     res.once('close', () => {
       active--;
       closed = true;
