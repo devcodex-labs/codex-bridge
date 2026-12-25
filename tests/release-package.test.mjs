@@ -11,7 +11,7 @@ import { checkGitHubReleaseGuard, checkPackage, checkInstalledIdentity, checkPac
 import { platforms } from '../src/launcher/platform/index.mjs';
 import { runtimeSpec } from '../src/launcher/runtime.mjs';
 import { auditArchive, auditRegistry, auditSource, checkFrozenFiles, checkTagRefs } from '../scripts/audit-release.mjs';
-import { releaseRecovery } from '../scripts/release-recovery.mjs';
+import { releaseRecovery, releaseWaiver } from '../scripts/release-recovery.mjs';
 
 const readJson = name => JSON.parse(readFileSync(new URL('../' + name, import.meta.url)));
 const release = '1.0.2';
@@ -137,7 +137,7 @@ test('archive and installed artifact checks fail closed on altered metadata, pat
 
 test('release workflow retains stable tag pushes and grants write privileges in separate jobs', () => {
   const yaml = workflow();
-  assert.match(yaml, /^on:\n  push:\n    tags: \['v\*\.\*\.\*'\]\n  workflow_dispatch:[\s\S]+options: \['v1\.2\.9'\]\n\npermissions:\n  contents: read$/m);
+  assert.match(yaml, /^on:\n  push:\n    tags: \['v\*\.\*\.\*'\]\n  workflow_dispatch:[\s\S]+options: \['v1\.2\.9', 'v1\.2\.10'\]\n\npermissions:\n  contents: read$/m);
   assert.match(yaml, /cancel-in-progress: false/);
   const npm = yaml.slice(yaml.indexOf('\n  npm:\n'), yaml.indexOf('\n  release:\n'));
   const releaseJob = yaml.slice(yaml.indexOf('\n  release:\n'));
@@ -151,9 +151,29 @@ test('release workflow retains stable tag pushes and grants write privileges in 
   assert.match(npm, /npm publish "\.\/devcodex-codex-bridge-\$VERSION\.tgz" --ignore-scripts/);
   assert.match(releaseJob, /needs: \[guard, build, npm\][\s\S]+permissions:\n      contents: write/);
   assert.equal((yaml.match(/id-token: write/g) ?? []).length, 1);
-  assert.equal((yaml.match(/contents: write/g) ?? []).length, 2);
+  assert.equal((yaml.match(/contents: write/g) ?? []).length, 3);
+  const tag = workflowJob('waiver-tag');
+  assert.match(tag, /workflow_dispatch.*refs\/heads\/main.*v1\.2\.10.*devcodex-labs\/codex-bridge/);
+  assert.match(tag, /contents: write[\s\S]+create-waiver-tag/);
+  assert.doesNotMatch(tag, /id-token:|npm publish|gh release/);
+  assert.match(workflowJob('guard'), /needs: waiver-tag[\s\S]+needs\.waiver-tag\.result == 'success'/);
   assert.doesNotMatch(npm + releaseJob, /actions\/checkout|--clobber|NPM_TOKEN|NODE_AUTH_TOKEN/);
   for (const job of [npm, releaseJob]) assert.match(job, /sha256sum --check --strict verified\.sha256/);
+});
+
+test('only an authorized tag job can admit the one-time manual publication', () => {
+  const condition = workflowJob('guard').match(/^    if: \$\{\{ (.+) \}\}$/m)[1].replace(/needs\.waiver-tag/g, "needs['waiver-tag']");
+  const gate = (event_name, tag, result, cancelled = false) => runInNewContext(condition, {
+    github: { event_name }, inputs: { tag }, needs: { 'waiver-tag': { result } }, cancelled: () => cancelled
+  });
+  assert(gate('push', undefined, 'skipped'));
+  assert(gate('workflow_dispatch', 'v1.2.9', 'skipped'));
+  assert(gate('workflow_dispatch', 'v1.2.10', 'success'));
+  assert(!gate('workflow_dispatch', 'v1.2.10', 'skipped'));
+  assert(!gate('workflow_dispatch', 'v1.2.10', 'failure'));
+  assert(!gate('workflow_dispatch', 'v1.2.10', 'success', true));
+  assert(!gate('workflow_dispatch', 'v1.2.11', 'success'));
+  assert(!gate('push', undefined, 'success'));
 });
 
 test('actual publication conditions distinguish reused and fresh regression from failed or missing evidence', () => {
@@ -328,6 +348,10 @@ test('recovery audit distinguishes the workflow commit from the original frozen 
   });
   assert.deepEqual(await check(), { runId: '567', runAttempt: 1, publishAttempt: 1, tag: 'v1.2.9',
     commit: releaseRecovery.commit, workflowCommit: controller, artifact });
+  assert.deepEqual(await check({ '/actions/runs/567/attempts/1/jobs?per_page=100': { total_count: jobs.length + 1,
+    jobs: [...jobs, { name: 'waiver-tag', status: 'completed', conclusion: 'success' }] } }),
+  { runId: '567', runAttempt: 1, publishAttempt: 1, tag: 'v1.2.10', commit: releaseWaiver.commit,
+    workflowCommit: controller, waiver: true, artifact });
   await assert.rejects(check({ '/actions/runs/567': { ...run, head_branch: 'other' } }), /canonical stable tag/);
   await assert.rejects(check({ '/actions/runs/567/attempts/1/jobs?per_page=100': { total_count: jobs.length - 1,
     jobs: jobs.filter(job => job.name !== 'publication-gate') } }), /recovery publication gates/);
@@ -561,6 +585,11 @@ test('actual npm workflow gate only reaches the publish stub with fresh, scoped 
   const result = runBash(script, { ...recovery, INVENTORY_PROOF: recoveryProof });
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stdout.trim(), 'publish ./devcodex-codex-bridge-1.2.9.tgz');
+  const waived = { ...recovery, RELEASE_WAIVER: 'true', VERSION: releaseWaiver.version, COMMIT: releaseWaiver.commit };
+  assert.equal(runBash(script, { ...waived, INVENTORY_PROOF: inventoryProof(waived) }).stdout.trim(),
+    'publish ./devcodex-codex-bridge-1.2.10.tgz');
+  assert.throws(() => inventoryProof({ ...waived, RELEASE_WAIVER: 'false' }), /recovery proof scope/);
+  assert.throws(() => inventoryProof({ ...waived, COMMIT: push.after }), /recovery proof scope/);
   for (const change of [{ GITHUB_REF: push.ref }, { COMMIT: push.after }, { TAG_OBJECT: 'f'.repeat(40) },
     { VERSION: release }, { GITHUB_WORKFLOW_REF: 'other/repo/.github/workflows/publish.yml@refs/heads/main' }]) {
     assert.throws(() => inventoryProof({ ...recovery, ...change }), /recovery/);

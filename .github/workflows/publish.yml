@@ -6,10 +6,10 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Recover the original unpublished v1.2.9 tag
+        description: Recover v1.2.9 or publish the pinned v1.2.10 waiver
         required: true
         type: choice
-        options: ['v1.2.9']
+        options: ['v1.2.9', 'v1.2.10']
 
 permissions:
   contents: read
@@ -22,7 +22,33 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  waiver-tag:
+    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.tag == 'v1.2.10' && github.repository == 'devcodex-labs/codex-bridge' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: write
+    outputs:
+      tag_object: ${{ steps.waiver.outputs.tag_object }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24.22.2'
+          package-manager-cache: false
+      - id: waiver
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/release-package.mjs create-waiver-tag
+
   guard:
+    needs: waiver-tag
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' && inputs.tag == 'v1.2.10' && needs.waiver-tag.result == 'success' || (github.event_name == 'push' || github.event_name == 'workflow_dispatch' && inputs.tag == 'v1.2.9') && needs.waiver-tag.result == 'skipped') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -30,6 +56,7 @@ jobs:
       commit: ${{ steps.tag.outputs.commit }}
       tag_object: ${{ steps.tag.outputs.tag_object }}
       recovery: ${{ steps.tag.outputs.recovery }}
+      waiver: ${{ steps.tag.outputs.waiver }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -43,10 +70,12 @@ jobs:
       - id: tag
         env:
           GH_TOKEN: ${{ github.token }}
+          WAIVER_TAG_OBJECT: ${{ needs.waiver-tag.outputs.tag_object }}
         run: node scripts/release-package.mjs guard
 
   regression-plan:
     needs: guard
+    if: ${{ !cancelled() && needs.guard.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -67,11 +96,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           EXPECTED_COMMIT: ${{ needs.guard.outputs.commit }}
+          RELEASE_WAIVER: ${{ needs.guard.outputs.waiver }}
         run: node scripts/release-regression.mjs plan
 
   verify:
     needs: [guard, regression-plan]
-    if: ${{ needs.regression-plan.outputs.missing != '' && needs.regression-plan.outputs.missing != '[]' }}
+    if: ${{ !cancelled() && needs.guard.result == 'success' && needs.regression-plan.result == 'success' && needs.regression-plan.outputs.missing != '' && needs.regression-plan.outputs.missing != '[]' }}
     uses: ./.github/workflows/verify.yml
     with:
       commit: ${{ needs.guard.outputs.commit }}
@@ -101,6 +131,7 @@ jobs:
           EXPECTED_COMMIT: ${{ needs.guard.outputs.commit }}
           MISSING_PLATFORMS: ${{ needs.regression-plan.outputs.missing }}
           VERIFY_RESULT: ${{ needs.verify.result }}
+          RELEASE_WAIVER: ${{ needs.guard.outputs.waiver }}
         run: node scripts/release-regression.mjs gate
 
   build:
@@ -197,6 +228,7 @@ jobs:
           COMMIT: ${{ needs.guard.outputs.commit }}
           TAG_OBJECT: ${{ needs.guard.outputs.tag_object }}
           FREEZE_DIGEST: ${{ needs.build.outputs.digest }}
+          RELEASE_WAIVER: ${{ needs.guard.outputs.waiver }}
         run: node scripts/release-package.mjs prove-inventory
 
   npm:
@@ -279,6 +311,7 @@ jobs:
           COMMIT: ${{ needs.guard.outputs.commit }}
           TAG_OBJECT: ${{ needs.guard.outputs.tag_object }}
           FREEZE_DIGEST: ${{ needs.build.outputs.digest }}
+          RELEASE_WAIVER: ${{ needs.guard.outputs.waiver }}
         run: |
           set -euo pipefail
           [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
@@ -292,6 +325,10 @@ jobs:
           object=$(awk -v ref="$ref" '$2 == ref {print $1}' <<<"$refs")
           peeled=$(awk -v ref="$ref^{}" '$2 == ref {print $1}' <<<"$refs")
           [[ "$object" == "$TAG_OBJECT" && "${peeled:-$object}" == "$COMMIT" ]]
+          if [[ "${RELEASE_WAIVER:-false}" == true ]]; then
+            [[ "$VERSION" == 1.2.10 && "$COMMIT" == 535861960c2ffc716668994b3532b04c59046d83 ]]
+            printf '\n### Release verification\n\nApple Silicon was not tested for v1.2.10. The one-time exception covers two pre-test cancellations in [CI 51716419928](https://github.com/devcodex-labs/codex-bridge/actions/runs/51716419928). Ubuntu, Windows and macOS Intel passed for the released source.\n' >> release-notes.md
+          fi
           tarball="devcodex-codex-bridge-$VERSION.tgz"
           scratch=$(mktemp -d "${RUNNER_TEMP:?}/release-inventory.XXXXXX")
           trap 'rm -f -- "$scratch/"{github-releases.json,github-latest.json}; rmdir -- "$scratch"' EXIT

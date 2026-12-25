@@ -5,7 +5,7 @@ import { appendFile, mkdir, readFile, readdir, realpath, stat, writeFile } from 
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { checkLauncherDeclaration, packageFiles } from '../src/deployment.mjs';
-import { checkRecoveryWorkflow, releaseRecovery } from './release-recovery.mjs';
+import { checkRecoveryWorkflow, releaseRecovery, releaseWaiver, waiverTagMessage } from './release-recovery.mjs';
 
 const repository = 'devcodex-labs/codex-bridge';
 const origin = 'https://github.com/' + repository;
@@ -168,7 +168,8 @@ export function inventoryProof(env) {
   parts(version);
   if (env.GITHUB_EVENT_NAME === 'workflow_dispatch') {
     checkRecoveryWorkflow(env, repository);
-    assert(version === releaseRecovery.version && commit === releaseRecovery.commit && tagObject === releaseRecovery.tagObject,
+    assert(version === releaseRecovery.version && commit === releaseRecovery.commit && tagObject === releaseRecovery.tagObject ||
+      version === releaseWaiver.version && commit === releaseWaiver.commit && env.RELEASE_WAIVER === 'true',
       'Unexpected recovery proof scope');
   } else {
     assert(repo === repository && ref === 'refs/tags/v' + version, 'Unexpected release proof scope');
@@ -225,15 +226,67 @@ function run(executable, args, cwd, env = process.env) {
   return execFileSync(executable, args, { cwd, env, encoding: 'utf8', timeout: 180_000, windowsHide: true, maxBuffer: 8 * 1024 * 1024 }).trim();
 }
 
+const git = (...args) => run('git', args, process.cwd());
+
+async function checkVersionAvailable(version, token) {
+  const [npm] = await Promise.all([
+    fetch(registryPackage, { headers: { accept: 'application/vnd.npm.install-v1+json' }, redirect: 'error', signal: AbortSignal.timeout(20_000) }),
+    checkGitHubReleaseGuard(version, token)
+  ]);
+  checkRegistry(npm.status, npm.ok ? await npm.json() : null, version);
+}
+
+function checkSource(commit, version) {
+  checkPackage(JSON.parse(git('show', commit + ':package.json')), JSON.parse(git('show', commit + ':package-lock.json')), version);
+}
+
+function checkDispatchCheckout(env) {
+  assert.equal(git('rev-parse', 'HEAD'), env.GITHUB_SHA, 'Unexpected publication workflow checkout');
+  assert.equal(git('rev-parse', 'refs/remotes/release/main'), env.GITHUB_SHA, 'Publication main changed after dispatch');
+}
+
+async function createWaiverTag(env) {
+  checkRecoveryWorkflow(env, repository);
+  assert((await readJson(env.GITHUB_EVENT_PATH)).inputs?.tag === 'v' + releaseWaiver.version && env.GITHUB_RUN_ATTEMPT === '1',
+    'Expected the initial publication of the pinned v1.2.10 waiver');
+  git('fetch', '--no-tags', origin + '.git', 'refs/heads/main:refs/remotes/release/main');
+  checkDispatchCheckout(env);
+  git('merge-base', '--is-ancestor', releaseWaiver.commit, env.GITHUB_SHA);
+  const files = git('diff', '--no-renames', '--name-only', '-z', releaseWaiver.commit, env.GITHUB_SHA).split('\0');
+  const controllerFiles = new Set(['', '.github/workflows/publish.yml', 'scripts/release-recovery.mjs',
+    'scripts/release-package.mjs', 'scripts/release-regression.mjs', 'scripts/audit-release.mjs',
+    'tests/release-package.test.mjs', 'tests/release-regression.test.mjs']);
+  assert(files.every(file => controllerFiles.has(file)), 'Product or package input changed after the frozen waiver candidate');
+  checkSource(releaseWaiver.commit, releaseWaiver.version);
+  assert(!git('ls-remote', origin + '.git', releaseWaiver.ref), 'The waiver tag already exists; reconcile before continuing');
+  await checkVersionAvailable(releaseWaiver.version, env.GH_TOKEN);
+  await checkReleaseInventory(releaseWaiver.version, env.GH_TOKEN);
+  const { releaseEvidence } = await import('./release-regression.mjs');
+  const evidence = await releaseEvidence({ scope: { repositoryId: Number(env.GITHUB_REPOSITORY_ID), runId: Number(env.GITHUB_RUN_ID),
+    attempt: 1, ref: releaseWaiver.ref, commit: releaseWaiver.commit }, token: env.GH_TOKEN, waiver: true });
+  console.log(JSON.stringify(evidence));
+  assert.equal(git('ls-remote', '--exit-code', origin + '.git', 'refs/heads/main'), env.GITHUB_SHA + '\trefs/heads/main',
+    'Publication main changed during waiver verification');
+  const create = (resource, body) => JSON.parse(execFileSync('gh', ['api', '--method', 'POST', 'repos/' + repository + '/git/' + resource,
+    '--input', '-'], { input: JSON.stringify(body), encoding: 'utf8', timeout: 20000 }));
+  const tag = create('tags', { tag: 'v' + releaseWaiver.version, message: waiverTagMessage, object: releaseWaiver.commit, type: 'commit',
+    tagger: { name: 'github-actions[bot]', email: '41898282+github-actions[bot]@users.noreply.github.com', date: new Date().toISOString() } });
+  assert(hex.test(tag.sha) && tag.object?.sha === releaseWaiver.commit && tag.object.type === 'commit', 'Unexpected annotated tag object');
+  const ref = create('refs', { ref: releaseWaiver.ref, sha: tag.sha });
+  assert(ref.ref === releaseWaiver.ref && ref.object?.sha === tag.sha && ref.object.type === 'tag', 'Unexpected created waiver tag');
+  await appendFile(env.GITHUB_OUTPUT, 'tag_object=' + tag.sha + '\n');
+}
+
 async function guard() {
   const env = process.env;
   const event = await readJson(env.GITHUB_EVENT_PATH);
   const recovering = env.GITHUB_EVENT_NAME === 'workflow_dispatch';
+  const waiver = recovering && event.inputs?.tag === 'v' + releaseWaiver.version;
   let version;
   if (recovering) {
     checkRecoveryWorkflow(env, repository);
-    assert.equal(event.inputs?.tag, 'v' + releaseRecovery.version, 'Only the pinned v1.2.9 tag can be recovered');
-    version = releaseRecovery.version;
+    assert(waiver || event.inputs?.tag === 'v' + releaseRecovery.version, 'Unsupported manual publication');
+    version = waiver ? releaseWaiver.version : releaseRecovery.version;
   } else {
     version = releaseVersion({ ref: env.GITHUB_REF, repo: env.GITHUB_REPOSITORY,
       event: env.GITHUB_EVENT_NAME, created: event.created, forced: event.forced, after: event.after },
@@ -242,27 +295,22 @@ async function guard() {
     assert.equal(event.deleted, false);
   }
   const tagRef = 'refs/tags/v' + version;
-  const git = (...args) => run('git', args, process.cwd());
   git('fetch', '--no-tags', origin + '.git', 'refs/heads/main:refs/remotes/release/main', tagRef + ':' + tagRef);
   const commit = git('rev-parse', '--verify', tagRef + '^{commit}');
   const tagObject = git('rev-parse', '--verify', tagRef);
   if (recovering) {
-    assert(commit === releaseRecovery.commit && tagObject === releaseRecovery.tagObject, 'Recovery tag or source changed');
-    assert.equal(git('rev-parse', 'HEAD'), env.GITHUB_SHA, 'Unexpected recovery workflow checkout');
-    assert.equal(git('rev-parse', 'refs/remotes/release/main'), env.GITHUB_SHA, 'Recovery main changed after dispatch');
-    checkPackage(JSON.parse(git('show', commit + ':package.json')), JSON.parse(git('show', commit + ':package-lock.json')), version);
+    const expected = waiver ? releaseWaiver : releaseRecovery;
+    assert(commit === expected.commit && tagObject === (waiver ? env.WAIVER_TAG_OBJECT : expected.tagObject), 'Manual tag or source changed');
+    checkDispatchCheckout(env);
+    checkSource(commit, version);
   } else {
     assert(hex.test(commit) && hex.test(tagObject) && [commit, tagObject].includes(event.after), 'Remote tag target differs from push event');
     assert.equal(git('rev-parse', 'HEAD'), commit);
   }
   git('merge-base', '--is-ancestor', commit, 'refs/remotes/release/main');
-  const [npm] = await Promise.all([
-    fetch(registryPackage, { headers: { accept: 'application/vnd.npm.install-v1+json' }, redirect: 'error', signal: AbortSignal.timeout(20_000) }),
-    checkGitHubReleaseGuard(version, env.GH_TOKEN)
-  ]);
-  checkRegistry(npm.status, npm.ok ? await npm.json() : null, version);
+  await checkVersionAvailable(version, env.GH_TOKEN);
   await appendFile(env.GITHUB_OUTPUT, 'version=' + version + '\ncommit=' + commit + '\ntag_object=' + tagObject +
-    '\nrecovery=' + String(recovering) + '\n');
+    '\nrecovery=' + String(recovering) + '\nwaiver=' + String(waiver) + '\n');
 }
 
 async function pack(stage, output, expectedVersion) {
@@ -356,6 +404,7 @@ async function pack(stage, output, expectedVersion) {
 if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
   const [mode, ...args] = process.argv.slice(2);
   if (mode === 'guard' && args.length === 0) await guard();
+  else if (mode === 'create-waiver-tag' && args.length === 0) await createWaiverTag(process.env);
   else if (mode === 'prove-inventory' && args.length === 0) await proveInventory(process.env);
   else if (mode === 'pack' && args.length === 3) await pack(...args);
   else throw new Error('Expected guard, prove-inventory, or pack <stage> <output> <version>');

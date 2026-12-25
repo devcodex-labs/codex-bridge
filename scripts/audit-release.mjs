@@ -6,7 +6,7 @@ import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { checkPackBytes, githubRequest, packageName, registry, registryPackage, repository } from './release-package.mjs';
-import { releaseRecovery } from './release-recovery.mjs';
+import { releaseRecovery, releaseWaiver, waiverTagMessage } from './release-recovery.mjs';
 
 const idPattern = /^[1-9][0-9]{0,15}$/;
 const shaPattern = /^[0-9a-f]{40}$/;
@@ -51,7 +51,7 @@ export async function auditSource(env, get) {
   }
 
   // A release-only rerun can reuse the previous build and npm job.
-  let build, publishAttempt;
+  let build, publishAttempt, waiver = false;
   for (let attempt = run.run_attempt; attempt >= Math.max(1, run.run_attempt - 9); attempt--) {
     const { jobs, total_count: total } = await get('/actions/runs/' + runId + '/attempts/' + attempt + '/jobs?per_page=100');
     assert(Array.isArray(jobs) && jobs.length === total && total <= 100, 'Release job inventory is incomplete');
@@ -59,6 +59,11 @@ export async function auditSource(env, get) {
       assert(['guard', 'regression-gate', 'release', 'publication-gate'].every(name =>
         jobs.filter(job => job.name === name && job.status === 'completed' && job.conclusion === 'success').length === 1),
       'Recovery audit requires the completed recovery publication gates');
+      const tagJobs = jobs.filter(job => job.name === 'waiver-tag');
+      assert(tagJobs.length <= 1 && tagJobs.every(job => job.status === 'completed' && ['success', 'skipped'].includes(job.conclusion)),
+        'Unexpected waiver tag job');
+      waiver = tagJobs[0]?.conclusion === 'success';
+      if (waiver) assert(attempt === 1, 'Expected the initial waived publication');
     }
     const npm = jobs.filter(job => job.name === 'npm');
     if (!npm.length) continue;
@@ -87,8 +92,9 @@ export async function auditSource(env, get) {
     source.head_repository_id === run.repository.id && source.head_branch === run.head_branch &&
     source.head_sha === run.head_sha && created >= Date.parse(build.started_at) && created <= Date.parse(build.completed_at),
   'Frozen artifact does not belong to the successful publishing attempt');
-  return { runId, runAttempt: run.run_attempt, publishAttempt, tag: recovery ? 'v' + releaseRecovery.version : run.head_branch,
-    commit: recovery ? releaseRecovery.commit : run.head_sha, ...(recovery && { workflowCommit: run.head_sha }), artifact };
+  const sourceRelease = waiver ? releaseWaiver : recovery ? releaseRecovery : null;
+  return { runId, runAttempt: run.run_attempt, publishAttempt, tag: sourceRelease ? 'v' + sourceRelease.version : run.head_branch,
+    commit: sourceRelease?.commit ?? run.head_sha, ...(recovery && { workflowCommit: run.head_sha }), ...(waiver && { waiver }), artifact };
 }
 
 export function checkTagRefs(refs, tag, commit) {
@@ -177,13 +183,18 @@ async function main(env) {
     assert(response.ok, 'GitHub audit metadata request failed (HTTP ' + response.status + ')');
     return json(await limitedBytes(response, 4 * maxMetadata), 'Invalid GitHub audit metadata JSON');
   };
-  const { artifact, tag, commit, workflowCommit, runId, runAttempt, publishAttempt } = await auditSource(env, get);
+  const { artifact, tag, commit, workflowCommit, waiver, runId, runAttempt, publishAttempt } = await auditSource(env, get);
   const tagRef = 'refs/tags/' + tag;
   const readTag = () => checkTagRefs(execFileSync('git', ['ls-remote', '--exit-code',
     'https://github.com/' + repository + '.git', tagRef, tagRef + '^{}'],
   { encoding: 'utf8', timeout: 20000, stdio: ['ignore', 'pipe', 'pipe'] }), tag, commit);
   const tagObject = readTag();
-  if (workflowCommit) assert.equal(tagObject, releaseRecovery.tagObject, 'Original recovery tag object changed');
+  if (waiver) {
+    const annotated = await get('/git/tags/' + tagObject);
+    assert(annotated.sha === tagObject && annotated.tag === tag && annotated.object?.sha === commit &&
+      annotated.object.type === 'commit' && annotated.message?.trimEnd() === waiverTagMessage,
+    'Waiver annotation does not match the frozen tag');
+  } else if (workflowCommit) assert.equal(tagObject, releaseRecovery.tagObject, 'Original recovery tag object changed');
   const dir = await mkdtemp(path.join(env.RUNNER_TEMP, 'bridge-npm-audit-'));
   const zip = path.join(dir, 'artifact.zip');
   try {
@@ -206,7 +217,7 @@ async function main(env) {
       pkg.name === packageName && pkg.version === version, 'Frozen package identity differs from the publication');
     const result = await auditRegistry(version, tarballBytes);
     assert(readTag() === tagObject, 'Release tag changed during the audit');
-    console.log(JSON.stringify({ version, runId, runAttempt, publishAttempt, commit, workflowCommit, tagObject, artifactId: artifact.id,
+    console.log(JSON.stringify({ version, runId, runAttempt, publishAttempt, commit, workflowCommit, waiver, tagObject, artifactId: artifact.id,
       archiveDigest: artifact.digest, freezeDigest, ...result }));
   } finally {
     await unlink(zip).catch(error => { if (error.code !== 'ENOENT') throw error; });

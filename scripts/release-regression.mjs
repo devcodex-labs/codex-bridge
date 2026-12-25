@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { appendFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { githubRequest, repository } from './release-package.mjs';
-import { checkRecoveryWorkflow, releaseRecovery } from './release-recovery.mjs';
+import { checkRecoveryWorkflow, releaseRecovery, releaseWaiver } from './release-recovery.mjs';
 
 const targets = Object.freeze({
   'ubuntu-latest': ['linux', 'x64', 'Run npm test', 'Ubuntu native App Server smoke'],
@@ -177,13 +177,17 @@ function summarize(observations) {
   });
 }
 
-export async function releaseEvidence({ scope, token, request = fetch, planned, verifyResult, recovery = false }) {
+export async function releaseEvidence({ scope, token, request = fetch, planned, verifyResult, recovery = false, waiver = false }) {
   assert(commitId(scope.commit) && positiveId(scope.repositoryId) && positiveId(scope.runId) &&
     positiveId(scope.attempt) && /^refs\/tags\/v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/u.test(scope.ref),
   'Invalid publication evidence scope');
   if (recovery) {
     assert(['runId', 'attempt', 'ref', 'commit'].every(key => scope[key] === releaseRecovery[key]),
       'Unexpected original recovery run or source');
+  }
+  if (waiver) {
+    assert(!recovery && scope.ref === releaseWaiver.ref && scope.commit === releaseWaiver.commit && scope.attempt === 1,
+      'Unexpected v1.2.10 waiver scope');
   }
   const tag = scope.ref.slice('refs/tags/'.length);
   const get = async endpoint => {
@@ -209,7 +213,11 @@ export async function releaseEvidence({ scope, token, request = fetch, planned, 
   const attempts = [...mainRuns, ...publishRuns].reduce((total, run) => total + run.run_attempt, 0);
   assert(attempts <= 30, 'Candidate Actions evidence exceeded the attempt budget');
   const current = publishRuns.find(run => run.id === scope.runId);
-  if (recovery) {
+  if (waiver) {
+    assert(mainRuns.length === 1 && mainRuns[0].id === releaseWaiver.regressionRunId &&
+      mainRuns[0].run_attempt === releaseWaiver.cancelledJobs.length && mainRuns[0].conclusion === 'failure' &&
+      publishRuns.length === 0, 'Unexpected candidate CI or competing tag publication for the v1.2.10 waiver');
+  } else if (recovery) {
     assert(mainRuns.some(run => run.id === releaseRecovery.regressionRunId) &&
       current?.run_attempt === scope.attempt && current.status === 'completed' && current.conclusion === 'success',
     'Original recovery regression or publication attempt is missing');
@@ -222,12 +230,12 @@ export async function releaseEvidence({ scope, token, request = fetch, planned, 
   for (const [index, runs] of [mainRuns, publishRuns].entries()) {
     const source = sources[index], main = index === 0;
     for (const summary of runs) {
-      if (recovery || summary.id !== scope.runId) {
+      if (main || recovery || summary.id !== scope.runId) {
         assert(summary.status === 'completed', (main ? 'Candidate main regression' : 'Other candidate publication') +
           ' is ' + summary.status + '; check again after it finishes');
       }
       for (let attempt = 1; attempt <= summary.run_attempt; attempt++) {
-        const original = summary.id === scope.runId && attempt === scope.attempt;
+        const original = !main && summary.id === scope.runId && attempt === scope.attempt;
         const active = original && !recovery;
         if (active && planned === undefined) continue;
         const path = api + '/actions/runs/' + summary.id + '/attempts/' + attempt;
@@ -239,6 +247,12 @@ export async function releaseEvidence({ scope, token, request = fetch, planned, 
         'GitHub Actions attempt changed or does not match the listed run');
         const rows = await pages(get, scope.repositoryId, path + '/jobs', 'jobs');
         const jobs = inspectJobs(rows, run, scope, main);
+        if (waiver) {
+          const cancelled = rows.find(job => job.id === releaseWaiver.cancelledJobs[attempt - 1]);
+          assert(main && jobs.get(releaseWaiver.platform)?.job === cancelled?.id && cancelled?.conclusion === 'cancelled' &&
+            cancelled.steps.length === 0 && [...jobs.values()].filter(job => job.platform !== releaseWaiver.platform)
+              .every(job => job.state === 'passed'), 'The waiver requires both exact pre-test cancellations and all other platform passes');
+        }
         if (original) {
           currentJobs = jobs;
           if (recovery) {
@@ -256,18 +270,27 @@ export async function releaseEvidence({ scope, token, request = fetch, planned, 
     }
   }
   // A retry or a new run during the read could introduce newer contradictory evidence.
-  const identity = runs => runs.filter(run => recovery || run.id !== scope.runId)
+  const identity = runs => runs.filter(run => recovery || waiver || run.id !== scope.runId)
     .map(run => [run.id, run.run_attempt, run.status, run.conclusion]).sort((a, b) => a[0] - b[0]);
   const latest = await Promise.all(sources.map(list));
   assert.deepEqual(identity(latest[0]), identity(mainRuns), 'Candidate main regression evidence changed during inspection');
   assert.deepEqual(identity(latest[1]), identity(publishRuns), 'Candidate publication evidence changed during inspection');
+  const results = summarize(observations);
+  const missing = results.filter(result => result.state !== 'passed').map(result => result.platform);
+  if (waiver) {
+    assert.deepEqual(missing, [releaseWaiver.platform], 'Unexpected waived or missing platform');
+    if (planned !== undefined) {
+      assert(checkPlatforms(planned).length === 0 && verifyResult === 'skipped', 'Unexpected supplemental waiver result');
+    }
+    return { commit: scope.commit, missing: [], results, waiver: {
+      platform: releaseWaiver.platform, state: 'not tested', run: releaseWaiver.regressionRunId, jobs: releaseWaiver.cancelledJobs
+    } };
+  }
   const latestCurrent = latest[1].find(run => run.id === scope.runId);
   checkRun(latestCurrent, scope, sources[1].id, publishPath, tag);
   assert(latestCurrent.run_attempt === scope.attempt && (latestCurrent.status === 'completed') === recovery,
     'Publication attempt changed during inspection');
 
-  const results = summarize(observations);
-  const missing = results.filter(result => result.state !== 'passed').map(result => result.platform);
   if (recovery) assert(!missing.length, 'Recovery requires all four original platform results');
   if (planned !== undefined) {
     checkPlatforms(planned);
@@ -281,23 +304,25 @@ export async function releaseEvidence({ scope, token, request = fetch, planned, 
 }
 
 async function main(command, env) {
-  const recovery = env.GITHUB_EVENT_NAME === 'workflow_dispatch';
-  const checkout = recovery ? env.GITHUB_SHA : env.EXPECTED_COMMIT;
+  const dispatch = env.GITHUB_EVENT_NAME === 'workflow_dispatch';
+  const waiver = env.RELEASE_WAIVER === 'true';
+  const recovery = dispatch && !waiver;
+  const checkout = dispatch ? env.GITHUB_SHA : env.EXPECTED_COMMIT;
   assert(commitId(env.EXPECTED_COMMIT) && commitId(checkout) &&
     execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim() === checkout,
   'Regression checkout does not match the expected commit');
   if (command === 'runner') return checkHostedRunner(env.EXPECTED_PLATFORM, env.RUNNER_ENVIRONMENT, process.platform, process.arch);
   assert(['plan', 'gate'].includes(command) && env.GITHUB_ACTIONS === 'true' && env.RUNNER_ENVIRONMENT === 'github-hosted' &&
-    env.GITHUB_REPOSITORY === repository && (recovery || env.GITHUB_EVENT_NAME === 'push') &&
+    env.GITHUB_REPOSITORY === repository && (dispatch || env.GITHUB_EVENT_NAME === 'push') &&
     env.GITHUB_WORKFLOW_REF === repository + '/' + publishPath + '@' + env.GITHUB_REF,
   'Expected the canonical tag publication workflow');
-  if (recovery) checkRecoveryWorkflow(env, repository);
+  if (dispatch || waiver) checkRecoveryWorkflow(env, repository);
   const scope = { repositoryId: Number(env.GITHUB_REPOSITORY_ID),
     runId: recovery ? releaseRecovery.runId : Number(env.GITHUB_RUN_ID),
     attempt: recovery ? releaseRecovery.attempt : Number(env.GITHUB_RUN_ATTEMPT),
-    ref: recovery ? releaseRecovery.ref : env.GITHUB_REF, commit: env.EXPECTED_COMMIT };
+    ref: waiver ? releaseWaiver.ref : recovery ? releaseRecovery.ref : env.GITHUB_REF, commit: env.EXPECTED_COMMIT };
   const options = command === 'gate' ? { planned: checkPlatforms(JSON.parse(env.MISSING_PLATFORMS)), verifyResult: env.VERIFY_RESULT } : {};
-  const result = await releaseEvidence({ scope, token: env.GH_TOKEN, recovery, ...options });
+  const result = await releaseEvidence({ scope, token: env.GH_TOKEN, recovery, waiver, ...options });
   console.log(JSON.stringify(result));
   if (command === 'plan') await appendFile(env.GITHUB_OUTPUT, 'missing=' + JSON.stringify(result.missing) + '\n');
 }

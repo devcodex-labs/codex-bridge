@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { checkHostedRunner, platforms, releaseEvidence } from '../scripts/release-regression.mjs';
-import { releaseRecovery } from '../scripts/release-recovery.mjs';
+import { releaseRecovery, releaseWaiver } from '../scripts/release-recovery.mjs';
 
 const repo = { id: 29, full_name: 'devcodex-labs/codex-bridge' };
 const root = '/repos/' + repo.full_name;
@@ -141,6 +141,36 @@ test('pinned recovery reuses verified main evidence only after the original run 
   await assert.rejects(create({ main: [{ ...stable, conclusion: 'failure' }],
     mainJobs: platforms.map((platform, index) => platformJob(stable, platform, index === 3 ? { conclusion: 'cancelled' } : {}))
   })(options), /all four original platform results/);
+});
+
+test('v1.2.10 alone can waive the two pinned cancellations before any test step', async () => {
+  const frozen = { ...scope, commit: releaseWaiver.commit, ref: releaseWaiver.ref };
+  const attempts = [1, 2].map(run_attempt => run(mainSpec, { id: releaseWaiver.regressionRunId,
+    head_sha: frozen.commit, run_attempt, conclusion: 'failure' }));
+  const getJobs = (row, bad) => platforms.map(platform => {
+    const arm = platform === releaseWaiver.platform;
+    const job = platformJob(row, platform, { conclusion: arm ? 'cancelled' : 'success' });
+    const id = arm ? releaseWaiver.cancelledJobs[row.run_attempt - 1] : job.id;
+    return bad({ ...job, id, check_run_url: 'https://api.github.com' + root + '/check-runs/' + id }, platform);
+  });
+  const verify = (bad = job => job, overrides = {}) => fixture({
+    publication: [], main: attempts, scope: frozen, jobs: new Map(attempts.map(row => [row.id + ':' + row.run_attempt, getJobs(row, bad)])),
+    ...overrides
+  });
+  const gate = { waiver: true, planned: [], verifyResult: 'skipped' };
+  const accepted = await verify()(gate);
+  assert.deepEqual(accepted.missing, []);
+  assert.equal(accepted.waiver.state, 'not tested');
+  assert.equal(accepted.results.find(row => row.platform === releaseWaiver.platform).state, 'cancelled-without-runner');
+  await assert.rejects(verify()({ ...gate, waiver: false }), /not active/);
+  await assert.rejects(verify()({ ...gate, verifyResult: 'success' }), /supplemental waiver/);
+  await assert.rejects(verify(undefined, { scope: { ...frozen, commit: 'd'.repeat(40) } })(gate), /waiver scope/);
+  await assert.rejects(verify(undefined, { scope: { ...frozen, ref: scope.ref } })(gate), /waiver scope/);
+  await assert.rejects(verify(undefined, { main: attempts.slice(0, 1) })(gate), /competing tag publication/);
+  await assert.rejects(verify((job, platform) => platform === releaseWaiver.platform ? { ...job,
+    steps: [{ name: macTest, status: 'completed', conclusion: 'failure', number: 1 }] } : job)(gate), /pre-test cancellations/);
+  await assert.rejects(verify((job, platform) => platform === 'windows-latest' ? { ...job, conclusion: 'failure' } : job)(gate),
+    /other platform passes/);
 });
 
 test('a cancelled runner leaves only its platform to supplement with real release evidence', async () => {
