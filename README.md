@@ -18,9 +18,9 @@ Once you’ve reviewed the findings and enabled writes for the [target project](
 
 **One device and one session are enough.** Check [access requirements](#requirements) before installing. Already connected? [Verify the device and working directory](#first-task).
 
-In clients that support cards, you can see the current step, add instructions, request an interruption or ask for a report. Here, Codex has fixed empty results and is adding regression tests.
+In clients that support cards, you can follow progress, add instructions or request an interruption. When Codex asks a question, such as whether CSV should remain the default, select and submit your answer on the card.
 
-<p align="center"><img src="docs/assets/codex-bridge-progress.png" width="650" alt="Order exports in progress. Two of four steps are complete. Codex is adding CSV and JSON regression tests."></p>
+[![Order export progress on the left and questions about the default format and empty results on the right.](docs/assets/codex-bridge-cards.png)](docs/assets/codex-bridge-cards.png)
 
 *The cards in this guide are rendered offline with the project’s components and sample data. The images are static. Available controls depend on your client.*
 
@@ -194,15 +194,6 @@ Resolve active tasks and approvals first. Restart a managed instance with `codex
 **1. Agree on acceptance criteria.** If available, use Plan mode to discuss the approach.
 
 > Keep CSV as the default. Return JSON only when requested. Empty JSON results must be `[]`. Check the current implementation and tests, list the gaps and propose a plan. Wait for my approval.
-
-<details>
-<summary>Question card · If the default format is still undecided</summary>
-
-If you ask only for JSON support, Codex may ask what to return when the caller omits the format. Choose **Keep CSV** and send the answer to preserve the existing behavior.
-
-<p align="center"><img src="docs/assets/codex-bridge-question.png" width="650" alt="A question asks whether to keep CSV or switch to JSON by default."></p>
-
-</details>
 
 **2. Authorize the work.** Verify write access to the project. If you used Plan mode, switch back to Default for execution.
 

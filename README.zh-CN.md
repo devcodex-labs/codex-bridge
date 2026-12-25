@@ -18,9 +18,9 @@ Codex Bridge 是一款开源协作工具，通过私有 MCP 连接，把 ChatGPT
 
 **一台设备、一个会话就能开始。** 首次安装前确认[接入权限](#环境要求)。已经连接的用户可以直接[验证设备和工作目录](#first-task)。
 
-在支持卡片的客户端，你可以跟进执行步骤。下图中，Codex 已修复空结果的输出，正在补回归测试。这时可以补充要求、请求中断，或让它在对话里汇报。
+在支持卡片的客户端，你可以跟踪执行进度、补充要求或请求中断。遇到需要决定的问题，例如是否保留 CSV 作为默认格式，可以直接在提问卡上选择并提交答案。
 
-<p align="center"><img src="docs/assets/codex-bridge-progress.zh-CN.png" width="600" alt="订单导出进行中，已完成四步中的两步，正在补充 CSV 与 JSON 回归测试。"></p>
+[![左侧为订单导出任务的执行进度，右侧为默认导出格式和空结果处理方式的提问卡。](docs/assets/codex-bridge-cards.zh-CN.png)](docs/assets/codex-bridge-cards.zh-CN.png)
 
 *本文的卡片均由项目组件使用示例数据离线渲染。图片中的按钮仅作展示，实际操作取决于客户端。*
 
@@ -197,15 +197,6 @@ codex-bridge start
 **1. 先确定验收标准。** 设备支持 Plan 模式时，可以先讨论方案。
 
 > 默认导出 CSV。只有明确要求 JSON 才返回 JSON，JSON 结果为空时返回 `[]`。先检查当前实现和测试，列出差距及改动计划，等我确认。
-
-<details>
-<summary>提问卡 · 如果还没决定默认格式</summary>
-
-如果只说了“增加 JSON 导出”，Codex 可能会询问如何处理没有指定格式的请求。选择“保留 CSV”并提交回答，就能明确旧调用方的预期行为。
-
-<p align="center"><img src="docs/assets/codex-bridge-question.zh-CN.png" width="600" alt="提问卡询问未指定格式时应保留 CSV 还是改用 JSON。"></p>
-
-</details>
 
 **2. 在确认的范围内执行。** 核对项目有写入权限。前一步用了 Plan 模式时，切回 Default 执行。
 
