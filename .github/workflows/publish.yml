@@ -28,7 +28,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       actions: read
-      contents: write
+      contents: read
     outputs:
       tag_object: ${{ steps.waiver.outputs.tag_object }}
     steps:
@@ -44,7 +44,7 @@ jobs:
       - id: waiver
         env:
           GH_TOKEN: ${{ github.token }}
-        run: node scripts/release-regression.mjs create-waiver-tag
+        run: node scripts/release-regression.mjs verify-waiver-tag
 
   guard:
     needs: waiver-tag

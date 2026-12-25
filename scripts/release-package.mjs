@@ -245,11 +245,11 @@ function checkDispatchCheckout(env) {
   assert.equal(git('rev-parse', 'refs/remotes/release/main'), env.GITHUB_SHA, 'Publication main changed after dispatch');
 }
 
-export async function createWaiverTag(env, releaseEvidence) {
+export async function verifyWaiverTag(env, releaseEvidence) {
   checkRecoveryWorkflow(env, repository);
   assert((await readJson(env.GITHUB_EVENT_PATH)).inputs?.tag === 'v' + releaseWaiver.version && env.GITHUB_RUN_ATTEMPT === '1',
     'Expected the initial publication of the pinned v1.2.10 waiver');
-  git('fetch', '--no-tags', origin + '.git', 'refs/heads/main:refs/remotes/release/main');
+  git('fetch', '--no-tags', origin + '.git', 'refs/heads/main:refs/remotes/release/main', releaseWaiver.ref + ':' + releaseWaiver.ref);
   checkDispatchCheckout(env);
   git('merge-base', '--is-ancestor', releaseWaiver.commit, env.GITHUB_SHA);
   const files = git('diff', '--no-renames', '--name-only', '-z', releaseWaiver.commit, env.GITHUB_SHA).split('\0');
@@ -258,22 +258,19 @@ export async function createWaiverTag(env, releaseEvidence) {
     'tests/release-package.test.mjs', 'tests/release-regression.test.mjs']);
   assert(files.every(file => controllerFiles.has(file)), 'Product or package input changed after the frozen waiver candidate');
   checkSource(releaseWaiver.commit, releaseWaiver.version);
-  assert(!git('ls-remote', origin + '.git', releaseWaiver.ref), 'The waiver tag already exists; reconcile before continuing');
+  const tagObject = git('rev-parse', '--verify', releaseWaiver.ref + '^{tag}');
+  assert.equal(git('rev-parse', '--verify', releaseWaiver.ref + '^{commit}'), releaseWaiver.commit, 'Unexpected waived tag source');
+  assert.equal(git('for-each-ref', '--format=%(contents)', releaseWaiver.ref), waiverTagMessage, 'Unexpected waiver annotation');
   await checkVersionAvailable(releaseWaiver.version, env.GH_TOKEN);
-  await checkReleaseInventory(releaseWaiver.version, env.GH_TOKEN);
   const evidence = await releaseEvidence({ scope: { repositoryId: Number(env.GITHUB_REPOSITORY_ID), runId: Number(env.GITHUB_RUN_ID),
     attempt: 1, ref: releaseWaiver.ref, commit: releaseWaiver.commit }, token: env.GH_TOKEN, waiver: true });
   console.log(JSON.stringify(evidence));
   assert.equal(git('ls-remote', '--exit-code', origin + '.git', 'refs/heads/main'), env.GITHUB_SHA + '\trefs/heads/main',
     'Publication main changed during waiver verification');
-  const create = (resource, body) => JSON.parse(execFileSync('gh', ['api', '--method', 'POST', 'repos/' + repository + '/git/' + resource,
-    '--input', '-'], { input: JSON.stringify(body), encoding: 'utf8', timeout: 20000 }));
-  const tag = create('tags', { tag: 'v' + releaseWaiver.version, message: waiverTagMessage, object: releaseWaiver.commit, type: 'commit',
-    tagger: { name: 'github-actions[bot]', email: '41898282+github-actions[bot]@users.noreply.github.com', date: new Date().toISOString() } });
-  assert(hex.test(tag.sha) && tag.object?.sha === releaseWaiver.commit && tag.object.type === 'commit', 'Unexpected annotated tag object');
-  const ref = create('refs', { ref: releaseWaiver.ref, sha: tag.sha });
-  assert(ref.ref === releaseWaiver.ref && ref.object?.sha === tag.sha && ref.object.type === 'tag', 'Unexpected created waiver tag');
-  await appendFile(env.GITHUB_OUTPUT, 'tag_object=' + tag.sha + '\n');
+  assert.equal(git('ls-remote', '--exit-code', origin + '.git', releaseWaiver.ref, releaseWaiver.ref + '^{}'),
+    tagObject + '\t' + releaseWaiver.ref + '\n' + releaseWaiver.commit + '\t' + releaseWaiver.ref + '^{}',
+    'Waiver tag changed during verification');
+  await appendFile(env.GITHUB_OUTPUT, 'tag_object=' + tagObject + '\n');
 }
 
 async function guard() {

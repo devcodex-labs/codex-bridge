@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { appendFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
-import { createWaiverTag, githubRequest, repository } from './release-package.mjs';
+import { githubRequest, repository, verifyWaiverTag } from './release-package.mjs';
 import { checkRecoveryWorkflow, releaseRecovery, releaseWaiver } from './release-recovery.mjs';
 
 const targets = Object.freeze({
@@ -23,7 +23,7 @@ const conclusions = new Set(['success', 'failure', 'cancelled', 'skipped', 'time
 const requiredSetup = ['Run actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803',
   'Run actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38', 'Verify hosted runner platform and checkout',
   'Run npm ci --ignore-scripts --no-audit --no-fund'];
-const otherPublishJobs = new Set(['guard', 'regression-plan', 'regression-gate', 'build', 'release-inventory', 'npm', 'release', 'publication-gate']);
+const otherPublishJobs = new Set(['waiver-tag', 'guard', 'regression-plan', 'regression-gate', 'build', 'release-inventory', 'npm', 'release', 'publication-gate']);
 
 function checkPlatforms(value) {
   assert(Array.isArray(value) && value.length <= platforms.length && new Set(value).size === value.length &&
@@ -106,7 +106,10 @@ function inspectJobs(jobs, run, scope, main) {
       job.check_run_url === 'https://api.github.com' + api + '/check-runs/' + job.id,
     'Duplicate job or GitHub Actions job outside the run, attempt or candidate');
     names.add(job.name);
-    if (!main && otherPublishJobs.has(job.name)) continue;
+    if (!main && otherPublishJobs.has(job.name)) {
+      if (job.name === 'waiver-tag') assert(job.status === 'completed' && job.conclusion === 'skipped', 'Waiver ran during ordinary publication');
+      continue;
+    }
     if (!main && job.name === 'verify') {
       assert(job.status === 'completed' && job.conclusion === 'skipped' && Array.isArray(job.steps) &&
         !job.steps.length && !positiveId(job.runner_id), 'Unexpected reusable workflow placeholder');
@@ -216,7 +219,8 @@ export async function releaseEvidence({ scope, token, request = fetch, planned, 
   if (waiver) {
     assert(mainRuns.length === 1 && mainRuns[0].id === releaseWaiver.regressionRunId &&
       mainRuns[0].run_attempt === releaseWaiver.cancelledJobs.length && mainRuns[0].conclusion === 'failure' &&
-      publishRuns.length === 0, 'Unexpected candidate CI or competing tag publication for the v1.2.10 waiver');
+      publishRuns.length <= 1 && publishRuns.every(run => run.run_attempt === 1 && run.status === 'completed' &&
+        run.conclusion === 'cancelled'), 'Unexpected candidate CI or competing tag publication for the v1.2.10 waiver');
   } else if (recovery) {
     assert(mainRuns.some(run => run.id === releaseRecovery.regressionRunId) &&
       current?.run_attempt === scope.attempt && current.status === 'completed' && current.conclusion === 'success',
@@ -246,6 +250,16 @@ export async function releaseEvidence({ scope, token, request = fetch, planned, 
           (active || attempt !== summary.run_attempt || run.conclusion === summary.conclusion),
         'GitHub Actions attempt changed or does not match the listed run');
         const rows = await pages(get, scope.repositoryId, path + '/jobs', 'jobs');
+        if (waiver && !main) {
+          const readOnlyJobs = new Set(['guard', 'regression-plan']);
+          assert(rows.length && new Set(rows.map(job => job.name)).size === rows.length && rows.every(job =>
+            job.run_id === run.id && job.run_attempt === run.run_attempt && job.head_sha === scope.commit &&
+            job.status === 'completed' && (readOnlyJobs.has(job.name) || ['cancelled', 'skipped'].includes(job.conclusion) &&
+              Array.isArray(job.steps) && job.steps.length === 0)) &&
+            (await read(api + '/actions/runs/' + run.id + '/artifacts')).total_count === 0,
+          'The normal tag run did not conclusively stop before tests or publication');
+          continue;
+        }
         const jobs = inspectJobs(rows, run, scope, main);
         if (waiver) {
           const cancelled = rows.find(job => job.id === releaseWaiver.cancelledJobs[attempt - 1]);
@@ -304,7 +318,7 @@ export async function releaseEvidence({ scope, token, request = fetch, planned, 
 }
 
 async function main(command, env) {
-  if (command === 'create-waiver-tag') return createWaiverTag(env, releaseEvidence);
+  if (command === 'verify-waiver-tag') return verifyWaiverTag(env, releaseEvidence);
   const dispatch = env.GITHUB_EVENT_NAME === 'workflow_dispatch';
   const waiver = env.RELEASE_WAIVER === 'true';
   const recovery = dispatch && !waiver;

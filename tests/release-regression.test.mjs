@@ -75,7 +75,7 @@ function fixture({ main = [run(mainSpec)], publication = [run(publishSpec)], job
       assert.equal(url.searchParams.get('event'), 'push');
       key = 'workflow_runs';
       entries = summaries(isMain ? main : publication);
-    } else if (path === '/actions/runs/' + releaseRecovery.runId + '/artifacts') {
+    } else if (path === '/actions/runs/' + releaseRecovery.runId + '/artifacts' || path === '/actions/runs/700/artifacts') {
       body = { total_count: 0, artifacts: [] };
     } else {
       const [, id, attempt, list] = /^\/actions\/runs\/(\d+)\/attempts\/(\d+)(\/jobs)?$/u.exec(path) ?? [];
@@ -105,7 +105,10 @@ function fixture({ main = [run(mainSpec)], publication = [run(publishSpec)], job
 test('same-candidate main push evidence covers the four platforms with no supplemental matrix', async () => {
   const current = run(publishSpec);
   const placeholder = platformJob(current, platforms[0], { conclusion: 'skipped' });
-  const jobs = new Map([['300:1', [{ ...placeholder, name: 'verify' }, ...publicationJobs(current, [])]]]);
+  const waiverId = placeholder.id + 8;
+  const jobs = new Map([['300:1', [{ ...placeholder, name: 'verify' }, {
+    ...placeholder, name: 'waiver-tag', id: waiverId, check_run_url: 'https://api.github.com' + root + '/check-runs/' + waiverId
+  }, ...publicationJobs(current, [])]]]);
   const check = fixture({ jobs });
   const planned = await check();
   assert.deepEqual(planned.missing, []);
@@ -171,6 +174,19 @@ test('v1.2.10 alone can waive the two pinned cancellations before any test step'
     steps: [{ name: macTest, status: 'completed', conclusion: 'failure', number: 1 }] } : job)(gate), /pre-test cancellations/);
   await assert.rejects(verify((job, platform) => platform === 'windows-latest' ? { ...job, conclusion: 'failure' } : job)(gate),
     /other platform passes/);
+  const automatic = run(publishSpec, { id: 700, head_branch: 'v1.2.10', head_sha: frozen.commit,
+    status: 'completed', conclusion: 'cancelled' });
+  const noWrite = [{ name: 'guard', conclusion: 'success' }, { name: 'npm', conclusion: 'skipped', steps: [] }]
+    .map((job, index) => ({ ...job, id: 800 + index, run_id: automatic.id, run_attempt: 1, head_sha: frozen.commit,
+      status: 'completed' }));
+  const withTagRun = (rows, overrides = {}) => fixture({ main: attempts, publication: [automatic], scope: frozen,
+    jobs: new Map([...attempts.map(row => [row.id + ':' + row.run_attempt, getJobs(row, job => job)]), ['700:1', rows]]),
+    ...overrides });
+  assert.equal((await withTagRun(noWrite)(gate)).waiver.state, 'not tested');
+  await assert.rejects(withTagRun([noWrite[0], { ...noWrite[1], conclusion: 'cancelled', steps: [{ name: 'publish' }] }])(gate),
+    /stop before tests or publication/);
+  await assert.rejects(withTagRun(noWrite, { change: ({ path }) => path === '/actions/runs/700/artifacts'
+    ? Response.json({ total_count: 1 }) : undefined })(gate), /stop before tests or publication/);
 });
 
 test('a cancelled runner leaves only its platform to supplement with real release evidence', async () => {

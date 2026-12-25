@@ -151,11 +151,11 @@ test('release workflow retains stable tag pushes and grants write privileges in 
   assert.match(npm, /npm publish "\.\/devcodex-codex-bridge-\$VERSION\.tgz" --ignore-scripts/);
   assert.match(releaseJob, /needs: \[guard, build, npm\][\s\S]+permissions:\n      contents: write/);
   assert.equal((yaml.match(/id-token: write/g) ?? []).length, 1);
-  assert.equal((yaml.match(/contents: write/g) ?? []).length, 3);
+  assert.equal((yaml.match(/contents: write/g) ?? []).length, 2);
   const tag = workflowJob('waiver-tag');
   assert.match(tag, /workflow_dispatch.*refs\/heads\/main.*v1\.2\.10.*devcodex-labs\/codex-bridge/);
-  assert.match(tag, /contents: write[\s\S]+create-waiver-tag/);
-  assert.doesNotMatch(tag, /id-token:|npm publish|gh release/);
+  assert.match(tag, /contents: read[\s\S]+verify-waiver-tag/);
+  assert.doesNotMatch(tag, /id-token:|contents: write|npm publish|gh release/);
   assert.match(workflowJob('guard'), /needs: waiver-tag[\s\S]+needs\.waiver-tag\.result == 'success'/);
   assert.doesNotMatch(npm + releaseJob, /actions\/checkout|--clobber|NPM_TOKEN|NODE_AUTH_TOKEN/);
   for (const job of [npm, releaseJob]) assert.match(job, /sha256sum --check --strict verified\.sha256/);
