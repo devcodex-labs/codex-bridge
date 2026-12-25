@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 1.2.10
+
+### Windows launcher
+
+- Verify the Windows login task principal and trigger against the current user's SID. The launcher can recognize a verified local account when Task Scheduler returns its short name. A conflicting or unresolved identity still blocks login-task changes and the upgrade preflight.
+
 ## 1.2.9
 
 ### Collaboration and execution
