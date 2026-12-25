@@ -1,0 +1,78 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1060" height="844" viewBox="0 0 1060 844" role="img" aria-labelledby="title desc" lang="en">
+<title id="title">Two workflows for the same export change</title><desc id="desc">Both options support implementation, testing and an independent review. With Bridge, ChatGPT coordinates work from the original chat while Bridge connects to the device and tracks progress.</desc>
+<style>
+text{font-family:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",Arial,"Noto Sans CJK SC","Microsoft YaHei",sans-serif;fill:#f7f8fd;font-weight:500;font-size:22px}
+.head{font-size:29px;font-weight:700}.sub{font-size:18px;fill:#bfc6d2}.role{font-weight:600;font-size:18px}.rail{font-size:18px;fill:#adccfc;font-weight:600}
+</style>
+<rect x="1" y="1" width="1058" height="842" rx="25" stroke="#383c42" stroke-width="2" fill="#17191d"/>
+<path d="M496 33V805" stroke="#393e46" />
+<text class="head" x="32" y="53">Codex directly</text>
+<text class="sub" x="32" y="85">Manage the work in Codex</text>
+<text class="head" x="530" y="53">With Codex Bridge</text>
+<text class="sub" x="530" y="85">Coordinate device sessions from ChatGPT</text>
+<g text-anchor="middle">
+<g transform="translate(0 114)">
+<rect x="32" y="0" width="430" height="76" rx="11" stroke="#50545c" fill="#202328"/>
+<text x="247" y="46">Describe the export rules in Codex</text>
+<rect x="530" y="0" width="430" height="76" rx="11" fill="#1e304b" stroke="#3a547c"/>
+<text x="745" y="32">Collect the rules from this chat</text>
+<text class="role" x="745" y="59" style="fill:#a3caff">ChatGPT</text>
+<path d="M247 82v14m-5-5 5 5 5-5" fill="none" stroke="#a4acb7" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"/>
+<path d="M745 82v14m-5-5 5 5 5-5" fill="none" stroke="#a4acb7" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"/>
+</g>
+<g transform="translate(0 217)">
+<rect x="32" y="0" width="430" height="76" rx="11" stroke="#50545c" fill="#202328"/>
+<text x="247" y="46">Choose a project and directory</text>
+<rect x="530" y="0" width="430" height="76" rx="11" fill="#2b3038" stroke="#494f59"/>
+<text x="745" y="32">Check the device and directory</text>
+<text class="role" x="745" y="59" style="fill:#cbd3dd">Codex Bridge</text>
+<path d="M247 82v14m-5-5 5 5 5-5" fill="none" stroke="#a4acb7" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"/>
+<path d="M745 82v14m-5-5 5 5 5-5" fill="none" stroke="#a4acb7" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"/>
+</g>
+<g transform="translate(0 320)">
+<rect x="32" y="0" width="430" height="76" rx="11" stroke="#50545c" fill="#202328"/>
+<text x="247" y="46">Inspect the code and propose a plan</text>
+<rect x="530" y="0" width="430" height="76" rx="11" fill="#152f2b" stroke="#28574b"/>
+<text x="745" y="32">Inspect the code and propose a plan</text>
+<text class="role" x="745" y="59" style="fill:#85debd">Codex</text>
+<path d="M247 82v14m-5-5 5 5 5-5" fill="none" stroke="#a4acb7" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"/>
+<path d="M745 82v14m-5-5 5 5 5-5" fill="none" stroke="#a4acb7" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"/>
+</g>
+<g transform="translate(0 423)">
+<rect x="32" y="0" width="430" height="76" rx="11" stroke="#50545c" fill="#202328"/>
+<text x="247" y="46">Agree on the scope in Codex</text>
+<rect x="530" y="0" width="430" height="76" rx="11" fill="#1e304b" stroke="#3a547c"/>
+<text x="745" y="32">Agree on the scope in this chat</text>
+<text class="role" x="745" y="59" style="fill:#a3caff">You + ChatGPT</text>
+<path d="M247 82v14m-5-5 5 5 5-5" fill="none" stroke="#a4acb7" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"/>
+<path d="M745 82v14m-5-5 5 5 5-5" fill="none" stroke="#a4acb7" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"/>
+</g>
+<g transform="translate(0 526)">
+<rect x="32" y="0" width="430" height="76" rx="11" stroke="#50545c" fill="#202328"/>
+<text x="247" y="46">Implement the change and run tests</text>
+<rect x="530" y="0" width="430" height="76" rx="11" fill="#152f2b" stroke="#28574b"/>
+<text x="745" y="32">Edit and test on the chosen device</text>
+<text class="role" x="745" y="59" style="fill:#85debd">Codex</text>
+<path d="M247 82v14m-5-5 5 5 5-5" fill="none" stroke="#a4acb7" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"/>
+<path d="M745 82v14m-5-5 5 5 5-5" fill="none" stroke="#a4acb7" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"/>
+</g>
+<g transform="translate(0 629)">
+<rect x="32" y="0" width="430" height="76" rx="11" stroke="#50545c" fill="#202328"/>
+<text x="247" y="46">Review the change in a new session</text>
+<rect x="530" y="0" width="430" height="76" rx="11" fill="#272539" stroke="#514b6a"/>
+<text x="745" y="32">Request a separate review</text>
+<text class="role" x="745" y="59" style="fill:#d3c7ff">ChatGPT + Codex</text>
+<path d="M247 82v14m-5-5 5 5 5-5" fill="none" stroke="#a4acb7" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"/>
+<path d="M745 82v14m-5-5 5 5 5-5" fill="none" stroke="#a4acb7" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"/>
+</g>
+<g transform="translate(0 732)">
+<rect x="32" y="0" width="430" height="76" rx="11" stroke="#50545c" fill="#202328"/>
+<text x="247" y="46">Check the results in Codex</text>
+<rect x="530" y="0" width="430" height="76" rx="11" fill="#1e304b" stroke="#3a547c"/>
+<text x="745" y="32">Summarize results and open checks</text>
+<text class="role" x="745" y="59" style="fill:#a3caff">ChatGPT</text>
+</g>
+<path d="M969 358h15v309h-15" stroke="#7697bf" stroke-width="2" fill="none"/>
+<circle cx="984" cy="358" r="4" fill="#a1c4f2"/><circle cx="984" cy="461" r="4" fill="#a1c4f2"/><circle cx="984" cy="564" r="4" fill="#a1c4f2"/><circle cx="984" cy="667" r="4" fill="#a1c4f2"/>
+<text class="rail" x="1015" y="513" transform="rotate(90 1015 513)">Bridge tracks progress</text>
+</g></svg>

@@ -1,205 +1,173 @@
 # Codex Bridge
 
-[简体中文](README.zh-CN.md) · [Why Bridge?](#why-codex-bridge) · [Development example](#example-from-design-to-review) · [More use cases](#use-cases) · [Before you install](#requirements) · [Install](#install) · [Get a Tunnel ID and key](#quick-start) · [First read-only task](#first-task) · [Support matrix](docs/support-matrix.md)
+[简体中文](README.zh-CN.md) · [Quick start](#quick-start) · [Workflow](#workflow) · [Choose a project](#project) · [Development example](#example-from-design-to-review) · [Follow work](#follow) · [Commands](#commands) · [Support matrix](docs/support-matrix.md)
 
-**Connect ChatGPT to your real-world working environment.**
+**Plan in ChatGPT. Let Codex work on your machine. Review the results in the same conversation.**
 
-Codex Bridge is an open-source collaboration tool that connects ChatGPT to native Codex sessions on your computers or servers through private MCP connections. Turn existing discussions, goals, requirements, working preferences, and acceptance criteria into tasks for Codex on your chosen device, without explaining the work from scratch.
+Codex Bridge is an open-source tool that connects ChatGPT to native Codex sessions on your computers and servers through private MCP connections. Review uncommitted changes, investigate server logs or reconcile reports with tools you already have.
 
-Bridge keeps tasks tied to their devices and native sessions, so you can track progress, resume work, verify execution evidence, and coordinate multiple devices and sessions from the original conversation.
+## Quick example
 
-Reuse your existing files, tools, networks, browsers, and runtime environments across software development, server operations, content creation, business operations, office work, data analysis, and personal automation. Before connecting, check the [workspace and Secure MCP Tunnel permissions](#requirements).
+You’ve just agreed on export rules in ChatGPT. The code is still on your development machine. Once connected, start with a read-only check.
 
-![ChatGPT organizes work goals and tasks. Independent private MCP connections and Codex Bridge manage native Codex sessions. Evidence from task execution, independent review, and acceptance checks returns to ChatGPT for review and follow-up decisions.](docs/assets/codex-bridge-development.svg)
+> Check the uncommitted changes on my development machine against those rules. What could break for existing users? Leave the files unchanged.
 
-**Start with one device and one session.** The diagram shows optional workflows and roles; add devices and sessions as needed. Interaction, progress, and reporting depend on the installed build and client support.
+Once you’ve reviewed the findings and enabled writes for the [target project](#project), you can continue.
+
+> Fix only the confirmed issues. Add tests, investigate related failures and retest. Tell me what passed and what remains unverified. Stop before committing.
+
+**One device and one session are enough.** Check [access requirements](#requirements) before installing. Already connected? [Verify the device and working directory](#first-task).
+
+In clients that support cards, you can see the current step, add instructions, request an interruption or ask for a report. Here, Codex has fixed empty results and is adding regression tests.
+
+<p align="center"><img src="docs/assets/codex-bridge-progress.png" width="650" alt="Order exports in progress. Two of four steps are complete. Codex is adding CSV and JSON regression tests."></p>
+
+*The cards in this guide are rendered offline with the project’s components and sample data. The images are static. Available controls depend on your client.*
+
+## Key features
+
+| Goal | What you can do |
+| --- | --- |
+| Carry decisions forward | Have ChatGPT include agreed requirements, constraints and acceptance criteria in the task. |
+| Use your existing environment | Work with local files, uncommitted changes and services within the configured permissions. |
+| Choose a device | Coordinate work on multiple computers and servers from one conversation. Each machine keeps its sessions. |
+| Get an independent review | Give a separate session the same criteria and access to the same changes. |
+| Run several steps together | Authorize fixes, tests and retests within one task. |
+| Follow several tasks | See steps, pending decisions and results. Supported clients can show multiple tasks together. |
+| Intervene while work runs | Answer questions, add instructions or request an interruption. |
+| Pick up work later | Find the original session and check its history alongside any saved handoff summary. |
+
+<details>
+<summary>Parallel progress · Follow two checks together</summary>
+
+Ask two sessions on the same device to check CSV compatibility and empty JSON results separately. Each panel has its own steps and report button.
+
+<p align="center"><img src="docs/assets/codex-bridge-parallel.png" width="650" alt="Two panels show separate checks for CSV compatibility and empty JSON results."></p>
+
+</details>
 
 <a name="why-codex-bridge"></a>
 <a name="when-to-use-it"></a>
-
 <a name="already-using-codex"></a>
+
+<a name="workflow"></a>
 
 ## Why use Bridge if you already use Codex?
 
-I built Codex Bridge because I prefer to work through requirements and architectural trade-offs in ChatGPT, where I have accumulated project decisions and long-term engineering preferences. Once a design is settled, I want to put Codex to work in the actual repository, not move to another conversation and explain the same background and constraints all over again. I can then judge the results against the criteria we originally agreed on.
+I built Bridge because I work through design decisions in ChatGPT while my code, data and test services live on my own machines. I wanted to carry those decisions into implementation and review the results against the original criteria without explaining the project again.
 
-**Project context and long-term memory.** When settings and context allow, [ChatGPT memory](https://help.openai.com/en/articles/8590148-memory-in-chatgpt) can reference relevant past preferences, while [Projects](https://help.openai.com/en/articles/10169521-projects-in-chatgpt) can provide project materials and previous discussions. [Local Codex clients](https://learn.chatgpt.com/docs/customization/memories) use a separate memory store and controls.
+If native Codex or [remote connections](https://learn.chatgpt.com/docs/remote-connections) already fit your workflow, keep using them. Bridge is useful when you want to coordinate those sessions from an ongoing ChatGPT conversation.
 
-Bridge does not directly access or synchronize ChatGPT memories, conversation history, or attachments. For context handoff, it passes only the relevant background, requirements and applicable preferences that ChatGPT explicitly includes in the current task. Current explicit requirements take precedence over remembered preferences.
+Here are two ways to handle the same export change. Both can include an independent review. With Bridge, ChatGPT coordinates the sessions and brings the results back to the conversation where you agreed on the rules.
 
-**Independent models and execution environments.** ChatGPT and Codex can use the same model when both clients support it, but their available context, tools, and execution environments differ. Model and reasoning settings can be selected independently. ([Official model documentation](https://learn.chatgpt.com/docs/whats-new/gpt-62-astra-sol) · [ChatGPT and Codex product experience](https://learn.chatgpt.com/docs/whats-new/chat-and-work))
+![Coordinate work in Codex directly or use ChatGPT and Bridge to coordinate implementation, tests and review on your device.](docs/assets/codex-bridge-workflow.svg)
 
-### How does Codex Bridge differ from Codex Cloud?
+<a name="how-does-codex-bridge-differ-from-codex-cloud"></a>
 
-[Codex Cloud](https://learn.chatgpt.com/docs/cloud) provides OpenAI-managed development environments for isolated coding tasks that can continue without keeping your own computer online.
+<a name="codex-bridge-and-codex-cloud"></a>
 
-Codex Bridge is designed for users who want control over their execution environments, reuse existing projects and infrastructure, and coordinate real work from ChatGPT, including software development. Its collaboration guidance starts with the user’s intent and calls for native Codex execution when the task needs it and the user has authorized it.
+<details>
+<summary>Compare Codex Bridge and Codex Cloud</summary>
 
-| Dimension | Codex Cloud | Codex Bridge |
+| Feature | Codex Bridge | [Codex Cloud](https://learn.chatgpt.com/docs/cloud) |
 | --- | --- | --- |
-| Execution environment | OpenAI-managed cloud virtual machines | User-managed computers or servers |
-| Workspace and lifecycle | Separate workspaces for new tasks, with a limited recovery period for saved VM state | Existing workspaces on selected devices, with user-managed lifecycles |
-| Tools and computing resources | Dependencies, tools, services, and compute configured for cloud environments | Existing development tools, dependencies, MCP servers, skills, and device resources |
-| Network and browser | Subject to cloud networking, browser capabilities, and website access conditions | Authorized device networks and configured dedicated or headless browsers |
-| Development and verification | Build and verify within the cloud task environment | Build, review, test, and verify on selected devices and target runtime environments |
-| Multiple sessions and devices | Coordinate and resume separate cloud tasks | Coordinate native Codex sessions across selected devices from the original ChatGPT conversation |
-| Availability | Tasks can continue while your computer is offline | The target device, native Codex, Bridge, and Tunnel connection must remain available |
+| Environment | Your computer or server | An OpenAI-managed environment |
+| Workspace | Your existing project, working tree and tools | A workspace prepared for the cloud task |
+| Network and browser | Device configuration, sandbox and site permissions apply | Cloud networking, browser and site permissions apply |
+| Coordination | Direct native sessions on selected devices from ChatGPT | Revisit cloud tasks to review progress and results |
+| Availability | Keep the device, Codex, Bridge and Tunnel available | Tasks can run while your computer is offline |
 
-According to the official [cloud environment documentation](https://learn.chatgpt.com/docs/environments/cloud-environments), Codex Cloud supports saving and recovering task state, but this does not guarantee a permanent execution instance. Browser and Computer Use availability also varies by task. The [ChatGPT cloud browser](https://learn.chatgpt.com/docs/browser) uses a separate browser environment, does not automatically inherit local sign-in sessions, and may face website restrictions on automated access.
+</details>
 
-Codex Bridge lets you reuse execution environments you already manage, including uncommitted code, running development services, internal test environments, and device-side browser tools. Available capabilities depend on device configuration, permissions, sandbox settings, and tool support. See [browser support](docs/support-matrix.md#browser).
+<a name="before-you-install"></a>
 
-**Which should you use?** If native Codex, Codex Cloud, or official [remote connections](https://learn.chatgpt.com/docs/remote-connections) already meet your needs, use them directly. Bridge is particularly useful when you want to continue project discussions and technical decisions in ChatGPT while native Codex sessions on your chosen devices carry out implementation, review, and verification.
+## Quick start
 
-<a name="example-from-design-to-review"></a>
-<a name="example--check-a-change-against-the-original-requirements"></a>
-
-## Development example · Add JSON export and keep CSV as the default
-
-Suppose the team agreed that exports default to CSV, an explicit JSON request returns JSON, and an empty JSON result returns `[]`. A tester shares a screenshot of an error on empty results.
-
-**Inspect the current behavior**
-
-> Turn those three rules and the error in the screenshot into a checklist. Ask Codex on the selected device to inspect the implementation and tests in the selected repository. Compare current and expected behavior for each rule. Leave files unchanged.
-
-**Make the agreed changes**
-
-> Resume the original session. Fix only the confirmed export issues and add regression tests. Run the relevant tests. Report changed files, test commands, exit codes, and coverage gaps. Stop before committing.
-
-**Review the same changes independently**
-
-> Give a separate Codex session the same three rules. Confirm it can see the same code, including uncommitted changes. Ask for a read-only review of the implementation and tests, especially compatibility with existing CSV callers. Separate review findings from tests actually run.
-
-For additional verification on another device or runtime environment, first confirm that the verification session can access the same changes, then compare the commits and working trees. Bridge does not sync code. Count only checks actually run in the target environment as verification of that environment.
-
-<a name="use-cases"></a>
-
-## More use cases
-
-| Area | Try asking ChatGPT |
-| --- | --- |
-| Files and documents | Check the Markdown guides in the authorized folder against our glossary. List conflicts by file and line and suggest edits. Leave the originals unchanged. |
-| Data and reports | Use our exclusion and deduplication rules to reconcile local order records with the monthly report. Return differences by channel and counts of conflicting records. Omit personal data. |
-| Website checks | Use the test environment configured with Chrome DevTools MCP to check guest checkout against our criteria. Record observed behavior and stop before placing an order. |
-| Log analysis | Read redacted server logs for the specified period. Rank endpoints by timeout count. Leave services running. |
-| Server operations | Inspect CPU, memory, disk usage, and service status. Report anomalies and maintenance recommendations without deleting files or restarting services. |
-| Content creation | Organize local articles, images, and video assets, process files with existing tools, and prepare content lists and publication drafts. |
-| Business and e-commerce operations | Reconcile authorized product, sales, and operational data. Generate discrepancy reports and recommendations. |
-| Office and personal work | Organize files and spreadsheets, convert document formats, consolidate work materials, and generate reports. |
-| Internal business automation | Use configured browser tools to access authorized internal systems, retrieve data, and prepare reports. Stop before modifying production business data. |
-
-Codex uses the tools and permissions available on the device.
-
-<a name="how-it-fits-with-other-codex-tools"></a>
-<a name="how-it-works"></a>
-
-## Where do project context and execution records live?
-
-| Location | What's available | How to keep the work consistent |
-| --- | --- | --- |
-| ChatGPT | Project files, screenshots, conversations, memory and preferences | Check which sources are accessible now. Have ChatGPT extract the relevant details for each session. |
-| Codex Bridge | Device and directory, task and session bindings, progress, receipts and optional handoff summaries | Look up records on the original device and session. Give each new session its own instructions and acceptance criteria. |
-| Codex on your device | Native sessions, repository, dependencies, tools and command output | Compare the actual changes and test results with the requirements. Identify anything still unverified. |
-
-The private MCP connection carries authorized task text and execution results. It does not automatically transfer original materials (see [project context and memory](#why-codex-bridge)). If Codex needs an original file, provide an authorized path on the device. If only a filename or an old summary is available, check the source first.
-
-<a name="before-you-connect"></a>
 <a name="requirements"></a>
+<a name="before-you-connect"></a>
 
-## Before you install
+### 1. Check access and prerequisites
 
-- **Access.** You need access to an OpenAI Platform Secure MCP Tunnel and permission to add and use a private custom MCP server in your ChatGPT workspace. These permissions are managed separately. ChatGPT, Codex and upstream services have their own terms and costs.
-- **Device.** Prepare Node.js, npm and a signed-in native Codex CLI (`codex login`). Windows also requires PowerShell. Source users need Git. Ubuntu and WSL users can opt to install the CLI during interactive setup. Check [minimum requirements and package differences](docs/support-matrix.md#stable).
-- **Scope.** Use one trusted operator per connection. Chats that share a connection can access the same instance. Task instructions, code and logs returned in results may leave the device. Limit project access and remove sensitive data. Keep the device online with Bridge and the Tunnel Runtime running.
+- **ChatGPT and Platform** — You need a [Secure MCP Tunnel](https://github.com/openai/tunnel-client#readme) and permission to add and use a private custom MCP server in your ChatGPT workspace. Check that the workspace allows starting tasks. Access to status alone is insufficient. ChatGPT, Codex and other services have separate terms and costs.
+- **Device** — Check the [minimum requirements](docs/support-matrix.md#stable). Install Node.js, npm and the native Codex CLI. Sign in with `codex login`. Windows also requires PowerShell. Ubuntu needs `flock`, `unzip` and `tar`. Interactive setup on Ubuntu or WSL can offer to install a missing CLI. See the [Windows](docs/en/windows-workspace.md), [Ubuntu and WSL](docs/en/ubuntu-workspace.md) or [macOS preview](docs/en/macos-workspace.md) guide.
+- **Privacy** — Use one trusted operator per connection. Chats sharing a connection can reach the same instance. Task text and results travel over the connection. Code, paths and logs can leave the device. Limit access and redact sensitive data.
 
-[Windows guide](docs/en/windows-workspace.md) · [Ubuntu guide](docs/en/ubuntu-workspace.md) · [macOS source preview](docs/en/macos-workspace.md)
+<a name="install"></a>
 
-## Install
+### 2. Install on the device
 
-Choose one option and use that same installation to start, stop and check the service.
+For Windows or Ubuntu, use the [npm package](https://www.npmjs.com/package/@devcodex/codex-bridge).
 
-**Published package.** Install the [npm package](https://www.npmjs.com/package/@devcodex/codex-bridge) in PowerShell or an Ubuntu terminal.
-
-```powershell
+```sh
 npm install -g @devcodex/codex-bridge
 codex-bridge --version
 ```
 
-**From source.** Install dependencies in the repository root. Complete steps 1–4 of Quick start before running the start command. Use the [npm scripts](#commands) in the same checkout for subsequent operations.
+**From source** — With Git installed, run `npm ci` in the repository root instead. Use the [source commands](#commands) from that checkout throughout. Wait until step 4 to start.
+
+### 3. Get a Tunnel ID and a restricted key
+
+1. In [Platform Tunnels](https://platform.openai.com/settings/organization/tunnels), choose the correct organization. Create or select a dedicated Tunnel, check the linked ChatGPT workspace and copy its `tunnel_id`. Creating or editing a Tunnel requires **Tunnels Read + Manage**. Selecting or using it requires **Tunnels Read + Use**.
+2. In that organization’s [API keys](https://platform.openai.com/settings/organization/api-keys), create a **Restricted** Runtime key with only **Tunnels Read + Use**. The key owner also needs these rights on the Tunnel. Avoid admin keys and unrestricted keys.
+
+Enter the key only at the local prompt. Keep it and the separate Bridge token (`CODEX_BRIDGE_TOKEN`) out of chat, plugin settings, shell commands, screenshots and logs.
+
+### 4. Start locally
+
+For the first read-only check, you can skip creating a [configuration file](#project). If it exists, confirm the sandbox is `read-only` and review `allowedRoots` before starting.
 
 ```sh
-npm ci
-npm run start
+codex-bridge start
 ```
 
-The launcher downloads and verifies the OpenAI Tunnel Runtime if it is missing from the cache. Use a separate Tunnel and private plugin for each device. Run only one Runtime per Tunnel.
+From source, use `npm run start`. The launcher downloads and verifies the Tunnel Runtime if needed. Use a separate Tunnel per device and only one Runtime per Tunnel. When prompted, confirm no other Runtime is using it, type `yes`, then enter the Tunnel ID and Runtime key. The prompt masks the key. Bridge verifies and saves the credentials locally.
 
-## Quick start
+Run `codex-bridge status` and `codex-bridge doctor` to check the device. For foreground mode, use `codex-bridge start --foreground` and keep that terminal open. Press Ctrl+C there to stop. Ubuntu background operation requires a user systemd manager and linger.
 
-Skip `config edit` for your first connection. Some published packages immediately create a full-access template if the file is missing. Check any existing configuration for read-only access before proceeding.
+<a name="connect-codex-bridge-to-chatgpt"></a>
 
-1. **Check permissions.** Creating or editing a Tunnel requires **Tunnels Read + Manage**. Running the Runtime or selecting a Tunnel in ChatGPT requires **Tunnels Read + Use**. Ask your Platform organization owner or RBAC administrator for any missing permissions.
-2. **Get the Tunnel ID.** Create or reuse an authorized Tunnel in [Platform Tunnels](https://platform.openai.com/settings/organization/tunnels). Check the organization and linked ChatGPT workspace, then copy `tunnel_id`.
-3. **Get a restricted Runtime API key.** In that organization's [API keys](https://platform.openai.com/settings/organization/api-keys), create a **Restricted** key with only **Tunnels Read + Use**. The key's identity needs those rights on the Tunnel too. Avoid Admin API keys, **Manage** and **All**. Enter this `CONTROL_PLANE_API_KEY` only at the local prompt. Bridge generates a separate `CODEX_BRIDGE_TOKEN`. Windows DPAPI or private Ubuntu file permissions protect saved secrets. Keep both secrets out of chats, plugin fields, command lines, screenshots and logs.
-4. **Check the configuration before starting.** Review the sandbox and `allowedRoots` in the default `config.json` if it exists. The Bridge data directory is `%LOCALAPPDATA%\CodexBridge` on Windows and `~/.local/share/CodexBridge` on Ubuntu. Without a config file or `--config`, Bridge uses its built-in `read-only` policy and a `workspace/` under that directory.
-5. **Start locally.** Run `codex-bridge start`. If no credentials are saved, confirm that the Tunnel is dedicated or that all its other Runtime processes have stopped. At the confirmation prompt type lowercase `yes`, then enter the Tunnel ID and the Runtime Key, which is masked with `*`. Bridge verifies the Tunnel, cleans up validation resources, saves the credentials and continues into startup. `codex-bridge configure` explicitly sets or replaces credentials for a stopped instance and then starts it. Use `codex-bridge status` and `codex-bridge doctor` for local checks.
+### 5. Connect ChatGPT and run a read-only task
 
-For a source checkout, use `npm run start` in step 5, then `npm run status` and `npm run doctor`. For macOS preview paths and startup options, see the [macOS guide](docs/en/macos-workspace.md).
-
-### Connect Codex Bridge to ChatGPT
-
-In ChatGPT on the web, switch to the target workspace and open [Plugins](https://chatgpt.com/plugins). The steps below use the Plugins interface. If you see **Apps** or different controls, check the help for that workspace.
-
-1. With Bridge running, choose **+** → **Add custom MCP server**. Example name **Codex Bridge (private)**. Example description **Use local Codex in authorized project directories**.
-2. Set **Connection** to **Tunnel**. Select your authorized Secure MCP Tunnel, or enter its actual `tunnel_id` in that field (`tunnel_<your-id>` is a placeholder). Set authentication to **No authentication**. The Runtime adds `X-Codex-Bridge-Token` for discovery and calls, and the local Bridge validates it.
-3. Read and accept the risk warning if you agree, then select **Create as a plugin**. Review the tools and enable the plugin as required by the workspace. In a new conversation, select it or `@mention` it where supported. Ask ChatGPT to use the status tool discovered on that plugin with `{"method":"bridge/status"}`. Use `codex_runtime_query` when listed. Expect `ready: true`. A successful local `codex-bridge doctor` does not verify the ChatGPT connection.
-
-Use only the Tunnel ID in the Tunnel field. Keep Bridge listening on loopback. You do not need a public port or a localhost URL in ChatGPT.
+1. In the intended ChatGPT web workspace, open [Plugins](https://chatgpt.com/plugins) → **+** → **Add custom MCP server**. Give it a recognizable name such as **Ubuntu Bridge**. If you see **Apps**, follow your [workspace instructions](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt).
+2. Set **Connection** to **Tunnel**. Select your Tunnel or enter its ID. Choose **No authentication** in this form. The Runtime adds the `X-Codex-Bridge-Token` header during tool discovery and calls. Bridge checks it locally. Keep Bridge listening on loopback. No public port is needed.
+3. Review the warning and tools. If you agree, choose **Create as a plugin**, enable it and select it in a new chat.
 
 <a name="first-task"></a>
 <a name="use-it-from-chatgpt"></a>
+<a name="first-read-only-task"></a>
 
-### First read-only task
+**Try this in ChatGPT**
 
-Once connected, send this to ChatGPT.
+> Which device am I connected to? Run one read-only command there to show the current working directory. Show me the actual path and whether the command succeeded. Leave files unchanged.
 
-> Use the discovered status tool to confirm that `bridge/status` returns `ready: true` for the intended device. If the discovered Turn-start tool is permitted (`codex_turn_start` when listed), run just one command in the read-only workspace. Use `Write-Output 'BRIDGE-HELLO'` on Windows or `printf '%s\n' BRIDGE-HELLO` on Ubuntu. Check for actual output `BRIDGE-HELLO`, command exit code 0 and native status `completed` on the same Turn. If anything is missing, check that Turn and its pending requests without resending the command.
+Check the device and returned path. With no project configured, Windows and Ubuntu use `workspace` under the data directory below. macOS uses `~/workspace`. A reply that only says “connected” leaves command execution unverified.
 
-<a name="what-you-can-do"></a>
+<details>
+<summary>How can I check the connection if no path comes back?</summary>
 
-## Follow the work in ChatGPT
+Check whether the original task is running, waiting for input or failed. Avoid resending it while the outcome is unclear. Your workspace may allow status checks while restricting task starts.
 
-Name the device, project directory, permitted actions and stopping point. Request a single static check or specify Plan mode, session roles, review rounds, model and reasoning effort. Model options depend on Codex on the device.
+**Check the connection.** Ask ChatGPT to query `bridge/status` with the status tool discovered on that plugin. Use `codex_runtime_query` when listed. A response of `ready: true` confirms only that the connection is ready.
 
-| Goal | Try asking |
-| --- | --- |
-| Plan first | “Use Plan mode to propose a migration. Ask me about tradeoffs. Wait for confirmation before editing.” |
-| Follow a long task | “Give me a brief update after starting and report when finished. For now, check the original task and pending requests without running it again.” |
-| Check changes | “Review git diff, staged changes and new files. List test commands, exit codes and uncovered scenarios.” |
-| Pick up work in a new chat | “List unfinished tasks for the demo project on the original device. Let me choose one, then check its original session and results. Stop before editing.” |
+**Verify execution separately.** Once the previous task has ended and you have permission to start another, ask ChatGPT to use the available start tool (such as `codex_turn_start`) for a read-only check. Use `Write-Output 'BRIDGE-HELLO'` in Windows PowerShell or `printf '%s\n' BRIDGE-HELLO` on Ubuntu or macOS. Verify the actual output `BRIDGE-HELLO`, command exit code 0 and final status `completed` for that same run. [Connection guide](docs/en/windows-workspace.md#first-connection)
 
-With supported installations and clients, you can save task handoff summaries and view steps and progress. An eligible progress card can request one read-only report after verifying that the task has ended. Message delivery depends on the client. A report cannot start another Turn. [Support matrix](docs/support-matrix.md#candidate)
+</details>
 
-- **Progress and results.** Supported clients check visible cards until a terminal state is verified. The source candidate schedules regular reads every 30 seconds. Closing a card leaves the task running. When no checklist exists, look for verified activity. A `completed` Turn can include failed commands. Cards omit full patches.
-- **Questions and approvals.** Answer native questions, supply further instructions or request an interruption. When personal approval is required, follow the local window or foreground terminal prompt. Check the native receipt after using a card.
-- **Recovery.** After a failure, interruption or uncertain result, check receipts, file changes and pending requests on the original device before retrying.
-- **Session management.** When prompted, preview and release idle sessions. The threshold is advisory. Files and history remain available. Other chats on that connection are affected. [Session release](docs/architecture.md#release-and-resume-a-thread)
-
-### Use multiple devices
-
-Name each private plugin clearly, for example **Windows Bridge** and **Ubuntu Bridge**. In a chat with access to both, follow the [development example](#example-from-design-to-review) to check the same changes on both devices. Sessions stay on their original device. Resume the original task when its device is back online. [Multi-device dispatch](docs/architecture.md#multi-device-dispatch)
-
-<a name="use-chrome-devtools-mcp-for-browser-tasks"></a>
-
-### Optional browser tasks
-
-Configure Chrome DevTools MCP in the device's Codex environment to use a visible dedicated profile or an isolated headless browser. Check actual page results. Page takeover, sign-in handoff and mobile takeover are deferred. [Browser setup and support](docs/support-matrix.md#browser)
+<a name="project"></a>
 
 ## Configure a project
 
-Starting Bridge in a directory does not select it as your project. After the first read-only check, configure `allowedRoots` for your actual project. Back up any existing file. If you need a new `config.json`, create it with just `{}` at the chosen location before using `codex-bridge config edit`. Never overwrite an existing file. Copying the [advanced example](config.example.json) enables `danger-full-access` and automatic review.
+With no configuration file, the initial check uses a default workspace. **Starting Bridge from a project folder does not select that project.** Edit `config.json` in the device’s data directory.
 
-This example allows selection of an existing project and its subdirectories. On Ubuntu, substitute your absolute project path.
+| Device | Default data directory |
+| --- | --- |
+| Windows | `%LOCALAPPDATA%\CodexBridge` |
+| Ubuntu | `~/.local/share/CodexBridge` |
+| macOS preview | `~/Library/Application Support/CodexBridge` |
+
+Back up an existing file and merge the settings. Open it with `codex-bridge config edit`. The current source creates an empty configuration (`{}`) if the file is missing. Older installations may create a full-access template. If unsure, create the empty file yourself first. The [advanced example](config.example.json) enables `danger-full-access` and automatic review.
+
+Replace the example with your project’s absolute path, such as `D:/Work/demo` on Windows or `/home/alex/demo` on Ubuntu.
 
 ```json
 {
@@ -208,7 +176,161 @@ This example allows selection of an existing project and its subdirectories. On 
 }
 ```
 
-`allowedRoots` limits working directory selection. The native sandbox and operating system enforce file and network access. Choose `workspace-write` for edits when appropriate. Verify the saved file, resolve active tasks and approvals, then restart the same instance. Configuration changes do not reload automatically.
+`allowedRoots` limits working directory selection. The operating system, native sandbox and tools govern actual access.
+
+- **For edits**, set `sandbox` to `workspace-write` when authorized. Even tests that create a cache or build output may fail under read-only access.
+- **For internal services**, check the tool and target first. Native commands have no network access in the read-only sandbox. Workspace writes also default to no network access. Enable `workspaceWrite.networkAccess` only for authorized work in write mode. Browser tools have separate access requirements.
+
+Resolve active tasks and approvals first. Restart a managed instance with `codex-bridge restart`. For a foreground instance, stop it in the original terminal and start it the same way. Configuration does not reload automatically. Check the working directory and effective permissions again. Then try a project-specific request.
+
+> List the available test commands and uncommitted changes in this project. Leave the files unchanged and skip running tests for now.
+
+<a name="example-from-design-to-review"></a>
+<a name="example--check-a-change-against-the-original-requirements"></a>
+<a name="development-example--add-json-export-and-keep-csv-as-the-default"></a>
+
+## Development example · Add JSON export
+
+**1. Agree on acceptance criteria.** If available, use Plan mode to discuss the approach.
+
+> Keep CSV as the default. Return JSON only when requested. Empty JSON results must be `[]`. Check the current implementation and tests, list the gaps and propose a plan. Wait for my approval.
+
+<details>
+<summary>Question card · If the default format is still undecided</summary>
+
+If you ask only for JSON support, Codex may ask what to return when the caller omits the format. Choose **Keep CSV** and send the answer to preserve the existing behavior.
+
+<p align="center"><img src="docs/assets/codex-bridge-question.png" width="650" alt="A question asks whether to keep CSV or switch to JSON by default."></p>
+
+</details>
+
+**2. Authorize the work.** Verify write access to the project. If you used Plan mode, switch back to Default for execution.
+
+> Follow the approved plan and preserve existing CSV behavior. Add regression tests, fix related failures and retest. List changes, commands, exit codes and unverified cases. Stop before committing or publishing.
+
+<details>
+<summary>Completion card · Check the outcome of this run</summary>
+
+When the card says **Turn completed**, choose **Check result in chat** or ask which tests actually ran.
+
+<p align="center"><img src="docs/assets/codex-bridge-complete.png" width="650" alt="All four steps in this run are complete. The result is available in chat."></p>
+
+**Example report**
+
+> Fixed empty orders returning an object. Ran `npm test -- export` with exit code `0`. All three cases passed locally — default CSV, explicit JSON and empty results (`[]`). Verification on the target server is still pending. No commits or releases were made.
+
+</details>
+
+**3. Review the same changes independently.**
+
+> Ask a separate Codex session to do a read-only review against those three rules. First check that it sees the same changes. Focus on existing callers that omit the format. Separate code inspection from tests actually run.
+
+For verification on another device, ask ChatGPT to compare the commit, staged and unstaged changes, and untracked files first. Bridge does not sync code. Count only tests actually run on the target device as evidence for that environment.
+
+<a name="use-cases"></a>
+
+## More use cases
+
+These examples depend on tools, data and permissions already available on the device.
+
+<details>
+<summary>Explore nine examples across operations, data, documents and business workflows</summary>
+
+| Area | Try asking ChatGPT |
+| --- | --- |
+| Server operations | Check disk space, memory and load. Flag unusual usage without restarting services or deleting files. |
+| Log analysis | Rank endpoints by timeout count from yesterday’s redacted logs. |
+| Website checks | Check guest checkout in our test browser. Stop before placing an order. |
+| Files and documents | Compare the local guides with our glossary. List conflicts by file and line. |
+| Data analysis | Reconcile orders with the monthly report using our deduplication rules. Omit personal data. |
+| E-commerce | Compare the product catalog with the stock export. List mismatched SKUs. |
+| Content creation | Group local media by topic and draft a publication schedule. |
+| Office and personal work | Find duplicate invoices in the authorized folder. Leave the originals untouched. |
+| Internal automation | Use our authorized dashboard to draft a weekly report. Leave business records unchanged. |
+
+</details>
+
+<a name="how-it-fits-with-other-codex-tools"></a>
+<a name="where-do-project-context-and-execution-records-live"></a>
+
+## How it works
+
+![ChatGPT coordinates tasks through private connections to Codex sessions on selected devices. Results return for review.](docs/assets/codex-bridge-development.svg)
+
+ChatGPT can draw on available [project materials](https://help.openai.com/en/articles/10169521-projects-in-chatgpt) and [memory](https://help.openai.com/en/articles/8590148-memory-in-chatgpt). Bridge passes text when starting a task or adding instructions. Client, transport and native Codex limits still apply to long inputs. Bridge does not automatically copy chat history, memory or attachments. If Codex needs an original file, provide an authorized path on the device.
+
+Bridge associates tracked tasks with their original device and session. Native sessions and working files stay on the device. New sessions do not automatically share context. Give each participant the same requirements. You can select models and reasoning effort independently for ChatGPT and Codex.
+
+<a name="what-you-can-do"></a>
+<a name="follow-the-work-in-chatgpt"></a>
+<a name="follow"></a>
+
+## Working with Codex Bridge
+
+### Everyday requests
+
+| Goal | Try asking |
+| --- | --- |
+| Choose a model | Which models and reasoning levels are available on this device? Just list them for now. |
+| Check progress | How far along is the export fix? Do you need a decision from me? |
+| Add a constraint | Tell the running export task to preserve the existing file naming rules. |
+| Interrupt | Stop this task. Check for commands still running and tell me which files changed. |
+| Save a handoff | Save the agreed goal, current changes, remaining work and stopping point for this project. |
+
+Some native questions pause work. Others allow it to continue. Supported clients can display question cards and certain approval forms. Submit your answer explicitly and check whether the original task used it. When personal approval is required, confirm in a local Windows dialog or an interactive foreground terminal. Background instances on Ubuntu and macOS have no interactive terminal. Keep credentials out of cards and chat.
+
+### Execution, progress and reports
+
+- **Continuous work.** Codex can edit, test, fix and retest in one authorized run. Closing its card leaves the task running. New permissions, blockers or scope changes may require a decision.
+- **Live progress.** Supported clients can show steps, pending decisions, elapsed time and command results. If there is no checklist, look for recent activity. Progress cards support English and Simplified Chinese. While visible, they normally check every 30 seconds until a final state is confirmed. One card can show up to four runs from distinct sessions on the same device and connection.
+- **Overall progress.** For a tracked task with an approved plan saved in its handoff, one read-only card can follow stages and remaining work across runs. The card only displays progress. Even if every step is checked, verify the commands and acceptance criteria.
+- **Results.** Eligible cards can request a completion report. Several results from one group may arrive together. Leaving the page can affect refresh and delivery. If a card or message is missing, ask about the original task. A result check starts no new work.
+
+<details>
+<summary>Overall task card · What remains after implementation?</summary>
+
+The implementation run above is complete. The full plan shows that independent review is still underway and verification on the target server is pending.
+
+<p align="center"><img src="docs/assets/codex-bridge-plan.png" width="700" alt="Two of four stages are complete. Independent review is underway and target verification is pending."></p>
+
+</details>
+
+<details>
+<summary>Advanced integration · Three stages with explicit approval</summary>
+
+The default Tunnel uses `/mcp`. Clients that maintain sessions and handle server-initiated confirmation forms can connect separately to `/mcp/plan`. Three registered sessions on the same device handle implementation, independent read-only review and verification in order. Bridge checks the specified files, agreed commands and review verdict. The plan card advances automatically only while visible, online and within the session deadline. After stopping future stages, check any work already in progress. Final acceptance stays with you.
+
+</details>
+
+### Returning tomorrow or in another chat
+
+> Find yesterday’s export task on the original device. If several match, let me choose. Check the changes, test results and outstanding work without running it again.
+
+Saved handoff summaries help a new chat find unfinished work. Check the original history to verify results. Archived tasks retain their records and do not automatically resume. A summary grants no new permission. An empty search cannot establish that nothing ran. Where supported, you can also read the existing goal of a native session.
+
+<a name="use-multiple-devices"></a>
+
+**Multiple devices.** Give each device a separate Tunnel and private plugin, such as **Windows Bridge** or **Ubuntu Bridge**. If several devices qualify, confirm the device and directory. Tracked tasks stay with their original device and session. If that device goes offline, wait for it to reconnect. Ask for a summary across devices in the conversation.
+
+**Session management.** Filter sessions by directory, status or idle time. Preview the selection before confirming release. Releasing idle sessions affects other chats on the connection and preserves files, task bindings and history. [Session management](docs/architecture.md#release-and-resume-a-thread)
+
+<details>
+<summary>Session resources · Check the directory and last activity before release</summary>
+
+The JSON export session appears as an idle candidate. Check whether anyone still needs it before selecting it and previewing the release.
+
+<p align="center"><img src="docs/assets/codex-bridge-sessions.png" width="700" alt="The JSON export session is an idle candidate. No session is selected."></p>
+
+</details>
+
+<a name="use-chrome-devtools-mcp-for-browser-tasks"></a>
+<a name="optional-browser-tasks"></a>
+
+### Check a website on your device
+
+Configure Chrome DevTools MCP under the same account and environment as Codex. Use a dedicated visible Chrome profile when you need to see the page, or an isolated headless browser for unattended checks. Windows also supports registering and managing dedicated Chrome. Recheck tabs and page content after reconnecting.
+
+A dedicated profile does not automatically inherit your personal browser sign-ins. Site restrictions still apply. Standard connections offer no remote page takeover or sign-in handoff. [Browser setup and support](docs/support-matrix.md#browser)
 
 <a name="commands"></a>
 <a name="stop-upgrade-or-uninstall"></a>
@@ -218,30 +340,16 @@ This example allows selection of an existing project and its subdirectories. On 
 | Action | Global installation | Source checkout |
 | --- | --- | --- |
 | Start | `codex-bridge start` | `npm run start` |
-| Replace credentials and start | `codex-bridge configure` | `npm run configure` |
-| Diagnose | `codex-bridge doctor` | `npm run doctor` |
-| Check login startup | `codex-bridge autostart status` | `npm run autostart -- status` |
-| Edit configuration | `codex-bridge config edit` | `npm run config:edit` |
+| Replace credentials and start a stopped instance | `codex-bridge configure` | `npm run configure` |
 | Check status | `codex-bridge status` | `npm run status` |
-| Read lifecycle events | `codex-bridge logs` | `npm run logs` |
+| Diagnose | `codex-bridge doctor` | `npm run doctor` |
+| View logs | `codex-bridge logs` | `npm run logs` |
+| Edit configuration | `codex-bridge config edit` | `npm run config:edit` |
+| Check login startup | `codex-bridge autostart status` | `npm run autostart -- status` |
 | Restart | `codex-bridge restart` | `npm run restart` |
 | Stop | `codex-bridge stop` | `npm run stop` |
 
-Use the same explicit configuration path throughout, for example `codex-bridge status --config "./bridge-config.json"` or `npm run status -- --config "./bridge-config.json"`. Stop the old instance with its original configuration before switching paths. A source restart uses local files without pulling remote commits.
-
-See the platform guides for background operation and optional login startup. For `codex-bridge start --foreground`, keep the terminal open and press Ctrl+C there to stop. Check the user, installation, configuration path and pending work before stopping or restarting a managed instance.
-
-## FAQ
-
-**Do I need multiple devices or sessions?** No. One device and one session are enough. Add sessions or devices when independent review, a different execution environment, or separate tasks make them useful.
-
-**Where are generated files or reports?** Codex saves files at the device-side path specified in the task, subject to write permissions. Ask for the actual path, summary, and relevant evidence. Bridge does not automatically transfer the original file to ChatGPT or another device.
-
-**Can't find a Tunnel in ChatGPT, or seeing HTTP 403?** Check the organization, workspace association and permissions for both the user and key identity. Check outbound access to `api.openai.com:443` and review local status, logs and diagnostics.
-
-**Why can I read status but not start a task?** Check that the workspace permits the Turn-start tool discovered on the selected plugin (`codex_turn_start` when listed). Local diagnostics, a ready connection and actual dispatch are separate checks. Keep local sandbox and approval settings in place.
-
-[Complete connection and troubleshooting guide](docs/en/windows-workspace.md#first-connection) · [OpenAI Help on custom MCP servers](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt) · [Secure MCP Tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels)
+Use the original installation and configuration for each instance. For a custom path, use `codex-bridge status --config "./bridge-config.json"` or `npm run status -- --config "./bridge-config.json"`.
 
 <a name="candidate-update"></a>
 <a name="npm-upgrade"></a>
@@ -249,19 +357,37 @@ See the platform guides for background operation and optional login startup. For
 <a name="cli-update-in-120"></a>
 <a name="historical-110-upgrade-and-rollback-example"></a>
 <a name="upgrade-or-remove-the-installed-package"></a>
+<a name="how-do-i-upgrade-roll-back-or-uninstall"></a>
 
-### How do I upgrade, roll back or uninstall?
+### Upgrade a global installation
 
-Record the installation and configuration and check tasks and approvals. Use the original launcher and configuration to verify and stop the old instance before changing packages. If you cannot confirm it stopped, pause the upgrade. Global installations with self-update support can check availability with `codex-bridge update --check`. Source users update through Git. Preserve the data directory and use a compatible configuration for rollback. After starting again, verify the running build. Use the status tool now discovered on the plugin to check `ready: true` and repeat the [first read-only task](#first-task).
+<details>
+<summary>Check for updates, upgrade or roll back</summary>
 
-[CLI update and recovery](docs/support-matrix.md#candidate-update) · [npm upgrade and removal](docs/support-matrix.md#npm-upgrade) · [Historical rollback example](docs/support-matrix.md#rollback)
+Check with `codex-bridge update --check`. For a global npm installation that supports self-updates, back up the configuration, resolve pending tasks and approvals and disable login startup if enabled (`codex-bridge autostart disable`). Use the original launcher and configuration to stop each affected instance before changing packages. If you cannot confirm it stopped, pause the upgrade. Run `codex-bridge update`, restore login startup if previously enabled (`codex-bridge autostart enable`) and start the intended instances. Check the running build with `codex-bridge status`, refresh the plugin tools and repeat the [read-only task](#first-task).
+
+For rollback, check configuration compatibility, verify the target using the [rollback guide](docs/support-matrix.md#rollback) and confirm the downgrade locally. Source users update through Git. Restarting alone uses local files. [Update and recovery](docs/support-matrix.md#candidate-update) · [Uninstall and historical npm examples](docs/support-matrix.md#npm-upgrade)
+
+</details>
+
+## FAQ
+
+**Why test from ChatGPT if local checks passed?** `doctor` checks configuration, sign-in status, platform dependencies and service connectivity. On Windows it also checks selected browser and Windows MCP settings. It cannot verify workspace dispatch or website actions.
+
+**Why can I check status but not run a task?** The workspace may allow queries while restricting task starts. Check the selected plugin’s tools and permissions. Keep the local sandbox and approval settings in place.
+
+**Why is the Tunnel missing, or why do I see HTTP 403?** Check the organization, workspace association and Tunnel permissions for both the operator and key owner. Check outbound access to `api.openai.com:443` and run local diagnostics.
+
+**Where did my report go?** Ask for the saved path on the original device. You can set `tempArtifactsDir` for temporary files. Write permissions still apply. For a file you want to open elsewhere, use your usual authorized transfer method.
+
+**Can I continue if the device goes offline?** You can keep discussing the work in ChatGPT. Wait for the device to reconnect before checking the original task. Bridge makes a limited number of recovery attempts after a native service disconnect. A restored connection cannot establish that a task resumed or finished. Check the original history, running commands and file changes before retrying.
 
 <a name="support-and-documentation"></a>
+<a name="more-documentation"></a>
+<a name="contribute-and-license"></a>
 
-## More documentation
+## Documentation and license
 
-[Support matrix](docs/support-matrix.md) · [Architecture and advanced integrations](docs/architecture.md) · [Changelog](CHANGELOG.md) · [GitHub Releases](https://github.com/devcodex-labs/codex-bridge/releases)
+[Support matrix](docs/support-matrix.md) · [Architecture](docs/architecture.md) · [Changelog](CHANGELOG.md) · [Releases](https://github.com/devcodex-labs/codex-bridge/releases) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
 
-## Contribute and license
-
-See [Contributing](https://github.com/devcodex-labs/codex-bridge/blob/main/CONTRIBUTING.md) for development and tests and [Security](https://github.com/devcodex-labs/codex-bridge/blob/main/SECURITY.md) for private vulnerability reporting. Codex Bridge source is licensed under the [MIT License](LICENSE). The separately distributed [Tunnel Runtime](https://github.com/openai/tunnel-client) retains its [Apache license](https://www.apache.org/licenses/).
+Codex Bridge uses the [MIT License](LICENSE). The separately distributed [OpenAI Tunnel Runtime](https://github.com/openai/tunnel-client) has its own [Apache license](https://www.apache.org/licenses/LICENSE-2.0).

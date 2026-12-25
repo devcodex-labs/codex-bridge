@@ -1,0 +1,78 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1060" height="844" viewBox="0 0 1060 844" role="img" aria-labelledby="title desc" lang="zh-CN">
+<title id="title">同一项导出需求，两种协作方式</title><desc id="desc">两边都可实施、测试和独立复审。使用 Bridge 时，ChatGPT 在原对话整理要求和汇总结果，Bridge 连接设备、传递任务并跟踪进度。</desc>
+<style>
+text{font-family:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",Arial,"Noto Sans CJK SC","Microsoft YaHei",sans-serif;fill:#f7f8fd;font-weight:500;font-size:22px}
+.head{font-size:29px;font-weight:700}.sub{font-size:18px;fill:#bfc6d2}.role{font-weight:600;font-size:18px}.rail{font-size:18px;fill:#adccfc;font-weight:600}
+</style>
+<rect x="1" y="1" width="1058" height="842" rx="25" stroke="#383c42" stroke-width="2" fill="#17191d"/>
+<path d="M496 33V805" stroke="#393e46" />
+<text class="head" x="32" y="53">直接使用 Codex</text>
+<text class="sub" x="32" y="85">在 Codex 中组织和跟进工作</text>
+<text class="head" x="530" y="53">通过 Codex Bridge</text>
+<text class="sub" x="530" y="85">在 ChatGPT 中协调设备上的 Codex 会话</text>
+<g text-anchor="middle">
+<g transform="translate(0 114)">
+<rect x="32" y="0" width="430" height="76" rx="11" stroke="#50545c" fill="#202328"/>
+<text x="247" y="46">在 Codex 里说明导出规则</text>
+<rect x="530" y="0" width="430" height="76" rx="11" fill="#1e304b" stroke="#3a547c"/>
+<text x="745" y="32">从原对话整理导出规则</text>
+<text class="role" x="745" y="59" style="fill:#a3caff">ChatGPT</text>
+<path d="M247 82v14m-5-5 5 5 5-5" fill="none" stroke="#a4acb7" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"/>
+<path d="M745 82v14m-5-5 5 5 5-5" fill="none" stroke="#a4acb7" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"/>
+</g>
+<g transform="translate(0 217)">
+<rect x="32" y="0" width="430" height="76" rx="11" stroke="#50545c" fill="#202328"/>
+<text x="247" y="46">选择项目和工作目录</text>
+<rect x="530" y="0" width="430" height="76" rx="11" fill="#2b3038" stroke="#494f59"/>
+<text x="745" y="32">核对目标设备与工作目录</text>
+<text class="role" x="745" y="59" style="fill:#cbd3dd">Codex Bridge</text>
+<path d="M247 82v14m-5-5 5 5 5-5" fill="none" stroke="#a4acb7" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"/>
+<path d="M745 82v14m-5-5 5 5 5-5" fill="none" stroke="#a4acb7" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"/>
+</g>
+<g transform="translate(0 320)">
+<rect x="32" y="0" width="430" height="76" rx="11" stroke="#50545c" fill="#202328"/>
+<text x="247" y="46">检查现有代码，提出方案</text>
+<rect x="530" y="0" width="430" height="76" rx="11" fill="#152f2b" stroke="#28574b"/>
+<text x="745" y="32">检查现有代码，提出方案</text>
+<text class="role" x="745" y="59" style="fill:#85debd">Codex</text>
+<path d="M247 82v14m-5-5 5 5 5-5" fill="none" stroke="#a4acb7" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"/>
+<path d="M745 82v14m-5-5 5 5 5-5" fill="none" stroke="#a4acb7" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"/>
+</g>
+<g transform="translate(0 423)">
+<rect x="32" y="0" width="430" height="76" rx="11" stroke="#50545c" fill="#202328"/>
+<text x="247" y="46">在 Codex 里确认改动范围</text>
+<rect x="530" y="0" width="430" height="76" rx="11" fill="#1e304b" stroke="#3a547c"/>
+<text x="745" y="32">在原对话确认改动范围</text>
+<text class="role" x="745" y="59" style="fill:#a3caff">你 + ChatGPT</text>
+<path d="M247 82v14m-5-5 5 5 5-5" fill="none" stroke="#a4acb7" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"/>
+<path d="M745 82v14m-5-5 5 5 5-5" fill="none" stroke="#a4acb7" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"/>
+</g>
+<g transform="translate(0 526)">
+<rect x="32" y="0" width="430" height="76" rx="11" stroke="#50545c" fill="#202328"/>
+<text x="247" y="46">实现改动并运行测试</text>
+<rect x="530" y="0" width="430" height="76" rx="11" fill="#152f2b" stroke="#28574b"/>
+<text x="745" y="32">在指定设备上修改并测试</text>
+<text class="role" x="745" y="59" style="fill:#85debd">Codex</text>
+<path d="M247 82v14m-5-5 5 5 5-5" fill="none" stroke="#a4acb7" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"/>
+<path d="M745 82v14m-5-5 5 5 5-5" fill="none" stroke="#a4acb7" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"/>
+</g>
+<g transform="translate(0 629)">
+<rect x="32" y="0" width="430" height="76" rx="11" stroke="#50545c" fill="#202328"/>
+<text x="247" y="46">另开会话复审同一份改动</text>
+<rect x="530" y="0" width="430" height="76" rx="11" fill="#272539" stroke="#514b6a"/>
+<text x="745" y="32">安排另一个会话独立复审</text>
+<text class="role" x="745" y="59" style="fill:#d3c7ff">ChatGPT + Codex</text>
+<path d="M247 82v14m-5-5 5 5 5-5" fill="none" stroke="#a4acb7" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"/>
+<path d="M745 82v14m-5-5 5 5 5-5" fill="none" stroke="#a4acb7" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"/>
+</g>
+<g transform="translate(0 732)">
+<rect x="32" y="0" width="430" height="76" rx="11" stroke="#50545c" fill="#202328"/>
+<text x="247" y="46">在 Codex 里核对结果</text>
+<rect x="530" y="0" width="430" height="76" rx="11" fill="#1e304b" stroke="#3a547c"/>
+<text x="745" y="32">回到原对话汇总结果和未验证项</text>
+<text class="role" x="745" y="59" style="fill:#a3caff">ChatGPT</text>
+</g>
+<path d="M969 358h15v309h-15" stroke="#7697bf" stroke-width="2" fill="none"/>
+<circle cx="984" cy="358" r="4" fill="#a1c4f2"/><circle cx="984" cy="461" r="4" fill="#a1c4f2"/><circle cx="984" cy="564" r="4" fill="#a1c4f2"/><circle cx="984" cy="667" r="4" fill="#a1c4f2"/>
+<text class="rail" x="1018" y="457" transform="rotate(90 1018 457)">Bridge</text><text class="rail" x="1018" y="515">跟</text><text class="rail" x="1018" y="539">踪</text><text class="rail" x="1018" y="563">进</text><text class="rail" x="1018" y="587">度</text>
+</g></svg>
