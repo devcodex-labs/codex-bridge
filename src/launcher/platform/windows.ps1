@@ -86,6 +86,25 @@ function Test-Worker([int]$ProcessId, [string]$Descriptor) {
         [StringComparison]::Ordinal)
 }
 
+function Resolve-TaskAccountSid([Security.Principal.NTAccount]$Account) {
+    $Account.Translate([Security.Principal.SecurityIdentifier])
+}
+
+function Test-TaskAccount([string]$Account, [Security.Principal.SecurityIdentifier]$Sid) {
+    if ([string]::IsNullOrWhiteSpace($Account)) { return $false }
+    if ($Account -ieq $Sid.Value) { return $true }
+    if ($Account -imatch '^S-[0-9]+-') { return $false }
+    try {
+        $resolved = Resolve-TaskAccountSid ([Security.Principal.NTAccount]::new($Account))
+        if (!$Sid.Equals($resolved)) { return $false }
+        if ($Account -match '[\\@]') { return $true }
+        # Task Scheduler permits an unqualified local name. Require the same SID
+        # for the explicit machine account to rule out a conflicting lookup.
+        $local = Resolve-TaskAccountSid ([Security.Principal.NTAccount]::new([Environment]::MachineName, $Account))
+        return $Sid.Equals($local)
+    } catch { return $false }
+}
+
 function Schedule-Task($InputRecord) {
     $scheduler = New-Object -ComObject 'Schedule.Service'
     $scheduler.Connect()
@@ -94,8 +113,7 @@ function Schedule-Task($InputRecord) {
     try { $task = $folder.GetTask($InputRecord.name) } catch {
         if ($_.Exception.HResult -ne -2147024894) { throw }
     }
-    $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-    $owner = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+    $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
     if ($task) {
         $definition = $task.Definition
         $action = $definition.Actions.Item(1)
@@ -105,7 +123,7 @@ function Schedule-Task($InputRecord) {
             $definition.Triggers.Item(1).Type -ne 9 -or !$definition.Triggers.Item(1).Enabled -or
             $definition.Principal.LogonType -ne 3 -or $definition.Principal.RunLevel -ne 0) { return 'mismatch' }
         foreach ($account in @($definition.Principal.UserId, $definition.Triggers.Item(1).UserId)) {
-            if ($account -ine $sid -and $account -ine $owner) { return 'mismatch' }
+            if (!(Test-TaskAccount $account $sid)) { return 'mismatch' }
         }
         if ($InputRecord.action -eq 'disable') { $folder.DeleteTask($InputRecord.name, 0); return 'disabled' }
         if ($InputRecord.action -eq 'enable' -and !$task.Enabled) { $task.Enabled = $true }
@@ -115,7 +133,7 @@ function Schedule-Task($InputRecord) {
     if ($InputRecord.action -ne 'enable') { return 'disabled' }
     $definition = $scheduler.NewTask(0)
     $definition.RegistrationInfo.Description = 'Codex Bridge managed login trigger'
-    $definition.Principal.UserId = $sid
+    $definition.Principal.UserId = $sid.Value
     $definition.Principal.LogonType = 3
     $definition.Principal.RunLevel = 0
     $definition.Settings.AllowDemandStart = $false
@@ -125,14 +143,14 @@ function Schedule-Task($InputRecord) {
     $definition.Settings.MultipleInstances = 2
     $definition.Settings.RestartCount = 0
     $trigger = $definition.Triggers.Create(9)
-    $trigger.UserId = $sid
+    $trigger.UserId = $sid.Value
     $trigger.Enabled = $true
     $action = $definition.Actions.Create(0)
     $action.Path = $InputRecord.definition.node
     $action.Arguments = $InputRecord.definition.arguments
     $action.WorkingDirectory = $InputRecord.definition.cwd
     # TASK_CREATE only. Never replace a task that appeared after inspection.
-    $null = $folder.RegisterTaskDefinition($InputRecord.name, $definition, 2, $sid, $null, 3)
+    $null = $folder.RegisterTaskDefinition($InputRecord.name, $definition, 2, $sid.Value, $null, 3)
     return 'enabled'
 }
 

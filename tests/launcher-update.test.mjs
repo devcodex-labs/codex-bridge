@@ -467,6 +467,36 @@ async function updateInventory(t) {
   return { root, install, instance, record };
 }
 
+test('Windows verifies the short-name login task before disabling it and unblocking the updater', {
+  skip: !win, timeout: 30000
+}, async t => {
+  const fixtureScript = await realpath(new URL('./windows-autostart-fixture.ps1', import.meta.url));
+  const helper = await realpath(new URL('../src/launcher/platform/windows.ps1', import.meta.url));
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
+    /^(path|pathext|systemroot|windir|systemdrive|localappdata|userprofile|temp|tmp)$/i.test(key)));
+  const quote = value => "'" + value.replaceAll("'", "''") + "'";
+  const script = '& ' + quote(fixtureScript) + ' -Helper ' + quote(helper);
+  const { stdout } = await promisify(execFile)(await platform.approvalShell(), ['-NoLogo', '-NoProfile', '-NonInteractive',
+    '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], { env, timeout: 20000, windowsHide: true });
+  const observed = JSON.parse(stdout);
+  assert.deepEqual(observed, { enabled: 'enabled', disabled: 'disabled', mismatch: 'mismatch' });
+
+  const { root, install, instance } = await updateInventory(t);
+  await writeExclusive(path.join(instance.directory, 'autostart-input.json'), {
+    entry: path.join(install.packageRoot, 'src', 'launcher', 'supervisor.mjs'), node: await realpath(process.execPath),
+    configPath: path.join(root, 'windows-fixture.json'), instanceId: instance.instanceId,
+    root: instance.dataRoot, build: 'a'.repeat(64)
+  });
+  let registration = observed.mismatch;
+  const adapter = { identity: async () => null, inspectAutostart: async () => registration, inspectManaged: async () => [] };
+  const inspect = () => assertInstallationIdle(install, adapter, [instance.dataRoot]);
+  await assert.rejects(inspect(), { code: 'update-registration-unverified' });
+  registration = observed.enabled;
+  await assert.rejects(inspect(), { code: 'update-autostart-enabled' });
+  registration = observed.disabled;
+  await inspect();
+});
+
 test('Linux headless inventory permits unregistered empty and stopped foreground instances', {
   skip: process.platform !== 'linux'
 }, async t => {
