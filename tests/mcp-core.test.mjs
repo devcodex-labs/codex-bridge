@@ -11,6 +11,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { TextContentSchema } from '@modelcontextprotocol/sdk/types.js';
 import { buildMcp, startMcp } from '../src/mcp.mjs';
+import { nativeWriteBufferBytes } from '../src/app-server.mjs';
 import { selectDevice } from '../src/device-routing.mjs';
 import { packageFiles, readDeployment } from '../src/deployment.mjs';
 import { progressContinuations, progressEventPageBytes, progressFacts, readProgress, reportOffers, reportTaskNumber, stepSnapshot } from '../src/progress.mjs';
@@ -229,6 +230,52 @@ function assertProgressReportGuidance(guidance) {
   assert.match(guidance, /Never paste raw tool arguments or results, JSON, logs, diffs, code, internal markers, unrelated IDs, diagnostics or intermediate material into ordinary replies or card labels/);
   assert.match(guidance, /Only for explicitly requested diagnostics.*necessary, bounded, authorized and redacted evidence.*Never disclose secrets/);
 }
+
+test('MCP attributes fixed and chunked oversize, rejects invalid UTF-8 and bounds concurrent bodies', { timeout: 20000 }, async t => {
+  const token = randomUUID();
+  const entered = Promise.withResolvers(), hold = Promise.withResolvers();
+  let calls = 0;
+  const bridge = { sanitize: value => value, async query() {
+    if (++calls === 1) { entered.resolve(); await hold.promise; }
+    return { epoch: 'fixture', state: 'ok' };
+  } };
+  const http = await startMcp({ bridge, token, port: 0 });
+  t.after(() => { hold.resolve(); http.close(); http.closeAllConnections(); });
+  const url = `http://127.0.0.1:${http.address().port}/mcp`;
+  const headers = { 'content-type': 'application/json', accept: 'application/json, text/event-stream', 'x-codex-bridge-token': token };
+  const command = Buffer.from(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call',
+    params: { name: 'codex_runtime_query', arguments: { method: 'bridge/status' } } }));
+  const payload = size => { const bytes = Buffer.alloc(size, 32); command.copy(bytes); return bytes; };
+  const send = (body, options = {}) => fetch(url, { method: 'POST', headers, body, ...options });
+  const tooLarge = payload(nativeWriteBufferBytes + 1);
+  const fixed = await send(tooLarge);
+  assert.equal(fixed.status, 413);
+  assert.match(await fixed.text(), /Bridge MCP request exceeds/);
+  const chunks = (async function* () {
+    for (let i = 0; i < tooLarge.length; i += 65536) yield tooLarge.subarray(i, i + 65536);
+  })();
+  const chunked = await send(chunks, { duplex: 'half' });
+  assert.equal(chunked.status, 413);
+  assert.match(await chunked.text(), /Bridge MCP request exceeds/);
+  for (const invalid of [Buffer.from('invalid JSON'), Buffer.from([0xc3])]) {
+    const response = await send(invalid);
+    assert.equal(response.status, 400);
+    await response.text();
+  }
+  assert.equal(calls, 0);
+
+  const first = send(payload(nativeWriteBufferBytes * 3 / 4));
+  await entered.promise;
+  const more = payload(Math.floor(nativeWriteBufferBytes / 3));
+  const overflow = await send(more);
+  assert.equal(overflow.status, 503);
+  assert.match(await overflow.text(), /Bridge MCP in-flight body budget/);
+  assert.equal(calls, 1);
+  hold.resolve();
+  assert.equal((await (await first).json()).result.structuredContent.state, 'ok');
+  assert.equal((await (await send(more)).json()).result.structuredContent.state, 'ok');
+  assert.equal(calls, 2);
+});
 
 test('official MCP HTTP discovery, auth, scoped tools and reconnect', async t => {
   const history = [];

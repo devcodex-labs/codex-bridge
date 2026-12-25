@@ -7,7 +7,7 @@ import { PendingRequests } from './approvals.mjs';
 import { BridgeRequestError, queryMethods, callMethods, localCommandCwd } from './boundary.mjs';
 import { nativeCardKind, validApprovalContent } from './elicitation.mjs';
 import { userInputRequest } from './user-input.mjs';
-import { NativeCapacityError, NativeWriteSkipped } from './app-server.mjs';
+import { NativeCapacityError, NativeFrameError, NativeWriteSkipped } from './app-server.mjs';
 import { nativeErrorDetails, nativeFault } from './diagnostics.mjs';
 import { progressContinuations, progressEventPageBytes as receiveBytes, readProgress, reportOffers, reportTaskMatches, reportTaskNumber, reportTaskNumberPattern, stepSnapshot } from './progress.mjs';
 import { goalNotifications } from './protocol.mjs';
@@ -1096,6 +1096,7 @@ export class Bridge {
       }
       if (cause instanceof NativeWriteSkipped) return error('Thread state changed before native dispatch');
       if (cause instanceof NativeCapacityError && !dispatched) return rpcError('nativeBusy', cause.message);
+      if (cause instanceof NativeFrameError && !dispatched) return rpcError(cause.reason, cause.message);
       if (dispatched) {
         fence();
         return unknownReceipt();

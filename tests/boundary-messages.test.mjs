@@ -283,6 +283,29 @@ test('RPC capacity never evicts pending, expired completed keys are outside dedu
   assert.notEqual(l.submit(request, () => ok('new')), id);
 });
 
+test('RPC input budget rejects excess pending reads and reclaims bytes only when the invocation settles', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const ledger = new RpcLedger('e', { associationMs: 15 });
+  const read = { epoch: 'e', method: 'model/list', params: { text: 'x'.repeat(4 * 1024 * 1024 - 11) } };
+  assert.equal(Buffer.byteLength(JSON.stringify(read.params)), 4 * 1024 * 1024);
+  const held = Promise.withResolvers();
+  const ids = Array.from({ length: 4 }, () => ledger.submit(read, () => held.promise));
+  await new Promise(resolve => setImmediate(resolve));
+  const small = { ...read, params: {} };
+  assert.throws(() => ledger.submit(small, () => assert.fail('unexpected dispatch')), /Bridge in-flight RPC query input budget/);
+  const write = ledger.submit(request, () => ok('reserved write'));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal((await ledger.receive({ epoch: 'e', rpcId: write, waitMs: 0 })).state, 'ok');
+  t.mock.timers.tick(15);
+  assert.equal((await ledger.receive({ epoch: 'e', rpcId: ids[0], waitMs: 0 })).state, 'error');
+  assert.throws(() => ledger.submit(small, () => assert.fail('unexpected dispatch')), /input budget/);
+  held.resolve(ok('old'));
+  await new Promise(resolve => setImmediate(resolve));
+  const next = ledger.submit(small, () => ok('new'));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal((await ledger.receive({ epoch: 'e', rpcId: next, waitMs: 0 })).result, 'new');
+});
+
 test('RPC disconnection wakes waits, rejects stale writes, ignores late results', async () => {
   const l = new RpcLedger('e'); let release;
   const id = l.submit(request, () => new Promise(resolve => { release = resolve; }));

@@ -3,6 +3,9 @@ import { BridgeRequestError } from './boundary.mjs';
 
 const size = value => Buffer.byteLength(JSON.stringify(value));
 const fail = (message, code) => { throw new BridgeRequestError(message, code); };
+// Preserve the prior aggregate input allowances for the default pending read
+// and write slots while allowing a single request to use more of its lane.
+const rpcInputBudgets = { query: 16 * 1024 * 1024, write: 64 * 1024 * 1024 };
 const fingerprintOf = (method, params) => createHash('sha256').update(JSON.stringify(stable({ method, params }))).digest('hex');
 const sameProgressScope = (a, b) => !!a && a.admission === b.admission && a.turnId === b.turnId;
 function stable(value) {
@@ -25,6 +28,7 @@ export class RpcLedger {
   #writes = new Map();
   #keys = new Map();
   #queryPending = 0;
+  #pendingInputBytes = { query: 0, write: 0 };
   #closed = false;
   #waiters = 0;
   constructor(epoch, { capacity = 256, retentionMs = 1800000, queryCapacity = 128, queryPendingCapacity = 64,
@@ -63,7 +67,6 @@ export class RpcLedger {
     if (typeof method !== 'string' || !method || method.length > 128) fail('Invalid RPC method');
     if (requestKey !== undefined && (typeof requestKey !== 'string' || !requestKey || requestKey.length > 128)) fail('Invalid request key');
     if (!params || typeof params !== 'object' || Array.isArray(params)) fail('Invalid RPC parameters');
-    if (size(params) > 256 * 1024) fail('RPC input too large');
     const query = requestKey === undefined;
     if (progress && (!query || !['thread/turns/list', 'thread/items/list'].includes(method))) {
       fail('Invalid progress history query', 'scopeRejected');
@@ -74,14 +77,19 @@ export class RpcLedger {
       if (existing.fingerprint !== fingerprint) fail('Request key conflict');
       return existing.id;
     }
+    if (progress) {
+      const existing = [...this.#queries.values()].find(r => sameProgressScope(r.progress, progress) &&
+        r.fingerprint === fingerprint && (r.finishedAt === null ||
+          (progress.fromReceipt && r.progress.fromReceipt === progress.fromReceipt && r.value.error?.code !== 'rpcAssociationExpired')));
+      if (existing) return existing.id;
+    }
+    const lane = query ? 'query' : 'write';
+    const inputBytes = size(params);
+    if (this.#pendingInputBytes[lane] + inputBytes > rpcInputBudgets[lane]) {
+      throw new RpcCapacityError('Bridge in-flight RPC ' + lane + ' input budget exhausted before dispatch');
+    }
     const receiptScope = beforeNew?.();
     if (query) {
-      if (progress) {
-        const existing = [...this.#queries.values()].find(r => sameProgressScope(r.progress, progress) &&
-          r.fingerprint === fingerprint && (r.finishedAt === null ||
-            (progress.fromReceipt && r.progress.fromReceipt === progress.fromReceipt && r.value.error?.code !== 'rpcAssociationExpired')));
-        if (existing) return existing.id;
-      }
       if (this.#queryPending >= this.queryPendingCapacity) throw new RpcCapacityError('Pending query capacity exhausted; retry the read later');
       if (this.#queries.size >= this.queryCapacity) {
         const evictable = [...this.#queries.values()].find(r => r.delivered);
@@ -99,11 +107,13 @@ export class RpcLedger {
     (query ? this.#queries : this.#writes).set(id, r);
     if (query) this.#queryPending++;
     else this.#keys.set(requestKey, id);
+    this.#pendingInputBytes[lane] += inputBytes;
     r.timer = setTimeout(() => this.#stop(r, r.onExpire?.() ?? {
       state: r.dispatched && !query ? 'unknown' : 'error',
       error: { message: r.dispatched && !query ? 'RPC association expired; reconcile native state before any new action' : 'RPC association expired' }
     }), this.associationMs);
     r.timer.unref?.();
+    // An expired receipt does not release bytes while its invocation still holds input.
     Promise.resolve().then(() => {
       if (!controller.signal.aborted) return run({
         signal: controller.signal,
@@ -111,6 +121,8 @@ export class RpcLedger {
         onExpire: handler => { r.onExpire = handler; },
         onOversize: handler => { if (r.finishedAt === null) r.onOversize = handler; }
       });
+    }).finally(() => {
+      this.#pendingInputBytes[lane] -= inputBytes;
     }).then(value => this.#finish(r, value)).catch(() => this.#finish(r, {
       state: r.dispatched && !query ? 'unknown' : 'error',
       error: { message: r.dispatched && !query ? 'Native outcome unknown; inspect native state before retry' : 'RPC failed before a result was available' }

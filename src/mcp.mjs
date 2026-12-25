@@ -1,5 +1,6 @@
 import { createServer } from 'node:http';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
+import { nativeWriteBufferBytes } from './app-server.mjs';
 import {
   automaticReport, browserScope, cardLanguage, cardMessageScope, collaborationInstructions, executorInput, interruption, modelCatalog, modelChoice, modelDispatch,
   nativePending, planReview, progressActions, progressDisplay, progressDisplayLead, progressFollowUp, reportCheckGuidance, reportLookupMethod, rulesMethod, stepEvidence,
@@ -700,11 +701,24 @@ function authorized(value, token) {
   const a = Buffer.from(value), b = Buffer.from(token);
   return a.length === b.length && timingSafeEqual(a, b);
 }
-async function body(req) {
+// Share one ingress budget across exchanges. Its size matches both the native
+// write buffer and the previous aggregate HTTP allowance (32 concurrent bodies).
+class McpBodyCapacityError extends Error {
+  constructor(status) {
+    super(status === 413 ? 'Bridge MCP request exceeds the HTTP body budget' : 'Bridge MCP in-flight body budget is exhausted');
+    this.status = status;
+  }
+}
+function rejectBody(res, error) {
+  res.writeHead(error.status, { 'Content-Type': 'text/plain; charset=utf-8', Connection: 'close' }).end(error.message);
+}
+async function body(req, reserve) {
   const chunks = []; let size = 0;
-  for await (const chunk of req) {
+  // An oversized chunked POST still needs an HTTP response before closing the socket.
+  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
     size += chunk.length;
-    if (size > 256 * 1024) throw new Error('MCP body too large');
+    if (size > nativeWriteBufferBytes) throw new McpBodyCapacityError(413);
+    reserve(chunk.length);
     chunks.push(chunk);
   }
   return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks, size)));
@@ -713,7 +727,7 @@ async function body(req) {
 export async function startMcp({ bridge, capture = () => ({ bridge }), token, port = 8765, approvalHtml, progressHtml, admissionsHtml, taskRegistry, deviceRouting, makeServer, taskHandoffs }) {
   if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{32,128}$/.test(token)) throw new Error('Independent random loopback token required');
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('Invalid port');
-  let active = 0;
+  let active = 0, inFlightBodyBytes = 0;
   const planSessions = new Map();
   const plansEnabled = !makeServer && typeof taskRegistry?.withPlanBinding === 'function' && deviceRouting &&
     progressHtml?.includes('const taskPlanMode = false;');
@@ -740,11 +754,27 @@ export async function startMcp({ bridge, capture = () => ({ bridge }), token, po
     if (req.method === 'POST' && !/^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] ?? '')) {
       return void res.writeHead(415).end();
     }
-    if (Number(req.headers['content-length']) > 256 * 1024) return void res.writeHead(413).end();
+    if (Number(req.headers['content-length']) > nativeWriteBufferBytes) return rejectBody(res, new McpBodyCapacityError(413));
     if (active >= 32) return void res.writeHead(503).end();
     active++;
     let mcp;
-    res.once('close', () => { active--; if (mcp) void mcp.close().catch(() => {}); });
+    let reserved = 0, closed = false, handled = false;
+    const releaseBody = () => {
+      if (!closed || !handled) return;
+      inFlightBodyBytes -= reserved;
+      reserved = 0;
+    };
+    const parseBody = () => body(req, bytes => {
+      if (inFlightBodyBytes + bytes > nativeWriteBufferBytes) throw new McpBodyCapacityError(503);
+      inFlightBodyBytes += bytes;
+      reserved += bytes;
+    });
+    res.once('close', () => {
+      active--;
+      closed = true;
+      releaseBody();
+      if (mcp) void mcp.close().catch(() => {});
+    });
     try {
       if (plans) {
         const id = req.headers['mcp-session-id'];
@@ -754,13 +784,13 @@ export async function startMcp({ bridge, capture = () => ({ bridge }), token, po
             closePlan(id);
             return void res.writeHead(404).end();
           }
-          const parsed = req.method === 'POST' ? await body(req) : undefined;
+          const parsed = req.method === 'POST' ? await parseBody() : undefined;
           if (res.destroyed || !planSessions.has(id)) return void res.end();
           res.once('close', () => { if (!res.writableFinished) closePlan(id); });
           return await entry.transport.handleRequest(req, res, parsed);
         }
         if (req.method !== 'POST') return void res.writeHead(400).end();
-        const parsed = await body(req);
+        const parsed = await parseBody();
         if (res.destroyed) return;
         if (parsed?.method !== 'initialize') return void res.writeHead(400).end();
         if (planSessions.size >= 8) return void res.writeHead(503).end();
@@ -786,16 +816,20 @@ export async function startMcp({ bridge, capture = () => ({ bridge }), token, po
         return;
       }
       const generation = makeServer ? null : capture();
-      const parsed = await body(req);
+      const parsed = await parseBody();
       if (res.destroyed) return;
       mcp = makeServer ? makeServer() : buildMcp(generation.bridge, generation.queryStatus, approvalHtml, progressHtml, taskRegistry, deviceRouting, admissionsHtml, taskHandoffs);
       const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
       await mcp.connect(transport);
       if (res.destroyed) { await mcp.close(); return; }
       await transport.handleRequest(req, res, parsed);
-    } catch {
-      if (!res.headersSent && !res.destroyed) res.writeHead(400).end();
+    } catch (error) {
+      if (!res.headersSent && !res.destroyed && error instanceof McpBodyCapacityError) rejectBody(res, error);
+      else if (!res.headersSent && !res.destroyed) res.writeHead(400).end();
       else if (!res.destroyed) res.end();
+    } finally {
+      handled = true;
+      releaseBody();
     }
   });
   http.once('close', () => { for (const id of planSessions.keys()) closePlan(id); });

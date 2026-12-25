@@ -9,6 +9,8 @@ import { nativeExit, nativeFault } from './diagnostics.mjs';
 const own = Object.hasOwn;
 const integer = /^-?(?:0|[1-9]\d*)$/;
 const minId = -(2n ** 63n), maxId = 2n ** 63n - 1n;
+const nativeFrameBytes = 4 * 1024 * 1024;
+export const nativeWriteBufferBytes = 8 * 1024 * 1024;
 export function idKey(id) {
   if (typeof id === 'string') return `s:${id}`;
   const n = typeof id === 'number' && Number.isSafeInteger(id) ? String(id)
@@ -45,7 +47,7 @@ export function messageKind(message) {
   return 'response';
 }
 
-class NativeFrameError extends Error {
+export class NativeFrameError extends Error {
   constructor(reason, message, frameBytes, frameLimitBytes) {
     super(message);
     Object.assign(this, { reason, frameBytes, frameLimitBytes });
@@ -57,7 +59,7 @@ export class JsonlReader {
   #chunks = [];
   #size = 0;
   #ended = false;
-  constructor(onMessage, maxFrameBytes = 4 * 1024 * 1024) {
+  constructor(onMessage, maxFrameBytes = nativeFrameBytes) {
     if (!Number.isSafeInteger(maxFrameBytes) || maxFrameBytes < 1) throw new Error('Invalid frame limit');
     this.max = maxFrameBytes;
     this.onMessage = onMessage;
@@ -120,7 +122,7 @@ export class NativeConnection extends EventEmitter {
   #childClosed = Promise.withResolvers();
   #experimentalApi;
   #openaiFormElicitation;
-  constructor(child, { maxFrameBytes = 4 * 1024 * 1024, maxQueuedBytes = 8 * 1024 * 1024, maxPending = 256,
+  constructor(child, { maxFrameBytes = nativeFrameBytes, maxQueuedBytes = nativeWriteBufferBytes, maxPending = 256,
     experimentalApi = false, openaiFormElicitation = false } = {}) {
     super();
     if (![maxFrameBytes, maxQueuedBytes, maxPending].every(n => Number.isSafeInteger(n) && n > 0)) throw new Error('Invalid native limits');
@@ -285,7 +287,10 @@ export class NativeConnection extends EventEmitter {
   #write(message, beforeWrite, lane) {
     if (this.#state === 'closed') throw new Error('Native connection closed');
     const frame = Buffer.from(JSON.stringify(message) + '\n');
-    if (frame.length - 1 > this.maxFrameBytes) throw new Error('Native frame too large');
+    if (frame.length - 1 > this.maxFrameBytes) {
+      throw new NativeFrameError('native-frame-too-large', 'Encoded request exceeds the Bridge native frame limit before dispatch',
+        frame.length - 1, this.maxFrameBytes);
+    }
     if (this.#queuedBytes + frame.length > this.maxQueuedBytes ||
         (lane !== undefined && this.#laneBytes[lane] + frame.length > this.queueLimits[lane])) {
       throw new NativeCapacityError('Native write buffer capacity exhausted before dispatch');

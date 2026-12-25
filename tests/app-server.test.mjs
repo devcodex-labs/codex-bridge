@@ -203,6 +203,27 @@ test('A1.2 native lanes reserve dispatch capacity and charge abandoned in-flight
   assert.equal(connection.pendingCount, 0);
 });
 
+test('native writes carry large UTF-8 JSONL and distinguish a frame from the control lane budget', async t => {
+  const child = ownedChild(), writes = [];
+  const connection = new NativeConnection(child);
+  t.after(() => connection.close());
+  child.stdin.write = (frame, done) => {
+    const rpc = JSON.parse(frame);
+    if (rpc.method === 'turn/start') writes.push(Buffer.byteLength(rpc.params.input[0].text));
+    if (rpc.id) child.stdout.emit('data', Buffer.from(JSON.stringify({ id: rpc.id, result: {} }) + '\n'));
+    done();
+    return true;
+  };
+  await connection.initialize();
+  const send = text => connection.request('turn/start', { input: [{ type: 'text', text }] }, undefined, 'control').promise;
+  await send('文'.repeat(89171) + 'x');
+  await assert.rejects(send('x'.repeat(2 * 1024 * 1024)), /Native write buffer capacity exhausted before dispatch/);
+  await assert.rejects(send('x'.repeat(4 * 1024 * 1024)), { reason: 'native-frame-too-large' });
+  assert.deepEqual(writes, [267514]);
+  assert.equal(connection.pendingCount, 0);
+  assert.equal(connection.rpcCapacity.queuedBytes, 0);
+});
+
 test('A1.2 queued cancellation removes bytes without freeing a held pipe write callback', async t => {
   const child = ownedChild(), frames = [];
   const connection = new NativeConnection(child, { maxQueuedBytes: 1024 });

@@ -7237,6 +7237,62 @@ test('bounded history retains validated oversized write receipts and same-key re
   assert.equal(connection.history.filter(x => x.method === 'turn/start').length, 1);
 });
 
+test('large encoded handoffs cross MCP and the RPC ledger while raw Turn text stays bounded', async t => {
+  const { bridge, connection, a, start } = await fixture(t);
+  const threadId = await start(a), token = randomUUID();
+  const http = await startMcp({ bridge, token, port: 0 });
+  t.after(() => { http.close(); http.closeAllConnections(); });
+  const url = `http://127.0.0.1:${http.address().port}/mcp`;
+  const headers = { 'content-type': 'application/json', accept: 'application/json, text/event-stream', 'x-codex-bridge-token': token };
+  let id = 0;
+  const exchange = (input, requestKey) => ({ jsonrpc: '2.0', id: ++id, method: 'tools/call', params: { name: 'codex_turn_start',
+    arguments: { expectedEpoch: 'e', requestKey, params: { threadId, input } } } });
+  const wire = request => Buffer.from(JSON.stringify(request));
+  const turnWrites = () => connection.history.filter(record => record.method === 'turn/start');
+  const send = async (bytes, chunked) => {
+    const split = bytes.indexOf(Buffer.from('核')) + 1;
+    const parts = [bytes.subarray(0, split), bytes.subarray(split)];
+    const options = chunked ? { duplex: 'half', body: (async function* () { yield* parts; })() } : { body: bytes };
+    const res = await fetch(url, { method: 'POST', headers, ...options });
+    assert.equal(res.status, 200);
+    return (await res.json()).result.structuredContent;
+  };
+  for (const bytes of [262143, 262144, 262145, 267514, 620000]) {
+    const documents = Array.from({ length: 4 }, (_, index) => ({ type: 'text', text: `核对第 ${index + 1} 份文档\n` }));
+    const request = exchange(documents, 'boundary-' + bytes);
+    const padding = bytes - wire(request).length;
+    // JSON escaping can enlarge valid arguments without making the decoded text too large.
+    for (let i = 0; i < documents.length; i++) {
+      const units = Math.floor(padding / 6 / documents.length) + (i < Math.floor(padding / 6) % documents.length ? 1 : 0);
+      documents[i].text += '\u0001'.repeat(units);
+    }
+    documents.at(-1).text += 'x'.repeat(padding % 6);
+    const encoded = wire(request);
+    assert.equal(encoded.length, bytes);
+    if (bytes >= 267514) assert(Buffer.byteLength(JSON.stringify(request.params.arguments.params)) > 256 * 1024);
+    const before = turnWrites().length;
+    const result = await send(encoded, bytes % 2 === 0);
+    assert.equal(result.state, 'ok', JSON.stringify(result.error));
+    const nativeInput = turnWrites().at(-1).p.input;
+    assert.equal(JSON.stringify(nativeInput) === JSON.stringify(documents), true);
+    const repeat = await send(encoded, bytes % 2 === 1);
+    assert.equal(repeat.rpcId, result.rpcId);
+    assert.equal(turnWrites().length, before + 1);
+    connection.complete(threadId, result.result.turn.id);
+  }
+
+  const large = Array.from({ length: 4 }, (_, index) => {
+    const bytes = 66878 + (index < 2 ? 1 : 0);
+    return { type: 'text', text: '文'.repeat(Math.floor(bytes / 3)) + 'x'.repeat(bytes % 3) };
+  });
+  assert.equal(large.reduce((sum, item) => sum + Buffer.byteLength(item.text), 0), 267514);
+  const before = turnWrites().length;
+  const rejected = await send(wire(exchange(large, 'raw-oversize')), false);
+  assert.equal(rejected.state, 'error');
+  assert.equal(rejected.error.message, 'Turn input too large');
+  assert.equal(turnWrites().length, before);
+});
+
 test('bounded history measures the real MCP RPC envelope and both HTTP representations', async t => {
   const { bridge, connection, a, start } = await fixture(t);
   const threadId = await start(a);
