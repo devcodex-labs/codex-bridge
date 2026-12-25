@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { appendFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
-import { githubRequest, repository } from './release-package.mjs';
+import { createWaiverTag, githubRequest, repository } from './release-package.mjs';
 import { checkRecoveryWorkflow, releaseRecovery, releaseWaiver } from './release-recovery.mjs';
 
 const targets = Object.freeze({
@@ -304,6 +304,7 @@ export async function releaseEvidence({ scope, token, request = fetch, planned, 
 }
 
 async function main(command, env) {
+  if (command === 'create-waiver-tag') return createWaiverTag(env, releaseEvidence);
   const dispatch = env.GITHUB_EVENT_NAME === 'workflow_dispatch';
   const waiver = env.RELEASE_WAIVER === 'true';
   const recovery = dispatch && !waiver;

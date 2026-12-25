@@ -44,7 +44,7 @@ jobs:
       - id: waiver
         env:
           GH_TOKEN: ${{ github.token }}
-        run: node scripts/release-package.mjs create-waiver-tag
+        run: node scripts/release-regression.mjs create-waiver-tag
 
   guard:
     needs: waiver-tag

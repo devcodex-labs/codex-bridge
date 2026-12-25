@@ -245,7 +245,7 @@ function checkDispatchCheckout(env) {
   assert.equal(git('rev-parse', 'refs/remotes/release/main'), env.GITHUB_SHA, 'Publication main changed after dispatch');
 }
 
-async function createWaiverTag(env) {
+export async function createWaiverTag(env, releaseEvidence) {
   checkRecoveryWorkflow(env, repository);
   assert((await readJson(env.GITHUB_EVENT_PATH)).inputs?.tag === 'v' + releaseWaiver.version && env.GITHUB_RUN_ATTEMPT === '1',
     'Expected the initial publication of the pinned v1.2.10 waiver');
@@ -261,7 +261,6 @@ async function createWaiverTag(env) {
   assert(!git('ls-remote', origin + '.git', releaseWaiver.ref), 'The waiver tag already exists; reconcile before continuing');
   await checkVersionAvailable(releaseWaiver.version, env.GH_TOKEN);
   await checkReleaseInventory(releaseWaiver.version, env.GH_TOKEN);
-  const { releaseEvidence } = await import('./release-regression.mjs');
   const evidence = await releaseEvidence({ scope: { repositoryId: Number(env.GITHUB_REPOSITORY_ID), runId: Number(env.GITHUB_RUN_ID),
     attempt: 1, ref: releaseWaiver.ref, commit: releaseWaiver.commit }, token: env.GH_TOKEN, waiver: true });
   console.log(JSON.stringify(evidence));
@@ -404,7 +403,6 @@ async function pack(stage, output, expectedVersion) {
 if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
   const [mode, ...args] = process.argv.slice(2);
   if (mode === 'guard' && args.length === 0) await guard();
-  else if (mode === 'create-waiver-tag' && args.length === 0) await createWaiverTag(process.env);
   else if (mode === 'prove-inventory' && args.length === 0) await proveInventory(process.env);
   else if (mode === 'pack' && args.length === 3) await pack(...args);
   else throw new Error('Expected guard, prove-inventory, or pack <stage> <output> <version>');
