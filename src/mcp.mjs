@@ -188,7 +188,7 @@ function turnStartTool(progressHtml, taskRegistry) {
       'Handle actionable native questions and approvals first. If scope or authority changes, stop and reconcile any outstanding effect in the original scope.',
       turnDisplay, writeGuidance, ...(taskRegistry ? [taskRouting] : [])].join(' '),
     z.strictObject({ ...writeScope, params: z.strictObject({ threadId: id,
-      input: z.array(z.strictObject({ type: z.literal('text'), text: z.string().min(1).max(65536) })).min(1).max(32),
+      input: z.array(z.strictObject({ type: z.literal('text'), text: z.string().min(1) })).min(1).max(32),
       model: z.string().nullable().optional(), effort: z.string().nullable().optional(),
       collaborationMode: z.strictObject({ mode: z.enum(['plan', 'default']), settings: z.strictObject({
         model: z.string().optional(), reasoning_effort: z.string().nullable().optional(), developer_instructions: z.null().optional()

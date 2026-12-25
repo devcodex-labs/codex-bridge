@@ -51,13 +51,14 @@ function text(value, maximum = 512) {
 }
 function input(value) {
   if (!Array.isArray(value) || value.length < 1 || value.length > 32) fail('Invalid turn input');
-  let bytes = 0;
   return value.map(item => {
     only(item, ['type', 'text']);
     if (item.type !== 'text') fail('Only native text input is enabled');
-    const content = text(item.text, 65536);
-    bytes += Buffer.byteLength(content);
-    if (bytes > 128 * 1024) fail('Turn input too large');
+    const content = item.text;
+    // The installed App Server enforces its own aggregate character limit.
+    if (typeof content !== 'string' || !content.length || content.includes('\0') || !content.isWellFormed()) {
+      fail('Invalid string parameter');
+    }
     return { type: 'text', text: content };
   });
 }

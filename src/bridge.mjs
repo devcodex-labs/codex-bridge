@@ -153,13 +153,21 @@ export function createSanitizer(secrets = []) {
   }
   return sanitize;
 }
-const nativeError = (r, stage) => ({
-  state: 'error',
-  error: { category: 'nativeError', ...(stage && { stage }),
+function nativeError(r, stage) {
+  const data = r?.error.data;
+  const inputTooLarge = r?.error.code === -32602 && data?.input_error_code === 'input_too_large' &&
+    Number.isSafeInteger(data.max_chars) && data.max_chars > 0 &&
+    Number.isSafeInteger(data.actual_chars) && data.actual_chars > data.max_chars;
+  return { state: 'error', error: { category: 'nativeError', ...(stage && { stage }),
     ...(Number.isSafeInteger(r?.error.code) && { code: r.error.code }),
-    message: r ? 'Native request failed' : 'Native Thread scope could not be verified',
-    ...(r && nativeErrorDetails({ message: r.error.message, codexErrorInfo: r.error.data?.codexErrorInfo })) }
-});
+    ...(inputTooLarge ? {
+      reason: 'inputTooLarge',
+      message: `Codex App Server rejected ${data.actual_chars} input characters. It allows up to ${data.max_chars}.`
+    } : {
+      message: r ? 'Native request failed' : 'Native Thread scope could not be verified',
+      ...(r && nativeErrorDetails({ message: r.error.message, codexErrorInfo: data?.codexErrorInfo }))
+    }) } };
+}
 class NativePreflightError extends Error {
   constructor(reply) {
     super('Native Thread preflight failed');

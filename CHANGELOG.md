@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 1.2.11
+
+### Turn input
+
+- Send larger text inputs intact when starting or steering a Turn. Bridge validates the input structure and bounds HTTP, RPC and native transport resources. The installed Codex App Server enforces its own character limit and reports when the input exceeds it.
+
 ## 1.2.10
 
 ### Windows launcher
