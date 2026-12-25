@@ -92,7 +92,7 @@ function Resolve-TaskAccountSid([Security.Principal.NTAccount]$Account) {
 
 function Test-TaskAccount([string]$Account, [Security.Principal.SecurityIdentifier]$Sid) {
     if ([string]::IsNullOrWhiteSpace($Account)) { return $false }
-    if ($Account -ieq $Sid.Value) { return $true }
+    if ([string]::Equals($Account, $Sid.Value, [StringComparison]::OrdinalIgnoreCase)) { return $true }
     if ($Account -imatch '^S-[0-9]+-') { return $false }
     try {
         $resolved = Resolve-TaskAccountSid ([Security.Principal.NTAccount]::new($Account))
