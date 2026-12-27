@@ -11,8 +11,8 @@ import { assertGuardedTag, localGitHubRead, readReleaseJobLog, readWaiverAnnotat
   waiverReleaseNotes, waiverTagMessage } from './release-recovery.mjs';
 export { assertGuardedTag } from './release-recovery.mjs';
 import { assessPublicationWrites, assertNpmPublicationOrigin, assertNpmRegistryClear, assertReleaseResume, checkPriorGuard,
-  checkPriorInventory, frozenRecovery, matchesReleaseTag, npmAttemptMayHaveWritten, npmJobEvidence, releaseInventory, releasePageBoundary,
-  verifiedReleaseOrigin, verifyFrozenRecoveryExecution,
+  checkPriorInventory, frozenNpmOrigin, frozenRecovery, frozenReleaseOnlyJobs, matchesReleaseTag, npmAttemptMayHaveWritten, npmJobEvidence, releaseInventory, releasePageBoundary,
+  readFrozenNpmLatest, verifiedReleaseOrigin, verifyFrozenRecoveryExecution,
   verifyFrozenRecoveryOrigin, verifyPublicationHistory, verifyRegressionSnapshot } from './release-evidence.mjs';
 export { checkReleaseWriteHistory } from './release-evidence.mjs';
 
@@ -51,8 +51,22 @@ async function frozenAuditSource(run, get, readLog) {
   const origin = await verifyFrozenRecoveryOrigin(get, readLog);
   const runId = String(run.id);
   await verifyFrozenRecoveryExecution({ ...frozenRecovery, runId, workflowCommit: run.head_sha }, get, origin, readLog, false);
+  let githubOnly;
+  if (run.id > frozenNpmOrigin.runId) {
+    const success = run.conclusion === 'success';
+    const jobs = await frozenReleaseOnlyJobs(run, get, success
+      ? ['guard', 'regression-plan', 'regression-gate', 'build', 'release-inventory', 'release', 'publication-gate'] : []);
+    const guard = jobs.find(job => job.name === 'guard');
+    if (success) {
+      const build = jobs.find(job => job.name === 'build');
+      assert(build.steps?.some(step => step.name === 'Verify original frozen artifact' &&
+        step.status === 'completed' && step.conclusion === 'success'), 'Recovery execution did not verify the original frozen build');
+      assertGuardedTag(await readLog(guard.id), { ...frozenRecovery, runId });
+    }
+    githubOnly = { npmOrigin: frozenNpmOrigin, ...(success && { buildAttempt: 1, requiresGuard: true, guardJobId: guard.id }) };
+  }
   return { runId, runAttempt: 1, tag: frozenRecovery.tag, commit: frozenRecovery.commit, workflowCommit: run.head_sha,
-    frozen: true, artifact: origin.artifact };
+    frozen: true, artifact: origin.artifact, ...githubOnly };
 }
 
 export async function auditSource(env, get, readLog) {
@@ -76,7 +90,9 @@ export async function auditSource(env, get, readLog) {
 
   // A release-only rerun can reuse the previous build and npm job.
   let build, publishAttempt, waiver = false, buildAttempt, npmSuccess, reconciliationAttempt, publishOutcome;
-  if (frozen && run.conclusion !== 'success') return { ...await frozenAuditSource(run, get, readLog), partial: true };
+  if (frozen && (run.conclusion !== 'success' || run.id > frozenNpmOrigin.runId)) {
+    return { ...await frozenAuditSource(run, get, readLog), partial: run.conclusion !== 'success' };
+  }
   const modernPublication = frozen || run.event === 'push' && !historicalPublication(run.head_branch);
   let requiresGuard = modernPublication, guardJobId, guardAttempt;
   const possibleWrites = [], unwritten = [];
@@ -468,14 +484,14 @@ export async function inspectFrozenWrites(source, frozen, notes, get, readLog, f
       } catch { github = { state: 'unresolved' }; }
     }
   }
-  let writes = { npm: 'unknown', create: 'unknown', publish: 'unknown' };
+  let writes = { npm: source.npmOrigin ? 'confirmed' : 'unknown', create: 'unknown', publish: 'unknown' };
   const checkGuard = async () => {
     const guard = attempts[0].find(job => job.name === 'guard' && job.conclusion === 'success');
     assert(guard, 'Recovery writes have no verified guard');
     assertGuardedTag(await readLog(guard.id), { ...scope, tag });
   };
   // A Release conflict must not erase an independently confirmed npm write.
-  try {
+  if (!source.npmOrigin) try {
     await checkPriorGuard(attempts[0], readLog);
     await checkPriorInventory(attempts[0], readLog);
     let confirmed = false;
@@ -484,14 +500,16 @@ export async function inspectFrozenWrites(source, frozen, notes, get, readLog, f
     writes.npm = confirmed ? 'confirmed' : possible ? 'unknown' : 'unexecuted';
   } catch { /* Keep the npm result unresolved. */ }
   try {
-    const history = await assessPublicationWrites(attempts, scope, readLog, draftId);
+    const history = await assessPublicationWrites(attempts, scope, readLog, draftId, !!source.npmOrigin);
     if ([history.create, history.publish].some(state => state !== 'unexecuted')) await checkGuard();
     writes = { ...writes, create: history.create, publish: history.publish };
+    if (source.npmOrigin && github.state === 'published') writes = { ...writes, create: 'confirmed', publish: 'confirmed' };
   } catch { /* Keep the GitHub result unresolved. */ }
   const run = await get('/actions/runs/' + runId);
   assert(run.head_sha === workflowCommit && run.run_attempt === 1 && run.status === 'completed',
     'Frozen recovery execution changed during audit');
   return { ...scope, registry: registry.status === 'fulfilled' ? registry.value : 'unresolved', github, writes,
+    ...(source.npmOrigin && { npmOrigin: source.npmOrigin }),
     archiveDigest: artifact.digest, workflowCommit, workflowConclusion: run.conclusion, action: 'reconcile' };
 }
 
@@ -524,6 +542,7 @@ async function recover(runId, scratch) {
       return { entry: matches[0], draftsVisible: true };
     };
     const result = await inspectFrozenWrites(source, frozen, notes, get, readReleaseJobLog, findRelease);
+    result.latest = await readFrozenNpmLatest().catch(() => null);
     if (result.workflowConclusion === 'success' && result.registry === 'match' && result.writes.npm === 'confirmed' &&
         result.github.state === 'published') result.action = 'verify';
     return result;
@@ -668,12 +687,13 @@ async function main(env) {
         draftsVisible: false };
     });
     assert(readTagObject(tag, commit) === tagObject, 'Release tag changed during the audit');
-    console.log(JSON.stringify(result));
+    console.log(JSON.stringify({ ...result, latest: await readFrozenNpmLatest().catch(() => null) }));
     process.exitCode = 1;
     return;
   }
   const version = tag.slice(1);
   const result = await auditRegistry(version, tarballBytes);
+  const latest = source.npmOrigin ? await readFrozenNpmLatest().catch(() => null) : undefined;
   const run = await get('/actions/runs/' + runId);
   assert(run.head_sha === (workflowCommit ?? commit) && run.run_attempt === runAttempt && run.status === 'completed',
     'Publication run changed during the audit');
@@ -682,7 +702,7 @@ async function main(env) {
   const attempts = modern
     ? (await verifyPublicationHistory(runId, workflowCommit ?? commit, runAttempt, get)).map(attempt => attempt.jobs)
     : [];
-  const write = modern
+  const write = source.npmOrigin ? { outcome: 'confirmed' } : modern
     ? await auditNpmPublication(source, scope, attempts, readLog)
     : auditWriteAttempt(source, tagObject, freezeDigest);
   const attribute = modern ? id => verifiedReleaseOrigin(attempts, scope, id, readLog) : undefined;
@@ -695,6 +715,7 @@ async function main(env) {
   assert(readTagObject(tag, commit) === tagObject, 'Release tag changed during the audit');
   console.log(JSON.stringify({ version, runId, runAttempt, publishAttempt: write?.attempt, buildAttempt, reconciliationAttempt,
     publishOutcome: write?.outcome ?? publishOutcome, ...(write?.unresolved && { npmUnresolved: true }),
+    ...(source.npmOrigin && { npmOrigin: source.npmOrigin, latest }),
     commit, workflowCommit,
     waiver: authorization ?? waiver, tagObject, artifactId: artifact.id, github, workflowConclusion: run.conclusion,
     archiveDigest: artifact.digest, freezeDigest, ...result }));

@@ -7,7 +7,7 @@ import { pathToFileURL } from 'node:url';
 import { checkLauncherDeclaration, packageFiles } from '../src/deployment.mjs';
 import { assertGuardedTag, checkRecoveryWorkflow, readReleaseJobLog, readWaiverAnnotation, receiptLines, releaseRecovery, releaseWaiver,
   waiverTagMessage } from './release-recovery.mjs';
-import { assessPublicationWrites, frozenRecovery, matchesReleaseTag, npmAttemptMayHaveWritten, releaseInventory, releasePageBoundary,
+import { assessPublicationWrites, assertFrozenNpmLatest, frozenNpmOrigin, frozenRecovery, matchesReleaseTag, npmAttemptMayHaveWritten, releaseInventory, releasePageBoundary,
   verifyFrozenRecoveryExecution, verifyFrozenRecoveryOrigin, verifyPublicationHistory, verifyRegressionSnapshot } from './release-evidence.mjs';
 export { checkPriorGuard, checkPriorInventory, npmAttemptMayHaveWritten, npmWriteMayHaveRun } from './release-evidence.mjs';
 
@@ -430,6 +430,7 @@ async function guard() {
         'tests/release-package.test.mjs', 'tests/release-regression.test.mjs']);
       assert(git('diff', '--no-renames', '--name-only', '-z', commit, env.GITHUB_SHA).split('\0')
         .filter(Boolean).every(file => controllerFiles.has(file)), 'Recovery controller changed outside its release-only scope');
+      git('merge-base', '--is-ancestor', frozenNpmOrigin.workflowCommit, env.GITHUB_SHA);
     }
   } else {
     assert(hex.test(commit) && hex.test(tagObject) && tagObject !== commit &&
@@ -441,7 +442,10 @@ async function guard() {
   git('merge-base', '--is-ancestor', commit, 'refs/remotes/release/main');
   assert(/^[1-9][0-9]*$/u.test(env.GITHUB_RUN_ID) && /^[1-9][0-9]*$/u.test(env.GITHUB_RUN_ATTEMPT), 'Invalid release guard run or attempt ID');
   try {
-    await checkVersionAvailable(version, env.GH_TOKEN);
+    if (frozen) {
+      await checkGitHubReleaseGuard(version, env.GH_TOKEN);
+      await assertFrozenNpmLatest();
+    } else await checkVersionAvailable(version, env.GH_TOKEN);
   } catch (error) {
     if (error.code === 'BRIDGE_GUARD_PUBLICATION_CONFLICT') console.log('Verified Bridge guard publication conflict v1 ' +
       [env.GITHUB_RUN_ID, env.GITHUB_RUN_ATTEMPT, commit, tagObject, version].join(':'));

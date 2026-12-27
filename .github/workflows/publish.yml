@@ -293,7 +293,7 @@ jobs:
 
   npm:
     needs: [guard, regression-gate, build, release-inventory]
-    if: ${{ !cancelled() && needs.guard.result == 'success' && needs.regression-gate.result == 'success' && needs.build.result == 'success' && needs.release-inventory.result == 'success' }}
+    if: ${{ !cancelled() && inputs.tag != 'v1.2.12' && needs.guard.result == 'success' && needs.regression-gate.result == 'success' && needs.build.result == 'success' && needs.release-inventory.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment: npm-release
@@ -458,7 +458,7 @@ jobs:
           verifier=$(mktemp --suffix=.mjs "${RUNNER_TEMP:?}/bridge-regression.XXXXXX")
           checkpoint="$verifier.checkpoint"
           dist_tags="$verifier.dist-tags.json"
-          curl -q --silent --show-error --fail --proto '=https' --max-time 20 --max-filesize 73728 --output "$verifier" \
+          curl -q --silent --show-error --fail --proto '=https' --max-time 20 --max-filesize 79872 --output "$verifier" \
             "https://raw.githubusercontent.com/devcodex-labs/codex-bridge/$GITHUB_SHA/scripts/release-evidence.mjs"
           printf '%s  %s\n' "$EVIDENCE_SCRIPT_SHA256" "$verifier" | sha256sum --check --strict
           registry=https://registry.npmjs.org
@@ -517,8 +517,8 @@ jobs:
           npm publish "./devcodex-codex-bridge-$VERSION.tgz" --ignore-scripts --access public --registry "$registry/" --provenance
 
   release:
-    needs: [guard, regression-gate, build, npm]
-    if: ${{ !cancelled() && needs.guard.result == 'success' && needs.regression-gate.result == 'success' && needs.build.result == 'success' && needs.npm.result == 'success' }}
+    needs: [guard, regression-gate, build, release-inventory, npm]
+    if: ${{ !cancelled() && needs.guard.result == 'success' && needs.regression-gate.result == 'success' && needs.build.result == 'success' && needs.release-inventory.result == 'success' && (inputs.tag == 'v1.2.12' && needs.npm.result == 'skipped' || inputs.tag != 'v1.2.12' && needs.npm.result == 'success') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -689,7 +689,7 @@ jobs:
             local verifier="$scratch/release-evidence.mjs"
             [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ && "$EVIDENCE_SCRIPT_SHA256" =~ ^[0-9a-f]{64}$ ]] || return 1
             if [[ ! -f "$verifier" ]]; then
-              curl -q --silent --show-error --fail --proto '=https' --max-time 20 --max-filesize 73728 --output "$verifier" \
+              curl -q --silent --show-error --fail --proto '=https' --max-time 20 --max-filesize 79872 --output "$verifier" \
                 "https://raw.githubusercontent.com/devcodex-labs/codex-bridge/$GITHUB_SHA/scripts/release-evidence.mjs" || return 1
             fi
             printf '%s  %s\n' "$EVIDENCE_SCRIPT_SHA256" "$verifier" | sha256sum --check --strict --status || return 1
@@ -778,7 +778,7 @@ jobs:
             draft_under_review=''
             draft=$existing
           else
-            verify_prior_release absent
+            if [[ "$FROZEN_RECOVERY" != true ]]; then verify_prior_release absent; fi
           fi
           choose_latest() {
             gh api "repos/$repo/releases/latest" > "$scratch/github-latest.json" || return 1
@@ -820,7 +820,7 @@ jobs:
           verify_regression_snapshot checkpoint "$scratch/evidence-checkpoint.json"
           if [[ -z "$draft" ]]; then
             verify_regression_snapshot confirm "$scratch/evidence-checkpoint.json"
-            if [[ "$FROZEN_RECOVERY" == true ]]; then verify_regression_snapshot frozen-origin; fi
+            if [[ "$FROZEN_RECOVERY" == true ]]; then verify_regression_snapshot frozen-release; fi
             scan_release_inventory precreate
             verify_release_registry
             verify_regression_snapshot confirm-runs "$scratch/evidence-checkpoint.json"
@@ -855,7 +855,7 @@ jobs:
           draft=$(gh api "repos/$repo/releases/$draft_id")
           jq -e --argjson id "$draft_id" '.id == $id' <<<"$draft" >/dev/null || release_inventory_conflict
           verify_release "$draft" true || release_inventory_conflict
-          if [[ "$FROZEN_RECOVERY" == true ]]; then verify_regression_snapshot frozen-origin; fi
+          if [[ "$FROZEN_RECOVERY" == true ]]; then verify_regression_snapshot frozen-release; fi
           verify_release_registry
           verify_regression_snapshot confirm-runs "$scratch/evidence-checkpoint.json"
           check_release_refs
@@ -881,7 +881,9 @@ jobs:
         shell: bash
         env:
           PUBLICATION_RESULTS: ${{ toJSON(needs) }}
+          NPM_RESULT: ${{ inputs.tag == 'v1.2.12' && 'skipped' || 'success' }}
         run: |
           set -euo pipefail
-          jq -e 'length == 6 and all(.[]; .result == "success")' <<<"$PUBLICATION_RESULTS" >/dev/null ||
+          jq -e --arg npm "$NPM_RESULT" 'length == 6 and .npm.result == $npm and
+            (del(.npm) | all(.[]; .result == "success"))' <<<"$PUBLICATION_RESULTS" >/dev/null ||
             { echo "Stable publication did not finish all required jobs"; exit 1; }
