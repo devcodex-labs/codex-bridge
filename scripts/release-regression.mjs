@@ -4,9 +4,11 @@ import { createHash } from 'node:crypto';
 import { appendFile, readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { checkPackage, githubRequest, repository, verifyWaiverTag } from './release-package.mjs';
-import { checkRecoveryWorkflow, localGitHubRead, releaseRecovery, releaseWaiver, waiverAnnotation, waiverScope } from './release-recovery.mjs';
+import { checkRecoveryWorkflow, localGitHubRead, readReleaseJobLog, receiptLines, releaseRecovery, releaseWaiver,
+  waiverAnnotation, waiverScope } from './release-recovery.mjs';
 import { checkHostedRunner, checkRun, inspectJobs, platforms, regressionRecord, summarize, timestamp, workflowId,
-  mergeMainRegression, mergeRegressionJobs, passingGuard, verifyRetryInventory } from './release-evidence.mjs';
+  frozenRecovery, mergeMainRegression, mergeRegressionJobs, passingGuard, verifyFrozenRecoveryExecution, verifyFrozenRecoveryOrigin,
+  verifyRegressionSnapshot, verifyRetryInventory } from './release-evidence.mjs';
 export { checkHostedRunner, platforms } from './release-evidence.mjs';
 
 const verifyPath = '.github/workflows/verify.yml';
@@ -339,6 +341,22 @@ export async function releaseEvidence({ scope, token, request = fetch, planned, 
   return { commit: scope.commit, missing, results, main: identify(mainRuns) };
 }
 
+export async function frozenRegressionSnapshot(runId, workflowCommit, read, readLog) {
+  const origin = await verifyFrozenRecoveryOrigin(read, readLog);
+  const scope = frozenRecovery;
+  await verifyFrozenRecoveryExecution({ ...scope, runId, workflowCommit }, read, origin);
+  const prefix = 'Verified Bridge regression evidence v1 ';
+  const lines = receiptLines(await readLog(scope.gateJob)).filter(line => line.startsWith(prefix));
+  assert(lines.length === 1, 'Original frozen regression gate receipt is missing or repeated');
+  const snapshot = JSON.parse(lines[0].slice(prefix.length));
+  assert(snapshot.repositoryId === origin.repositoryId && !snapshot.authorization && !snapshot.noRenewal &&
+    JSON.stringify(snapshot.main) === JSON.stringify([[scope.regressionRun, 1, 'completed', 'success']]),
+  'Original frozen gate did not rely on the exact unwaived candidate CI');
+  const renewal = await verifyRegressionSnapshot(snapshot, { ...scope, runId: String(scope.runId) }, read);
+  assert(renewal === null && /^[1-9][0-9]*$/u.test(runId), 'Frozen recovery regression evidence changed');
+  return { ...snapshot, runId, originalRunId: scope.runId, noRenewal: true };
+}
+
 async function main(command, env) {
   if (command === 'preflight' || command === 'authorize') {
     const local = command === 'preflight';
@@ -389,6 +407,26 @@ async function main(command, env) {
     env.GITHUB_WORKFLOW_REF === repository + '/' + publishPath + '@' + env.GITHUB_REF,
   'Expected the canonical tag publication workflow');
   if (dispatch || waiver) checkRecoveryWorkflow(env, repository);
+  if (dispatch && env.FROZEN_RECOVERY === 'true') {
+    assert(!waiver && env.EXPECTED_COMMIT === frozenRecovery.commit && env.GITHUB_RUN_ATTEMPT === '1',
+      'Unexpected original frozen regression scope');
+    const read = async route => {
+      const response = await githubRequest(api + route, env.GH_TOKEN);
+      assert.equal(response.status, 200, 'Could not verify frozen regression evidence');
+      return response.json();
+    };
+    const snapshot = await frozenRegressionSnapshot(env.GITHUB_RUN_ID, env.GITHUB_SHA, read, id => readReleaseJobLog(id, env.GH_TOKEN));
+    if (command === 'plan') {
+      await appendFile(env.GITHUB_OUTPUT, 'missing=[]\n');
+    } else {
+      assert(env.MISSING_PLATFORMS === '[]' && env.VERIFY_RESULT === 'skipped', 'Frozen recovery cannot run supplemental CI');
+      const verifier = await readFile(new URL('./release-evidence.mjs', import.meta.url));
+      console.log('Verified Bridge regression evidence v1 ' + JSON.stringify(snapshot));
+      await appendFile(env.GITHUB_OUTPUT, 'snapshot=' + JSON.stringify(snapshot) + '\nverifier_sha256=' +
+        createHash('sha256').update(verifier).digest('hex') + '\n');
+    }
+    return;
+  }
   const scope = { repositoryId: Number(env.GITHUB_REPOSITORY_ID),
     runId: recovery ? releaseRecovery.runId : Number(env.GITHUB_RUN_ID),
     attempt: recovery ? releaseRecovery.attempt : Number(env.GITHUB_RUN_ATTEMPT),

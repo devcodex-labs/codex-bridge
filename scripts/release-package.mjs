@@ -7,8 +7,8 @@ import { pathToFileURL } from 'node:url';
 import { checkLauncherDeclaration, packageFiles } from '../src/deployment.mjs';
 import { assertGuardedTag, checkRecoveryWorkflow, readReleaseJobLog, readWaiverAnnotation, receiptLines, releaseRecovery, releaseWaiver,
   waiverTagMessage } from './release-recovery.mjs';
-import { assessPublicationWrites, matchesReleaseTag, npmAttemptMayHaveWritten, releaseInventory, releasePageBoundary,
-  verifyPublicationHistory, verifyRegressionSnapshot } from './release-evidence.mjs';
+import { assessPublicationWrites, frozenRecovery, matchesReleaseTag, npmAttemptMayHaveWritten, releaseInventory, releasePageBoundary,
+  verifyFrozenRecoveryExecution, verifyFrozenRecoveryOrigin, verifyPublicationHistory, verifyRegressionSnapshot } from './release-evidence.mjs';
 export { checkPriorGuard, checkPriorInventory, npmAttemptMayHaveWritten, npmWriteMayHaveRun } from './release-evidence.mjs';
 
 const repository = 'devcodex-labs/codex-bridge';
@@ -154,6 +154,24 @@ export async function checkReleaseInventory(version, token, request = fetch) {
   return { installationScoped: true, pages, releases: releases.length, drafts: releases.filter(r => r.draft).length };
 }
 
+const frozenDispatch = env => env.GITHUB_EVENT_NAME === 'workflow_dispatch' && env.VERSION === frozenRecovery.version;
+const hostedRead = token => async route => {
+  const response = await githubRequest('/repos/' + repository + route, token);
+  assert.equal(response.status, 200, 'Publication evidence could not be read');
+  return response.json();
+};
+
+async function verifyFrozenDispatch(env, get, readLog) {
+  checkRecoveryWorkflow(env, repository);
+  assert(env.GITHUB_RUN_ATTEMPT === '1' && env.GITHUB_WORKFLOW_SHA === env.GITHUB_SHA &&
+    env.GITHUB_ACTOR === env.GITHUB_TRIGGERING_ACTOR, 'Expected the initial authorized main recovery dispatch');
+  const origin = await verifyFrozenRecoveryOrigin(get, readLog);
+  await verifyFrozenRecoveryExecution({ runId: env.GITHUB_RUN_ID, workflowCommit: env.GITHUB_SHA,
+    version: env.VERSION, commit: env.COMMIT, tagObject: env.TAG_OBJECT,
+    artifactId: env.ARTIFACT_ID, freezeDigest: env.FREEZE_DIGEST }, get, origin);
+  return origin.artifact;
+}
+
 export function inventoryProof(env) {
   const { GITHUB_RUN_ID: run, GITHUB_RUN_ATTEMPT: attempt, GITHUB_REF: ref,
     GITHUB_REPOSITORY: repo, COMMIT: commit, TAG_OBJECT: tagObject, VERSION: version, FREEZE_DIGEST: digest } = env;
@@ -161,6 +179,8 @@ export function inventoryProof(env) {
   if (env.GITHUB_EVENT_NAME === 'workflow_dispatch') {
     checkRecoveryWorkflow(env, repository);
     assert(version === releaseRecovery.version && commit === releaseRecovery.commit && tagObject === releaseRecovery.tagObject ||
+      version === frozenRecovery.version && commit === frozenRecovery.commit && tagObject === frozenRecovery.tagObject &&
+        digest === frozenRecovery.freezeDigest && env.ARTIFACT_ID === String(frozenRecovery.artifactId) && attempt === '1' ||
       version === releaseWaiver.version && commit === releaseWaiver.commit && env.RELEASE_WAIVER === 'true',
       'Unexpected recovery proof scope');
   } else {
@@ -227,9 +247,16 @@ export async function verifyFrozenArtifactBinding(run, build, get, expectedId) {
   return artifact;
 }
 
-export async function publicationInventoryEvidence(env, get, readLog = readReleaseJobLog) {
+export async function publicationInventoryEvidence(env, get, readLog = id => readReleaseJobLog(id, env.GH_TOKEN)) {
   const attempts = await publicationAttempts(env, get, true);
   const prior = attempts.slice(0, -1);
+  if (frozenDispatch(env)) {
+    const artifact = await verifyFrozenDispatch(env, get, readLog);
+    const guard = attempts[0].jobs.find(job => job.name === 'guard' && job.status === 'completed' && job.conclusion === 'success');
+    assert(guard, 'Recovery controller guard has not passed');
+    assertGuardedTag(await readLog(guard.id), { runId: env.GITHUB_RUN_ID, commit: env.COMMIT, tagObject: env.TAG_OBJECT, tag: frozenRecovery.tag });
+    return { artifact, npmConfirmed: false, npmAttempted: false };
+  }
   await verifyPublicationHistory(env.GITHUB_RUN_ID, attempts[0].run.head_sha, prior.length, get,
     prior.map(({ jobs }) => ({ jobs, total_count: jobs.length })));
   const first = attempts.find(attempt => attempt.jobs.some(job => job.name === 'build' && job.status === 'completed' &&
@@ -261,7 +288,7 @@ async function proveInventory(env) {
     assert.equal(response.status, 200, 'Earlier publication attempt could not be verified');
     return response.json();
   };
-  const { npmAttempted, npmConfirmed, artifact } = await publicationInventoryEvidence(env, get, readReleaseJobLog);
+  const { npmAttempted, npmConfirmed, artifact } = await publicationInventoryEvidence(env, get);
   const renewal = await verifyRegressionSnapshot(JSON.parse(env.REGRESSION_SNAPSHOT), {
     version: env.VERSION, commit: env.COMMIT, runId: env.GITHUB_RUN_ID, artifactId: artifact.id, freezeDigest: env.FREEZE_DIGEST
   }, get);
@@ -370,11 +397,12 @@ async function guard() {
   const event = await readJson(env.GITHUB_EVENT_PATH);
   const recovering = env.GITHUB_EVENT_NAME === 'workflow_dispatch';
   const waiver = recovering && event.inputs?.tag === 'v' + releaseWaiver.version;
+  const frozen = recovering && event.inputs?.tag === frozenRecovery.tag;
   let version;
   if (recovering) {
     checkRecoveryWorkflow(env, repository);
-    assert(waiver || event.inputs?.tag === 'v' + releaseRecovery.version, 'Unsupported manual publication');
-    version = waiver ? releaseWaiver.version : releaseRecovery.version;
+    assert(waiver || frozen || event.inputs?.tag === 'v' + releaseRecovery.version, 'Unsupported manual publication');
+    version = waiver ? releaseWaiver.version : frozen ? frozenRecovery.version : releaseRecovery.version;
   } else {
     version = releaseVersion({ ref: env.GITHUB_REF, repo: env.GITHUB_REPOSITORY,
       event: env.GITHUB_EVENT_NAME, created: event.created, forced: event.forced, after: event.after },
@@ -390,10 +418,19 @@ async function guard() {
     'object ' + commit + '\ntype commit\ntag v' + version, 'Annotated release tag must directly name the release commit');
   let authorization;
   if (recovering) {
-    const expected = waiver ? releaseWaiver : releaseRecovery;
+    const expected = waiver ? releaseWaiver : frozen ? frozenRecovery : releaseRecovery;
     assert(commit === expected.commit && tagObject === (waiver ? env.WAIVER_TAG_OBJECT : expected.tagObject), 'Manual tag or source changed');
     checkDispatchCheckout(env);
     checkSource(commit, version);
+    if (frozen) {
+      assert(env.GITHUB_RUN_ATTEMPT === '1' && env.GITHUB_WORKFLOW_SHA === env.GITHUB_SHA &&
+        env.GITHUB_ACTOR === env.GITHUB_TRIGGERING_ACTOR, 'Expected the initial authorized main recovery dispatch');
+      const controllerFiles = new Set(['.github/workflows/publish.yml', 'scripts/release-recovery.mjs', 'scripts/release-evidence.mjs',
+        'scripts/release-package.mjs', 'scripts/release-regression.mjs', 'scripts/audit-release.mjs',
+        'tests/release-package.test.mjs', 'tests/release-regression.test.mjs']);
+      assert(git('diff', '--no-renames', '--name-only', '-z', commit, env.GITHUB_SHA).split('\0')
+        .filter(Boolean).every(file => controllerFiles.has(file)), 'Recovery controller changed outside its release-only scope');
+    }
   } else {
     assert(hex.test(commit) && hex.test(tagObject) && tagObject !== commit &&
       git('cat-file', '-t', tagObject) === 'tag' && [commit, tagObject].includes(event.after),
@@ -414,6 +451,16 @@ async function guard() {
   await appendFile(env.GITHUB_OUTPUT, 'version=' + version + '\ncommit=' + commit + '\ntag_object=' + tagObject +
     '\nrecovery=' + String(recovering) + '\nwaiver=' + String(waiver) + '\nwaiver_scope=' +
     (authorization ? JSON.stringify(authorization) : '') + '\n');
+}
+
+async function reuseFrozenBuild(env) {
+  assert(frozenDispatch(env) && git('rev-parse', 'HEAD') === env.GITHUB_SHA, 'Unexpected recovery build checkout');
+  const artifact = await verifyFrozenDispatch({ ...env, ARTIFACT_ID: String(frozenRecovery.artifactId),
+    FREEZE_DIGEST: frozenRecovery.freezeDigest }, hostedRead(env.GH_TOKEN), id => readReleaseJobLog(id, env.GH_TOKEN));
+  const { auditArchive, readFrozen } = await import('./audit-release.mjs');
+  const frozen = await readFrozen(frozenRecovery.tag, frozenRecovery.commit, () => auditArchive(artifact, env.GH_TOKEN), env.RUNNER_TEMP);
+  assert.equal(frozen.freezeDigest, frozenRecovery.freezeDigest, 'Original frozen file index changed');
+  await appendFile(env.GITHUB_OUTPUT, 'artifact_id=' + artifact.id + '\ndigest=' + frozen.freezeDigest + '\n');
 }
 
 async function pack(stage, output, expectedVersion) {
@@ -506,8 +553,17 @@ async function pack(stage, output, expectedVersion) {
 
 if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
   const [mode, ...args] = process.argv.slice(2);
-  if (mode === 'guard' && args.length === 0) await guard();
-  else if (mode === 'prove-inventory' && args.length === 0) await proveInventory(process.env);
-  else if (mode === 'pack' && args.length === 3) await pack(...args);
-  else throw new Error('Expected guard, prove-inventory, or pack <stage> <output> <version>');
+  try {
+    if (mode === 'guard' && args.length === 0) await guard();
+    else if (mode === 'prove-inventory' && args.length === 0) await proveInventory(process.env);
+    else if (mode === 'reuse-frozen-build' && args.length === 0) await reuseFrozenBuild(process.env);
+    else if (mode === 'pack' && args.length === 3) await pack(...args);
+    else throw new Error('Expected guard, prove-inventory, reuse-frozen-build, or pack <stage> <output> <version>');
+  } catch (error) {
+    if (!['reuse-frozen-build', 'prove-inventory'].includes(mode)) throw error;
+    // Network and subprocess diagnostics can contain private download locations or raw logs.
+    console.error('Release package check failed: ' + (error instanceof assert.AssertionError
+      ? error.message : 'A required operation could not be verified'));
+    process.exitCode = 1;
+  }
 }

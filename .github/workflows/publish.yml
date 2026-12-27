@@ -1,4 +1,5 @@
 name: Publish stable release
+run-name: ${{ github.event_name == 'workflow_dispatch' && inputs.tag == 'v1.2.12' && 'Recover frozen v1.2.12' || github.workflow }}
 
 on:
   push:
@@ -6,10 +7,10 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Recover v1.2.9 or publish the pinned v1.2.10 waiver
+        description: Publish a pinned recovery or historical waiver
         required: true
         type: choice
-        options: ['v1.2.9', 'v1.2.10']
+        options: ['v1.2.9', 'v1.2.10', 'v1.2.12']
 
 permissions:
   contents: read
@@ -50,7 +51,7 @@ jobs:
 
   guard:
     needs: waiver-tag
-    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' && inputs.tag == 'v1.2.10' && needs.waiver-tag.result == 'success' || (github.event_name == 'push' || github.event_name == 'workflow_dispatch' && inputs.tag == 'v1.2.9') && needs.waiver-tag.result == 'skipped') }}
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' && inputs.tag == 'v1.2.10' && needs.waiver-tag.result == 'success' || (github.event_name == 'push' || github.event_name == 'workflow_dispatch' && (inputs.tag == 'v1.2.9' || inputs.tag == 'v1.2.12')) && needs.waiver-tag.result == 'skipped') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -102,6 +103,7 @@ jobs:
           EXPECTED_COMMIT: ${{ needs.guard.outputs.commit }}
           RELEASE_WAIVER: ${{ needs.guard.outputs.waiver }}
           RELEASE_WAIVER_SCOPE: ${{ needs.guard.outputs.waiver_scope }}
+          FROZEN_RECOVERY: ${{ github.event_name == 'workflow_dispatch' && inputs.tag == 'v1.2.12' }}
         run: node scripts/release-regression.mjs plan
 
   verify:
@@ -143,12 +145,13 @@ jobs:
           VERIFY_RESULT: ${{ needs.verify.result }}
           RELEASE_WAIVER: ${{ needs.guard.outputs.waiver }}
           RELEASE_WAIVER_SCOPE: ${{ needs.guard.outputs.waiver_scope }}
+          FROZEN_RECOVERY: ${{ github.event_name == 'workflow_dispatch' && inputs.tag == 'v1.2.12' }}
         run: node scripts/release-regression.mjs gate
 
   build:
     needs: [guard, regression-gate]
     if: ${{ !cancelled() && needs.guard.result == 'success' && needs.regression-gate.result == 'success' }}
-    runs-on: windows-latest
+    runs-on: ${{ inputs.tag == 'v1.2.12' && 'ubuntu-latest' || 'windows-latest' }}
     timeout-minutes: 15
     permissions:
       actions: read
@@ -159,18 +162,19 @@ jobs:
       GIT_CONFIG_KEY_0: core.autocrlf
       GIT_CONFIG_VALUE_0: 'false'
     outputs:
-      artifact_id: ${{ steps.upload.outputs.artifact-id }}
-      digest: ${{ steps.pack.outputs.digest }}
+      artifact_id: ${{ steps.reuse.outputs.artifact_id || steps.upload.outputs.artifact-id }}
+      digest: ${{ steps.reuse.outputs.digest || steps.pack.outputs.digest }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          ref: ${{ needs.guard.outputs.commit }}
+          ref: ${{ inputs.tag == 'v1.2.12' && github.sha || needs.guard.outputs.commit }}
           persist-credentials: false
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '24.22.2'
           package-manager-cache: false
       - name: Recheck regression evidence before packaging
+        if: inputs.tag != 'v1.2.12'
         shell: pwsh
         env:
           VERSION: ${{ needs.guard.outputs.version }}
@@ -192,6 +196,7 @@ jobs:
           node $verifier
           exit $LASTEXITCODE
       - id: pack
+        if: inputs.tag != 'v1.2.12'
         shell: pwsh
         env:
           VERSION: ${{ needs.guard.outputs.version }}
@@ -217,6 +222,7 @@ jobs:
           node scripts/release-package.mjs pack $stage $out $env:VERSION
           exit $LASTEXITCODE
       - id: upload
+        if: inputs.tag != 'v1.2.12'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: verified-release
@@ -228,6 +234,7 @@ jobs:
             ${{ runner.temp }}/release-artifact/release-notes.md
             ${{ runner.temp }}/release-artifact/verified.sha256
       - name: Verify frozen artifact identity
+        if: inputs.tag != 'v1.2.12'
         shell: pwsh
         env:
           ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
@@ -236,6 +243,16 @@ jobs:
           if ($env:ARTIFACT_ID -cnotmatch '^[1-9][0-9]*$' -or $env:FREEZE_DIGEST -cnotmatch '^[0-9a-f]{64}$') {
             throw 'The verified package did not produce a frozen artifact identity'
           }
+
+      - name: Verify original frozen artifact
+        id: reuse
+        if: inputs.tag == 'v1.2.12'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.guard.outputs.version }}
+          COMMIT: ${{ needs.guard.outputs.commit }}
+          TAG_OBJECT: ${{ needs.guard.outputs.tag_object }}
+        run: node scripts/release-package.mjs reuse-frozen-build
 
   release-inventory:
     needs: [guard, regression-gate, build]
@@ -293,6 +310,8 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           artifact-ids: ${{ needs.build.outputs.artifact_id }}
+          github-token: ${{ inputs.tag == 'v1.2.12' && github.token || '' }}
+          run-id: ${{ inputs.tag == 'v1.2.12' && '52118572224' || github.run_id }}
           merge-multiple: true
           path: ${{ runner.temp }}/release
       - name: Verify frozen files and check npm publication
@@ -409,6 +428,7 @@ jobs:
           REGRESSION_SNAPSHOT: ${{ needs.regression-gate.outputs.snapshot }}
           EVIDENCE_SCRIPT_SHA256: ${{ needs.regression-gate.outputs.verifier_sha256 }}
           BRIDGE_REGRESSION_TOKEN: ${{ github.token }}
+          FROZEN_RECOVERY: ${{ inputs.tag == 'v1.2.12' }}
         run: |
           set -euo pipefail
           npm_started=false
@@ -438,7 +458,7 @@ jobs:
           verifier=$(mktemp --suffix=.mjs "${RUNNER_TEMP:?}/bridge-regression.XXXXXX")
           checkpoint="$verifier.checkpoint"
           dist_tags="$verifier.dist-tags.json"
-          curl -q --silent --show-error --fail --proto '=https' --max-time 20 --max-filesize 65536 --output "$verifier" \
+          curl -q --silent --show-error --fail --proto '=https' --max-time 20 --max-filesize 73728 --output "$verifier" \
             "https://raw.githubusercontent.com/devcodex-labs/codex-bridge/$GITHUB_SHA/scripts/release-evidence.mjs"
           printf '%s  %s\n' "$EVIDENCE_SCRIPT_SHA256" "$verifier" | sha256sum --check --strict
           registry=https://registry.npmjs.org
@@ -472,6 +492,9 @@ jobs:
           node "$verifier" checkpoint "$checkpoint"
           verify_registry_target
           node "$verifier" confirm "$checkpoint"
+          if [[ "$FROZEN_RECOVERY" == true ]]; then
+            node "$verifier" frozen-origin
+          fi
           verify_registry_target
           node "$verifier" confirm-runs "$checkpoint"
           unset BRIDGE_REGRESSION_TOKEN
@@ -506,6 +529,8 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           artifact-ids: ${{ needs.build.outputs.artifact_id }}
+          github-token: ${{ inputs.tag == 'v1.2.12' && github.token || '' }}
+          run-id: ${{ inputs.tag == 'v1.2.12' && '52118572224' || github.run_id }}
           merge-multiple: true
           path: ${{ runner.temp }}/release
       - name: Publish GitHub Release from the frozen build
@@ -522,6 +547,7 @@ jobs:
           EVIDENCE_SCRIPT_SHA256: ${{ needs.regression-gate.outputs.verifier_sha256 }}
           RELEASE_WAIVER: ${{ needs.guard.outputs.waiver }}
           RELEASE_WAIVER_SCOPE: ${{ needs.guard.outputs.waiver_scope }}
+          FROZEN_RECOVERY: ${{ inputs.tag == 'v1.2.12' }}
         run: |
           set -euo pipefail
           [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
@@ -618,6 +644,12 @@ jobs:
             fi
           }
           if ((GITHUB_RUN_ATTEMPT > 1)); then verify_release_registry; fi
+          read_job_log() {
+            local id=$1
+            [[ "$id" =~ ^[1-9][0-9]*$ ]] || return 1
+            rm -f -- "$scratch/job-$id.log"
+            verify_regression_snapshot job-log "$scratch/job-$id.log" "$id"
+          }
           verify_prior_release() {
             local expected=$1 attempt rows id
             local history="$scratch/publication-history.jsonl"
@@ -638,7 +670,7 @@ jobs:
               while IFS= read -r id; do
                 [[ -n "$id" ]] || continue
                 [[ "$id" =~ ^[1-9][0-9]*$ ]]
-                gh api "repos/$repo/actions/jobs/$id/logs" > "$scratch/job-$id.log" || rm -f -- "$scratch/job-$id.log"
+                read_job_log "$id" || rm -f -- "$scratch/job-$id.log"
               done <<<"$rows"
             fi
             # A dependency result can come from an earlier attempt. Verify the
@@ -649,7 +681,7 @@ jobs:
             rows=$(jq -r '.jobs[] | select(.name == "npm") | .id | select(type == "number" and . > 0 and . == floor)' "$current")
             while IFS= read -r id; do
               [[ -n "$id" ]] || continue
-              gh api "repos/$repo/actions/jobs/$id/logs" > "$scratch/job-$id.log" || return 1
+              read_job_log "$id" || return 1
             done <<<"$rows"
             verify_regression_snapshot release-replay "$history" "$expected"
           }
@@ -657,7 +689,7 @@ jobs:
             local verifier="$scratch/release-evidence.mjs"
             [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ && "$EVIDENCE_SCRIPT_SHA256" =~ ^[0-9a-f]{64}$ ]] || return 1
             if [[ ! -f "$verifier" ]]; then
-              curl -q --silent --show-error --fail --proto '=https' --max-time 20 --max-filesize 65536 --output "$verifier" \
+              curl -q --silent --show-error --fail --proto '=https' --max-time 20 --max-filesize 73728 --output "$verifier" \
                 "https://raw.githubusercontent.com/devcodex-labs/codex-bridge/$GITHUB_SHA/scripts/release-evidence.mjs" || return 1
             fi
             printf '%s  %s\n' "$EVIDENCE_SCRIPT_SHA256" "$verifier" | sha256sum --check --strict --status || return 1
@@ -731,6 +763,7 @@ jobs:
           scan_release_inventory initial
           draft=''
           if [[ "$matches" != '[]' ]]; then
+            if [[ "$FROZEN_RECOVERY" == true ]]; then release_inventory_conflict; fi
             jq --exit-status 'length == 1' <<<"$matches" >/dev/null ||
               { echo "Conflicting releases require manual reconciliation"; release_inventory_conflict; }
             existing=$(jq --compact-output '.[0]' <<<"$matches")
@@ -787,6 +820,7 @@ jobs:
           verify_regression_snapshot checkpoint "$scratch/evidence-checkpoint.json"
           if [[ -z "$draft" ]]; then
             verify_regression_snapshot confirm "$scratch/evidence-checkpoint.json"
+            if [[ "$FROZEN_RECOVERY" == true ]]; then verify_regression_snapshot frozen-origin; fi
             scan_release_inventory precreate
             verify_release_registry
             verify_regression_snapshot confirm-runs "$scratch/evidence-checkpoint.json"
@@ -821,6 +855,7 @@ jobs:
           draft=$(gh api "repos/$repo/releases/$draft_id")
           jq -e --argjson id "$draft_id" '.id == $id' <<<"$draft" >/dev/null || release_inventory_conflict
           verify_release "$draft" true || release_inventory_conflict
+          if [[ "$FROZEN_RECOVERY" == true ]]; then verify_regression_snapshot frozen-origin; fi
           verify_release_registry
           verify_regression_snapshot confirm-runs "$scratch/evidence-checkpoint.json"
           check_release_refs

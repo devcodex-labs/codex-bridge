@@ -12,9 +12,11 @@ import { checkGitHubReleaseGuard, checkPackage, checkInstalledIdentity, checkPac
 import { platforms } from '../src/launcher/platform/index.mjs';
 import { runtimeSpec } from '../src/launcher/runtime.mjs';
 import { assertGuardedTag, auditArchive, auditGitHubOutcome, auditNpmPublication, auditRegistry, auditSource, auditWriteAttempt, checkFrozenFiles, checkReleaseWriteHistory, checkTagRefs, currentRegistry,
-  publicationRecovery } from '../scripts/audit-release.mjs';
+  inspectFrozenWrites, publicationRecovery } from '../scripts/audit-release.mjs';
 import { parseLocalGitHubResponse, releaseRecovery, releaseWaiver } from '../scripts/release-recovery.mjs';
-import { assessPublicationWrites, assertNpmPublicationOrigin, assertReleaseResume, confirmRegressionCheckpoint, observedReleasePages, regressionRecord, verifiedReleaseOrigin, verifyPublicationHistory, verifyRegressionSnapshot } from '../scripts/release-evidence.mjs';
+import { assessPublicationWrites, assertNpmPublicationOrigin, assertReleaseResume, confirmRegressionCheckpoint, frozenRecovery,
+  observedReleasePages, readHostedJobLog, regressionRecord, verifiedReleaseOrigin, verifyFrozenRecoveryExecution,
+  verifyFrozenRecoveryOrigin, verifyPublicationHistory, verifyRegressionSnapshot } from '../scripts/release-evidence.mjs';
 
 const readJson = name => JSON.parse(readFileSync(new URL('../' + name, import.meta.url)));
 const registryFields = () => workflow().match(/^ {2}BRIDGE_NPM_UNIQUE_FIELDS: \|\n((?: {4}[^\n]+\n)+)/m)?.[1];
@@ -32,7 +34,9 @@ function runBash(script, env) {
   const gitPath = process.platform === 'win32' ? execFileSync('git', ['--exec-path'], { encoding: 'utf8' }).trim() : null;
   const bash = gitPath ? path.resolve(gitPath, '../../../bin/bash.exe') : 'bash';
   const platform = Object.fromEntries(Object.entries(process.env).filter(([key]) => /^(path|pathext|systemroot|windir|systemdrive|comspec|temp|tmp)$/i.test(key)));
-  return spawnSync(bash, ['--noprofile', '--norc', '-c', script], { env: { ...platform, ...env }, encoding: 'utf8', timeout: 10_000 });
+  return spawnSync(bash, ['--noprofile', '--norc', '-c', script], {
+    env: { ...platform, FROZEN_RECOVERY: 'false', ...env }, encoding: 'utf8', timeout: 10_000
+  });
 }
 
 test('public stable release gate binds a new canonical tag to package and both lock versions', () => {
@@ -177,7 +181,7 @@ test('archive and installed artifact checks fail closed on altered metadata, pat
 
 test('release workflow retains stable tag pushes and grants write privileges in separate jobs', () => {
   const yaml = workflow();
-  assert.match(yaml, /^on:\n  push:\n    tags: \['v\*\.\*\.\*'\]\n  workflow_dispatch:[\s\S]+options: \['v1\.2\.9', 'v1\.2\.10'\]\n\npermissions:\n  contents: read$/m);
+  assert.match(yaml, /^on:\n  push:\n    tags: \['v\*\.\*\.\*'\]\n  workflow_dispatch:[\s\S]+options: \['v1\.2\.9', 'v1\.2\.10', 'v1\.2\.12'\]\n\npermissions:\n  contents: read$/m);
   assert.match(yaml, /cancel-in-progress: false/);
   const npm = yaml.slice(yaml.indexOf('\n  npm:\n'), yaml.indexOf('\n  release:\n'));
   const releaseJob = yaml.slice(yaml.indexOf('\n  release:\n'));
@@ -214,6 +218,9 @@ test('only an authorized tag job can admit the one-time manual publication', () 
   assert(gate('push', undefined, 'skipped'));
   assert(gate('workflow_dispatch', 'v1.2.9', 'skipped'));
   assert(gate('workflow_dispatch', 'v1.2.10', 'success'));
+  assert(gate('workflow_dispatch', 'v1.2.12', 'skipped'));
+  assert(!gate('workflow_dispatch', 'v1.2.12', 'success'));
+  assert(!gate('workflow_dispatch', 'v1.2.12', 'skipped', true));
   assert(!gate('workflow_dispatch', 'v1.2.10', 'skipped'));
   assert(!gate('workflow_dispatch', 'v1.2.10', 'failure'));
   assert(!gate('workflow_dispatch', 'v1.2.10', 'success', true));
@@ -1022,6 +1029,155 @@ test('recovery audit distinguishes the workflow commit from the original frozen 
   } } }), /successful publishing attempt/);
 });
 
+test('hosted job log reads keep control bytes private and do not forward API credentials', async () => {
+  const bytes = Buffer.from('2026-12-27T13:53:25Z \x1b[33mrunner banner\x1b[0m\n');
+  const endpoint = 'https://api.github.com/repos/' + push.repo + '/actions/jobs/123/logs';
+  const stored = 'https://fixture.blob.core.windows.net/log?signature=fixture';
+  const request = (location = stored, content = bytes) => async (url, options) => {
+    if (url === endpoint) {
+      assert.equal(options.headers.authorization, 'Bearer fixture-token');
+      assert.equal(options.redirect, 'manual');
+      return new Response(null, { status: 302, headers: { location } });
+    }
+    assert.equal(url, stored);
+    assert.equal(options.headers, undefined);
+    assert.equal(options.redirect, 'error');
+    return new Response(content);
+  };
+  assert.deepEqual(await readHostedJobLog(123, 'fixture-token', request()), bytes);
+  await assert.rejects(readHostedJobLog(123, 'fixture-token', request('https://invalid.example/log')), /storage destination/);
+  await assert.rejects(readHostedJobLog(123, 'fixture-token', request(stored, Buffer.alloc(8 * 1024 * 1024 + 1))), /size limit/);
+  await assert.rejects(readHostedJobLog('123/logs', 'fixture-token', request()), /Invalid authenticated/);
+});
+
+test('frozen v1.2.12 recovery binds exact original inputs, one trusted dispatch, and audit receipts', async t => {
+  const source = frozenRecovery;
+  const controller = 'c'.repeat(40), actor = { id: 845, login: 'fixture-maintainer', type: 'User' };
+  const repo = { id: 23, full_name: push.repo }, path = '.github/workflows/publish.yml';
+  const workflow = { id: 654, path, state: 'active' };
+  const identity = { repository: repo, head_repository: repo, path, workflow_id: workflow.id, status: 'completed' };
+  const original = { ...identity, id: source.runId, event: 'push', head_branch: source.tag, head_sha: source.commit,
+    run_attempt: 2, conclusion: 'failure' };
+  const dispatch = { ...identity, id: 777, event: 'workflow_dispatch', head_branch: 'main', head_sha: controller,
+    run_attempt: 1, display_title: source.title, actor, triggering_actor: actor, status: 'in_progress' };
+  const job = (name, id, run, attempt, conclusion, steps = []) => ({ name, id, run_id: run.id, run_attempt: attempt,
+    head_sha: run.head_sha, status: 'completed', conclusion, steps,
+    runner_id: conclusion === 'skipped' ? 0 : 12, started_at: '2026-12-27T13:53:00Z', completed_at: '2026-12-27T13:55:00Z' });
+  const oldJobs = attempt => [
+    ['guard', source.guardJob, 'success'], ['regression-gate', source.gateJob, 'success'], ['build', source.buildJob, 'success'],
+    ['release-inventory', 161158484412, 'failure'], ['npm', 161158583870, 'skipped'],
+    ['release', 161158584049, 'skipped'], ['publication-gate', 161158582423, 'failure']
+  ].map(([name, id, conclusion]) => job(name, id + (attempt - 1) * 1000000, original, attempt, conclusion));
+  const pages = jobs => ({ total_count: jobs.length, jobs });
+  const runs = (...workflow_runs) => ({ total_count: workflow_runs.length, workflow_runs });
+  const artifact = { id: source.artifactId, name: 'verified-release', digest: source.archiveDigest, expired: false, size_in_bytes: 4200,
+    created_at: '2026-12-27T13:54:00Z', expires_at: '2099-12-27T13:54:00Z',
+    workflow_run: { id: source.runId, repository_id: repo.id, head_repository_id: repo.id, head_branch: source.tag, head_sha: source.commit } };
+  const originRoute = '/actions/runs/' + source.runId;
+  const dispatchRoute = '/actions/runs/' + dispatch.id;
+  const listRoute = '/actions/workflows/publish.yml/runs?event=workflow_dispatch&branch=main&per_page=100';
+  const logs = new Map();
+  const line = value => '2026-12-27T13:54:00Z ' + value + '\n';
+  logs.set(source.guardJob, line('\x1b[33mrunner banner\x1b[0m') + line('Verified Bridge guarded release v1 ' +
+    [source.runId, source.commit, source.tagObject, source.version].join(':')));
+  for (const attempt of [1, 2]) logs.set(oldJobs(attempt)[3].id, line('Read failed'));
+  const replies = {
+    '/actions/workflows/publish.yml': workflow, [originRoute]: original,
+    [originRoute + '/attempts/1']: { ...original, run_attempt: 1 }, [originRoute + '/attempts/2']: original,
+    [originRoute + '/jobs?filter=all&per_page=100&page=1']: pages([...oldJobs(1), ...oldJobs(2)]),
+    [originRoute + '/attempts/1/jobs?per_page=100']: pages(oldJobs(1)),
+    [originRoute + '/attempts/2/jobs?per_page=100']: pages(oldJobs(2)),
+    ['/actions/workflows/publish.yml/runs?event=push&branch=' + source.tag + '&per_page=100']: runs(original),
+    [originRoute + '/artifacts?name=verified-release&per_page=100']: { total_count: 1, artifacts: [artifact] },
+    ['/actions/artifacts/' + artifact.id]: artifact,
+    ['/git/ref/tags/' + source.tag]: { ref: 'refs/tags/' + source.tag, object: { type: 'tag', sha: source.tagObject } },
+    ['/git/tags/' + source.tagObject]: { sha: source.tagObject, tag: source.tag, object: { type: 'commit', sha: source.commit } },
+    [dispatchRoute]: dispatch, [listRoute]: runs(dispatch),
+    '/git/ref/heads/main': { ref: 'refs/heads/main', object: { type: 'commit', sha: controller } },
+    '/collaborators/fixture-maintainer/permission': { role_name: 'maintain', user: actor }
+  };
+  const read = (changes = {}) => async route => {
+    assert(Object.hasOwn(replies, route) || Object.hasOwn(changes, route), route);
+    return structuredClone(changes[route] ?? replies[route]);
+  };
+  const readLog = id => {
+    assert(logs.has(id), 'Unexpected fixture log access');
+    return logs.get(id);
+  };
+  const origin = await verifyFrozenRecoveryOrigin(read(), readLog);
+  assert.deepEqual(origin.artifact, artifact);
+  const retriedJobs = oldJobs(2).filter(row => !['guard', 'build', 'regression-gate'].includes(row.name));
+  assert.deepEqual(await verifyFrozenRecoveryOrigin(read({
+    [originRoute + '/attempts/2/jobs?per_page=100']: pages(retriedJobs),
+    [originRoute + '/jobs?filter=all&per_page=100&page=1']: pages([...oldJobs(1), ...retriedJobs])
+  }), readLog), origin);
+  const rebuilt = oldJobs(2).map(row => row.name === 'build' ? { ...row, started_at: '2026-12-27T13:56:00Z' } : row);
+  await assert.rejects(verifyFrozenRecoveryOrigin(read({
+    [originRoute + '/attempts/2/jobs?per_page=100']: pages(rebuilt),
+    [originRoute + '/jobs?filter=all&per_page=100&page=1']: pages([...oldJobs(1), ...rebuilt])
+  }), readLog), /prerequisite was not reused/);
+  const scope = { ...source, runId: dispatch.id, workflowCommit: controller };
+  assert.deepEqual(await verifyFrozenRecoveryExecution(scope, read(), origin), dispatch);
+  for (const [changes, expected] of [
+    [{ [originRoute]: { ...original, run_attempt: 3 } }, /run changed/],
+    [{ ['/actions/artifacts/' + artifact.id]: { ...artifact, digest: 'sha256:' + '0'.repeat(64) } }, /artifact changed/],
+    [{ ['/git/ref/tags/' + source.tag]: { ref: 'refs/tags/' + source.tag, object: { type: 'tag', sha: '0'.repeat(40) } } }, /tag changed/],
+    [{ [originRoute + '/attempts/2/jobs?per_page=100']: pages(oldJobs(2).filter(row => row.name !== 'npm')) }, /canonical evidence/]
+  ]) await assert.rejects(verifyFrozenRecoveryOrigin(read(changes), readLog), expected);
+  await assert.rejects(verifyFrozenRecoveryOrigin(read(), id => id === oldJobs(2)[3].id
+    ? line('Verified Bridge inventory conflict v1 fixture') : readLog(id)), /conflicting GitHub Release/);
+  for (const [changes, expected] of [
+    [{ [dispatchRoute]: { ...dispatch, run_attempt: 2 } }, /retried/],
+    [{ [listRoute]: runs(dispatch, { ...dispatch, id: 778 }) }, /duplicated/],
+    [{ '/collaborators/fixture-maintainer/permission': { role_name: 'write', user: actor } }, /maintenance authority/],
+    [{ '/git/ref/heads/main': { ref: 'refs/heads/main', object: { type: 'commit', sha: 'd'.repeat(40) } } }, /no longer the remote main/]
+  ]) await assert.rejects(verifyFrozenRecoveryExecution(scope, read(changes), origin), expected);
+  await assert.rejects(verifyFrozenRecoveryExecution({ ...scope, freezeDigest: '0'.repeat(64) }, read(), origin), /execution binding/);
+
+  await t.test('audit verifies the original artifact and the controller write separately', async () => {
+    const completed = { ...dispatch, status: 'completed', conclusion: 'success' };
+    const names = ['guard', 'regression-gate', 'build', 'release-inventory', 'npm', 'release', 'publication-gate'];
+    const passed = name => ({ name, status: 'completed', conclusion: 'success' });
+    const actual = names.map((name, index) => job(name, 510 + index, completed, 1, 'success',
+      name === 'npm' ? [passed('Verify frozen files and check npm publication'), passed('Publish through npm OIDC')] :
+        name === 'build' ? [passed('Verify original frozen artifact')] : []));
+    const binding = [dispatch.id, 1, source.commit, source.tagObject, source.artifactId, source.freezeDigest].join(':');
+    logs.set(actual.find(row => row.name === 'guard').id, line('Verified Bridge guarded release v1 ' +
+      [dispatch.id, source.commit, source.tagObject, source.version].join(':')));
+    logs.set(actual.find(row => row.name === 'release-inventory').id, line('Inventory verified'));
+    logs.set(actual.find(row => row.name === 'npm').id, line('Verified Bridge npm entered write v1 ' + binding));
+    const auditEnv = { GITHUB_REPOSITORY: push.repo, GITHUB_REF: 'refs/heads/main', GITHUB_EVENT_NAME: 'workflow_run',
+      RELEASE_RUN_ID: String(dispatch.id), EXPECTED_ATTEMPT: '1', EXPECTED_RELEASE_SHA: controller };
+    const check = await auditSource(auditEnv, read({ [dispatchRoute]: completed, [listRoute]: runs(completed),
+      [dispatchRoute + '/attempts/1/jobs?per_page=100']: pages(actual) }), readLog);
+    assert.equal(check.workflowCommit, controller);
+    assert.equal(check.commit, source.commit);
+    assert.deepEqual(check.artifact, artifact);
+    assert.deepEqual(auditWriteAttempt(check, source.tagObject, source.freezeDigest), { attempt: 1, outcome: 'confirmed' });
+    assert.throws(() => auditWriteAttempt(check, source.tagObject, '0'.repeat(64)), /receipt conflicts/);
+    const failed = { ...completed, conclusion: 'failure' };
+    const partialJobs = actual.map(row => ['release', 'publication-gate'].includes(row.name) ? { ...row, conclusion: 'failure' } : row);
+    const readPartial = read({ [dispatchRoute]: failed, [listRoute]: runs(failed),
+      [dispatchRoute + '/attempts/1/jobs?per_page=100']: pages(partialJobs),
+      [dispatchRoute + '/jobs?filter=all&per_page=100&page=1']: pages(partialJobs) });
+    const partial = await auditSource(auditEnv, readPartial, readLog);
+    assert.equal(partial.partial, true);
+    const releaseJob = actual.find(row => row.name === 'release');
+    logs.set(releaseJob.id, line('Verified Bridge release no write v1 ' + binding) + line('Verified Bridge release no patch v1 ' + binding));
+    const checkPartial = () => inspectFrozenWrites(partial, { freezeDigest: source.freezeDigest }, '', readPartial, readLog,
+      async () => ({ draftsVisible: false }), async () => 'match');
+    const reconciled = await checkPartial();
+    assert.equal(reconciled.action, 'reconcile');
+    assert.equal(reconciled.registry, 'match');
+    assert.deepEqual(reconciled.github, { state: 'public-absent' });
+    assert.deepEqual(reconciled.writes, { npm: 'confirmed', create: 'unexecuted', publish: 'unexecuted' });
+    logs.set(releaseJob.id, line('Verified Bridge release entered create v1 ' + binding) + line('Verified Bridge release no patch v1 ' + binding));
+    assert.deepEqual((await checkPartial()).writes, { npm: 'confirmed', create: 'unknown', publish: 'unexecuted' });
+    logs.set(releaseJob.id, line('Verified Bridge release inventory conflict v1 ' + binding));
+    assert.deepEqual((await checkPartial()).writes, { npm: 'confirmed', create: 'unknown', publish: 'unknown' });
+  });
+});
+
 test('audit downloads without forwarding credentials and verifies the exact frozen files', async () => {
   const bytes = Buffer.from('frozen archive');
   const hash = data => createHash('sha256').update(data).digest('hex');
@@ -1440,6 +1596,13 @@ test('GitHub Release retries only an empty inventory match and publishes the ver
         *) echo unexpected >> calls; return 91 ;;
       esac
     }
+    node() {
+      if [[ "$#" -ge 2 && "$2" == job-log ]]; then
+        gh "api" "repos/$FIXTURE_REPO/actions/jobs/$4/logs" > "$3"
+      else
+        command node "$@"
+      fi
+    }
     sleep() { echo "sleep $*" >> calls; }
   ` + body;
   const retry = ['read', 'sleep 2'];
@@ -1449,6 +1612,8 @@ test('GitHub Release retries only an empty inventory match and publishes the ver
   const newer = { ...old, id: 3, tag_name: 'v1.0.10' };
   for (const [label, replies, actions, error, initial = empty, latest = 'true', receipt, registryFixture = 'match'] of [
     ['zero to one', [empty, found], [...retry, ...publish]],
+    ['the frozen dispatch cannot adopt an existing public Release', [], [], /Verified Bridge release inventory conflict/,
+      published, 'true', undefined, 'frozen-public-conflict'],
     ['visible immediately with a newer stable release', [found], publish, undefined, [[old], [newer]], 'false'],
     ['still missing after five reads', Array(5).fill(empty), [...retry, ...retry, ...retry, ...retry, 'read'], /five inventory checks/],
     ['duplicate tag or title', [empty, [[draft], [{ ...draft, id: 3, tag_name: 'v1.0.0' }]]], [...retry, 'read'], /Verified Bridge release inventory conflict/],
@@ -1621,6 +1786,7 @@ test('GitHub Release retries only an empty inventory match and publishes the ver
         EVIDENCE_SCRIPT_SHA256: hash(verifier),
         BRIDGE_NPM_PACKAGE: scopedName, BRIDGE_NPM_UNIQUE_FIELDS: registryFields(), REGISTRY_FIXTURE: registryFixture,
         INITIAL_EMPTY: String(!initial.flat().some(entry => entry.tag_name === tag)),
+        FROZEN_RECOVERY: String(registryFixture === 'frozen-public-conflict'),
         RECEIPT: receipt ?? '' });
       assert.ifError(result.error);
       assert.equal(result.signal, null);
@@ -1634,7 +1800,8 @@ test('GitHub Release retries only an empty inventory match and publishes the ver
         assert.deepEqual(readFileSync(path.join(dir, 'current-npm-calls'), 'utf8').trim().split('\n'),
           ['current-npm', ...(!receipt || receipt === 'skipped' || receipt === 'reconciled' ? ['current-npm-receipt'] : [])]);
       }
-      assert.equal(result.status === 0, actions.includes('publish') || initial === published, result.stderr);
+      assert.equal(result.status === 0, actions.includes('publish') || initial === published && registryFixture !== 'frozen-public-conflict',
+        result.stderr);
       if (error) assert.match(result.stderr + result.stdout, error);
       if (label.startsWith('the same public row')) assert.doesNotMatch(result.stdout, /Verified Bridge release inventory conflict v1/);
     });
@@ -1652,6 +1819,7 @@ test('actual npm workflow gate only reaches the publish stub with fresh, scoped 
   const frozen = Buffer.from('frozen release');
   const verifier = 'import {existsSync, writeFileSync} from "node:fs"; ' +
     'if (!process.env.BRIDGE_REGRESSION_TOKEN) process.exit(2); ' +
+    'if (process.argv[2] === "frozen-origin") { writeFileSync("frozen-origin", "checked"); if (process.env.PROOF_FIXTURE === "frozen-conflict") process.exit(1); } ' +
     'if (process.argv[2] === "confirm" && process.env.PROOF_FIXTURE === "tag-moved-at-confirm") writeFileSync("tag-moved", ""); ' +
     'if (process.argv[2] === "confirm-runs" && process.env.PROOF_FIXTURE === "stale-after-final-registry" && existsSync("final-registry")) process.exit(1); ' +
     'if (process.env.PROOF_FIXTURE === "stale-gate" || (process.env.PROOF_FIXTURE === "stale-after-registry" && existsSync("final-query"))) process.exit(1);\n';
@@ -1663,7 +1831,7 @@ test('actual npm workflow gate only reaches the publish stub with fresh, scoped 
     set -euo pipefail
     cd "$RUNNER_TEMP"
     : > "$GITHUB_OUTPUT"
-    rm -f final-query final-registry tag-moved
+    rm -f final-query final-registry tag-moved frozen-origin
     registry=https://registry.npmjs.org
     ref="refs/tags/v$VERSION"
     sha256sum() {
@@ -1682,7 +1850,11 @@ test('actual npm workflow gate only reaches the publish stub with fresh, scoped 
     }
     npm() {
       if [[ "$1" == --version ]]; then echo 11.6.0
-      else [[ ! -v BRIDGE_REGRESSION_TOKEN ]] || return 89; printf '%s %s\n' "$1" "$2"; fi
+      else
+        [[ ! -v BRIDGE_REGRESSION_TOKEN ]] || return 89
+        [[ "$FROZEN_RECOVERY" == false || -f frozen-origin ]] || return 90
+        printf '%s %s\n' "$1" "$2"
+      fi
     }
     git() {
       local ref="refs/tags/v$VERSION"
@@ -1791,6 +1963,17 @@ test('actual npm workflow gate only reaches the publish stub with fresh, scoped 
   const result = runBash(script, { ...recovery, INVENTORY_PROOF: recoveryProof });
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout.trim(), /publish \.\/devcodex-codex-bridge-1\.2\.9\.tgz$/);
+  const frozenDispatch = { ...recovery, VERSION: frozenRecovery.version, COMMIT: frozenRecovery.commit,
+    TAG_OBJECT: frozenRecovery.tagObject, ARTIFACT_ID: String(frozenRecovery.artifactId),
+    FREEZE_DIGEST: frozenRecovery.freezeDigest, GITHUB_RUN_ATTEMPT: '1', FROZEN_RECOVERY: 'true' };
+  const frozenProof = inventoryProof(frozenDispatch) + ':' + frozenDispatch.ARTIFACT_ID + ':' + frozenDispatch.INVENTORY_CHECKED_AT;
+  const approvedFrozen = runBash(script, { ...frozenDispatch, INVENTORY_PROOF: frozenProof });
+  assert.equal(approvedFrozen.status, 0, approvedFrozen.stderr);
+  assert.match(approvedFrozen.stdout, /^publish \.\/devcodex-codex-bridge-1\.2\.12\.tgz$/m);
+  const lostOrigin = runBash(script, { ...frozenDispatch, INVENTORY_PROOF: frozenProof, PROOF_FIXTURE: 'frozen-conflict' });
+  assert.equal(lostOrigin.status, 1, lostOrigin.stderr);
+  assert.doesNotMatch(lostOrigin.stdout, /^publish |npm entered write/m);
+  assert.throws(() => inventoryProof({ ...frozenDispatch, GITHUB_RUN_ATTEMPT: '2' }), /recovery proof scope/);
   const waived = { ...recovery, RELEASE_WAIVER: 'true', VERSION: releaseWaiver.version, COMMIT: releaseWaiver.commit };
   assert.match(runBash(script, { ...waived, INVENTORY_PROOF: timedProof(waived) }).stdout.trim(),
     /publish \.\/devcodex-codex-bridge-1\.2\.10\.tgz$/);

@@ -9,6 +9,141 @@ const shaPattern = /^[a-f0-9]{40}$/u;
 const digestPattern = /^[a-f0-9]{64}$/u;
 const repository = 'devcodex-labs/codex-bridge';
 const repoApi = 'https://api.github.com/repos/' + repository;
+export const frozenRecovery = Object.freeze({
+  version: '1.2.12', tag: 'v1.2.12', title: 'Recover frozen v1.2.12',
+  commit: '618988251ca58e472e393271f8968b01795424a8', tagObject: '7be91bef5794b30b63891d943c0321a48feeb5a2',
+  runId: 52118572224, attempt: 2, guardJob: 161157876523, gateJob: 161158082979, buildJob: 161158192623,
+  regressionRun: 52117646484, artifactId: 17979947217,
+  archiveDigest: 'sha256:9357ade44706d60797e1029c9a7a23e11dde26802d78fa7196d35ac2fe79aad2',
+  freezeDigest: 'bff2bc8963ff69bed68b117662eae35ba291a67280ed80f92eeb235eedf20dc9'
+});
+
+export async function readHostedJobLog(id, token, request = fetch) {
+  assert(positiveId(Number(id)) && String(Number(id)) === String(id) && typeof token === 'string' && token.trim(),
+    'Invalid authenticated publication log request');
+  const signal = AbortSignal.timeout(25_000);
+  let response = await request(repoApi + '/actions/jobs/' + id + '/logs', {
+    method: 'GET', redirect: 'manual', signal,
+    headers: { authorization: 'Bearer ' + token, accept: 'application/vnd.github+json', 'x-github-api-version': '2022-11-28' }
+  });
+  if (response.status === 302) {
+    const location = response.headers.get('location');
+    assert(URL.canParse(location ?? ''), 'Missing publication log storage destination');
+    const url = new URL(location);
+    assert(url.protocol === 'https:' && !url.username && !url.password && !url.hash && !url.port &&
+      (url.hostname.endsWith('.blob.core.windows.net') || url.hostname.endsWith('.actions.githubusercontent.com')),
+    'Unexpected publication log storage destination');
+    response = await request(url.href, { method: 'GET', redirect: 'error', signal });
+  }
+  assert(response.status === 200 && response.body, 'Publication log could not be read');
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of response.body) {
+    size += chunk.byteLength;
+    assert(size <= 8 * 1024 * 1024, 'Publication log exceeds the size limit');
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks, size);
+}
+
+export async function verifyFrozenRecoveryOrigin(read, readLog) {
+  const scope = frozenRecovery, base = '/actions/runs/' + scope.runId;
+  const workflow = await read('/actions/workflows/publish.yml');
+  const run = await read(base);
+  const repositoryId = run.repository?.id;
+  const matches = row => row.id === scope.runId && row.event === 'push' &&
+    row.workflow_id === workflow.id && row.path === '.github/workflows/publish.yml' &&
+    row.head_branch === scope.tag && row.head_sha === scope.commit &&
+    row.repository?.id === repositoryId && row.repository?.full_name === repository &&
+    row.head_repository?.id === repositoryId && row.status === 'completed' && row.conclusion === 'failure';
+  assert(workflow.path === '.github/workflows/publish.yml' && workflow.state === 'active' &&
+    positiveId(workflow.id) && positiveId(repositoryId) && matches(run) && run.run_attempt === scope.attempt,
+  'Original frozen recovery run changed');
+  const competing = await read('/actions/workflows/publish.yml/runs?event=push&branch=' + scope.tag + '&per_page=100');
+  assert(competing.total_count === 1 && competing.workflow_runs?.length === 1 && matches(competing.workflow_runs[0]) &&
+    competing.workflow_runs[0].run_attempt === scope.attempt, 'Competing original tag publication');
+  for (let attempt = 1; attempt <= scope.attempt; attempt++) {
+    const row = await read(base + '/attempts/' + attempt);
+    assert(matches(row) && row.run_attempt === attempt, 'Original frozen recovery attempt changed');
+  }
+  const attempts = (await verifyPublicationHistory(scope.runId, scope.commit, scope.attempt, read)).map(row => row.jobs);
+  const [first, retry] = attempts;
+  const prerequisites = ['guard', 'regression-gate', 'build'];
+  for (const jobs of attempts) {
+    const expected = { 'release-inventory': 'failure', npm: 'skipped', release: 'skipped', 'publication-gate': 'failure' };
+    assert(Object.entries(expected).every(([name, conclusion]) => jobs.some(job => job.name === name && job.conclusion === conclusion)),
+      'Original publication did not stop at inventory before both writes');
+  }
+  for (const name of prerequisites) {
+    const original = first.find(job => job.name === name);
+    const inherited = retry.find(job => job.name === name);
+    assert(original?.conclusion === 'success' && (!inherited || inherited.conclusion === 'success' &&
+      inherited.started_at === original.started_at && inherited.completed_at === original.completed_at &&
+      inherited.runner_id === original.runner_id), 'Original successful prerequisite was not reused');
+  }
+  const build = first.find(job => job.name === 'build');
+  assert(build.id === scope.buildJob && first.some(job => job.id === scope.guardJob && job.name === 'guard') &&
+    first.some(job => job.id === scope.gateJob && job.name === 'regression-gate'), 'Original frozen build, guard or gate identity changed');
+  const receipts = receiptLines(await readLog(scope.guardJob)).filter(line => line.startsWith('Verified Bridge guarded release v1 '));
+  assert(receipts.length === 1 && receipts[0] ===
+    'Verified Bridge guarded release v1 ' + [scope.runId, scope.commit, scope.tagObject, scope.version].join(':'),
+  'Original guarded tag receipt differs');
+  const writes = await assessPublicationWrites(attempts, scope, readLog);
+  assert([writes.npm, writes.create, writes.publish].every(state => state === 'unexecuted'),
+    'Original release has an observed or unresolved write');
+  const listing = await read(base + '/artifacts?name=verified-release&per_page=100');
+  const artifact = await read('/actions/artifacts/' + scope.artifactId);
+  const source = artifact.workflow_run;
+  assert(listing.total_count === 1 && listing.artifacts?.length === 1 && listing.artifacts[0].id === scope.artifactId &&
+    listing.artifacts[0].digest === scope.archiveDigest && artifact.id === scope.artifactId && artifact.name === 'verified-release' &&
+    artifact.digest === scope.archiveDigest && artifact.expired === false && Date.parse(artifact.expires_at) > Date.now() &&
+    positiveId(artifact.size_in_bytes) && artifact.size_in_bytes <= 64 * 1024 * 1024 &&
+    source?.id === run.id && source.repository_id === repositoryId && source.head_repository_id === repositoryId &&
+    source.head_branch === scope.tag && source.head_sha === scope.commit &&
+    Date.parse(artifact.created_at) >= Date.parse(build.started_at) &&
+    Date.parse(artifact.created_at) <= Date.parse(build.completed_at), 'Original frozen artifact changed');
+  const ref = await read('/git/ref/tags/' + scope.tag);
+  const tag = await read('/git/tags/' + scope.tagObject);
+  assert(ref.ref === 'refs/tags/' + scope.tag && ref.object?.type === 'tag' && ref.object.sha === scope.tagObject &&
+    tag.sha === scope.tagObject && tag.tag === scope.tag && tag.object?.type === 'commit' && tag.object.sha === scope.commit,
+  'Original frozen release tag changed');
+  const latest = await read(base);
+  assert(matches(latest) && latest.run_attempt === scope.attempt, 'Original run changed during recovery verification');
+  return { artifact, workflow, repositoryId };
+}
+
+export async function verifyFrozenRecoveryExecution(scope, read, origin, active = true) {
+  const { runId, commit, tagObject, version, artifactId, freezeDigest, workflowCommit } = scope;
+  assert(positiveId(Number(runId)) && shaPattern.test(workflowCommit) && workflowCommit !== frozenRecovery.commit &&
+    commit === frozenRecovery.commit && tagObject === frozenRecovery.tagObject && version === frozenRecovery.version &&
+    String(artifactId) === String(frozenRecovery.artifactId) && freezeDigest === frozenRecovery.freezeDigest,
+  'Invalid frozen recovery execution binding');
+  const route = '/actions/workflows/publish.yml/runs?event=workflow_dispatch&branch=main&per_page=100';
+  const history = await read(route);
+  assert(Array.isArray(history.workflow_runs) && history.total_count === history.workflow_runs.length &&
+    history.total_count <= 100 && history.workflow_runs.every(run => typeof run.display_title === 'string'),
+  'Incomplete frozen recovery dispatch history');
+  const matches = history.workflow_runs.filter(run => run.display_title === frozenRecovery.title);
+  const run = await read('/actions/runs/' + runId);
+  const sameRepo = repo => repo?.id === origin.repositoryId && repo.full_name === repository;
+  assert(matches.length === 1 && matches[0].id === Number(runId) && run.id === Number(runId) &&
+    run.display_title === frozenRecovery.title && run.workflow_id === origin.workflow.id &&
+    run.event === 'workflow_dispatch' && run.head_branch === 'main' && run.path === '.github/workflows/publish.yml' &&
+    run.head_sha === workflowCommit && run.run_attempt === 1 && sameRepo(run.repository) && sameRepo(run.head_repository) &&
+    run.actor?.type === 'User' && positiveId(run.actor.id) && run.triggering_actor?.id === run.actor.id &&
+    (active ? run.status === 'in_progress' : run.status === 'completed' && conclusions.has(run.conclusion)),
+  'Frozen recovery dispatch is duplicated, retried or unverified');
+  if (active) {
+    const main = await read('/git/ref/heads/main');
+    assert(main.ref === 'refs/heads/main' && main.object?.type === 'commit' && main.object.sha === workflowCommit,
+      'Recovery controller is no longer the remote main');
+    assert(typeof run.actor.login === 'string' && /^[A-Za-z0-9-]+$/u.test(run.actor.login), 'Invalid recovery maintainer identity');
+    const permission = await read('/collaborators/' + run.actor.login + '/permission');
+    assert(permission.user?.id === run.actor.id && ['admin', 'maintain'].includes(permission.role_name),
+      'Frozen recovery requires repository maintenance authority');
+  }
+  return run;
+}
 const verifyPath = '.github/workflows/verify.yml';
 const recordPath = /^(?:\/actions\/runs\/\d+\/attempts\/\d+(?:\/jobs\?per_page=20&page=[1-5])?|\/check-runs\/\d+(?:\/annotations\?per_page=100)?)$/u;
 const retryRecordPath = /^(\/actions\/runs\/\d+\/jobs\?filter=all&per_page=100)#attempt-([1-9]|10)$/u;
@@ -903,7 +1038,15 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
         return response.json();
     };
     const [mode, checkpoint, argument, previousPage] = process.argv.slice(2);
-    if (mode === 'release-inventory') {
+    if (mode === 'job-log') {
+      const bytes = await readHostedJobLog(argument, token);
+      await writeFile(checkpoint, bytes, { flag: 'wx', mode: 0o600 });
+    } else if (mode === 'frozen-origin') {
+      const origin = await verifyFrozenRecoveryOrigin(read, async id => (await readHostedJobLog(id, token)).toString('utf8'));
+      assert(process.env.GITHUB_EVENT_NAME === 'workflow_dispatch' && process.env.GITHUB_REF === 'refs/heads/main' &&
+        process.env.GITHUB_RUN_ATTEMPT === '1', 'Frozen recovery is only available on the first trusted main dispatch');
+      await verifyFrozenRecoveryExecution({ ...scope, tagObject: process.env.TAG_OBJECT, workflowCommit: process.env.GITHUB_SHA }, read, origin);
+    } else if (mode === 'release-inventory') {
       console.log(JSON.stringify(observedReleasePages(await readFile(checkpoint, 'utf8'), 'v' + VERSION)));
     } else if (mode === 'release-inventory-page') {
       console.log(JSON.stringify(await inspectReleaseInventoryPage(await readFile(checkpoint),

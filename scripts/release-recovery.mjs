@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { parseLocalGitHubResponse, receiptLines } from './release-evidence.mjs';
+import { parseLocalGitHubResponse, readHostedJobLog, receiptLines } from './release-evidence.mjs';
 
 // This recovery applies only to the first, unpublished v1.2.9 tag attempt.
 export const releaseRecovery = Object.freeze({
@@ -72,8 +72,9 @@ export async function localGitHubRead(resource) {
   return parseLocalGitHubResponse(bytes);
 }
 
-export function readReleaseJobLog(id) {
+export function readReleaseJobLog(id, token) {
   assert(positiveId(id), 'Invalid original publication job ID');
+  if (token !== undefined) return readHostedJobLog(id, token).then(bytes => bytes.toString('utf8'));
   return execFileSync('gh', ['api', '--method', 'GET', 'repos/devcodex-labs/codex-bridge/actions/jobs/' + id + '/logs'], {
     timeout: 25_000, maxBuffer: 8 * 1024 * 1024, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe']
   });
