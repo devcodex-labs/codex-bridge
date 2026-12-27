@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { checkHostedRunner, platforms, releaseEvidence } from '../scripts/release-regression.mjs';
-import { releaseRecovery, releaseWaiver } from '../scripts/release-recovery.mjs';
+import { readWaiverAnnotation, releaseRecovery, releaseWaiver, waiverAnnotation, waiverScope } from '../scripts/release-recovery.mjs';
+import { confirmRegressionCheckpoint, regressionRecord, verifyRegressionSnapshot } from '../scripts/release-evidence.mjs';
 
 const repo = { id: 29, full_name: 'devcodex-labs/codex-bridge' };
 const root = '/repos/' + repo.full_name;
@@ -50,7 +51,8 @@ function publicationJobs(source, selection, options) {
   ...selection.map(platform => platformJob(source, platform, options))];
 }
 
-function fixture({ main = [run(mainSpec)], publication = [run(publishSpec)], jobs = new Map(), change, ...overrides } = {}) {
+function fixture({ main = [run(mainSpec)], publication = [run(publishSpec)], jobs = new Map(), change, authorizationBinding,
+  ...overrides } = {}) {
   const saved = new Map();
   for (const item of [...main, ...publication]) saved.set(item.id + ':' + item.run_attempt, item);
   const active = overrides.scope ?? scope;
@@ -65,18 +67,39 @@ function fixture({ main = [run(mainSpec)], publication = [run(publishSpec)], job
     const path = url.pathname.slice(root.length);
     assert(url.pathname.startsWith(root + '/'));
     let body, key, entries;
+    if (path.startsWith('/check-runs/')) {
+      const response = change?.({ url, path });
+      assert(response, 'unexpected check evidence request: ' + path);
+      return response;
+    }
     if (path === '/actions/workflows/verify.yml') body = mainSpec;
     else if (path === '/actions/workflows/publish.yml') body = publishSpec;
     else if (path === '/actions/workflows/1/runs' || path === '/actions/workflows/2/runs') {
       const isMain = path.includes('/1/');
       if (isMain) filteredMainReads++;
       assert.equal(url.searchParams.get('branch'), isMain ? 'main' : active.ref.slice('refs/tags/'.length));
-      assert.equal(url.searchParams.get('head_sha'), active.commit);
+      assert.equal(url.searchParams.get('head_sha'), isMain ? active.commit : null);
       assert.equal(url.searchParams.get('event'), 'push');
       key = 'workflow_runs';
       entries = summaries(isMain ? main : publication);
     } else if (path === '/actions/runs/' + releaseRecovery.runId + '/artifacts' || path === '/actions/runs/700/artifacts') {
       body = { total_count: 0, artifacts: [] };
+    } else if (path === '/actions/workflows/authorize-release-waiver.yml') {
+      body = { id: 3, path: '.github/workflows/authorize-release-waiver.yml', state: 'active' };
+    } else if (path === '/actions/workflows/3/runs') {
+      key = 'workflow_runs';
+      entries = authorizationBinding ? [authorizationBinding] : [];
+    } else if (path === '/actions/runs/777/attempts/1/jobs') {
+      key = 'jobs';
+      entries = [{ id: 778, name: 'Authorize Apple Silicon waiver', run_id: 777, run_attempt: 1,
+        head_sha: active.commit, status: 'completed', conclusion: 'success', runner_id: 55, runner_group_name: 'GitHub Actions',
+        steps: [{ name: 'Verify exact release authorization', status: 'completed', conclusion: 'success' }] }];
+    } else if (/^\/actions\/runs\/\d+\/jobs$/u.test(path)) {
+      const id = Number(path.split('/')[3]);
+      assert.equal(url.searchParams.get('filter'), 'all');
+      const rows = [...saved.values()].filter(item => item.id === id).flatMap(item =>
+        jobs.get(item.id + ':' + item.run_attempt) ?? platforms.map(platform => platformJob(item, platform)));
+      body = { total_count: rows.length, jobs: rows };
     } else {
       const [, id, attempt, list] = /^\/actions\/runs\/(\d+)\/attempts\/(\d+)(\/jobs)?$/u.exec(path) ?? [];
       body = saved.get(id + ':' + attempt);
@@ -117,6 +140,42 @@ test('same-candidate main push evidence covers the four platforms with no supple
   await assert.rejects(check({ planned: [], verifyResult: 'success' }), /Supplemental/);
 });
 
+test('a previous publishing run for the same version on another commit blocks before release', async () => {
+  const previous = run(publishSpec, { id: 301, head_sha: 'b'.repeat(40), status: 'completed', conclusion: 'failure' });
+  await assert.rejects(fixture({ publication: [previous] })({ preflight: true }), /publication history for a different candidate/);
+  await assert.rejects(fixture({ publication: [previous, run(publishSpec)] })(), /publication history for a different candidate/);
+});
+
+test('a fresh complete matrix can restore a cancelled run without making the cancellation waiver evidence', async () => {
+  const first = run(mainSpec, { conclusion: 'cancelled', updated_at: date(11) });
+  const second = run(mainSpec, { run_attempt: 2 });
+  const previous = platforms.map(platform => platformJob(first, platform, { conclusion: 'cancelled' }));
+  const check = (runs, newer = []) => fixture({ main: runs, publication: [],
+    jobs: new Map([['100:1', previous], ['100:2', newer]]) })({ preflight: true });
+  const cancelled = await check([first]);
+  assert.equal(cancelled.action, 'blocked');
+  assert.equal(cancelled.infrastructure, undefined);
+  const allPassed = platforms.map(platform => platformJob(second, platform, { at: 20 }));
+  const restored = await check([first, second], allPassed);
+  assert.equal(restored.action, 'tag');
+  assert.deepEqual(restored.results.map(result => result.decision.attempt), [2, 2, 2, 2]);
+  await assert.rejects(check([first, second], allPassed.slice(1)), /Partial retry lacks inherited passing/);
+  const originalPasses = platforms.slice(0, -1).map(platform => platformJob(first, platform));
+  const partial = await fixture({ main: [first, second], publication: [],
+    jobs: new Map([['100:1', [...originalPasses, previous.at(-1)]], ['100:2', [allPassed.at(-1)]]]) })({ preflight: true });
+  assert.equal(partial.action, 'tag');
+  assert.deepEqual(partial.results.map(result => result.decision.attempt), [1, 1, 1, 2]);
+  const cancelledRetry = { ...second, conclusion: 'cancelled', updated_at: date(21) };
+  const third = run(mainSpec, { run_attempt: 3 });
+  const restoredAfterRetry = await fixture({ main: [first, cancelledRetry, third], publication: [], jobs: new Map([
+    ['100:1', [...originalPasses, previous.at(-1)]],
+    ['100:2', [platformJob(cancelledRetry, platforms.at(-1), { at: 20, conclusion: 'cancelled' })]],
+    ['100:3', [platformJob(third, platforms.at(-1), { at: 30 })]]
+  ]) })({ preflight: true });
+  assert.equal(restoredAfterRetry.action, 'tag');
+  assert.deepEqual(restoredAfterRetry.results.map(result => result.decision.attempt), [1, 1, 1, 3]);
+});
+
 test('pinned recovery reuses verified main evidence only after the original run proves no publication', async () => {
   const recoveryScope = { ...scope, runId: releaseRecovery.runId, ref: releaseRecovery.ref, commit: releaseRecovery.commit };
   const stable = run(mainSpec, { id: releaseRecovery.regressionRunId, head_sha: recoveryScope.commit });
@@ -152,7 +211,7 @@ test('v1.2.10 alone can waive the two pinned cancellations before any test step'
     head_sha: frozen.commit, run_attempt, conclusion: 'failure' }));
   const getJobs = (row, bad) => platforms.map(platform => {
     const arm = platform === releaseWaiver.platform;
-    const job = platformJob(row, platform, { conclusion: arm ? 'cancelled' : 'success' });
+    const job = platformJob(row, platform, { conclusion: arm ? 'cancelled' : 'success', at: row.run_attempt * 10 });
     const id = arm ? releaseWaiver.cancelledJobs[row.run_attempt - 1] : job.id;
     return bad({ ...job, id, check_run_url: 'https://api.github.com' + root + '/check-runs/' + id }, platform);
   });
@@ -209,6 +268,81 @@ test('a cancelled runner leaves only its platform to supplement with real releas
   }
 });
 
+test('candidate preflight replays #262 and merges a selective Apple Silicon retry by attempt', async () => {
+  const arm = 'macos-15';
+  const first = run(mainSpec, { conclusion: 'failure' });
+  const second = run(mainSpec, { conclusion: 'success', run_attempt: 2 });
+  const unavailable = source => ({ ...platformJob(source, arm, { conclusion: 'cancelled', at: source.run_attempt * 10 }),
+    runner_name: '', runner_group_id: 0 });
+  const jobs = new Map([['100:1', platforms.map(platform => platform === arm
+    ? unavailable(first) : platformJob(first, platform))]]);
+  const annotation = { annotation_level: 'failure', path: '.github',
+    message: 'The job was not acquired by Runner of type hosted even after multiple attempts' };
+  const checks = ({ url }) => {
+    const match = /\/check-runs\/(\d+)(\/annotations)?$/u.exec(url.pathname);
+    if (!match) return;
+    return Response.json(match[2] ? [annotation] : { id: Number(match[1]), head_sha: scope.commit,
+      check_suite: { id: first.check_suite_id }, app: { slug: 'github-actions' }, status: 'completed',
+      conclusion: 'cancelled', output: { annotations_count: 1 } });
+  };
+  const preflight = (attempts, overrides = {}) => fixture({ main: attempts, publication: [], jobs, change: checks, ...overrides })({ preflight: true });
+  const before = await preflight([first]);
+  assert.equal(before.action, 'retry-job');
+  assert.deepEqual(before.infrastructure, { run: first.id, attempts: [1], jobs: [unavailable(first).id] });
+  await assert.rejects(fixture({ main: [first], jobs, change: checks })({ strict: true }), /retry only the original main job/);
+  const earlierPass = run(mainSpec, { id: 99 });
+  assert.equal((await preflight([earlierPass, first])).action, 'retry-job');
+  await assert.rejects(fixture({ main: [earlierPass, first], jobs, change: checks })({ strict: true }),
+    /retry only the original main job/);
+
+  jobs.set('100:2', [platformJob(second, arm, { at: 20 })]);
+  const passed = await preflight([first, second]);
+  assert.equal(passed.action, 'tag');
+  assert.deepEqual(passed.results.map(result => result.decision.attempt), [1, 1, 1, 2]);
+
+  second.conclusion = 'failure';
+  jobs.set('100:2', [unavailable(second)]);
+  const twice = await preflight([first, second]);
+  assert.equal(twice.action, 'authorization-required');
+  assert.deepEqual(twice.infrastructure.attempts, [1, 2]);
+  const marker = waiverAnnotation(scope.ref, scope.commit, first.id, twice.infrastructure.jobs, 777);
+  const authorized = readWaiverAnnotation('Release\n\n' + marker + '\n', scope.ref, scope.commit);
+  const binding = { ...run(mainSpec), id: 777, workflow_id: 3, path: '.github/workflows/authorize-release-waiver.yml',
+    event: 'workflow_dispatch', created_at: date(21),
+    display_title: 'Authorize Apple Silicon waiver ' + waiverScope(scope.ref, scope.commit, first.id, twice.infrastructure.jobs) };
+  const gate = (options, authorizationBinding = binding) => fixture({ main: [first, second], jobs, change: checks, authorizationBinding })({
+    planned: [], verifyResult: 'skipped', authorization: authorized, ...options
+  });
+  assert.equal((await gate()).waiver.state, 'not tested');
+  await assert.rejects(gate({}, null), /one independent authorization/);
+  await assert.rejects(gate({}, { ...binding, created_at: date(19) }), /does not match/);
+  await assert.rejects(gate({ authorization: { ...authorized, authorizationRun: 778 } }), /does not match/);
+  await assert.rejects(fixture({ main: [first, second], jobs, authorizationBinding: binding, change: context =>
+    context.path === '/actions/workflows/3/runs' ? Response.json({ total_count: 2, workflow_runs: [binding, { ...binding, id: 779 }] }) :
+      checks(context) })({ authorization: authorized }), /one independent authorization/);
+  await assert.rejects(gate({ authorization: { ...authorized, jobs: [1, 2] } }), /exact two/);
+  await assert.rejects(gate({ authorization: { ...authorized, commit: 'b'.repeat(40) } }), /scope mismatch/);
+  assert.throws(() => readWaiverAnnotation(marker, 'refs/tags/v1.4.0', scope.commit), /does not match/);
+  assert.throws(() => readWaiverAnnotation(marker + '\n' + marker, scope.ref, scope.commit), /repeated/);
+  for (const change of [
+    ({ url }) => url.pathname.endsWith('/annotations') ? Response.json([{ ...annotation, message: 'Cancelled by operator' }]) : checks({ url }),
+    ({ url }) => url.pathname.endsWith('/annotations') ? Response.json([]) : checks({ url }),
+    ({ url }) => url.pathname.endsWith('/annotations') ? new Response(null, { status: 503 }) : checks({ url })
+  ]) {
+    await assert.rejects(fixture({ main: [first, second], jobs, change })({ authorization: authorized }), /exact two|annotations|query failed/);
+  }
+  jobs.set('100:2', [platformJob(second, arm, { conclusion: 'failure', testFailed: true, at: 20 })]);
+  assert.equal((await preflight([first, second])).action, 'blocked');
+  await assert.rejects(gate(), /exact two/);
+  jobs.set('100:2', [platformJob(second, arm, { started: 8, at: 20 })]);
+  await assert.rejects(preflight([first, second]), /overlaps/);
+  jobs.set('100:2', [platformJob(second, arm, { at: 20 })]);
+  await assert.rejects(preflight([first, second]), /no corresponding or inherited failed job/);
+  jobs.set('100:2', [unavailable(second), platformJob(second, 'windows-latest', { at: 20 })]);
+  assert.equal((await preflight([first, second])).action, 'blocked');
+  await assert.rejects(gate(), /exact two/);
+});
+
 test('absent main evidence requires all four actual jobs and cannot pass via an empty or partial selection', async () => {
   const current = run(publishSpec);
   const check = fixture({ main: [], jobs: new Map([['300:1', publicationJobs(current, platforms)]]) });
@@ -221,6 +355,187 @@ test('absent main evidence requires all four actual jobs and cannot pass via an 
   }
   const partial = fixture({ main: [], jobs: new Map([['300:1', publicationJobs(current, platforms.slice(1))]]) });
   await assert.rejects(partial({ planned: platforms, verifyResult: 'success' }), /Supplemental/);
+});
+
+test('a release supplemental retry inherits its original guard and unaffected platform results', async () => {
+  const first = run(publishSpec, { status: 'completed', conclusion: 'failure' });
+  const second = run(publishSpec, { run_attempt: 2 });
+  const arm = platforms.at(-1);
+  const initial = publicationJobs(first, platforms.slice(0, -1)).concat(platformJob(first, arm, { conclusion: 'cancelled' }));
+  const replacement = platformJob(second, arm, { at: 20 });
+  const check = (rows = initial, change) => fixture({ main: [], publication: [first, second], scope: { ...scope, attempt: 2 },
+    jobs: new Map([['300:1', rows], ['300:2', [replacement]]]), change });
+  const gate = { planned: platforms, verifyResult: 'success', strict: true };
+  const records = new Map();
+  const result = await check()({ ...gate, records });
+  assert.deepEqual(result.results.map(item => item.decision.attempt), [1, 1, 1, 2]);
+  assert(records.has('/actions/runs/300/jobs?filter=all&per_page=100#attempt-1'));
+  assert(records.has('/actions/runs/300/jobs?filter=all&per_page=100#attempt-2'));
+  await assert.rejects(check(initial.filter(job => job.name !== 'guard'))(gate), /original guard/);
+  await assert.rejects(check(initial, ({ path, body }) => {
+    if (path !== '/actions/runs/300/jobs') return;
+    const jobs = body.jobs.filter(job => job.name !== 'guard');
+    return Response.json({ total_count: jobs.length, jobs });
+  })(gate), /Targeted retry omitted/);
+  const earlierPasses = publicationJobs(first, platforms);
+  const laterFailure = platformJob(second, arm, { conclusion: 'failure', testFailed: true, at: 20 });
+  const omitted = fixture({ main: [], publication: [first, second], scope: { ...scope, attempt: 2 },
+    jobs: new Map([['300:1', earlierPasses], ['300:2', [laterFailure]]]),
+    change: ({ path }) => path === '/actions/runs/300/attempts/2/jobs' ? Response.json({ total_count: 0, jobs: [] }) : undefined });
+  await assert.rejects(omitted(gate), /Targeted retry omitted/);
+});
+
+test('a partial retry can inherit a genuine failure but a later exact pass must clear it', async () => {
+  const [ubuntu, windows] = platforms;
+  const first = run(mainSpec, { conclusion: 'failure' });
+  const second = run(mainSpec, { run_attempt: 2, conclusion: 'failure' });
+  const last = run(mainSpec, { run_attempt: 3, conclusion: 'success' });
+  const jobs = new Map([
+    ['100:1', platforms.map(platform => platformJob(first, platform, [ubuntu, windows].includes(platform)
+      ? { conclusion: 'failure', testFailed: true } : {}))],
+    ['100:2', [platformJob(second, windows, { at: 20 })]],
+    ['100:3', [platformJob(last, ubuntu, { at: 30 })]]
+  ]);
+  const partial = await fixture({ main: [first, second], publication: [], jobs })({ preflight: true });
+  assert.equal(partial.action, 'blocked');
+  assert.deepEqual(partial.missing, [ubuntu]);
+  const complete = await fixture({ main: [first, second, last], publication: [], jobs })({ preflight: true });
+  assert.equal(complete.action, 'tag');
+  assert.deepEqual(complete.results.map(result => result.decision.attempt), [3, 2, 1, 1]);
+  await assert.rejects(fixture({ main: [first, second], publication: [], jobs, change: ({ path, body }) => {
+    if (path !== '/actions/runs/100/jobs') return;
+    const hidden = platformJob(second, ubuntu, { conclusion: 'failure', testFailed: true, at: 20 });
+    return Response.json({ total_count: body.jobs.length + 1, jobs: [...body.jobs, hidden] });
+  } })({ preflight: true }), /omitted, replaced or disagrees/);
+  await assert.rejects(fixture({ main: [first, second], publication: [], jobs, change: ({ path, body }) => {
+    if (path !== '/actions/runs/100/jobs') return;
+    return Response.json({ ...body, jobs: body.jobs.map(job => job.run_attempt === 2 ? { ...job, conclusion: 'failure' } : job) });
+  } })({ preflight: true }), /omitted, replaced or disagrees/);
+  await assert.rejects(fixture({ main: [first, second], publication: [], jobs, change: ({ path, body }) => {
+    if (path !== '/actions/runs/100/jobs') return;
+    const remaining = body.jobs.filter(job => job.run_attempt !== 1 || !job.name.includes('macos-15-intel'));
+    return Response.json({ total_count: remaining.length, jobs: remaining });
+  } })({ preflight: true }), /omitted, replaced or disagrees/);
+});
+
+test('first hosted allocation failure on Windows selects only its original job and never grants a waiver', async () => {
+  const first = run(mainSpec, { conclusion: 'failure' });
+  const second = run(mainSpec, { conclusion: 'failure', run_attempt: 2 });
+  const unavailable = source => ({ ...platformJob(source, 'windows-latest', { conclusion: 'cancelled', at: 10 * source.run_attempt }),
+    runner_name: '', runner_group_id: 0 });
+  const jobs = new Map([
+    ['100:1', platforms.map(platform => platform === 'windows-latest' ? unavailable(first) : platformJob(first, platform))],
+    ['100:2', [unavailable(second)]]
+  ]);
+  const change = ({ url }) => {
+    const check = /\/check-runs\/(\d+)(\/annotations)?$/u.exec(url.pathname);
+    if (!check) return;
+    if (check[2]) return Response.json([{ annotation_level: 'failure', path: '.github',
+      message: 'The job was not acquired by Runner of type hosted even after multiple attempts' }]);
+    return Response.json({ id: Number(check[1]), head_sha: scope.commit, check_suite: { id: first.check_suite_id },
+      app: { slug: 'github-actions' }, status: 'completed', conclusion: 'cancelled', output: { annotations_count: 1 } });
+  };
+  const preflight = attempts => fixture({ main: attempts, publication: [], jobs, change })({ preflight: true });
+  const initial = await preflight([first]);
+  assert.equal(initial.action, 'retry-job');
+  assert.deepEqual(initial.infrastructure, { run: first.id, attempts: [1], jobs: [unavailable(first).id] });
+  assert.equal((await preflight([first, second])).action, 'blocked');
+});
+
+test('a renewed full regression reuses the same frozen artifact without accepting a pending or waived attempt', async () => {
+  const first = run(mainSpec);
+  const second = run(mainSpec, { run_attempt: 2 });
+  const original = { total_count: 4, jobs: platforms.map(platform => platformJob(first, platform)) };
+  const retry = { total_count: 1, jobs: [platformJob(second, 'macos-15', { at: 20 })] };
+  const path = '/actions/runs/100/attempts/1/jobs?per_page=20&page=1';
+  const snapshot = { runId: String(scope.runId), commit: scope.commit, ref: scope.ref, repositoryId: repo.id,
+    main: [[100, 1, 'completed', 'success']], records: [[path, regressionRecord(path, original)]] };
+  const originalArtifact = { version: tag.slice(1), commit: scope.commit, runId: scope.runId, artifactId: 333,
+    freezeDigest: 'b'.repeat(64) };
+  const read = (latest = second, newest = retry) => async route => {
+    if (route.startsWith('/actions/workflows/verify.yml/runs?')) return { total_count: 1, workflow_runs: [latest] };
+    if (route === '/actions/workflows/verify.yml') return mainSpec;
+    if (route === '/actions/runs/100/attempts/1') return first;
+    if (route === '/actions/runs/100/attempts/2') return latest;
+    if (route === path) return original;
+    if (route === '/actions/runs/100/attempts/2/jobs?per_page=20&page=1') return newest;
+    if (route === '/actions/runs/100/jobs?filter=all&per_page=100') return { total_count: original.jobs.length + newest.jobs.length,
+      jobs: [...original.jobs, ...newest.jobs] };
+    assert.fail('unexpected recovery read: ' + route);
+  };
+  let checkpoint;
+  const renewed = await verifyRegressionSnapshot(snapshot, originalArtifact, read(), value => { checkpoint = value; });
+  assert.equal(renewed.artifactId, '333');
+  assert.equal(renewed.freezeDigest, originalArtifact.freezeDigest);
+  assert.deepEqual(renewed.jobs.map(job => job[2]), [1, 1, 1, 2]);
+  assert.ok(checkpoint.renewedRecords.some(([key]) => key.endsWith('#attempt-1')));
+  assert.ok(checkpoint.renewedRecords.some(([key]) => key.endsWith('#attempt-2')));
+  const all = '/actions/runs/100/jobs?filter=all&per_page=100';
+  let canonicalReads = 0;
+  const readCheckpoint = read();
+  await confirmRegressionCheckpoint(checkpoint, originalArtifact, route => {
+    if (route === all) canonicalReads++;
+    return readCheckpoint(route);
+  });
+  assert.equal(canonicalReads, 1);
+  await assert.rejects(confirmRegressionCheckpoint(checkpoint, originalArtifact, route => route === all ?
+    { total_count: 5, jobs: [...original.jobs, { ...retry.jobs[0], conclusion: 'failure' }] } : read()(route)),
+  /job or runner annotation changed/);
+  await assert.rejects(confirmRegressionCheckpoint(checkpoint, originalArtifact, route => route === all ?
+    { total_count: 4, jobs: [...original.jobs.filter(job => !job.name.includes('windows')), ...retry.jobs] } : read()(route)),
+  /job or runner annotation changed/);
+  await assert.rejects(confirmRegressionCheckpoint(checkpoint, originalArtifact, route =>
+    route === '/actions/runs/100/attempts/2' ? { ...second, conclusion: 'cancelled' } : read()(route)),
+  /job or runner annotation changed/);
+  await assert.rejects(confirmRegressionCheckpoint(checkpoint, originalArtifact, route =>
+    route === path ? { total_count: 3, jobs: original.jobs.slice(1) } : read()(route)),
+  /job or runner annotation changed/);
+  const beforeBuild = { version: tag.slice(1), commit: scope.commit, runId: scope.runId, beforeBuild: true };
+  assert.equal((await verifyRegressionSnapshot(snapshot, beforeBuild, read())).beforeBuild, true);
+  await assert.rejects(verifyRegressionSnapshot(snapshot, { ...beforeBuild, beforeBuild: false }, read()), /changed after the gate/);
+  await assert.rejects(verifyRegressionSnapshot(snapshot, originalArtifact, read({ ...second, status: 'queued', conclusion: null })),
+    /still running/);
+  await assert.rejects(verifyRegressionSnapshot({ ...snapshot, noRenewal: true }, originalArtifact, read()), /changed after the gate/);
+  await assert.rejects(verifyRegressionSnapshot(snapshot, originalArtifact, read(second, { total_count: 0, jobs: [] })),
+    /matrix|incomplete/i);
+  const retryRecord = all + '#attempt-2';
+  const originalRows = { total_count: 5, jobs: [...original.jobs, ...retry.jobs] };
+  const snapped = { ...snapshot, main: [[100, 2, 'completed', 'success']],
+    records: [...snapshot.records, [retryRecord, regressionRecord(retryRecord, originalRows)]] };
+  assert.equal(await verifyRegressionSnapshot(snapped, originalArtifact, read()), null);
+  await assert.rejects(verifyRegressionSnapshot(snapped, originalArtifact, route => route === all ?
+    { ...originalRows, jobs: [...original.jobs, { ...retry.jobs[0], conclusion: 'failure' }] } : read()(route)),
+  /job or runner annotation changed/);
+});
+
+test('renewal retains a verified supplemental pass until a later failure invalidates it', async () => {
+  const first = run(mainSpec, { conclusion: 'failure' });
+  const second = run(mainSpec, { run_attempt: 2, conclusion: 'failure' });
+  const pastPublication = run(publishSpec, { status: 'completed', conclusion: 'failure' });
+  const mainJobs = { total_count: 4, jobs: platforms.map(platform => platformJob(first, platform,
+    platform === 'windows-latest' ? { conclusion: 'failure', testFailed: true } : {})) };
+  const supplemental = { total_count: 2, jobs: publicationJobs(pastPublication, ['windows-latest'], { at: 20 }) };
+  const attempt = '/actions/runs/300/attempts/1', jobPath = attempt + '/jobs?per_page=20&page=1';
+  const snapshot = { runId: String(scope.runId), commit: scope.commit, ref: scope.ref, repositoryId: repo.id,
+    main: [[100, 1, 'completed', 'failure']],
+    records: [[attempt, regressionRecord(attempt, pastPublication)], [jobPath, regressionRecord(jobPath, supplemental)]] };
+  const binding = { version: tag.slice(1), commit: scope.commit, runId: scope.runId, artifactId: 333, freezeDigest: 'b'.repeat(64) };
+  const read = later => async route => {
+    if (route.startsWith('/actions/workflows/verify.yml/runs?')) return { total_count: 1, workflow_runs: [second] };
+    if (route === '/actions/workflows/verify.yml') return mainSpec;
+    if (route === '/actions/runs/100/attempts/1') return first;
+    if (route === '/actions/runs/100/attempts/2') return second;
+    if (route === '/actions/runs/100/attempts/1/jobs?per_page=20&page=1') return mainJobs;
+    if (route === '/actions/runs/100/attempts/2/jobs?per_page=20&page=1') return { total_count: 1, jobs: [later] };
+    if (route === '/actions/runs/100/jobs?filter=all&per_page=100') return { total_count: 5, jobs: [...mainJobs.jobs, later] };
+    if (route === attempt) return pastPublication;
+    if (route === jobPath) return supplemental;
+    assert.fail('unexpected renewal route: ' + route);
+  };
+  const result = await verifyRegressionSnapshot(snapshot, binding, read(platformJob(second, 'macos-15', { at: 30 })));
+  assert.deepEqual(result.jobs[1], ['windows-latest', pastPublication.id, 1, supplemental.jobs[1].id]);
+  await assert.rejects(verifyRegressionSnapshot(snapshot, binding, read(platformJob(second, 'windows-latest',
+    { conclusion: 'failure', testFailed: true, at: 30 }))), /current genuine passes/);
 });
 
 test('a real later failure invalidates older and overlapping passes, even after a cancellation', async () => {
@@ -259,10 +574,11 @@ test('earlier publication attempts can supply real passes or invalidate old main
     ['300:2', publicationJobs(current, [intel], { at: 25 })]
   ]);
   const check = fixture({ main: [main], publication: [before, current], jobs, scope: { ...scope, attempt: 2 } });
-  const plan = await check();
+  const plan = await check({ strict: true });
   assert.deepEqual(plan.missing, [intel]);
   assert.equal(plan.results.at(-1).decision.attempt, 1);
-  assert.deepEqual((await check({ planned: [intel], verifyResult: 'success' })).missing, []);
+  await assert.rejects(check({ strict: true, planned: [], verifyResult: 'skipped' }), /Supplemental regression jobs/);
+  assert.deepEqual((await check({ strict: true, planned: [intel], verifyResult: 'success' })).missing, []);
 });
 
 test('failed steps matter even on cancelled jobs and a normal cancellation can preserve a valid pass', async () => {
@@ -349,6 +665,9 @@ test('failed, malformed, truncated, redirected and overlapping Actions pages fai
 test('workflow wiring preserves hosted architecture, the four-platform default and the build barrier', () => {
   const yaml = name => readFileSync(new URL('../.github/workflows/' + name + '.yml', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
   const verify = yaml('verify'), publish = yaml('publish');
+  const authorization = yaml('authorize-release-waiver');
+  assert.match(authorization, /workflow_dispatch:[\s\S]+refs\/heads\/main[\s\S]+release-regression\.mjs authorize/);
+  assert.doesNotMatch(authorization, /: write|npm publish|gh release/);
   assert.match(verify, /fail-fast: false/);
   assert.ok(verify.includes(JSON.stringify(platforms)));
   assert.doesNotMatch(verify, /1\.2\.7|continue-on-error/);
@@ -358,7 +677,7 @@ test('workflow wiring preserves hosted architecture, the four-platform default a
   assert.match(publish, /build:\n    needs: \[guard, regression-gate\]\n    if: [^\n]+\n    runs-on: windows-latest/);
   for (const job of ['regression-plan', 'regression-gate']) {
     const block = publish.split('\n  ' + job + ':\n')[1].split(/\n  [\w-]+:\n/u)[0];
-    assert.match(block, /permissions:\n      actions: read\n      contents: read/);
+    assert.match(block, /permissions:\n      actions: read\n      checks: read\n      contents: read/);
     assert.doesNotMatch(block, /: write|npm publish|gh release/);
   }
   for (const [index, [os, arch]] of [['linux', 'x64'], ['win32', 'x64'], ['darwin', 'x64'], ['darwin', 'arm64']].entries()) {

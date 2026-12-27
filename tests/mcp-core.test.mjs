@@ -91,7 +91,7 @@ function assertCollaborationGuidance(instructions) {
   assert.match(preview, /Read-only refresh\. No unknown replay\./);
   assert.match(preview, /One writer\./);
   assert.match(preview, /Every verified turn\/start success is async\. Do not wait\./);
-  assert.match(preview, /Pending proposal: adopt, decline or revise via controls or short text\. Pending choices only\./);
+  assert.match(preview, /Pending proposal: adopt\/decline\/revise controls; text fallback if unavailable\/unverified\. Pending choices only\./);
   assert.match(firstParagraph, /User sets flow\/order\/#?reviews\/(?:serial\/)?parallel\/stops\./);
   assert.match(firstParagraph, /(?:Match spec|Check) version\/candidate/);
   assert.match(firstParagraph, /input\/(?:code\/)?diff\./);
@@ -161,7 +161,7 @@ function assertAsyncDispatch(description, progressEnabled = false) {
   assert.match(description, /every executor in its input, including each simple, single-step or parallel assignment.*already on the target machine.*permitted local tools directly.*Unless explicitly authorized.*dispatch through Bridge, start another Thread or delegate to agents.*If local execution is unavailable, report it and stop/);
   if (progressEnabled) {
     assert.match(description, /Check acceptance, activity and pending requests\./);
-    assert.match(description, /End after one eligible card\. Request autoReport if allowed\. Show report results in final text\./);
+    assert.match(description, /End after one eligible card\. Request autoReport if allowed\. Show report results in final text\. Open the eligible card by default; no separate user card request\./);
   } else {
     assert.doesNotMatch(description, /codex_progress_card|Request autoReport/);
   }
@@ -217,7 +217,7 @@ function assertNoSyncWait(guidance) {
 
 function assertProgressReportGuidance(guidance) {
   assert.equal(guidance.match(/Before ending each reply,/g)?.length, 1);
-  assert.match(guidance, /check for decisions and blockers that need user action.*Offer controls as soon as that need arises.*failures needing user action.*safe check or recovery.*outcome is unknown.*only read-only checks/);
+  assert.match(guidance, /Before ending each reply, including first, follow-up and result replies, check pending actions, decisions and blockers needing user input\. Offer controls as soon as that need arises.*failures needing user action.*safe check or recovery.*outcome is unknown.*only read-only checks/);
   assert.match(guidance, /verified ongoing Turn needing async tracking.*read-only refresh for that Turn even without a pending decision.*Respect user preferences/);
   assert.match(guidance, /Reuse an accessible progress card without duplicate controls.*open one only under the existing card rules.*Only if no usable card is available.*scoped host refresh button.*unsupported or unverified.*explain the limit.*short text option/);
   assert.match(guidance, /successful open, app shell or report\.ref cannot prove the card is usable.*missing, unusable or unverified, or notice delivery is unknown.*task-specific read-only fallback in the visible reply from the start.*Check this Turn only.*Name the task when tracking several.*Never promise an automatic reply/);
@@ -362,12 +362,14 @@ test('official MCP HTTP discovery, auth, scoped tools and reconnect', async t =>
     assert.match(text, /host selects the device.*supported native model and effort parameters.*routing instructions out of the executor task/);
     assert.match(text, /role, scope and stopping point.*already on the target machine.*permitted local tools directly.*Unless explicitly authorized.*dispatch through Bridge, start another Thread or delegate to agents/);
     assert.match(text, /Independent readers never delegate.*authorized multi-Thread coordination by the host.*actual input, execution location, model, mode, tool actions and authority/);
-    assert.match(text, /Before ending any reply, including the first reply, follow-ups and result reports.*pending action, decision or blocker that needs user input.*awaiting only confirmation, acceptance of a recommendation or a request to continue qualifies even when presented as advice/);
+    assert.match(text, /Before ending each reply, including first, follow-up and result replies, check pending actions, decisions and blockers needing user input\./);
+    assert.match(text, /Apply the reply check\. A concrete step awaiting only confirmation, acceptance of a recommendation or a request to continue qualifies even when presented as advice/);
     assert.match(text, /Bind the submitted intent.*project and task or proposal.*confirmed version.*exact action, authorized scope and stop.*bare continue, defer or cancel/);
     assert.match(text, /original device, epoch, admission, Thread, Turn, receipt.*Never create tasks or invent IDs.*proposal-only decision grants no implementation rights/);
     assert.match(text, /resolve the original object first.*current intent, version, state and authorization.*Reject cancelled, superseded, expired or ambiguous choices.*Never apply an old choice to new work/);
     assert.match(text, /Continue authorized work without another prompt.*agreed limit/);
     assert.match(text, /When input is needed, give the facts first, then offer one set of working host controls at the end of that reply, before any required final progress card calls/);
+    assert.match(text, /For unresolved decisions apply the reply check: evidence first, exact targets, scope and consequences\./);
     assert.match(text, /specific button.*single choice for alternatives.*multi-select only for independent compatible actions.*adjustment, deferral or cancellation/);
     assert.match(text, /Require explicit submission for single and multiple choices.*only on selected options.*Clicking a single action button submits that action/);
     assert.match(text, /Only a separate host action may pair a read with a named, already authorized step on the same task.*stopping point.*Recheck scope, authority, state and receipts first.*Never infer continuation from refreshProgress/);
@@ -392,7 +394,7 @@ test('official MCP HTTP discovery, auth, scoped tools and reconnect', async t =>
     assert.match(text, /Verify the actual delta verbatim and recheck understanding.*handoffs cannot replace the initial text, authorization or acceptance/);
     assert.match(text, /user’s roles and effort.*current conversation.*without asking the user to distinguish Chat and Work/);
     assert.match(text, /ChatGPT reasoning alone leaves the device model, effort, Plan or Default mode and task binding unchanged.*Never resend/);
-    assert.match(text, /material open decision.*direct handling, plan and review, implement and verify, or custom/);
+    assert.match(text, /Offer workflow alternatives only for a material workflow decision: direct handling, plan and review, implement and verify, or custom\. Other pending decisions still need controls\./);
     assert.match(text, /Selection alone authorizes no writes, including commits\. Ordinary queries start no work/);
     assert.match(text, /review-only requests, do not implement.*review passed and implementation is authorized.*original Thread is idle.*mode "default"/);
     assert.match(text, /actual candidate diff or deliverable against the confirmed source.*required methods, prohibitions and acceptance criteria.*Reject material deviations even if functional checks pass.*does not expose review\/start/);
@@ -817,7 +819,7 @@ test('MCP progress resource opens and refreshes only through read-only tools', a
   assert.match(card.description, /explicit historical viewing.*tracked task autoReport and its reportCheck/);
   assert.match(card.description, /both device and admission checks.*Keep it fixed on refresh/);
   assert.match(card.description, /Check acceptance, activity and pending requests\. End after one eligible card\. Request autoReport if allowed\./);
-  assert.match(card.description, /An eligible automatic open needs no separate user card request\./);
+  assert.match(card.description, /Open the eligible card by default; no separate user card request\./);
   assert.match(receive.description, /Pass nextCursor unchanged as cursor on the same Connector, epoch, Thread and admission.*Read RPC receipts separately with codex_rpc_receipt/);
   assert.match(receive.description, /Never construct cursors or mix event cursors, progress cursor\/continuation pairs and native history positions/);
   assert.match(receive.description, /On rejection recheck scope.*Stop if changed or uncertain.*Recover read-only.*trusted original cursor.*omit cursor.*retained window.*gap and windowGap.*scoped native history.*Never redispatch/);
@@ -855,8 +857,8 @@ test('MCP progress resource opens and refreshes only through read-only tools', a
     assert.match(guidance, /host controls inline placement\. Verify rendering\. Do not force placement/);
     assert.doesNotMatch(guidance, /as the final content of that reply|rendering, placement or reuse/);
     assert.match(guidance, /Reuse a working card for the exact Turn.*copyable text request.*Check only the progress of this Turn.*Do not continue/);
-    assert.match(guidance, /zero automatic cards for a verified terminal result.*explicit historical card viewing/);
-    assert.match(guidance, /Consider an automatic open only on initial handling of a verified successful turn\/start or after verified resolution of a native blocker that prevented the first card for that same authorized Turn/);
+    assert.match(guidance, /separate native pending-request check\. Open zero automatic cards for a verified terminal result.*explicit historical card viewing/);
+    assert.match(guidance, /Open automatically only on initial handling of a verified successful turn\/start or after verified resolution of a native blocker that prevented the first card for that same authorized Turn/);
     assert.match(guidance, /require a still-running Turn, user permission and host support for cards, no blocking native interaction and no prior progress card for that scope.*Deduplicate by device, epoch, Thread, Turn, admission generation and card kind, adding requestHandle for native interactions/);
     assert.match(guidance, /one bounded codex_progress_read on the original Connector/);
     assert.match(guidance, /Require activeTurnVerified: true with ready inProgress status and an exact scope, device and admission match/);
@@ -1347,6 +1349,115 @@ async function mountProgress(t, initial, hostCapabilities = {}, hidden = false, 
   return host;
 }
 
+test('current progress cards recheck their original task after a long absence without a checkpoint', async t => {
+  const task = { projectId: 'fixture', taskKey: 'original-task', bindingRevision: 2 };
+  const origin = 'https://fixture.invalid';
+  const expected = { ...boundProgressScope, task, verifyTaskBinding: true };
+  const readArguments = host => JSON.parse(JSON.stringify(latestRequest(host).params.arguments));
+  for (const hours of [2, 3, 24, 168]) {
+    for (const status of ['inProgress', 'unknown', 'completed']) {
+      const oldPage = progressResult({ task, status });
+      const host = await mountProgress(t, oldPage, {}, false, origin, true, 0, true);
+      await respondToCard(host, oldPage);
+      host.setVisibility('hidden');
+      const before = host.sent.length;
+      host.advanceTime(hours * 3_600_000);
+      assert.equal(host.sent.length, before);
+      host.setVisibility('visible');
+      const checkpointRead = readArguments(host).continuation !== undefined;
+      if (checkpointRead) {
+        await respondToCard(host, { isError: true }, 'host generic failure');
+        host.advanceTime(1_000);
+        host.expireTimer(1_000, host.timerCount(1_000));
+      }
+      assert.equal(host.sent.length, before + 1 + Number(checkpointRead), `${hours}h, ${status}`);
+      assert.deepEqual(readArguments(host), expected, `${hours}h, ${status}`);
+      await respondToCard(host, progressResult({ task, status: 'completed' }));
+      assert.equal(host.nodes.get('status').textContent, '本轮已结束');
+      assert.deepEqual([...noticeCalls(host), ...manualCalls(host), ...messagesSent(host)], []);
+    }
+  }
+  for (const hours of [2, 3, 24, 168]) {
+    const host = await mountProgress(t, progressResult({ task, status: 'unknown' }), {}, false, origin, true,
+      hours * 3_600_000, true);
+    assert.deepEqual(readArguments(host), expected, `remount after ${hours}h`);
+    await respondToCard(host, progressResult({ task, status: 'failed' }));
+    assert.match(host.nodes.get('status').textContent, /失败/);
+    assert.deepEqual([...noticeCalls(host), ...manualCalls(host), ...messagesSent(host)], []);
+  }
+});
+
+test('progress remount verifies a signed terminal position before falling back to original scope', async t => {
+  const codec = progressContinuations();
+  const reads = (messages = []) => ({
+    receive: () => ({ messages, gap: false, hasMore: false, pendingRequests: [], nextCursor: 'tail-1' }),
+    active: () => false, supports: () => false,
+    seal: (cursor, data) => codec.seal(progressScope, cursor, data)
+  });
+  const event = { sequence: 1, message: { method: 'turn/completed', params: { threadId: progressScope.threadId,
+    turn: { id: progressScope.turnId, status: 'completed' } } } };
+  const initial = await readProgress(progressScope, undefined, reads([event]));
+  assert.equal((await readProgress(progressScope, undefined, reads())).state, 'unavailable');
+  for (const mode of ['confirmed mount', 'provisional mount', 'reconnect']) await t.test(mode, async t => {
+    const opening = boundProgressFacts(initial);
+    if (mode === 'provisional mount') Object.assign(opening, {
+      status: 'unknown', terminalUnconfirmed: true, provisionalTerminal: 'completed', notices: ['eventMore']
+    });
+    const host = await mountProgress(t, { structuredContent: opening }, {}, false, undefined, true, 0, true);
+    let checkpoint = initial;
+    const confirm = async () => {
+      const { cursor, continuation } = latestRequest(host).params.arguments;
+      assert.equal(cursor, checkpoint.cursor);
+      assert.equal(continuation === checkpoint.continuation, true, 'resume the last signed position');
+      checkpoint = await readProgress(progressScope, cursor, reads(), codec.open(continuation, progressScope, cursor));
+      await respondToCard(host, { structuredContent: boundProgressFacts(checkpoint) });
+    };
+    await confirm();
+    if (mode === 'reconnect') {
+      const original = latestRequest(host).id;
+      host.setVisibility('hidden');
+      host.setOnline(false);
+      host.setOnline(true);
+      host.setVisibility('visible');
+      assert.notEqual(latestRequest(host).id, original);
+      await confirm();
+    }
+    assert.equal(host.nodes.get('status').textContent, '本轮已结束');
+    assert.equal(host.timerCount(regularProgressInterval), 0);
+  });
+});
+
+test('progress keeps a scoped unavailable Thread fault visible and stops automatic rechecks', async t => {
+  const view = await readProgress(progressScope, undefined, {
+    receive: () => ({ messages: [], gap: false, hasMore: false, pendingRequests: [], nextCursor: 'tail-1' }),
+    active: () => false, supports: () => false, isolated: () => true
+  });
+  assert.equal(view.state, 'unavailable');
+  const unavailable = { ...progressFacts(view), ...progressBinding };
+  assert.deepEqual(unavailable.scope, progressScope);
+  for (const mismatch of [false, true]) await t.test(String(mismatch), async t => {
+    const host = await mountCurrentProgress(t, { status: 'unknown' });
+    const data = mismatch ? { ...unavailable, scope: { ...progressScope, turnId: 'other-turn' } } : unavailable;
+    await respondToCard(host, { structuredContent: data });
+    if (mismatch) {
+      assert.equal(host.nodes.get('status').textContent, '卡片作用域已变化');
+      assert.equal(host.nodes.get('refresh').disabled, true);
+    } else {
+      assert.match(host.nodes.get('alerts').textContent, /无法确认任务状态/);
+      assert.equal(host.nodes.get('refresh').disabled, false);
+      const before = latestRequest(host).id;
+      host.advanceTime(1_000);
+      host.expireTimer(1_000, host.timerCount(1_000));
+      assert.equal(latestRequest(host).id, before);
+      const check = host.click('refresh');
+      assert.deepEqual(JSON.parse(JSON.stringify(latestRequest(host).params.arguments)), boundProgressScope);
+      await respondToCard(host, { structuredContent: data });
+      await check;
+    }
+    assert.deepEqual([...noticeCalls(host), ...manualCalls(host), ...messagesSent(host)], []);
+  });
+});
+
 const noticeRef = 'f34764cf-69c0-4c53-892a-19d7c1af7614';
 const noticeLease = 'L'.repeat(43);
 const noticeOffer = '1800000000000.' + 'O'.repeat(43);
@@ -1636,6 +1747,7 @@ test('V36 v18 panels keep overlapping reports, replies and read-only recovery in
   const uri = 'ui://codex-bridge/progress-v18.html';
   const { contents: [{ text: resourceHtml }] } = await client.readResource({ uri });
   const { contents: [{ text: displayHtml }] } = await client.readResource({ uri: 'ui://codex-bridge/progress-v19.html' });
+  const { contents: [{ text: pairedHtml }] } = await client.readResource({ uri: 'ui://codex-bridge/progress-v17.html' });
   const titles = ['Checks', 'Checks', 'Cancel work', 'Inspect progress'];
   const prefixes = ['', 'second-', 'panel-3-', 'panel-4-'];
   const scopes = titles.map((title, index) => ({ ...boundProgressScope, threadId: 'thread-' + index, turnId: 'turn-' + index,
@@ -1656,11 +1768,12 @@ test('V36 v18 panels keep overlapping reports, replies and read-only recovery in
   };
   const inScope = (calls, index) => calls.findLast(call => call.params.arguments.threadId === scopes[index].threadId);
   const open = async (t, count, { diagnostics = false, appOrigin, storage, mutate, mutateInput, locale = 'en',
-    displayPanels, openai, omitInput = false, displayLanguage } = {}) => {
+    displayPanels, openai, omitInput = false, displayLanguage, clockSkew = 0, resourceOverride } = {}) => {
     const host = await approvalHost(t, 'https://fixture.invalid', {
-      resourceHtml: displayPanels ? displayHtml : resourceHtml, appOrigin, storage, openai, language: 'en'
+      resourceHtml: resourceOverride ?? (displayPanels ? displayHtml : resourceHtml), appOrigin, storage, openai, language: 'en'
     });
     const offers = refs.slice(0, count).map(ref => ({ version: 1, ref, offer: (host.now() + 3_600_000) + '.' + 'Q'.repeat(43) }));
+    host.adjustWallTime(clockSkew);
     const args = scopes.slice(0, count).map((scope, index) => ({ ...scope, title: titles[index], autoReport: { version: 1 } }));
     const rows = args.map(({ title }, index) => fresh(index, 'inProgress', { title,
       report: { version: 1, ref: refs[index] }, reportTaskNumber: number(index) }));
@@ -1679,7 +1792,7 @@ test('V36 v18 panels keep overlapping reports, replies and read-only recovery in
       ...(diagnostics && { 'codexBridge/progressDiagnostics': true }),
       ...(displayPanels && { 'codexBridge/displayPanels': displayPanels })
     };
-    mutate?.(rows, meta);
+    mutate?.(rows, meta, host);
     host.receive(progressNotification(controlReply({ ...primary, ...(extra.length && { additionalTurns: extra }),
       ...(displayLanguage && { displayLanguage }) }, meta)));
     return host;
@@ -1787,18 +1900,1826 @@ test('V36 v18 panels keep overlapping reports, replies and read-only recovery in
 
   await t.test('a running peer and a panel without an offer do not hold the ready group', async t => {
     const host = await open(t, 4, { mutate(rows) { delete rows[2].report; } });
+    await reply(host, inScope(calls(host, 'codex_progress_read'), 2), controlReply(fresh(2, 'completed'), {}));
     await beginRound(host, [0, 1, 3]);
     const early = await finish(host, 0), later = await finish(host, 3);
     await grant(host, 3, later);
     await grant(host, 0, early);
     assert.equal(posted(host).length, 0); // The overlapping read is still discovering the peer.
-    await reply(host, inScope(calls(host, 'codex_progress_read'), 2), controlReply(fresh(2, 'completed'), {}));
-    assert.equal(posted(host).length, 0);
     await reply(host, inScope(calls(host, 'codex_progress_read'), 1), controlReply(fresh(1), {}));
     await reply(host, groupMessage(host, [0, 3]), {});
     assert.equal(calls(host, 'codex_progress_report', 'claim').length, 2);
     assert.equal(host.nodes.get('second-status').textContent, 'In progress');
     assert.equal(host.nodes.get('panel-3-status').textContent, 'Turn completed');
+  });
+
+  await t.test('v19 resumes expired panels independently after days away', async t => {
+    const host = await open(t, 2, { displayPanels: [randomUUID(), randomUUID()], mutate(rows, meta) {
+      meta['codexBridge/reportRelativeHold'] = true;
+      for (const key of ['codexBridge/reportOffer', 'codexBridge/additionalReportOffer']) {
+        meta[key].offer = '1500000000000.' + 'Q'.repeat(43);
+      }
+    } });
+    const expired = { isError: true, ...controlReply({ state: 'error',
+      error: { code: 'scopeRejected', message: 'Progress continuation expired' } }) };
+    for (const index of [0, 1]) {
+      const request = inScope(calls(host, 'codex_progress_read'), index);
+      // Simulate the actual server rejecting the old position. The app cannot
+      // infer expiry of a relative offer from the browser's wall clock.
+      await reply(host, request, expired);
+      const recovered = inScope(calls(host, 'codex_progress_read'), index);
+      assert.notEqual(recovered.id, request.id);
+      assert.deepEqual(JSON.parse(JSON.stringify(recovered.params.arguments)), { ...scopes[index], verifyTaskBinding: true });
+      await reply(host, recovered, controlReply(fresh(index, 'completed'), {}));
+    }
+    host.setVisibility('hidden');
+    const before = calls(host, 'codex_progress_read').length;
+    host.advanceTime(7 * 86_400_000);
+    assert.equal(calls(host, 'codex_progress_read').length, before);
+    host.setVisibility('visible');
+    assert.equal(calls(host, 'codex_progress_read').length, before + 2);
+    for (const index of [1, 0]) {
+      const previous = inScope(calls(host, 'codex_progress_read'), index);
+      await reply(host, previous, expired);
+      const request = inScope(calls(host, 'codex_progress_read'), index);
+      assert.notEqual(request.id, previous.id);
+      assert.deepEqual(JSON.parse(JSON.stringify(request.params.arguments)), { ...scopes[index], verifyTaskBinding: true });
+      await reply(host, request, controlReply(fresh(index, 'completed', index ? { task: scopes[0].task } : {}), {}));
+    }
+    assert.equal(host.nodes.get('status').textContent, 'Turn completed');
+    assert.match(host.nodes.get('second-status').textContent, /scope changed/i);
+    assert.deepEqual([...noticeCalls(host), ...manualCalls(host), ...messagesSent(host)], []);
+  });
+
+  const expiredRead = { isError: true, ...controlReply({ state: 'error',
+    error: { code: 'scopeRejected', message: 'Progress continuation expired' } }) };
+  const unavailableRead = { isError: true, ...controlReply({ state: 'error',
+    error: { code: 'bridgeError', message: 'Bridge request failed' } }) };
+  async function armNearDeadline(host, index) {
+    const armRequest = inScope(calls(host, 'codex_progress_report', 'arm'), index);
+    const { ref, mountId, offer } = armRequest.params.arguments;
+    const armed = { version: 1, ref, mountId, state: 'armed' };
+    const holdUntil = Number(offer.split('.')[0]);
+    const remaining = holdUntil - (host.now() - 240_000);
+    await reply(host, armRequest, controlReply(armed, {
+      'codexBridge/reportLease': { ...armed, lease: noticeLease, holdUntil },
+      'codexBridge/reportTiming': { holdMs: remaining, offerMs: remaining }
+    }));
+  }
+
+  for (const openingRead of ['valid', 'expired', 'unavailable', 'manual recovery', 'expired-partial',
+    'manual exhausted', 'return exhausted', 'expired exhausted']) await t.test(
+    `v19 keeps a server-relative progress offer when the local clock is ahead, opening ${openingRead}`, async t => {
+    const exhausted = openingRead.endsWith(' exhausted');
+    const host = await open(t, 1, { displayPanels: [randomUUID()], clockSkew: 240_000, mutate(rows, meta, host) {
+      meta['codexBridge/reportRelativeHold'] = true;
+      const window = exhausted && openingRead !== 'expired exhausted' ? 60_000 : 5_000;
+      meta['codexBridge/reportOffer'].offer = String(host.now() - 240_000 + window) + '.' + 'Q'.repeat(43);
+    } });
+    if (openingRead !== 'valid') {
+      const firstRead = inScope(calls(host, 'codex_progress_read'), 0);
+      await reply(host, firstRead, exhausted || ['unavailable', 'manual recovery'].includes(openingRead) ? unavailableRead : expiredRead);
+      let manual;
+      if (exhausted) {
+        for (const delay of [1_000, 3_000, 10_000]) {
+          host.advanceTime(delay);
+          host.expireTimer(delay);
+          await reply(host, inScope(calls(host, 'codex_progress_read'), 0), unavailableRead);
+        }
+        assert.equal(host.timerCount(regularProgressInterval), 0);
+        assert.equal(calls(host, 'codex_progress_read').length, 4);
+        if (openingRead === 'return exhausted') {
+          host.setVisibility('hidden');
+          host.setVisibility('visible');
+        } else manual = host.click('refresh');
+      } else if (openingRead === 'manual recovery') {
+        manual = host.click('refresh');
+      } else if (openingRead === 'unavailable') {
+        host.advanceTime(1_000);
+        host.expireTimer(1_000);
+      } else if (openingRead === 'expired-partial') {
+        await reply(host, inScope(calls(host, 'codex_progress_read'), 0),
+          controlReply(fresh(0, 'unknown', { notices: ['eventMore'], cursor: 'partial' }), {}));
+        const suffix = inScope(calls(host, 'codex_progress_read'), 0);
+        assert.equal(suffix.params.arguments.cursor, 'partial');
+        await reply(host, suffix, expiredRead);
+        host.advanceTime(1_000);
+        host.expireTimer(1_000);
+      }
+      const recovery = inScope(calls(host, 'codex_progress_read'), 0);
+      assert.notEqual(recovery.id, firstRead.id);
+      assert.deepEqual(JSON.parse(JSON.stringify(recovery.params.arguments)), { ...scopes[0], verifyTaskBinding: true });
+      await reply(host, recovery, controlReply(fresh(0, 'completed'), {}));
+      await manual;
+      assert.equal(noticeCalls(host).length, 0);
+      if (host.timerCount(250)) {
+        host.advanceTime(250);
+        host.expireTimer(250);
+      }
+      assert.notEqual(inScope(calls(host, 'codex_progress_read'), 0).id, recovery.id);
+    }
+    await reply(host, inScope(calls(host, 'codex_progress_read'), 0), controlReply(fresh(0, 'completed'), {}));
+    assert.deepEqual(noticeCalls(host).map(call => call.params.arguments.operation), ['arm']);
+    assert.equal(messagesSent(host).length, 0);
+    if (openingRead === 'expired exhausted') {
+      const attempt = inScope(calls(host, 'codex_progress_report', 'arm'), 0);
+      const expiry = Number(attempt.params.arguments.offer.split('.')[0]);
+      assert.ok(host.now() - 240_000 >= expiry);
+      await reply(host, attempt, controlReply({ version: 1, state: 'suppressed', reason: 'expired' }));
+      assert.equal(host.nodes.get('status').textContent, 'Turn completed');
+      assert.deepEqual(noticeCalls(host).map(call => call.params.arguments.operation), ['arm']);
+      assert.equal(messagesSent(host).length, 0);
+      return;
+    }
+    await armNearDeadline(host, 0);
+    host.advanceTime(250);
+    host.expireTimer(250);
+    const claim = await finish(host, 0);
+    await grant(host, 0, claim);
+    assert.equal(messagesSent(host).length, 1);
+    await reply(host, posted(host)[0], {});
+    host.setVisibility('hidden');
+    host.advanceTime(24 * 3_600_000);
+    host.setVisibility('visible');
+    await reply(host, inScope(calls(host, 'codex_progress_read'), 0), controlReply(fresh(0, 'completed', { reportClaimed: true }), {}));
+    assert.deepEqual(noticeCalls(host).map(call => call.params.arguments.operation), ['arm', 'claim']);
+    assert.equal(messagesSent(host).length, 1);
+  });
+
+  await t.test('v19 shares the recovery budget with its independent report verification', async t => {
+    const host = await open(t, 1, { displayPanels: [randomUUID()], clockSkew: 240_000, mutate(rows, meta, host) {
+      meta['codexBridge/reportRelativeHold'] = true;
+      meta['codexBridge/reportOffer'].offer = String(host.now() - 180_000) + '.' + 'Q'.repeat(43);
+    } });
+    const next = () => inScope(calls(host, 'codex_progress_read'), 0);
+    await reply(host, next(), unavailableRead);
+    for (const delay of [1_000, 3_000, 10_000]) {
+      host.advanceTime(delay);
+      host.expireTimer(delay);
+      assert.equal(next().params.arguments.cursor, undefined);
+      await reply(host, next(), controlReply(fresh(0, 'unknown', { notices: ['eventMore'], cursor: 'prefix' }), {}));
+      assert.equal(next().params.arguments.cursor, 'prefix');
+      await reply(host, next(), controlReply(fresh(0, 'completed'), {}));
+      host.advanceTime(250);
+      host.expireTimer(250);
+      await reply(host, next(), unavailableRead);
+    }
+    for (const delay of [1_000, 3_000, 10_000]) {
+      host.advanceTime(delay);
+      host.expireTimer(delay, host.timerCount(delay));
+    }
+    assert.equal(calls(host, 'codex_progress_read').length, 10);
+    assert.equal(noticeCalls(host).length, 0);
+    const manual = host.click('refresh');
+    assert.equal(next().params.arguments.cursor, undefined);
+    await reply(host, next(), controlReply(fresh(0, 'completed'), {}));
+    await manual;
+    assert.equal(host.timerCount(250), 1);
+    assert.equal(noticeCalls(host).length, 0);
+    assert.equal(messagesSent(host).length, 0);
+  });
+
+  await t.test('v19 checks its original invitation independently after signed reconnect', async t => {
+    const host = await open(t, 1, { displayPanels: [randomUUID()], clockSkew: 240_000, mutate(rows, meta, host) {
+      meta['codexBridge/reportRelativeHold'] = true;
+      meta['codexBridge/reportOffer'].offer = String(host.now() - 235_000) + '.' + 'Q'.repeat(43);
+    } });
+    const next = () => inScope(calls(host, 'codex_progress_read'), 0);
+    await reply(host, next(), unavailableRead);
+    host.advanceTime(1_000);
+    host.expireTimer(1_000);
+    await reply(host, next(), controlReply(fresh(0, 'completed'), {}));
+    host.setVisibility('hidden');
+    host.setOnline(false);
+    host.setOnline(true);
+    host.setVisibility('visible');
+    const check = next();
+    assert.equal(check.params.arguments.cursor, fresh(0, 'completed').cursor);
+    await reply(host, check, controlReply(fresh(0, 'completed'), {}));
+    assert.equal(noticeCalls(host).length, 0);
+    if (host.timerCount(250)) {
+      host.advanceTime(250);
+      host.expireTimer(250);
+    }
+    assert.notEqual(next().id, check.id);
+    await reply(host, next(), controlReply(fresh(0, 'completed'), {}));
+    assert.deepEqual(noticeCalls(host).map(call => call.params.arguments.operation), ['arm']);
+    assert.equal(messagesSent(host).length, 0);
+    await armNearDeadline(host, 0);
+    host.advanceTime(250);
+    host.expireTimer(250);
+    await grant(host, 0, await finish(host, 0));
+    assert.equal(messagesSent(host).length, 1);
+    await reply(host, posted(host)[0], {});
+  });
+
+  await t.test('v19 preserves a duration conflict from a rejected cached page without arming', async t => {
+    const host = await open(t, 1, { displayPanels: [randomUUID()], clockSkew: 240_000, mutate(rows, meta, host) {
+      meta['codexBridge/reportRelativeHold'] = true;
+      meta['codexBridge/reportOffer'].offer = String(host.now() - 235_000) + '.' + 'Q'.repeat(43);
+    } });
+    const next = () => inScope(calls(host, 'codex_progress_read'), 0);
+    await reply(host, next(), unavailableRead);
+    host.advanceTime(1_000);
+    host.expireTimer(1_000);
+    for (const cursor of ['page-A', 'page-B']) {
+      await reply(host, next(), controlReply(fresh(0, 'unknown', { cursor, notices: ['eventMore'] }), {}));
+      assert.equal(next().params.arguments.cursor, cursor);
+    }
+    await reply(host, next(), controlReply(fresh(0, 'unknown', {
+      cursor: 'page-A', notices: ['eventMore', 'conflictingDuration']
+    }), {}));
+    assert.match(host.nodes.get('alerts').textContent, /duration/i);
+    host.setVisibility('hidden');
+    host.setVisibility('visible');
+    assert.equal(next().params.arguments.cursor, 'page-B');
+    await reply(host, next(), controlReply(fresh(0, 'completed'), {}));
+    host.advanceTime(250);
+    host.expireTimer(250, host.timerCount(250));
+    assert.match(host.nodes.get('alerts').textContent, /duration/i);
+    assert.deepEqual([...noticeCalls(host), ...manualCalls(host), ...messagesSent(host)], []);
+  });
+
+  for (const outcome of ['cached report verification', 'replayed opening checkpoint', 'isolated advancing page']) await t.test(
+    `v19 retains recovery evidence after ${outcome}`, async t => {
+    const host = await open(t, 1, { displayPanels: [randomUUID()], clockSkew: 240_000, mutate(rows, meta, host) {
+      meta['codexBridge/reportRelativeHold'] = true;
+      meta['codexBridge/reportOffer'].offer = String(host.now() - 235_000) + '.' + 'Q'.repeat(43);
+    } });
+    const next = () => inScope(calls(host, 'codex_progress_read'), 0);
+    await reply(host, next(), unavailableRead);
+    host.advanceTime(1_000);
+    host.expireTimer(1_000);
+    await reply(host, next(), controlReply(fresh(0, 'unknown', { cursor: 'page-A', notices: ['eventMore'] }), {}));
+    const notices = outcome === 'isolated advancing page' ? ['eventMore', 'threadFault'] : ['eventMore'];
+    await reply(host, next(), controlReply(fresh(0, 'unknown', { cursor: 'page-B', notices }), {}));
+    assert.equal(next().params.arguments.cursor, 'page-B');
+    const status = outcome === 'replayed opening checkpoint' ? 'inProgress' : 'completed';
+    await reply(host, next(), controlReply(fresh(0, status, { cursor: 'page-B' }), {}));
+    if (outcome === 'isolated advancing page') {
+      assert.match(host.nodes.get('alerts').textContent, /could not verify the task state/i);
+      assert.equal(host.timerCount(250), 0);
+    } else {
+      if (status === 'completed') assert.equal(host.nodes.get('status').textContent, 'Turn completed');
+      host.advanceTime(250);
+      host.expireTimer(250);
+      const cached = outcome === 'replayed opening checkpoint' ? fresh(0) : fresh(0, 'inProgress', { cursor: 'page-A' });
+      await reply(host, next(), controlReply(cached, {}));
+      if (status === 'completed') assert.equal(host.nodes.get('status').textContent, 'Turn completed');
+    }
+    assert.deepEqual([...noticeCalls(host), ...manualCalls(host), ...messagesSent(host)], []);
+    const manual = host.click('refresh');
+    assert.equal(next().params.arguments.cursor, 'page-B');
+    await reply(host, next(), controlReply(fresh(0, 'completed', { cursor: 'page-B' }), {}));
+    await manual;
+    if (outcome === 'isolated advancing page') {
+      assert.match(host.nodes.get('alerts').textContent, /could not verify the task state/i);
+      assert.notEqual(host.nodes.get('status').textContent, 'Turn completed');
+    }
+    assert.deepEqual([...noticeCalls(host), ...manualCalls(host), ...messagesSent(host)], []);
+  });
+
+  await t.test('v19 rejects prior recovery tails and bounds incomplete report reads', async t => {
+    for (const outcome of ['prior tail', 'prior tail after return', 'missing continuation']) await t.test(outcome, async t => {
+      const host = await open(t, 1, { displayPanels: [randomUUID()], clockSkew: 240_000, mutate(rows, meta, host) {
+        meta['codexBridge/reportRelativeHold'] = true;
+        meta['codexBridge/reportOffer'].offer = String(host.now() - (outcome.startsWith('prior tail') ? 235_000 : 180_000)) + '.' + 'Q'.repeat(43);
+      } });
+      const next = () => inScope(calls(host, 'codex_progress_read'), 0);
+      const expire = delay => {
+        host.advanceTime(delay);
+        host.expireTimer(delay);
+      };
+      await reply(host, next(), unavailableRead);
+      expire(1_000);
+      await reply(host, next(), controlReply(fresh(0, 'inProgress', { cursor: 'page-A' }), {}));
+      expire(250);
+      let expected = 'page-A';
+      if (outcome.startsWith('prior tail')) {
+        await reply(host, next(), unavailableRead);
+        expire(3_000);
+        expected = 'page-B';
+        await reply(host, next(), controlReply(fresh(0, 'inProgress', { cursor: expected }), {}));
+        expire(250);
+        await reply(host, next(), controlReply(fresh(0, 'inProgress', { cursor: 'page-A' }), {}));
+        if (outcome === 'prior tail after return') {
+          const previous = next().id;
+          host.setVisibility('hidden');
+          host.advanceTime(3 * 3_600_000);
+          host.setVisibility('visible');
+          assert.notEqual(next().id, previous);
+          assert.equal(next().params.arguments.cursor, expected);
+          await reply(host, next(), controlReply(fresh(0, 'completed', { cursor: expected }), {}));
+        }
+      } else {
+        for (const delay of [3_000, 10_000, undefined]) {
+          const missing = fresh(0, 'inProgress', { notices: ['eventMore'] });
+          delete missing.cursor;
+          delete missing.continuation;
+          await reply(host, next(), controlReply(missing, {}));
+          if (delay) {
+            expire(delay);
+            assert.equal(next().params.arguments.cursor, expected);
+            await reply(host, next(), controlReply(fresh(0, 'inProgress', { cursor: expected }), {}));
+            expire(250);
+          }
+        }
+        const before = next().id;
+        host.advanceTime(regularProgressInterval);
+        host.expireTimer(regularProgressInterval, host.timerCount(regularProgressInterval));
+        assert.equal(next().id, before);
+      }
+      assert.deepEqual([...noticeCalls(host), ...manualCalls(host), ...messagesSent(host)], []);
+      const manual = host.click('refresh');
+      assert.equal(next().params.arguments.cursor, expected);
+      await reply(host, next(), controlReply(fresh(0, 'completed', { cursor: expected }), {}));
+      await manual;
+      assert.equal(host.nodes.get('status').textContent, 'Turn completed');
+      assert.deepEqual([...noticeCalls(host), ...manualCalls(host), ...messagesSent(host)], []);
+    });
+  });
+
+  await t.test('v19 uses the same position and budget for incomplete unread pages', async t => {
+    for (const outcome of ['same cursor', 'armed incomplete', 'timeout after incomplete', 'conflict without continuation']) {
+      await t.test(outcome, async t => {
+        const host = await open(t, 1, { displayPanels: [randomUUID()], clockSkew: 240_000, mutate(rows, meta, host) {
+          meta['codexBridge/reportRelativeHold'] = true;
+          meta['codexBridge/reportOffer'].offer = String(host.now() - 180_000) + '.' + 'Q'.repeat(43);
+        } });
+        const next = () => inScope(calls(host, 'codex_progress_read'), 0);
+        const expire = delay => {
+          host.advanceTime(delay);
+          host.expireTimer(delay, host.timerCount(delay));
+        };
+        const incomplete = (notices = ['eventMore']) => {
+          const data = fresh(0, 'inProgress', { notices });
+          delete data.cursor;
+          delete data.continuation;
+          return controlReply(data, {});
+        };
+        const armed = outcome === 'armed incomplete';
+        const status = armed ? 'completed' : 'inProgress';
+        await reply(host, next(), unavailableRead);
+        expire(1_000);
+        await reply(host, next(), controlReply(fresh(0, status, { cursor: 'page-A' }), {}));
+        expire(250);
+        let expected = 'page-A';
+        if (outcome === 'same cursor') {
+          expected = 'page-B';
+          const page = controlReply(fresh(0, 'inProgress', { cursor: expected, notices: ['eventMore'] }), {});
+          await reply(host, next(), page);
+          assert.equal(next().params.arguments.cursor, expected);
+          await reply(host, next(), page);
+        } else if (armed) {
+          await reply(host, next(), controlReply(fresh(0, status, { cursor: expected }), {}));
+          await armNearDeadline(host, 0);
+          expire(250);
+          await reply(host, next(), incomplete());
+        } else {
+          await reply(host, next(), incomplete(outcome === 'conflict without continuation'
+            ? ['eventMore', 'conflictingStatus'] : undefined));
+        }
+        const original = next().id;
+        expire(armed ? 1_000 : 3_000);
+        if (outcome === 'same cursor' || outcome === 'conflict without continuation') {
+          expire(10_000);
+          assert.equal(next().id, original);
+          if (outcome === 'conflict without continuation') {
+            assert.match(host.nodes.get('alerts').textContent, /terminal states disagree/i);
+          }
+        } else {
+          assert.notEqual(next().id, original);
+          assert.equal(next().params.arguments.cursor, expected);
+          if (outcome === 'timeout after incomplete') {
+            await reply(host, next(), incomplete());
+            expire(10_000);
+            assert.equal(next().params.arguments.cursor, expected);
+            expire(25_000);
+            await uiTick();
+          } else await reply(host, next(), controlReply(fresh(0, 'completed', { cursor: expected }), {}));
+        }
+        assert.deepEqual(noticeCalls(host).map(call => call.params.arguments.operation), armed ? ['arm'] : []);
+        const manual = host.click('refresh');
+        assert.equal(next().params.arguments.cursor, expected);
+        await reply(host, next(), controlReply(fresh(0, 'completed', { cursor: expected }), {}));
+        await manual;
+        if (outcome === 'conflict without continuation') {
+          assert.match(host.nodes.get('alerts').textContent, /terminal states disagree/i);
+        } else assert.equal(host.nodes.get('status').textContent, 'Turn completed');
+        assert.deepEqual(noticeCalls(host).map(call => call.params.arguments.operation), armed ? ['arm'] : []);
+        assert.deepEqual([...manualCalls(host), ...messagesSent(host)], []);
+      });
+    }
+  });
+
+  for (const recoveryKind of ['same position', 'advancing pages', 'first normal arm']) await t.test(
+    `v19 rechecks a registered report after read-only terminal recovery, ${recoveryKind}`, async t => {
+    const paged = recoveryKind !== 'same position';
+    const host = await open(t, 1, { displayPanels: [randomUUID()], clockSkew: 240_000, mutate(rows, meta, host) {
+      meta['codexBridge/reportRelativeHold'] = true;
+      meta['codexBridge/reportOffer'].offer = String(host.now() - 235_000) + '.' + 'Q'.repeat(43);
+    } });
+    const next = () => inScope(calls(host, 'codex_progress_read'), 0);
+    const tick = delay => { host.advanceTime(delay); host.expireTimer(delay, host.timerCount(delay)); };
+    const position = fresh(0, 'completed', { cursor: 'page-A', resultRequest: 'available' });
+    if (recoveryKind !== 'first normal arm') {
+      await reply(host, next(), unavailableRead);
+      tick(1_000);
+      await reply(host, next(), controlReply(position, {}));
+      tick(250);
+    }
+    await reply(host, next(), controlReply(position, {}));
+    await armNearDeadline(host, 0);
+    tick(250);
+    const incomplete = fresh(0, 'completed', { notices: ['eventMore'] });
+    delete incomplete.cursor;
+    delete incomplete.continuation;
+    const incompleteRead = next().id;
+    await reply(host, next(), controlReply(incomplete, {}));
+    tick(1_000);
+    assert.notEqual(next().id, incompleteRead);
+    assert.equal(next().params.arguments.continuation, position.continuation);
+    assert.equal(next().params.arguments.cursor, position.cursor);
+    if (paged) {
+      await reply(host, next(), controlReply(fresh(0, 'unknown', { cursor: 'page-B', notices: ['eventMore'],
+        terminalUnconfirmed: true, provisionalTerminal: 'completed' }), {}));
+      assert.equal(next().params.arguments.cursor, 'page-B');
+    }
+    const recovery = next().id;
+    const current = { ...position, cursor: paged ? 'page-C' : position.cursor };
+    await reply(host, next(), controlReply(current, {}));
+    assert.deepEqual(noticeCalls(host).map(call => call.params.arguments.operation), ['arm']);
+    assert.equal(posted(host).length, 0);
+    assert.equal(host.timerCount(250), 1);
+    tick(250);
+    assert.notEqual(next().id, recovery);
+    assert.equal(next().params.arguments.cursor, current.cursor);
+    const verification = next().id;
+    const claim = await finish(host, 0);
+    await grant(host, 0, claim);
+    await reply(host, posted(host)[0], {});
+    host.setVisibility('hidden');
+    host.setVisibility('visible');
+    assert.notEqual(next().id, verification);
+    await reply(host, next(), controlReply({ ...current, reportClaimed: true }, {}));
+    assert.deepEqual(noticeCalls(host).map(call => call.params.arguments.operation), ['arm', 'claim']);
+    assert.equal(posted(host).length, 1);
+  });
+
+  const openReadOnlyV19 = t => open(t, 1, { displayPanels: [randomUUID()], mutate(rows, meta) {
+    delete rows[0].report;
+    delete meta['codexBridge/reportOffer'];
+  } });
+
+  for (const version of [17, 19]) for (const addedTask of [false, true]) await t.test(
+    `v${version} ordinary pagination keeps its original task scope (${addedTask ? 'added task' : 'matching scope'})`, async t => {
+    const host = await open(t, 1, { resourceOverride: version === 17 ? pairedHtml : displayHtml,
+      ...(version === 19 && { displayPanels: [randomUUID()] }),
+      mutateInput(args) { delete args[0].task; }, mutate(rows, meta) {
+        delete rows[0].task;
+        delete rows[0].report;
+        delete meta['codexBridge/reportOffer'];
+      } });
+    const reads = () => calls(host, 'codex_progress_read');
+    const next = () => reads().at(-1);
+    const { task: otherTask, ...running } = fresh(0);
+    await reply(host, next(), controlReply(running, {}));
+    host.advanceTime(regularProgressInterval);
+    host.expireTimer(regularProgressInterval, host.timerCount(regularProgressInterval));
+    assert.equal(reads().length, 2);
+    await reply(host, next(), controlReply({ ...running, cursor: 'page-B', notices: ['eventMore'],
+      ...(addedTask && { task: otherTask, waiting: 'approval', pendingApprovals: 1 }) }, {}));
+    if (addedTask) {
+      assert.equal(reads().length, 2);
+      assert.equal(host.nodes.get('refresh').disabled, true);
+      assert.equal(host.nodes.get('waitHint').hidden, true);
+      assert.equal(messagesSent(host).length, 0);
+      await checkOriginalHistory(host, { scope: member(0).scope, visible: 'Please check this task’s history.' });
+    } else {
+      assert.equal(reads().length, 3);
+      assert.equal(next().params.arguments.cursor, 'page-B');
+      assert.equal(next().params.arguments.task, undefined);
+      await reply(host, next(), controlReply({ ...running, status: 'completed', activeTurnVerified: false }, {}));
+      assert.equal(messagesSent(host).length, 0);
+    }
+    assert.deepEqual([...noticeCalls(host), ...manualCalls(host)], []);
+  });
+
+  for (const result of ['valid', 'expired', 'timeout', 'temporary RPC error']) await t.test(
+    `v19 first running check uses its signed opening position (${result})`, async t => {
+    const host = await openReadOnlyV19(t);
+    const reads = () => calls(host, 'codex_progress_read');
+    const next = () => reads().at(-1);
+    const position = fresh(0);
+    assert.equal(reads().length, 1);
+    assert.deepEqual(JSON.parse(JSON.stringify(next().params.arguments)), { ...scopes[0], verifyTaskBinding: true,
+      cursor: position.cursor, continuation: position.continuation });
+    if (result === 'expired') {
+      await reply(host, next(), expiredRead);
+      assert.equal(reads().length, 2);
+      assert.deepEqual(JSON.parse(JSON.stringify(next().params.arguments)), { ...scopes[0], verifyTaskBinding: true });
+    } else if (result !== 'valid') {
+      if (result === 'timeout') {
+        host.advanceTime(25_000);
+        host.expireTimer(25_000, host.timerCount(25_000));
+      } else host.receive({ id: next().id, error: { code: -32603, message: 'Fixture failure' } });
+      await uiTick();
+      assert.equal(reads().length, 1);
+      host.advanceTime(1_000);
+      host.expireTimer(1_000, host.timerCount(1_000));
+      assert.equal(reads().length, 2);
+      assert.deepEqual(JSON.parse(JSON.stringify(next().params.arguments)), { ...scopes[0], verifyTaskBinding: true,
+        cursor: position.cursor, continuation: position.continuation });
+    }
+    await reply(host, next(), controlReply(fresh(0, 'inProgress', { elapsedMsAtRead: 7_000 }), {}));
+    assert.equal(host.nodes.get('elapsedRow').hidden, false);
+    assert.match(host.nodes.get('elapsed').textContent, /7 s/);
+    assert.deepEqual([...noticeCalls(host), ...manualCalls(host), ...messagesSent(host)], []);
+  });
+
+  await t.test('v19 keeps the original running refresh deadline on a quick visible return', async t => {
+    const host = await openReadOnlyV19(t);
+    const reads = () => calls(host, 'codex_progress_read');
+    await reply(host, reads()[0], controlReply(fresh(0), {}));
+    const verified = reads().length;
+    host.setVisibility('hidden');
+    host.advanceTime(1_000);
+    host.setVisibility('visible');
+    assert.equal(reads().length, verified);
+    host.advanceTime(29_000);
+    host.expireTimer(29_000, host.timerCount(29_000));
+    assert.equal(reads().length, verified + 1);
+    await reply(host, reads().at(-1), controlReply(fresh(0), {}));
+    assert.deepEqual([...noticeCalls(host), ...manualCalls(host), ...messagesSent(host)], []);
+  });
+
+  await t.test('v19 keeps a due running refresh when its previous reply was discarded offscreen', async t => {
+    const host = await openReadOnlyV19(t);
+    const reads = () => calls(host, 'codex_progress_read');
+    await reply(host, reads()[0], controlReply(fresh(0), {}));
+    const count = reads().length;
+    host.advanceTime(30_000);
+    host.expireTimer(30_000, host.timerCount(30_000));
+    assert.equal(reads().length, count + 1);
+    host.setVisibility('hidden');
+    host.advanceTime(1_000);
+    const approval = fresh(0, 'inProgress', { waiting: 'approval', pendingApprovals: 1, cursor: 'approval-page' });
+    await reply(host, reads().at(-1), controlReply(approval, {}));
+    assert.equal(host.nodes.get('waitHint').hidden, true);
+    assert.equal(reads().length, count + 1);
+    host.setVisibility('visible');
+    assert.equal(reads().length, count + 2);
+    assert.equal(reads().at(-1).params.arguments.threadId, scopes[0].threadId);
+    await reply(host, reads().at(-1), controlReply(approval, {}));
+    assert.equal(host.nodes.get('waitHint').hidden, false);
+    assert.equal(reads().length, count + 2);
+    assert.deepEqual([...noticeCalls(host), ...manualCalls(host), ...messagesSent(host)], []);
+  });
+
+  for (const later of [false, true]) await t.test(
+    `v17 stops refresh after a hidden result preflight changes admission on page ${later ? 2 : 1}`, async t => {
+    const host = await open(t, 1, { resourceOverride: pairedHtml, mutate(rows, meta) {
+      delete rows[0].report;
+      delete meta['codexBridge/reportOffer'];
+    } });
+    const reads = () => calls(host, 'codex_progress_read');
+    const next = () => reads().at(-1);
+    await reply(host, next(), controlReply(fresh(0, 'completed', { cursor: 'result-A' }), {}));
+    const query = host.click('viewResult');
+    assert.equal(next().params.arguments.cursor, 'result-A');
+    if (later) {
+      await reply(host, next(), controlReply(fresh(0, 'unknown', { cursor: 'result-B', notices: ['eventMore'] }), {}));
+      assert.equal(next().params.arguments.cursor, 'result-B');
+    }
+    const count = reads().length;
+    host.setVisibility('hidden');
+    await reply(host, next(), controlReply(fresh(0, 'completed', { admissionGeneration: 'different-admission' }), {}));
+    await query;
+    host.setVisibility('visible');
+    assert.equal(reads().length, count);
+    assert.equal(host.nodes.get('refresh').disabled, true);
+    assert.equal(messagesSent(host).length, 0);
+    await checkOriginalHistory(host, { button: 'viewResult', scope: member(0).scope, task: scopes[0].task,
+      visible: 'Please check this task’s history.' });
+    assert.deepEqual([...noticeCalls(host), ...manualCalls(host)], []);
+  });
+
+  for (const scenario of ['hidden expiry', 'discarded recovery', 'hidden result preflight', 'unsigned recovery',
+    'unsigned recovery exhausted', 'unsigned recovery after a signed intermediate page', 'unsigned recovery after RPC failure',
+    'unsigned recovery with a manual read from the signed intermediate page']) await t.test(
+    `v19 resumes an armed card with a separate read-only check after ${scenario}`, async t => {
+    const host = await open(t, 1, { displayPanels: [randomUUID()] });
+    const reads = () => calls(host, 'codex_progress_read');
+    const next = () => reads().at(-1);
+    const tick = delay => { host.advanceTime(delay); host.expireTimer(delay, host.timerCount(delay)); };
+    let preflight;
+    const rpcFailure = scenario === 'unsigned recovery after RPC failure';
+    if (scenario === 'hidden result preflight') {
+      await arm(host, 0);
+      const manual = host.click('refresh');
+      await reply(host, next(), controlReply(fresh(0, 'completed', { cursor: 'page-A', resultRequest: 'available' }), {}));
+      await manual;
+      preflight = host.click('viewResult');
+    } else {
+      await beginRound(host, [0]);
+      if (rpcFailure) {
+        host.receive({ id: next().id, error: { code: -32603, message: 'Fixture failure' } });
+        await uiTick();
+        tick(1_000);
+      } else await reply(host, next(), controlReply(fresh(0, 'unknown', { cursor: 'page-A', notices: ['eventMore'] }), {}));
+    }
+    assert.equal(next().params.arguments.cursor, rpcFailure ? fresh(0).cursor : 'page-A');
+    const previousCount = reads().length;
+    host.setVisibility('hidden');
+    await reply(host, next(), expiredRead);
+    await preflight;
+    assert.equal(reads().length, previousCount);
+    host.setVisibility('visible');
+    assert.equal(reads().length, previousCount + 1);
+    assert.deepEqual(JSON.parse(JSON.stringify(next().params.arguments)), { ...scopes[0], verifyTaskBinding: true });
+    const ended = fresh(0, 'completed', { cursor: 'page-B', resultRequest: 'available' });
+    if (scenario === 'discarded recovery') {
+      host.setVisibility('hidden');
+      await reply(host, next(), controlReply(ended, {}));
+      assert.equal(reads().length, previousCount + 1);
+      assert.deepEqual(noticeCalls(host).map(call => call.params.arguments.operation), ['arm']);
+      host.setVisibility('visible');
+      assert.equal(reads().length, previousCount + 2);
+      assert.deepEqual(JSON.parse(JSON.stringify(next().params.arguments)), { ...scopes[0], verifyTaskBinding: true });
+    }
+    const intermediate = scenario.includes('signed intermediate page');
+    if (intermediate) {
+      const unread = fresh(0, 'unknown', { cursor: 'unread-page', notices: ['eventMore'] });
+      await reply(host, next(), controlReply(unread, {}));
+      assert.deepEqual(JSON.parse(JSON.stringify(next().params.arguments)), { ...scopes[0], verifyTaskBinding: true,
+        cursor: unread.cursor, continuation: unread.continuation });
+    }
+    if (scenario.startsWith('unsigned recovery')) {
+      const unsigned = { ...ended, resultRequest: 'unavailable' };
+      delete unsigned.cursor;
+      delete unsigned.continuation;
+      await reply(host, next(), controlReply(unsigned, {}));
+      assert.equal(host.nodes.get('status').textContent, 'Turn completed');
+      assert.deepEqual(noticeCalls(host).map(call => call.params.arguments.operation), ['arm']);
+      if (scenario.includes('manual read')) {
+        const manual = host.click('refresh');
+        assert.equal(reads().length, previousCount + 3);
+        assert.deepEqual(JSON.parse(JSON.stringify(next().params.arguments)), { ...scopes[0], verifyTaskBinding: true,
+          cursor: 'unread-page', continuation: fresh(0).continuation });
+        await reply(host, next(), controlReply(unsigned, {}));
+        await manual;
+        assert.deepEqual(noticeCalls(host).map(call => call.params.arguments.operation), ['arm']);
+        assert.equal(posted(host).length, 0);
+        return;
+      }
+      tick(250);
+      tick(rpcFailure ? 3_000 : 1_000);
+      assert.equal(reads().length, previousCount + (intermediate ? 3 : 2));
+      assert.deepEqual(JSON.parse(JSON.stringify(next().params.arguments)), { ...scopes[0], verifyTaskBinding: true });
+      if (scenario === 'unsigned recovery exhausted') {
+        for (const delay of [3_000, 10_000]) {
+          const count = reads().length;
+          await reply(host, next(), controlReply(unsigned, {}));
+          tick(delay);
+          assert.equal(reads().length, count + 1);
+          assert.deepEqual(JSON.parse(JSON.stringify(next().params.arguments)), { ...scopes[0], verifyTaskBinding: true });
+        }
+        await reply(host, next(), controlReply(unsigned, {}));
+        tick(60_000);
+        assert.equal(reads().length, previousCount + 4);
+        const manual = host.click('refresh');
+        assert.equal(reads().length, previousCount + 5);
+        assert.deepEqual(JSON.parse(JSON.stringify(next().params.arguments)), { ...scopes[0], verifyTaskBinding: true });
+        await reply(host, next(), controlReply(ended, {}));
+        await manual;
+        assert.deepEqual(noticeCalls(host).map(call => call.params.arguments.operation), ['arm']);
+        assert.equal(posted(host).length, 0);
+        return;
+      }
+    }
+    await reply(host, next(), controlReply(ended, {}));
+    assert.deepEqual(noticeCalls(host).map(call => call.params.arguments.operation), ['arm']);
+    assert.equal(posted(host).length, 0);
+    tick(250);
+    assert.equal(reads().length, previousCount + (intermediate ? 4 :
+      rpcFailure || ['discarded recovery', 'unsigned recovery'].includes(scenario) ? 3 : 2));
+    assert.equal(next().params.arguments.cursor, 'page-B');
+    const claim = await finish(host, 0);
+    await grant(host, 0, claim);
+    await reply(host, posted(host)[0], {});
+    tick(60_000);
+    assert.deepEqual(noticeCalls(host).map(call => call.params.arguments.operation), ['arm', 'claim']);
+    assert.equal(posted(host).length, 1);
+  });
+
+  for (const [mode, failurePage] of [['read-only', 7], ['before registration', 1], ['before registration', 7],
+    ['registered', 1], ['registered', 7]]) await t.test(
+    `v17 keeps page ${failurePage} and its remaining allowance during a transient RPC failure (${mode})`, async t => {
+    const host = await open(t, 1, { resourceOverride: pairedHtml, mutate(rows, meta) {
+      if (mode === 'read-only') {
+        delete rows[0].report;
+        delete meta['codexBridge/reportOffer'];
+      }
+    } });
+    const reads = () => calls(host, 'codex_progress_read');
+    const next = () => reads().at(-1);
+    const tick = delay => { host.advanceTime(delay); host.expireTimer(delay, host.timerCount(delay)); };
+    const page = cursor => controlReply(fresh(0, 'unknown', { cursor, notices: ['eventMore'] }), {});
+    if (mode === 'registered') await beginRound(host, [0]);
+    for (let index = 1; index <= failurePage; index++) {
+      const prior = reads().length;
+      await reply(host, next(), page(`page-${index}`));
+      if (reads().length === prior) {
+        host.setVisibility('hidden');
+        host.setVisibility('visible');
+      }
+      assert.equal(next().params.arguments.cursor, `page-${index}`);
+    }
+    const count = reads().length;
+    host.receive({ id: next().id, error: { code: -32603, message: 'Fixture failure' } });
+    await uiTick();
+    tick(1_000);
+    assert.equal(reads().length, count + 1);
+    assert.equal(next().params.arguments.cursor, `page-${failurePage}`);
+    assert.equal(next().params.arguments.continuation, fresh(0).continuation);
+    for (let index = failurePage + 1; index < 8; index++) {
+      await reply(host, next(), page(`page-${index}`));
+      assert.equal(next().params.arguments.cursor, `page-${index}`);
+    }
+    const last = reads().length;
+    await reply(host, next(), page('page-8'));
+    tick(30_000);
+    assert.equal(reads().length, last);
+    const manual = host.click('refresh');
+    assert.equal(next().params.arguments.cursor, 'page-8');
+    await reply(host, next(), controlReply(fresh(0, 'completed'), {}));
+    await manual;
+    assert.deepEqual(noticeCalls(host).map(call => call.params.arguments.operation), mode === 'registered' ? ['arm'] : []);
+    assert.deepEqual([...manualCalls(host), ...messagesSent(host)], []);
+  });
+
+  await t.test('v17 stops on a repeated signed page before registering a report', async t => {
+    const host = await open(t, 1, { resourceOverride: pairedHtml });
+    const reads = () => calls(host, 'codex_progress_read');
+    const next = () => reads().at(-1);
+    const data = fresh(0, 'unknown', { cursor: 'page-A', notices: ['eventMore'] });
+    const page = controlReply(data, {});
+    await reply(host, next(), page);
+    assert.equal(next().params.arguments.cursor, data.cursor);
+    await reply(host, next(), page);
+    const count = reads().length;
+    for (const delay of [1_000, 30_000]) {
+      host.advanceTime(delay);
+      host.expireTimer(delay, host.timerCount(delay));
+      assert.equal(reads().length, count);
+    }
+    const manual = host.click('refresh');
+    assert.equal(reads().length, count + 1);
+    assert.equal(next().params.arguments.cursor, data.cursor);
+    await reply(host, next(), controlReply(fresh(0, 'completed'), {}));
+    await manual;
+    assert.deepEqual([...noticeCalls(host), ...manualCalls(host), ...messagesSent(host)], []);
+  });
+
+  for (const [lastPage, warning] of [[8], [8, 'conflictingStatus'], [8, 'conflictingDuration'],
+    [1, 'conflictingStatus'], [1, 'conflictingDuration']]) await t.test(
+    `v19 keeps the manual position at page ${lastPage} after an unsigned ${warning ?? 'terminal reply'}`, async t => {
+    const host = await openReadOnlyV19(t);
+    const reads = () => calls(host, 'codex_progress_read');
+    const next = () => reads().at(-1);
+    for (let index = 1; index <= lastPage; index++) {
+      await reply(host, next(), controlReply(fresh(0, 'unknown', { cursor: `page-${index}`, notices: ['eventMore'] }), {}));
+    }
+    const count = reads().length;
+    const { cursor, continuation, ...terminalData } = fresh(0, warning === 'conflictingStatus' ? 'unknown' : 'completed', {
+      resultRequest: 'unavailable', ...(warning && { notices: [warning] })
+    });
+    const terminalReply = controlReply(terminalData, {});
+    const atLimit = lastPage === 8;
+    const manual = atLimit ? host.click('refresh') : undefined;
+    const tailCount = count + Number(atLimit);
+    assert.equal(reads().length, tailCount);
+    assert.equal(next().params.arguments.cursor, `page-${lastPage}`);
+    await reply(host, next(), terminalReply);
+    await manual;
+    if (warning) assert.match(host.nodes.get('alerts').textContent, warning === 'conflictingStatus'
+      ? /terminal states disagree/i : /durations disagree/i);
+    else assert.equal(host.nodes.get('status').textContent, 'Turn completed');
+    host.advanceTime(60_000);
+    host.setVisibility('hidden');
+    host.setVisibility('visible');
+    if (warning) {
+      host.setOnline(false);
+      host.setOnline(true);
+    }
+    assert.equal(reads().length, tailCount);
+    const again = host.click('refresh');
+    assert.equal(reads().length, tailCount + 1);
+    assert.equal(next().params.arguments.cursor, `page-${lastPage}`);
+    assert.equal(next().params.arguments.continuation, fresh(0).continuation);
+    await reply(host, next(), terminalReply);
+    await again;
+    assert.deepEqual([...noticeCalls(host), ...manualCalls(host), ...messagesSent(host)], []);
+  });
+
+  for (const runningTail of [false, true]) await t.test(
+    `v19 retains the page allowance through ${runningTail ? 'a manual read of a running tail' : 'an unsigned terminal tail'}`, async t => {
+    const host = await open(t, 1, { displayPanels: [randomUUID()] });
+    const reads = () => calls(host, 'codex_progress_read');
+    const next = () => reads().at(-1);
+    const tick = delay => { host.advanceTime(delay); host.expireTimer(delay, host.timerCount(delay)); };
+    await beginRound(host, [0]);
+    await reply(host, next(), controlReply(fresh(0, 'unknown', { cursor: 'expired-page', notices: ['eventMore'] }), {}));
+    assert.equal(next().params.arguments.cursor, 'expired-page');
+    host.setVisibility('hidden');
+    await reply(host, next(), expiredRead);
+    host.setVisibility('visible');
+    const page = cursor => controlReply(fresh(0, 'unknown', { cursor, notices: ['eventMore'] }), {});
+    // The expired position already used one of the eight unread-page slots.
+    if (runningTail) {
+      for (let pageNumber = 1; pageNumber <= 7; pageNumber++) await reply(host, next(), page(`page-${pageNumber}`));
+      const count = reads().length;
+      tick(30_000);
+      assert.equal(reads().length, count);
+      const manual = host.click('refresh');
+      assert.equal(reads().length, count + 1);
+      assert.equal(next().params.arguments.cursor, 'page-7');
+      const { cursor, continuation, ...running } = fresh(0);
+      await reply(host, next(), controlReply(running, {}));
+      await manual;
+      assert.equal(host.nodes.get('status').textContent, 'In progress');
+      tick(250);
+      assert.equal(reads().length, count + 1);
+      tick(30_000);
+      assert.equal(reads().length, count + 2);
+      assert.deepEqual(JSON.parse(JSON.stringify(next().params.arguments)), { ...scopes[0], verifyTaskBinding: true });
+      await reply(host, next(), controlReply(running, {}));
+      assert.deepEqual(noticeCalls(host).map(call => call.params.arguments.operation), ['arm']);
+      assert.equal(posted(host).length, 0);
+      return;
+    }
+    for (let pageNumber = 1; pageNumber <= 6; pageNumber++) {
+      await reply(host, next(), page(`page-${pageNumber}`));
+      assert.equal(next().params.arguments.cursor, `page-${pageNumber}`);
+      assert.equal(next().params.arguments.reportCheck, undefined);
+    }
+    const { cursor, continuation, ...unsigned } = fresh(0, 'completed', { resultRequest: 'unavailable' });
+    await reply(host, next(), controlReply(unsigned, {}));
+    tick(1_000);
+    const count = reads().length;
+    assert.deepEqual(JSON.parse(JSON.stringify(next().params.arguments)), { ...scopes[0], verifyTaskBinding: true });
+    await reply(host, next(), page('page-7'));
+    tick(30_000);
+    assert.equal(reads().length, count);
+    const manual = host.click('refresh');
+    assert.equal(reads().length, count + 1);
+    assert.equal(next().params.arguments.cursor, 'page-7');
+    await reply(host, next(), controlReply(unsigned, {}));
+    await manual;
+    tick(60_000);
+    host.setVisibility('hidden');
+    host.setVisibility('visible');
+    assert.equal(reads().length, count + 1);
+    const again = host.click('refresh');
+    assert.equal(reads().length, count + 2);
+    assert.equal(next().params.arguments.cursor, 'page-7');
+    await reply(host, next(), controlReply(unsigned, {}));
+    await again;
+    assert.deepEqual(noticeCalls(host).map(call => call.params.arguments.operation), ['arm']);
+    assert.equal(posted(host).length, 0);
+  });
+
+  await t.test('v19 uses its regular running refresh when recovery lacks a signed position', async t => {
+    const host = await open(t, 1, { displayPanels: [randomUUID()] });
+    const reads = () => calls(host, 'codex_progress_read');
+    const next = () => reads().at(-1);
+    const tick = delay => { host.advanceTime(delay); host.expireTimer(delay, host.timerCount(delay)); };
+    await reply(host, next(), expiredRead);
+    assert.equal(reads().length, 2);
+    const { cursor, continuation, ...unsigned } = fresh(0);
+    await reply(host, next(), controlReply(unsigned, {}));
+    for (let round = 0; round < 2; round++) {
+      const count = reads().length;
+      tick(250);
+      assert.equal(reads().length, count);
+      tick(30_000);
+      assert.equal(reads().length, count + 1);
+      assert.deepEqual(JSON.parse(JSON.stringify(next().params.arguments)), { ...scopes[0], verifyTaskBinding: true });
+      await reply(host, next(), controlReply(unsigned, {}));
+    }
+    assert.deepEqual([...noticeCalls(host), ...manualCalls(host), ...messagesSent(host)], []);
+  });
+
+  await t.test('v19 can probe the original scope with a stale offline hint after an unsigned running recovery', async t => {
+    const host = await open(t, 1, { displayPanels: [randomUUID()] });
+    const reads = () => calls(host, 'codex_progress_read');
+    const next = () => reads().at(-1);
+    await reply(host, next(), expiredRead);
+    const { cursor, continuation, ...running } = fresh(0);
+    await reply(host, next(), controlReply(running, {}));
+    const count = reads().length;
+    host.setVisibility('hidden');
+    host.setOnline(false);
+    host.setVisibility('visible');
+    assert.equal(reads().length, count + 1);
+    assert.deepEqual(JSON.parse(JSON.stringify(next().params.arguments)), { ...scopes[0], verifyTaskBinding: true });
+    await reply(host, next(), controlReply(running, {}));
+    assert.equal(host.nodes.get('refresh').disabled, false);
+    const manual = host.click('refresh');
+    assert.equal(reads().length, count + 2);
+    assert.deepEqual(JSON.parse(JSON.stringify(next().params.arguments)), { ...scopes[0], verifyTaskBinding: true });
+    await reply(host, next(), controlReply(running, {}));
+    await manual;
+    assert.deepEqual([...noticeCalls(host), ...manualCalls(host), ...messagesSent(host)], []);
+  });
+
+  await t.test('v19 resets the failure allowance after an unsigned running recovery', async t => {
+    const host = await open(t, 1, { displayPanels: [randomUUID()] });
+    const reads = () => calls(host, 'codex_progress_read');
+    const next = () => reads().at(-1);
+    const tick = delay => { host.advanceTime(delay); host.expireTimer(delay, host.timerCount(delay)); };
+    const rpcFailure = async () => {
+      host.receive({ id: next().id, error: { code: -32603, message: 'Fixture failure' } });
+      await uiTick();
+    };
+    await beginRound(host, [0]);
+    await reply(host, next(), expiredRead);
+    for (const delay of [1_000, 3_000, 10_000]) {
+      const count = reads().length;
+      await rpcFailure();
+      tick(delay);
+      assert.equal(reads().length, count + 1);
+    }
+    const { cursor, continuation, ...running } = fresh(0);
+    await reply(host, next(), controlReply(running, {}));
+    const count = reads().length;
+    tick(250);
+    assert.equal(reads().length, count);
+    tick(30_000);
+    assert.equal(reads().length, count + 1);
+    await rpcFailure();
+    tick(1_000);
+    assert.equal(reads().length, count + 2);
+    assert.deepEqual(JSON.parse(JSON.stringify(next().params.arguments)), { ...scopes[0], verifyTaskBinding: true });
+    await reply(host, next(), controlReply(running, {}));
+    assert.deepEqual(noticeCalls(host).map(call => call.params.arguments.operation), ['arm']);
+    assert.equal(posted(host).length, 0);
+  });
+
+  for (const [conflict, more, hidesTerminal, version = 19] of [['conflictingStatus', false], ['conflictingStatus', true],
+    ['threadFault', false], ['threadFault', true], ['threadFault', false, true], ['threadFault', true, true],
+    ['threadFault', false, true, 18], ['threadFault', true, true, 18], ['threadFault', false, true, 17],
+    ['conflictingStatus', false, false, 17], ['conflictingStatus', true, false, 17]]) await t.test(
+    `v${version} opens an expired signed ${conflict}${hidesTerminal ? ' without a terminal hint' : ''} with ${more ? 'unread events' : 'no unread events'} for history only`, async t => {
+    let opening = fresh(0, 'unknown', { notices: [conflict, ...(more ? ['eventMore'] : [])],
+      ...(!hidesTerminal && { terminalUnconfirmed: true, provisionalTerminal: 'completed' }) });
+    if (hidesTerminal && !more) {
+      const { threadId, turnId, epoch } = scopes[0];
+      const observed = { sequence: 1, message: { method: 'turn/completed', params: {
+        threadId, turn: { id: turnId, status: 'completed' }
+      } } };
+      const projected = progressFacts(await readProgress({ threadId, turnId, epoch }, undefined, {
+        receive: () => ({ messages: [observed], nextCursor: 'thread-fault', pendingRequests: [] }),
+        active: () => false, supports: () => false, isolated: () => true, seal: () => fixtureContinuation
+      }));
+      assert.equal(projected.status, 'unknown');
+      assert.deepEqual(projected.notices, ['threadFault']);
+      assert.equal(projected.terminalUnconfirmed, undefined);
+      opening = { ...opening, ...projected };
+    }
+    const host = await open(t, 1, { ...(version === 19 && { displayPanels: [randomUUID()] }),
+      ...(version === 17 && { resourceOverride: pairedHtml }), mutate(rows, meta) {
+      Object.assign(rows[0], opening);
+      delete rows[0].report;
+      delete rows[0].activeTurnVerified;
+      delete meta['codexBridge/reportOffer'];
+    } });
+    const reads = () => calls(host, 'codex_progress_read');
+    const first = reads()[0];
+    assert.equal(first.params.arguments.cursor, opening.cursor);
+    await reply(host, first, expiredRead);
+    assert.match(host.nodes.get('alerts').textContent, conflict === 'threadFault' ? /could not verify the task state/i : /terminal states disagree/i);
+    assert.equal(host.nodes.get('refresh').disabled, true);
+    await host.click('refresh');
+    host.setVisibility('hidden');
+    host.setVisibility('visible');
+    assert.equal(reads().length, 1);
+    await checkOriginalHistory(host, { scope: member(0).scope, task: scopes[0].task,
+      visible: 'Please check this task’s history.' });
+    assert.deepEqual([...noticeCalls(host), ...manualCalls(host)], []);
+  });
+
+  await t.test('v19 records an offscreen first reply as unapplied after refreshing again', async t => {
+    const host = await openReadOnlyV19(t);
+    const reads = () => calls(host, 'codex_progress_read');
+    const next = () => reads().at(-1);
+    const stage = () => host.nodes.get('status').getAttribute('data-mount-stage');
+    assert.equal(stage(), 'first-read');
+    host.setVisibility('hidden');
+    await reply(host, next(), controlReply(fresh(0, 'completed'), {}));
+    assert.equal(reads().length, 1);
+    assert.notEqual(host.nodes.get('status').textContent, 'Turn completed');
+    assert.equal(stage(), 'first-read-failed');
+    host.setVisibility('visible');
+    assert.equal(reads().length, 2);
+    await reply(host, next(), controlReply(fresh(0, 'completed'), {}));
+    assert.equal(host.nodes.get('status').textContent, 'Turn completed');
+    assert.equal(stage(), 'first-read-failed');
+    assert.deepEqual([...noticeCalls(host), ...manualCalls(host), ...messagesSent(host)], []);
+  });
+
+  for (const [code, message] of [['scopeRejected', 'Thread admission changed'], ['requestRejected', 'Fixture refusal'],
+    ['bridgeError', 'Bridge request failed'], [-32601, 'Fixture unavailable method'], [-32602, 'Fixture rejected parameters']]) {
+    await t.test(`v19 distinguishes a hidden ${code} on an unread suffix`, async t => {
+      const host = await openReadOnlyV19(t);
+      const reads = () => calls(host, 'codex_progress_read');
+      const next = () => reads().at(-1);
+      const tick = delay => { host.advanceTime(delay); host.expireTimer(delay, host.timerCount(delay)); };
+      await reply(host, next(), controlReply(fresh(0, 'inProgress', { cursor: 'page-A', notices: ['eventMore'] }), {}));
+      assert.equal(next().params.arguments.cursor, 'page-A');
+      tick(25_000);
+      await uiTick();
+      tick(1_000);
+      assert.equal(next().params.arguments.cursor, 'page-A');
+      assert.equal(reads().length, 3);
+      host.setVisibility('hidden');
+      if (typeof code === 'number') {
+        host.receive({ id: next().id, error: { code, message } });
+        await uiTick();
+      } else await reply(host, next(), { isError: true, ...controlReply({ state: 'error', error: { code, message } }) });
+      host.setVisibility('visible');
+      tick(3_000);
+      assert.equal(reads().length, code === 'bridgeError' ? 4 : 3);
+      if (code === 'bridgeError') {
+        assert.equal(next().params.arguments.cursor, 'page-A');
+        await reply(host, next(), controlReply(fresh(0, 'completed'), {}));
+      }
+      assert.equal(host.nodes.get('refresh').disabled, code === 'scopeRejected');
+      assert.deepEqual([...noticeCalls(host), ...manualCalls(host), ...messagesSent(host)], []);
+    });
+  }
+
+  for (const localPage of [false, true]) await t.test(
+    `v19 result preflight expiry ${localPage ? 'leaves the unrelated display position' : 'retires the display position'}`, async t => {
+    const host = await openReadOnlyV19(t);
+    const reads = () => calls(host, 'codex_progress_read');
+    const next = () => reads().at(-1);
+    await reply(host, next(), controlReply(fresh(0, 'completed', { cursor: 'page-A' }), {}));
+    const checking = host.click('viewResult');
+    assert.equal(next().params.arguments.cursor, 'page-A');
+    if (localPage) {
+      await reply(host, next(), controlReply(fresh(0, 'unknown', { cursor: 'page-B', notices: ['eventMore'] }), {}));
+      assert.equal(next().params.arguments.cursor, 'page-B');
+    }
+    await reply(host, next(), expiredRead);
+    assert.equal(next().params.arguments.continuation, undefined);
+    host.advanceTime(25_000);
+    host.expireTimer(25_000);
+    await checking;
+    host.setVisibility('hidden');
+    host.setVisibility('visible');
+    assert.equal(reads().length, localPage ? 5 : 4);
+    assert.deepEqual(JSON.parse(JSON.stringify(next().params.arguments)), { ...scopes[0], verifyTaskBinding: true,
+      ...(localPage && { cursor: 'page-A', continuation: fresh(0).continuation }) });
+    await reply(host, next(), controlReply(fresh(0, 'completed'), {}));
+    assert.deepEqual([...noticeCalls(host), ...manualCalls(host), ...messagesSent(host)], []);
+  });
+
+  for (const changedPage of ['first', 'later']) await t.test(
+    `v19 result preflight rejects a changed task binding on its ${changedPage} page`, async t => {
+    const host = await openReadOnlyV19(t);
+    const reads = () => calls(host, 'codex_progress_read');
+    const next = () => reads().at(-1);
+    await reply(host, next(), controlReply(fresh(0, 'completed'), {}));
+    const query = host.click('viewResult');
+    if (changedPage === 'later') {
+      await reply(host, next(), controlReply(fresh(0, 'unknown', { cursor: 'page-B', notices: ['eventMore'] }), {}));
+      assert.equal(next().params.arguments.cursor, 'page-B');
+    }
+    await reply(host, next(), controlReply(fresh(0, 'completed', { task: { ...scopes[0].task, bindingRevision: 2 } }), {}));
+    await query;
+    host.setVisibility('hidden');
+    host.setVisibility('visible');
+    assert.equal(reads().length, changedPage === 'later' ? 3 : 2);
+    assert.equal(host.nodes.get('refresh').disabled, true);
+    assert.deepEqual([...noticeCalls(host), ...manualCalls(host), ...messagesSent(host)], []);
+    await checkOriginalHistory(host, { button: 'viewResult', scope: member(0).scope, task: scopes[0].task,
+      visible: 'Please check this task’s history.' });
+  });
+
+  for (const interruption of ['missing', 'hidden', 'offline']) await t.test(
+    `v19 distinguishes conflicting continuations after ${interruption}`, async t => {
+      const interrupted = interruption !== 'missing';
+      const host = await openReadOnlyV19(t);
+      const reads = () => calls(host, 'codex_progress_read');
+      const next = () => reads().at(-1);
+      const page = cursor => fresh(0, 'unknown', { cursor, notices: ['conflictingStatus', 'eventMore'] });
+      for (let index = 1; index <= 7; index++) await reply(host, next(), controlReply(page(`page-${index}`), {}));
+      assert.equal(next().params.arguments.cursor, 'page-7');
+      const count = reads().length;
+      const tail = page('page-8');
+      if (interruption === 'hidden') host.setVisibility('hidden');
+      else if (interruption === 'offline') host.setOnline(false);
+      else {
+        delete tail.cursor;
+        delete tail.continuation;
+      }
+      await reply(host, next(), controlReply(tail, {}));
+      assert.equal(reads().length, count);
+      if (interrupted) {
+        if (interruption === 'hidden') host.setVisibility('visible');
+        else host.setOnline(true);
+        assert.equal(reads().length, count + 1);
+        assert.equal(next().params.arguments.cursor, 'page-7');
+        await reply(host, next(), controlReply(tail, {}));
+      } else {
+        host.setOnline(false);
+        host.setOnline(true);
+      }
+      assert.equal(reads().length, count + Number(interrupted));
+      assert.match(host.nodes.get('alerts').textContent, /terminal states disagree/i);
+      const manual = host.click('refresh');
+      assert.equal(next().params.arguments.cursor, interrupted ? 'page-8' : 'page-7');
+      await reply(host, next(), controlReply(fresh(0, 'completed'), {}));
+      await manual;
+      assert.deepEqual([...noticeCalls(host), ...manualCalls(host), ...messagesSent(host)], []);
+    });
+
+  for (const replyKind of ['missing pair', 'hidden reply', 'same cursor']) await t.test(
+    `v19 normal polling preserves a conflicting position after ${replyKind}`, async t => {
+      const missing = replyKind === 'missing pair';
+      const host = await openReadOnlyV19(t);
+      const reads = () => calls(host, 'codex_progress_read');
+      const next = () => reads().at(-1);
+      const tick = delay => { host.advanceTime(delay); host.expireTimer(delay, host.timerCount(delay)); };
+      await reply(host, next(), controlReply(fresh(0, 'inProgress', { cursor: 'page-A' }), {}));
+      tick(regularProgressInterval);
+      assert.equal(next().params.arguments.cursor, 'page-A');
+      const conflict = fresh(0, 'unknown', { cursor: 'page-B', notices: ['conflictingStatus', 'eventMore'] });
+      if (missing) {
+        delete conflict.cursor;
+        delete conflict.continuation;
+        await reply(host, next(), controlReply(conflict, {}));
+      } else {
+        const previous = next().id;
+        await reply(host, next(), controlReply(conflict, {}));
+        if (next().id === previous) tick(regularProgressInterval);
+        assert.equal(next().params.arguments.cursor, 'page-B');
+        if (replyKind === 'hidden reply') {
+          host.setVisibility('hidden');
+          await reply(host, next(), controlReply({ ...conflict, cursor: 'page-C',
+            notices: [...conflict.notices, 'conflictingDuration'] }, {}));
+          assert.doesNotMatch(host.nodes.get('alerts').textContent, /durations disagree/i);
+          host.setVisibility('visible');
+        } else {
+          await reply(host, next(), controlReply(conflict, {}));
+          host.setOnline(false);
+          host.setOnline(true);
+        }
+      }
+      assert.match(host.nodes.get('alerts').textContent, /terminal states disagree/i);
+      assert.equal(reads().length, missing ? 2 : replyKind === 'hidden reply' ? 4 : 3);
+      const manual = replyKind === 'hidden reply' ? undefined : host.click('refresh');
+      assert.equal(next().params.arguments.cursor, missing ? 'page-A' : 'page-B');
+      await reply(host, next(), controlReply(fresh(0, 'completed'), {}));
+      await manual;
+      assert.deepEqual([...noticeCalls(host), ...manualCalls(host), ...messagesSent(host)], []);
+    });
+
+  for (const conflict of [true, false]) for (const stopped of ['replayed position', 'eighth position', 'generic failure']) {
+    if (!conflict && stopped === 'generic failure') continue;
+    for (const wake of conflict ? ['network'] : ['network', 'visibility']) await t.test(
+      `v19 keeps manual ${conflict ? 'conflict' : 'page'} review after ${stopped}, ${wake}`, async t => {
+      const host = await openReadOnlyV19(t);
+      const reads = () => calls(host, 'codex_progress_read');
+      const next = () => reads().at(-1);
+      const page = index => controlReply(fresh(0, 'unknown', {
+        cursor: `page-${index}`, notices: [...(conflict ? ['conflictingStatus'] : []), 'eventMore']
+      }), {});
+      const last = stopped === 'eighth position' ? 8 : stopped === 'replayed position' ? 2 : 1;
+      for (let index = 1; index <= last; index++) await reply(host, next(), page(index));
+      if (stopped === 'replayed position') await reply(host, next(), page(1));
+      if (stopped === 'generic failure') await reply(host, next(), unavailableRead);
+      const count = reads().length;
+      if (wake === 'visibility') {
+        host.setVisibility('hidden');
+        host.setVisibility('visible');
+      } else if (stopped !== 'generic failure') {
+        host.setOnline(false);
+        host.setOnline(true);
+      }
+      assert.equal(reads().length, count);
+      const manual = host.click('refresh');
+      assert.equal(reads().length, count + 1);
+      assert.equal(next().params.arguments.cursor, `page-${last}`);
+      await reply(host, next(), controlReply(fresh(0, 'completed'), {}));
+      await manual;
+      assert.deepEqual([...noticeCalls(host), ...manualCalls(host), ...messagesSent(host)], []);
+    });
+  }
+
+  for (const [status, mode] of [['completed', 'manual'], ['inProgress', 'manual'], ['inProgress', 'automatic'],
+    ['inProgress', 'automatic unread']]) await t.test(
+    `v19 manually rechecks a verified ${status} position after a generic ${mode} failure`, async t => {
+    const host = await openReadOnlyV19(t);
+    const reads = () => calls(host, 'codex_progress_read');
+    const next = () => reads().at(-1);
+    let position = fresh(0, status, { cursor: 'page-A' });
+    await reply(host, next(), controlReply(position, {}));
+    let check;
+    if (mode === 'manual') check = host.click('refresh');
+    else {
+      host.advanceTime(regularProgressInterval);
+      host.expireTimer(regularProgressInterval, host.timerCount(regularProgressInterval));
+      if (mode === 'automatic unread') {
+        position = fresh(0, 'unknown', { cursor: 'page-B', notices: ['eventMore'],
+          terminalUnconfirmed: true, provisionalTerminal: 'completed' });
+        const previous = next().id;
+        await reply(host, next(), controlReply(position, {}));
+        if (next().id === previous) {
+          host.advanceTime(regularProgressInterval);
+          host.expireTimer(regularProgressInterval, host.timerCount(regularProgressInterval));
+        }
+      }
+    }
+    assert.equal(next().params.arguments.cursor, position.cursor);
+    await reply(host, next(), unavailableRead);
+    await check;
+    host.advanceTime(1_000);
+    host.expireTimer(1_000, host.timerCount(1_000));
+    const count = mode === 'automatic unread' ? 3 : 2;
+    assert.equal(reads().length, count);
+    const retry = host.click('refresh');
+    assert.equal(reads().length, count + 1);
+    assert.deepEqual(JSON.parse(JSON.stringify(next().params.arguments)), { ...scopes[0], verifyTaskBinding: true,
+      cursor: position.cursor, continuation: position.continuation });
+    await reply(host, next(), controlReply(fresh(0, 'completed'), {}));
+    await retry;
+    assert.equal(host.nodes.get('status').textContent, 'Turn completed');
+    assert.deepEqual([...noticeCalls(host), ...manualCalls(host), ...messagesSent(host)], []);
+  });
+
+  for (const situation of ['visible', 'hidden', 'isolated Thread', 'isolated unread suffix']) await t.test(
+    `v19 expiry with a duration conflict leaves original history review, ${situation}`, async t => {
+    const host = await openReadOnlyV19(t);
+    const reads = () => calls(host, 'codex_progress_read');
+    const next = () => reads().at(-1);
+    const unread = situation === 'isolated unread suffix';
+    const notices = ['conflictingDuration', ...(situation.startsWith('isolated') ? ['threadFault'] : []),
+      ...(unread ? ['eventMore'] : [])];
+    await reply(host, next(), controlReply(fresh(0, 'completed', { notices }), {}));
+    const manual = unread ? undefined : host.click('refresh');
+    assert.equal(next().params.arguments.cursor, fresh(0, 'completed').cursor);
+    if (situation === 'hidden' || unread) host.setVisibility('hidden');
+    await reply(host, next(), expiredRead);
+    if (situation === 'hidden' || unread) host.setVisibility('visible');
+    assert.equal(reads().length, 2);
+    await manual;
+    assert.equal(host.nodes.get('refresh').disabled, true);
+    assert.match(host.nodes.get('alerts').textContent, /durations disagree/i);
+    assert.equal(host.nodes.get('messageRefresh').disabled, false);
+    assert.deepEqual([...noticeCalls(host), ...manualCalls(host), ...messagesSent(host)], []);
+  });
+
+  for (const fromDrained of [false, true]) await t.test(
+    `v19 stops a duration conflict without a replacement position, ${fromDrained ? 'drained tail' : 'unread suffix'}`, async t => {
+    const host = await openReadOnlyV19(t);
+    const reads = () => calls(host, 'codex_progress_read');
+    const next = () => reads().at(-1);
+    const original = fresh(0, 'completed');
+    await reply(host, next(), controlReply(original, {}));
+    const manual = host.click('refresh');
+    const notices = ['conflictingDuration', 'eventMore'];
+    const unread = fresh(0, 'completed', { cursor: 'duration-page', notices });
+    if (!fromDrained) {
+      await reply(host, next(), controlReply(unread, {}));
+      await manual;
+      host.setVisibility('hidden');
+      host.setVisibility('visible');
+      assert.equal(next().params.arguments.cursor, unread.cursor);
+    }
+    const count = reads().length;
+    const incomplete = fresh(0, 'unknown', { notices });
+    delete incomplete.cursor;
+    delete incomplete.continuation;
+    await reply(host, next(), controlReply(incomplete, {}));
+    await manual;
+    host.advanceTime(1_000);
+    host.expireTimer(1_000, host.timerCount(1_000));
+    if (!fromDrained) {
+      host.setOnline(false);
+      host.setOnline(true);
+    }
+    assert.equal(reads().length, count);
+    if (fromDrained) {
+      host.setVisibility('hidden');
+      host.advanceTime(60_000);
+      host.setVisibility('visible');
+      assert.equal(reads().length, count);
+    }
+    assert.match(host.nodes.get('alerts').textContent, /durations disagree/i);
+    const retry = host.click('refresh');
+    assert.equal(next().params.arguments.cursor, fromDrained ? original.cursor : unread.cursor);
+    await reply(host, next(), controlReply(fresh(0, 'completed', { notices: ['conflictingDuration'] }), {}));
+    await retry;
+    assert.deepEqual([...noticeCalls(host), ...manualCalls(host), ...messagesSent(host)], []);
+  });
+
+  for (const conflict of ['conflictingStatus', 'conflictingDuration', 'threadFault']) for (const previous of [true, false]) await t.test(
+    `v19 expired provisional conflict requires history with ${previous ? 'a prior verified read' : 'the first read'}, ${conflict}`, async t => {
+      const host = await openReadOnlyV19(t);
+      const reads = () => calls(host, 'codex_progress_read');
+      const next = () => reads().at(-1);
+      const tick = delay => { host.advanceTime(delay); host.expireTimer(delay, host.timerCount(delay)); };
+      if (previous) {
+        await reply(host, next(), controlReply(fresh(0), {}));
+        tick(regularProgressInterval);
+      }
+      await reply(host, next(), controlReply(fresh(0, 'unknown', { cursor: 'page-B', notices: ['eventMore', conflict],
+        terminalUnconfirmed: true, provisionalTerminal: 'completed' }), {}));
+      if (previous) tick(regularProgressInterval);
+      assert.equal(next().params.arguments.cursor, 'page-B');
+      host.setVisibility('hidden');
+      await reply(host, next(), expiredRead);
+      host.setVisibility('visible');
+      assert.equal(reads().length, previous ? 3 : 2);
+      assert.equal(host.nodes.get('refresh').disabled, true);
+      assert.equal(host.nodes.get('messageRefresh').disabled, false);
+      assert.match(host.nodes.get('alerts').textContent, conflict === 'threadFault' ? /could not verify/i : /disagree/i);
+      assert.deepEqual([...noticeCalls(host), ...manualCalls(host), ...messagesSent(host)], []);
+    });
+
+  for (const example of ['repeat', 'eight pages', 'eight conflicting pages']) await t.test(
+    `v19 bounds ordinary polling once it enters an unread suffix, ${example}`, async t => {
+      const host = await openReadOnlyV19(t);
+      const reads = () => calls(host, 'codex_progress_read');
+      const next = () => reads().at(-1);
+      const tick = () => {
+        host.advanceTime(regularProgressInterval);
+        host.expireTimer(regularProgressInterval, host.timerCount(regularProgressInterval));
+      };
+      await reply(host, next(), controlReply(fresh(0), {}));
+      tick();
+      const notices = ['eventMore', ...(example === 'eight conflicting pages' ? ['conflictingStatus'] : [])];
+      const page = index => controlReply(fresh(0, 'unknown', { cursor: `ordinary-${index}`, notices }), {});
+      const positions = example === 'repeat' ? [1, 1] : [1, 2, 3, 4, 5, 6, 7, 8];
+      for (const [index, position] of positions.entries()) {
+        const count = reads().length;
+        await reply(host, next(), page(position));
+        if (index < positions.length - 1 && reads().length === count) tick();
+      }
+      assert.equal(reads().length, positions.length + 1);
+      tick();
+      assert.equal(reads().length, positions.length + 1);
+      const manual = host.click('refresh');
+      assert.equal(next().params.arguments.cursor, `ordinary-${positions.at(-1)}`);
+      await reply(host, next(), controlReply(fresh(0, 'completed'), {}));
+      await manual;
+      assert.deepEqual([...noticeCalls(host), ...manualCalls(host), ...messagesSent(host)], []);
+    });
+
+  for (const wake of ['visibility', 'network']) await t.test(
+    `v19 keeps a completed duration conflict manual on ${wake} wake`, async t => {
+      const host = await openReadOnlyV19(t);
+      const reads = () => calls(host, 'codex_progress_read');
+      const next = () => reads().at(-1);
+      const conflict = fresh(0, 'completed', { notices: ['conflictingDuration'] });
+      await reply(host, next(), controlReply(conflict, {}));
+      if (wake === 'visibility') {
+        host.setVisibility('hidden');
+        host.setVisibility('visible');
+      } else {
+        host.setOnline(false);
+        host.setOnline(true);
+      }
+      assert.equal(reads().length, 1);
+      assert.match(host.nodes.get('alerts').textContent, /durations disagree/i);
+      const manual = host.click('refresh');
+      assert.equal(next().params.arguments.cursor, conflict.cursor);
+      await reply(host, next(), controlReply(conflict, {}));
+      await manual;
+      assert.deepEqual([...noticeCalls(host), ...manualCalls(host), ...messagesSent(host)], []);
+    });
+
+  for (const repeated of ['current unread position', 'earlier unread position']) await t.test(
+    `v19 keeps read-only manual recovery after repeating the ${repeated}`, async t => {
+      const host = await openReadOnlyV19(t);
+      const reads = () => calls(host, 'codex_progress_read');
+      const next = () => reads().at(-1);
+      const unread = fresh(0, 'unknown', { cursor: 'page-A', notices: ['eventMore'] });
+      await reply(host, next(), controlReply(unread, {}));
+      const older = repeated === 'earlier unread position';
+      if (older) {
+        await reply(host, next(), controlReply(fresh(0, 'inProgress', { cursor: 'page-B' }), {}));
+        host.advanceTime(regularProgressInterval);
+        host.expireTimer(regularProgressInterval, host.timerCount(regularProgressInterval));
+      }
+      const last = older ? 'page-B' : 'page-A';
+      assert.equal(next().params.arguments.cursor, last);
+      const count = reads().length;
+      await reply(host, next(), controlReply(unread, {}));
+      host.advanceTime(1_000);
+      host.expireTimer(1_000, host.timerCount(1_000));
+      host.setVisibility('hidden');
+      host.advanceTime(60_000);
+      host.setVisibility('visible');
+      assert.equal(reads().length, count);
+      const manual = host.click('refresh');
+      assert.equal(reads().length, count + 1);
+      assert.equal(next().params.arguments.cursor, last);
+      await reply(host, next(), controlReply(fresh(0, 'completed'), {}));
+      await manual;
+      assert.deepEqual([...noticeCalls(host), ...manualCalls(host), ...messagesSent(host)], []);
+    });
+
+  for (const missing of [false, true]) await t.test(
+    `v19 retained terminal conflict stops on an unadvancing ${missing ? 'unsigned' : 'same-cursor'} reply`, async t => {
+      const host = await openReadOnlyV19(t);
+      const reads = () => calls(host, 'codex_progress_read');
+      const next = () => reads().at(-1);
+      await reply(host, next(), controlReply(fresh(0, 'completed'), {}));
+      const manual = host.click('refresh');
+      await reply(host, next(), expiredRead);
+      assert.equal(next().params.arguments.cursor, undefined);
+      const first = fresh(0, 'unknown', { cursor: 'page-1', notices: ['eventMore'],
+        terminalUnconfirmed: true, provisionalTerminal: 'failed' });
+      await reply(host, next(), controlReply(first, {}));
+      await manual;
+      assert.equal(next().params.arguments.cursor, 'page-1');
+      const tail = fresh(0, 'unknown', { cursor: 'page-1', notices: ['eventMore'] });
+      if (missing) { delete tail.cursor; delete tail.continuation; }
+      const count = reads().length;
+      await reply(host, next(), controlReply(tail, {}));
+      host.advanceTime(1_000);
+      host.expireTimer(1_000, host.timerCount(1_000));
+      host.setOnline(false);
+      host.setOnline(true);
+      assert.equal(reads().length, count);
+      assert.match(host.nodes.get('alerts').textContent, /terminal states disagree/i);
+      const retry = host.click('refresh');
+      assert.equal(next().params.arguments.cursor, 'page-1');
+      await reply(host, next(), controlReply(fresh(0, 'completed'), {}));
+      await retry;
+      assert.deepEqual([...noticeCalls(host), ...manualCalls(host), ...messagesSent(host)], []);
+    });
+
+  for (const stopped of ['replayed position', 'eighth position', 'conflict without a pair', 'timeout at eighth position',
+    'same cursor at eighth position', 'missing pair at eighth position', 'RPC failure at eighth position',
+    'unavailable at eighth position']) await t.test(
+    `v19 manual failure preserves a stop after ${stopped}`, async t => {
+      const host = await openReadOnlyV19(t);
+      const reads = () => calls(host, 'codex_progress_read');
+      const next = () => reads().at(-1);
+      const last = stopped === 'replayed position' ? 2 : stopped === 'conflict without a pair' ? 1 : 8;
+      const page = index => fresh(0, 'unknown', { cursor: `page-${index}`, notices: ['eventMore'] });
+      if (last === 1) {
+        await reply(host, next(), controlReply(fresh(0, 'inProgress', { cursor: 'page-1' }), {}));
+        host.advanceTime(regularProgressInterval);
+        host.expireTimer(regularProgressInterval, host.timerCount(regularProgressInterval));
+        const conflict = fresh(0, 'unknown', { notices: ['conflictingStatus', 'eventMore'] });
+        delete conflict.cursor;
+        delete conflict.continuation;
+        await reply(host, next(), controlReply(conflict, {}));
+      } else {
+        for (let index = 1; index <= last; index++) await reply(host, next(), controlReply(page(index), {}));
+        if (last === 2) await reply(host, next(), controlReply(page(1), {}));
+      }
+      const manual = host.click('refresh');
+      assert.equal(next().params.arguments.cursor, `page-${last}`);
+      if (stopped === 'timeout at eighth position') {
+        host.advanceTime(25_000);
+        host.expireTimer(25_000);
+        await uiTick();
+      } else if (stopped === 'same cursor at eighth position') {
+        await reply(host, next(), controlReply(page(last), {}));
+      } else if (stopped === 'missing pair at eighth position') {
+        const { cursor, continuation, ...incomplete } = page(last);
+        await reply(host, next(), controlReply(incomplete, {}));
+      } else if (stopped === 'RPC failure at eighth position') {
+        host.receive({ id: next().id, error: { code: -32603, message: 'Fixture failure' } });
+        await uiTick();
+      } else if (stopped === 'unavailable at eighth position') {
+        await reply(host, next(), controlReply({ ...page(last), state: 'unavailable' }, {}));
+      } else await reply(host, next(), unavailableRead);
+      await manual;
+      const count = reads().length;
+      if (last !== 1) {
+        host.advanceTime(1_000);
+        host.expireTimer(1_000, host.timerCount(1_000));
+      }
+      assert.equal(reads().length, count);
+      const retry = host.click('refresh');
+      assert.equal(reads().length, count + 1);
+      assert.equal(next().params.arguments.cursor, `page-${last}`);
+      assert.equal(next().params.arguments.continuation, page(last).continuation);
+      await reply(host, next(), controlReply(fresh(0, 'completed'), {}));
+      await retry;
+      if (last === 1) assert.match(host.nodes.get('alerts').textContent, /terminal states disagree/i);
+      assert.deepEqual([...noticeCalls(host), ...manualCalls(host), ...messagesSent(host)], []);
+    });
+  for (const failure of ['page timeout', 'unverified tail', 'terminal conflict']) await t.test(
+    `v19 preserves the original read after ${failure}`, async t => {
+      const host = await openReadOnlyV19(t);
+      const reads = () => calls(host, 'codex_progress_read');
+      const next = () => reads().at(-1);
+      const tick = delay => { host.advanceTime(delay); host.expireTimer(delay); };
+      const position = fresh(0, 'inProgress', { cursor: 'page-A', notices: ['eventMore'] });
+      const checkPosition = () => assert.deepEqual(JSON.parse(JSON.stringify(next().params.arguments)), {
+        ...scopes[0], verifyTaskBinding: true, cursor: position.cursor, continuation: position.continuation
+      });
+      await reply(host, next(), unavailableRead);
+      tick(1_000);
+      await reply(host, next(), controlReply(position, {}));
+      checkPosition();
+      const tail = fresh(0, 'unknown', { state: 'unverified' });
+      delete tail.cursor;
+      delete tail.continuation;
+      if (failure === 'terminal conflict') {
+        await reply(host, next(), controlReply({ ...tail, notices: ['conflictingStatus'] }, {}));
+        assert.match(host.nodes.get('alerts').textContent, /terminal states disagree/i);
+        host.setVisibility('hidden');
+        host.advanceTime(3 * 3_600_000);
+        host.setVisibility('visible');
+        assert.equal(reads().length, 3);
+        const manual = host.click('refresh');
+        assert.equal(reads().length, 4);
+        checkPosition();
+        await reply(host, next(), expiredRead);
+        await manual;
+        assert.match(host.nodes.get('alerts').textContent, /terminal states disagree/i);
+        assert.equal(reads().length, 4);
+        assert.equal(host.nodes.get('refresh').disabled, true);
+        assert.equal(host.nodes.get('messageRefresh').disabled, false);
+      } else {
+        for (const delay of [3_000, 10_000, undefined]) {
+          if (failure === 'page timeout') {
+            tick(25_000);
+            await uiTick();
+          } else await reply(host, next(), controlReply(tail, {}));
+          if (delay) {
+            tick(delay);
+            checkPosition();
+          }
+        }
+        assert.equal(reads().length, 5);
+        assert.equal(host.timerCount(regularProgressInterval), 0);
+        const manual = host.click('refresh');
+        assert.equal(reads().length, 6);
+        checkPosition();
+        await reply(host, next(), controlReply(fresh(0, 'completed'), {}));
+        await manual;
+        assert.equal(host.nodes.get('status').textContent, 'Turn completed');
+      }
+      assert.deepEqual([...noticeCalls(host), ...manualCalls(host), ...messagesSent(host)], []);
+    });
+
+  await t.test('v19 retains a normal polling position on timeout', async t => {
+    const host = await openReadOnlyV19(t);
+    const next = () => inScope(calls(host, 'codex_progress_read'), 0);
+    const tick = delay => { host.advanceTime(delay); host.expireTimer(delay, host.timerCount(delay)); };
+    await reply(host, next(), controlReply(fresh(0), {}));
+    tick(regularProgressInterval);
+    const position = fresh(0, 'inProgress', { cursor: 'page-A', notices: ['eventMore'] });
+    await reply(host, next(), controlReply(position, {}));
+    tick(regularProgressInterval);
+    assert.equal(next().params.arguments.cursor, position.cursor);
+    const timedOut = next().id;
+    tick(25_000);
+    await uiTick();
+    tick(1_000);
+    assert.notEqual(next().id, timedOut);
+    assert.deepEqual(JSON.parse(JSON.stringify(next().params.arguments)), { ...scopes[0], verifyTaskBinding: true,
+      cursor: position.cursor, continuation: position.continuation });
+    await reply(host, next(), controlReply(fresh(0, 'completed'), {}));
+    assert.deepEqual([...noticeCalls(host), ...manualCalls(host), ...messagesSent(host)], []);
+  });
+
+  for (const wake of ['visible return', 'reply while hidden', 'network reconnect']) await t.test(
+    `v19 stops automatic reads when a conflicting suffix expires, ${wake}`, async t => {
+    const host = await openReadOnlyV19(t);
+    const reads = () => calls(host, 'codex_progress_read');
+    const next = () => reads().at(-1);
+    await reply(host, next(), controlReply(fresh(0, 'unknown', { cursor: 'page-A', notices: ['conflictingStatus', 'eventMore'] }), {}));
+    assert.equal(reads().length, 2);
+    assert.equal(next().params.arguments.cursor, 'page-A');
+    if (wake === 'reply while hidden') host.setVisibility('hidden');
+    await reply(host, next(), expiredRead);
+    host.advanceTime(1_000);
+    host.expireTimer(1_000, host.timerCount(1_000));
+    if (wake === 'network reconnect') {
+      host.setOnline(false);
+      host.setOnline(true);
+    } else {
+      host.setVisibility('hidden');
+      host.setVisibility('visible');
+    }
+    assert.equal(reads().length, 2);
+    assert.match(host.nodes.get('alerts').textContent, /terminal states disagree/i);
+    assert.equal(host.nodes.get('refresh').disabled, true);
+    await host.click('refresh');
+    assert.equal(reads().length, 2);
+    await checkOriginalHistory(host, { scope: member(0).scope, task: scopes[0].task,
+      visible: 'Please check this task’s history.' });
+    assert.equal(reads().length, 2);
+    assert.deepEqual([...noticeCalls(host), ...manualCalls(host)], []);
+  });
+
+  await t.test('v19 does not reuse an expired provisional terminal position after returning', async t => {
+    const host = await openReadOnlyV19(t);
+    const reads = () => calls(host, 'codex_progress_read');
+    const next = () => reads().at(-1);
+    const position = fresh(0, 'unknown', { cursor: 'page-A', notices: ['eventMore'],
+      terminalUnconfirmed: true, provisionalTerminal: 'completed' });
+    await reply(host, next(), controlReply(position, {}));
+    assert.equal(next().params.arguments.cursor, position.cursor);
+    await reply(host, next(), expiredRead);
+    host.advanceTime(1_000);
+    host.expireTimer(1_000, host.timerCount(1_000));
+    assert.equal(next().params.arguments.cursor, undefined);
+    host.advanceTime(25_000);
+    host.expireTimer(25_000);
+    await uiTick();
+    host.setVisibility('hidden');
+    host.setVisibility('visible');
+    assert.equal(reads().length, 4);
+    assert.deepEqual(JSON.parse(JSON.stringify(next().params.arguments)), { ...scopes[0], verifyTaskBinding: true });
+    await reply(host, next(), controlReply(fresh(0, 'completed'), {}));
+    assert.equal(host.nodes.get('status').textContent, 'Turn completed');
+    assert.deepEqual([...noticeCalls(host), ...manualCalls(host), ...messagesSent(host)], []);
+  });
+
+  for (const failure of ['timeout', 'unverified tail', 'Bridge error', 'RPC failure']) await t.test(
+    `v19 keeps the remaining page allowance after ${failure}`, async t => {
+    const host = await openReadOnlyV19(t);
+    const reads = () => calls(host, 'codex_progress_read');
+    const next = () => reads().at(-1);
+    const notices = ['eventMore', ...(failure === 'Bridge error' ? ['conflictingStatus'] : [])];
+    const page = index => controlReply(fresh(0, 'unknown', { cursor: `page-${index}`, notices }), {});
+    for (let index = 1; index <= 7; index++) await reply(host, next(), page(index));
+    assert.equal(next().params.arguments.cursor, 'page-7');
+    if (failure === 'timeout') {
+      host.advanceTime(25_000);
+      host.expireTimer(25_000);
+      await uiTick();
+    } else if (failure === 'Bridge error') await reply(host, next(), unavailableRead);
+    else if (failure === 'RPC failure') {
+      host.receive({ id: next().id, error: { code: -32603, message: 'Fixture failure' } });
+      await uiTick();
+    }
+    else {
+      const tail = fresh(0, 'unknown', { state: 'unverified' });
+      delete tail.cursor;
+      delete tail.continuation;
+      await reply(host, next(), controlReply(tail, {}));
+    }
+    host.advanceTime(1_000);
+    host.expireTimer(1_000, host.timerCount(1_000));
+    const resume = failure === 'Bridge error' ? host.click('refresh') : undefined;
+    assert.equal(next().params.arguments.cursor, 'page-7');
+    const count = reads().length;
+    await reply(host, next(), page(8));
+    await resume;
+    assert.equal(reads().length, count);
+    const manual = host.click('refresh');
+    assert.equal(next().params.arguments.cursor, 'page-8');
+    await reply(host, next(), controlReply(fresh(0, 'completed'), {}));
+    await manual;
+    if (failure === 'Bridge error') assert.match(host.nodes.get('alerts').textContent, /terminal states disagree/i);
+    else assert.equal(host.nodes.get('status').textContent, 'Turn completed');
+    assert.deepEqual([...noticeCalls(host), ...manualCalls(host), ...messagesSent(host)], []);
+  });
+
+  await t.test('v19 expiry of an isolated live terminal tail leaves original history review', async t => {
+    const host = await openReadOnlyV19(t);
+    const reads = () => calls(host, 'codex_progress_read');
+    const next = () => reads().at(-1);
+    const tail = fresh(0, 'unknown', { cursor: 'isolated-tail', notices: ['threadFault'],
+      terminalUnconfirmed: true, provisionalTerminal: 'completed' });
+    await reply(host, next(), controlReply(tail, {}));
+    const manual = host.click('refresh');
+    assert.equal(next().params.arguments.cursor, tail.cursor);
+    await reply(host, next(), expiredRead);
+    assert.equal(reads().length, 2);
+    await manual;
+    assert.equal(host.nodes.get('refresh').disabled, true);
+    assert.equal(host.nodes.get('messageRefresh').disabled, false);
+    assert.deepEqual([...noticeCalls(host), ...manualCalls(host), ...messagesSent(host)], []);
+  });
+
+  for (const mode of ['regular', 'repeated position', 'reconnect', 'conflictingStatus', 'threadFault', 'before arm', 'repeat before arm']) await t.test(
+    `v19 report-capable polls keep the same stop and allowance during ${mode}`, async t => {
+    const host = await open(t, 1, { displayPanels: [randomUUID()] });
+    const reads = () => calls(host, 'codex_progress_read');
+    const next = () => reads().at(-1);
+    const tick = () => {
+      host.advanceTime(regularProgressInterval);
+      host.expireTimer(regularProgressInterval, host.timerCount(regularProgressInterval));
+    };
+    const registered = !mode.endsWith('before arm');
+    if (registered) {
+      await arm(host, 0);
+      tick();
+    }
+    const repeats = mode === 'repeated position' || mode === 'repeat before arm';
+    const positions = repeats ? [1, 1] : [1, 2, 3, 4, 5, 6, 7, 8];
+    const page = position => controlReply(fresh(0, 'unknown', { cursor: `armed-${position}`,
+      notices: ['eventMore', ...(position === 1 && ['conflictingStatus', 'threadFault'].includes(mode) ? [mode] : [])] }), {});
+    let count;
+    for (const [index, position] of positions.entries()) {
+      count = reads().length;
+      await reply(host, next(), page(position));
+      if (['reconnect', 'before arm'].includes(mode) && index === 0) {
+        host.setOnline(false);
+        if (reads().length > count) await reply(host, next(), page(2));
+        const before = reads().length;
+        host.setOnline(true);
+        if (reads().length === before) tick();
+        assert.equal(next().params.arguments.cursor, 'armed-1');
+      } else if (index < positions.length - 1 && reads().length === count) tick();
+    }
+    assert.equal(reads().length, count);
+    if (repeats) {
+      host.advanceTime(1_000);
+      host.expireTimer(1_000, host.timerCount(1_000));
+      assert.equal(reads().length, count);
+    }
+    tick();
+    assert.equal(reads().length, count);
+    const operations = registered ? ['arm'] : [];
+    assert.deepEqual(noticeCalls(host).map(call => call.params.arguments.operation), operations);
+    assert.equal(messagesSent(host).length, 0);
+    const manual = host.click('refresh');
+    assert.equal(reads().length, count + 1);
+    assert.equal(next().params.arguments.cursor, `armed-${positions.at(-1)}`);
+    await reply(host, next(), controlReply(fresh(0, 'completed'), {}));
+    await manual;
+    assert.deepEqual(noticeCalls(host).map(call => call.params.arguments.operation), operations);
+    assert.equal(messagesSent(host).length, 0);
+  });
+
+  for (const reopen of [false, true]) await t.test(
+    `v19 preserves the overall revision boundary across a ${reopen ? 'cursor-free' : 'signed'} suffix`, async t => {
+    const host = await openReadOnlyV19(t);
+    const next = () => inScope(calls(host, 'codex_progress_read'), 0);
+    const overall = { revision: 5, goal: 'Check signed continuity', status: 'pending', needsReconciliation: false,
+      steps: [], todo: [], groups: [] };
+    const tick = () => {
+      host.advanceTime(regularProgressInterval);
+      host.expireTimer(regularProgressInterval, host.timerCount(regularProgressInterval));
+    };
+    await reply(host, next(), controlReply(fresh(0, 'inProgress', { cursor: 'page-A', overall }), {}));
+    await host.click('overallTask');
+    assert.match(host.nodes.get('overallGoal').textContent, /Check signed continuity/);
+    tick();
+    assert.equal(next().params.arguments.cursor, 'page-A');
+    if (reopen) {
+      await reply(host, next(), expiredRead);
+      assert.equal(next().params.arguments.cursor, undefined);
+    }
+    await reply(host, next(), controlReply(fresh(0, 'inProgress', { cursor: 'page-B', notices: ['eventMore'],
+      ...(!reopen && { overall }) }), {}));
+    assert.equal(next().params.arguments.cursor, 'page-B');
+    await reply(host, next(), controlReply(fresh(0, 'inProgress', { cursor: 'page-C' }), {}));
+    assert.equal(host.nodes.get('overallGoal').textContent, '');
+    tick();
+    assert.equal(next().params.arguments.cursor, 'page-C');
+    assert.deepEqual(JSON.parse(JSON.stringify(next().params.arguments.task)), scopes[0].task);
+    await reply(host, next(), controlReply(fresh(0, 'inProgress', { cursor: 'page-D', overall }), {}));
+    if (reopen) {
+      assert.equal(host.nodes.get('overallGoal').textContent, '');
+      tick();
+      await reply(host, next(), controlReply(fresh(0, 'inProgress', { cursor: 'page-E', overall: { ...overall, revision: 6 } }), {}));
+    }
+    assert.match(host.nodes.get('overallGoal').textContent, /Check signed continuity/);
+    assert.deepEqual([...noticeCalls(host), ...manualCalls(host), ...messagesSent(host)], []);
+  });
+
+  await t.test('v19 sends a short-window grant without waiting for a slow panel', async t => {
+    const host = await open(t, 2, { displayPanels: [randomUUID(), randomUUID()], clockSkew: 240_000, mutate(rows, meta, host) {
+      meta['codexBridge/reportRelativeHold'] = true;
+      for (const key of ['codexBridge/reportOffer', 'codexBridge/additionalReportOffer']) {
+        meta[key].offer = String(host.now() - 235_000) + '.' + 'Q'.repeat(43);
+      }
+    } });
+    for (const index of [0, 1]) {
+      await reply(host, inScope(calls(host, 'codex_progress_read'), index), expiredRead);
+      await reply(host, inScope(calls(host, 'codex_progress_read'), index), controlReply(fresh(index, terminal[index]), {}));
+    }
+    host.advanceTime(250);
+    host.expireTimer(250, 2);
+    for (const index of [0, 1]) {
+      await reply(host, inScope(calls(host, 'codex_progress_read'), index), controlReply(fresh(index, terminal[index]), {}));
+      await armNearDeadline(host, index);
+    }
+    host.advanceTime(250);
+    host.expireTimer(250, 2);
+    await grant(host, 0, await finish(host, 0));
+    assert.equal(posted(host).length, 1);
+    await reply(host, posted(host)[0], {});
+    host.advanceTime(5_000);
+    await reply(host, inScope(calls(host, 'codex_progress_read'), 1), controlReply(fresh(1, terminal[1]), {}));
+    assert.equal(posted(host).length, 1);
+    assert.equal(calls(host, 'codex_progress_report', 'claim').length, 1);
   });
 
   for (const malformed of [false, true]) await t.test(
@@ -6002,7 +7923,7 @@ test('V34 an expired progress window and a missed fresh read leave only the orig
     /Progress continuation expired/);
   const reject = message => ({ ...controlReply({ state: 'error', error: { code: 'scopeRejected', message } }), isError: true });
   await respondToCard(host, reject('Progress continuation expired'));
-  assert.deepEqual(JSON.parse(JSON.stringify(latestRequest(host).params.arguments)), { ...boundProgressScope, task });
+  assert.deepEqual(JSON.parse(JSON.stringify(latestRequest(host).params.arguments)), { ...boundProgressScope, task, verifyTaskBinding: true });
   await respondToCard(host, reject('Progress task binding changed'));
   await refreshing;
   assert.equal(host.nodes.get('refresh').disabled, true);
@@ -6144,15 +8065,19 @@ test('V35 old verified pending state is historical and a chat request is not a r
 
 test('V32 an expired provisional terminal position gets one isolated refresh', async t => {
   const provisional = { status: 'unknown', terminalUnconfirmed: true, provisionalTerminal: 'completed',
-    notices: ['eventMore'], plan: progressIntentPlan, stepSequence: 1 };
+    plan: progressIntentPlan, stepSequence: 1 };
   const response = message => ({ ...controlReply({ state: 'error', error: { code: 'scopeRejected', message } }), isError: true });
   const expired = response('Progress continuation expired');
   for (const [first, fresh, conflict] of [
     [expired, progressResult({ status: 'completed' })], [expired, expired],
-    [expired, undefined, 'threadFault'], [expired, undefined, 'conflictingDuration'],
+    [expired, progressResult({ status: 'completed' }), 'threadFault'],
+    [expired, progressResult({ status: 'completed' }), 'conflictingDuration'],
     [response('Invalid cursor'), undefined], [response('Invalid progress continuation'), undefined]
   ]) {
-    const host = await mountCurrentProgress(t, conflict ? { ...provisional, notices: ['eventMore', conflict] } : provisional);
+    const opening = conflict ? { ...provisional, notices: [conflict] } : provisional;
+    const host = await mountCurrentProgress(t, opening);
+    await respondToCard(host, progressResult(opening));
+    const refreshing = host.click('refresh');
     const before = host.sent.length;
     await respondToCard(host, first);
     assert.equal(host.sent.length, before + Number(!!fresh));
@@ -6167,7 +8092,9 @@ test('V32 an expired provisional terminal position gets one isolated refresh', a
         assert.equal(host.nodes.get('plan').children[1].getAttribute('data-step'), 'recorded');
         assert.equal(host.nodes.get('messageRefresh').disabled, false);
       }
+      if (conflict === 'conflictingDuration') assert.match(host.nodes.get('alerts').textContent, /冲突|不一致/);
     }
+    await refreshing;
     assert.deepEqual([...noticeCalls(host), ...manualCalls(host), ...messagesSent(host)], []);
   }
 });
@@ -6222,13 +8149,10 @@ test('V33 an expired unread suffix can recheck a previously verified terminal Tu
   assert.equal(fresh.terminalUnconfirmed, true);
   await respondToCard(host, progressResult(fresh));
   await attempt;
-  assert.equal(host.sent.length, count + 1);
-  assert.equal(host.nodes.get('refresh').disabled, false);
+  assert.equal(host.sent.length, count + 2);
   assert.match(host.nodes.get('elapsedLabel').textContent, /历史/);
-  const finish = host.click('refresh');
   assert.equal(latestRequest(host).params.arguments.continuation, fresh.continuation);
   await respondToCard(host, progressResult(await read(latestRequest(host).params.arguments)));
-  await finish;
   assert.equal(host.nodes.get('status').textContent, '本轮已结束');
   assert.equal(host.timerCount(regularProgressInterval), 0);
   assert.deepEqual([...noticeCalls(host), ...manualCalls(host), ...messagesSent(host)], []);
@@ -6496,9 +8420,11 @@ test('V17 ordinary RPC recovery is bounded, visible and isolated from report con
   host.setVisibility('visible');
   assert.equal(latestRequest(host).params.name, 'codex_progress_read');
   await failure();
-  for (const delay of [3000, 10_000]) {
+  for (const delay of [1_000, 3_000, 10_000]) {
+    const request = latestRequest(host);
     host.advanceTime(delay);
-    host.expireTimer(delay);
+    host.expireTimer(delay, delay === 1_000 ? 2 : 1);
+    assert.notEqual(latestRequest(host).id, request.id);
     assert.equal(latestRequest(host).params.name, 'codex_progress_read');
     assert.equal(latestRequest(host).params.arguments.reportCheck, undefined);
     await failure();
@@ -6506,11 +8432,221 @@ test('V17 ordinary RPC recovery is bounded, visible and isolated from report con
   assert.equal(host.timerCount(10_000), 0);
   assert.equal(host.timerCount(regularProgressInterval), 0);
   assert.equal(host.nodes.get('messageRefresh').disabled, false);
+  const before = host.sent.length;
+  host.setVisibility('hidden');
+  host.advanceTime(3 * 3_600_000);
+  host.setVisibility('visible');
+  assert.equal(host.sent.length, before + 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(latestRequest(host).params.arguments)), boundProgressScope);
+  await respondToCard(host, progressResult(facts));
   const read = host.click('refresh');
+  assert.equal(latestRequest(host).params.arguments.continuation, fixtureContinuation);
   await respondToCard(host, progressResult(facts));
   await read;
   assert.equal(host.timerCount(regularProgressInterval), 1);
   assert.deepEqual([...noticeCalls(host), ...manualCalls(host), ...messagesSent(host)], []);
+});
+
+test('V17 progress paging spends one retry budget across repeated partial responses', async t => {
+  const host = await mountCurrentProgress(t, { status: 'unknown' });
+  const readCount = () => host.sent.filter(({ message }) => message.params?.name === 'codex_progress_read').length;
+  for (const [index, delay] of [0, 1_000, 3_000, 10_000].entries()) {
+    if (delay) {
+      host.advanceTime(delay);
+      host.expireTimer(delay, host.timerCount(delay));
+    }
+    assert.equal(readCount(), 2 * index + 1);
+    assert.equal(latestRequest(host).params.arguments.cursor, undefined);
+    await respondToCard(host, progressResult({ status: 'unknown', notices: ['eventMore'], cursor: 'partial-page' }));
+    assert.equal(latestRequest(host).params.arguments.cursor, 'partial-page');
+    host.receive({ id: latestRequest(host).id, error: { code: -32603, message: 'generic failure' } });
+    await uiTick();
+  }
+  assert.equal(readCount(), 8);
+  for (const delay of [1_000, 3_000, 10_000]) assert.equal(host.timerCount(delay), 0);
+  assert.deepEqual([...noticeCalls(host), ...manualCalls(host), ...messagesSent(host)], []);
+});
+
+test('V17 progress rechecks a relative offer card after an opaque tool error', async t => {
+  const opening = recoveryOpening();
+  opening._meta['codexBridge/reportRelativeHold'] = true;
+  const host = await mountProgress(t, opening, chatCapabilities, false, undefined, true, 0, true);
+  assert.equal(latestRequest(host).params.arguments.continuation, fixtureContinuation);
+  await respondToCard(host, { isError: true, content: [{ type: 'text', text: 'Generic progress error' }] });
+  host.advanceTime(1_000);
+  host.expireTimer(1_000, host.timerCount(1_000));
+  assert.deepEqual(JSON.parse(JSON.stringify(latestRequest(host).params.arguments)), boundProgressScope);
+  await respondToCard(host, noticeFacts({ status: 'interrupted' }));
+  assert.equal(host.nodes.get('status').textContent, '已中断');
+  assert.deepEqual([...noticeCalls(host), ...manualCalls(host), ...messagesSent(host)], []);
+});
+
+test('progress recovery reopens after a Bridge error envelope on a relative offer', async t => {
+  const opening = recoveryOpening();
+  opening._meta['codexBridge/reportRelativeHold'] = true;
+  const host = await mountProgress(t, opening, chatCapabilities, false, undefined, true, 3 * 3_600_000, true);
+  assert.equal(latestRequest(host).params.arguments.continuation, fixtureContinuation);
+  const before = host.sent.length;
+  await respondToCard(host, { isError: true, ...controlReply({ state: 'error',
+    error: { code: 'bridgeError', message: 'Bridge request failed' } }) });
+  host.advanceTime(1_000);
+  host.expireTimer(1_000, host.timerCount(1_000));
+  assert.equal(host.sent.length, before + 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(latestRequest(host).params.arguments)), boundProgressScope);
+  await respondToCard(host, noticeFacts({ status: 'interrupted' }));
+  assert.equal(host.nodes.get('status').textContent, '已中断');
+  assert.deepEqual([...noticeCalls(host), ...manualCalls(host), ...messagesSent(host)], []);
+});
+
+test('progress recovery bounds repeated expiry of a cached pagination prefix', async t => {
+  const host = await mountCurrentProgress(t, { status: 'unknown' });
+  const prefix = progressResult({ status: 'unknown', notices: ['eventMore'], cursor: 'cached-prefix' });
+  const expired = { isError: true, ...controlReply({ state: 'error',
+    error: { code: 'scopeRejected', message: 'Progress continuation expired' } }) };
+  for (const delay of [0, 1_000, 3_000, 10_000]) {
+    if (delay) {
+      host.advanceTime(delay);
+      host.expireTimer(delay, host.timerCount(delay));
+    }
+    assert.equal(latestRequest(host).params.arguments.cursor, undefined);
+    await respondToCard(host, prefix);
+    assert.equal(latestRequest(host).params.arguments.cursor, 'cached-prefix');
+    const before = host.sent.length;
+    await respondToCard(host, expired);
+    assert.equal(host.sent.length, before);
+  }
+  for (const delay of [1_000, 3_000, 10_000]) assert.equal(host.timerCount(delay), 0);
+  const check = host.click('refresh');
+  assert.deepEqual(JSON.parse(JSON.stringify(latestRequest(host).params.arguments)), boundProgressScope);
+  await respondToCard(host, progressResult({ status: 'completed' }));
+  await check;
+  assert.deepEqual([...noticeCalls(host), ...manualCalls(host), ...messagesSent(host)], []);
+});
+
+test('progress recovery distinguishes explicit refusals from opaque failures', async t => {
+  for (const [code, message] of [
+    ['requestRejected', 'Native connection not ready'],
+    ['scopeRejected', 'Active admission changed']
+  ]) {
+    const host = await mountCurrentProgress(t, { status: 'unknown' });
+    const before = host.sent.length;
+    await respondToCard(host, { isError: true, ...controlReply({ state: 'error', error: { code, message } }) });
+    host.setVisibility('hidden');
+    host.setVisibility('visible');
+    host.advanceTime(10_000);
+    assert.equal(host.sent.length, before);
+    assert.deepEqual([...noticeCalls(host), ...manualCalls(host), ...messagesSent(host)], []);
+  }
+});
+
+test('progress recovery keeps an advancing tail after its automatic page allowance', async t => {
+  const host = await mountCurrentProgress(t, { status: 'unknown' });
+  for (let page = 1; page <= 8; page++) {
+    assert.equal(latestRequest(host).params.arguments.cursor, page === 1 ? undefined : 'page-' + (page - 1));
+    await respondToCard(host, progressResult({ status: 'unknown', notices: ['eventMore'], cursor: 'page-' + page }));
+  }
+  assert.equal(latestRequest(host).params.arguments.cursor, 'page-7');
+  assert.equal(host.timerCount(regularProgressInterval), 0);
+  const check = host.click('refresh');
+  assert.equal(latestRequest(host).params.arguments.cursor, 'page-8');
+  await respondToCard(host, progressResult({ status: 'completed' }));
+  await check;
+  assert.deepEqual([...noticeCalls(host), ...manualCalls(host), ...messagesSent(host)], []);
+});
+
+test('progress recovery pauses on a revisited page and retains its latest position', async t => {
+  for (const more of [true, false]) await t.test(more ? 'cached partial page' : 'cached tail', async t => {
+    const host = await mountCurrentProgress(t, { status: 'unknown' });
+    for (const cursor of ['page-A', 'page-B']) {
+      await respondToCard(host, progressResult({ status: 'unknown', notices: ['eventMore'], cursor }));
+      assert.equal(latestRequest(host).params.arguments.cursor, cursor);
+    }
+    const tail = latestRequest(host).id;
+    await respondToCard(host, progressResult({ status: more ? 'unknown' : 'inProgress',
+      notices: more ? ['eventMore'] : [], cursor: 'page-A' }));
+    assert.equal(latestRequest(host).id, tail);
+    assert.doesNotMatch(host.nodes.get('status').textContent, /运行中/);
+    const check = host.click('refresh');
+    assert.equal(latestRequest(host).params.arguments.cursor, 'page-B');
+    await respondToCard(host, progressResult({ status: 'completed', cursor: 'page-B' }));
+    await check;
+    assert.equal(host.nodes.get('status').textContent, '本轮已结束');
+    assert.deepEqual([...noticeCalls(host), ...manualCalls(host), ...messagesSent(host)], []);
+  });
+});
+
+test('progress recovery accounts for an unverified tail that lost its position', async t => {
+  const host = await mountCurrentProgress(t, { status: 'unknown' });
+  const prefix = progressResult({ status: 'unknown', notices: ['eventMore'], cursor: 'cached-page' });
+  const tail = JSON.parse(JSON.stringify(progressResult({ state: 'unverified', status: 'unknown',
+    notices: ['historyUnavailable'], cursor: undefined, continuation: undefined })));
+  assert.equal(latestRequest(host).params.arguments.cursor, undefined);
+  await respondToCard(host, prefix);
+  for (const delay of [0, 1_000, 3_000, 10_000]) {
+    if (delay) {
+      host.advanceTime(delay);
+      host.expireTimer(delay);
+    }
+    assert.equal(latestRequest(host).params.arguments.cursor, 'cached-page');
+    assert.equal(latestRequest(host).params.arguments.continuation, prefix.structuredContent.continuation);
+    await respondToCard(host, tail);
+  }
+  assert.equal(host.timerCount(regularProgressInterval), 0);
+  for (const delay of [1_000, 3_000, 10_000]) assert.equal(host.timerCount(delay), 0);
+  assert.deepEqual([...noticeCalls(host), ...manualCalls(host), ...messagesSent(host)], []);
+});
+
+test('progress recovery includes a manually resumed tail in the same bounded retry path', async t => {
+  const host = await mountCurrentProgress(t, { status: 'unknown' });
+  const tail = JSON.parse(JSON.stringify(progressResult({ state: 'unverified', status: 'unknown',
+    notices: ['historyUnavailable'], cursor: undefined, continuation: undefined })));
+  for (let page = 1; page <= 8; page++) {
+    await respondToCard(host, progressResult({ status: 'unknown', notices: ['eventMore'], cursor: 'page-' + page }));
+  }
+  const check = host.click('refresh');
+  assert.equal(latestRequest(host).params.arguments.cursor, 'page-8');
+  await respondToCard(host, tail);
+  await check;
+  for (const delay of [1_000, 3_000, 10_000]) {
+    const before = latestRequest(host).id;
+    host.advanceTime(delay);
+    host.expireTimer(delay);
+    assert.notEqual(latestRequest(host).id, before);
+    assert.equal(latestRequest(host).params.arguments.cursor, 'page-8');
+    assert.equal(latestRequest(host).params.arguments.continuation, fixtureContinuation);
+    await respondToCard(host, tail);
+  }
+  assert.equal(host.timerCount(regularProgressInterval), 0);
+  const retry = host.click('refresh');
+  assert.equal(latestRequest(host).params.arguments.cursor, 'page-8');
+  await respondToCard(host, progressResult({ status: 'completed' }));
+  await retry;
+  assert.deepEqual([...noticeCalls(host), ...manualCalls(host), ...messagesSent(host)], []);
+});
+
+test('progress recovery displays definitive conflicts at the tail without reopening the page chain', async t => {
+  for (const [code, warning] of [
+    ['conflictingStatus', /终态不一致/], ['threadFault', /无法确认任务状态/]
+  ]) await t.test(code, async t => {
+    const host = await mountCurrentProgress(t, { status: 'unknown' });
+    await respondToCard(host, progressResult({ status: 'unknown', notices: ['eventMore'], cursor: 'prefix' }));
+    assert.equal(latestRequest(host).params.arguments.cursor, 'prefix');
+    const tail = JSON.parse(JSON.stringify(progressResult({ state: 'unverified', status: 'unknown',
+      notices: [code], cursor: undefined, continuation: undefined })));
+    await respondToCard(host, tail);
+    assert.match(host.nodes.get('alerts').textContent, warning);
+    assert.equal(host.timerCount(regularProgressInterval), 0);
+    assert.equal(host.nodes.get('refresh').disabled, false);
+    const before = latestRequest(host).id;
+    host.advanceTime(1_000);
+    host.expireTimer(1_000, host.timerCount(1_000));
+    assert.equal(latestRequest(host).id, before);
+    const check = host.click('refresh');
+    assert.deepEqual(JSON.parse(JSON.stringify(latestRequest(host).params.arguments)), boundProgressScope);
+    await respondToCard(host, tail);
+    await check;
+    assert.deepEqual([...noticeCalls(host), ...manualCalls(host), ...messagesSent(host)], []);
+  });
 });
 
 test('V17 only resumes progress reads while a stale offline hint persists', async t => {
@@ -6555,15 +8691,14 @@ test('V17 only resumes progress reads while a stale offline hint persists', asyn
 
     host.setOnline(true);
     assert.notEqual(latestRequest(host).id, timedOut.id);
-    assert.deepEqual(JSON.parse(JSON.stringify(latestRequest(host).params.arguments)), readArgs);
+    assert.deepEqual(JSON.parse(JSON.stringify(latestRequest(host).params.arguments)), boundProgressScope);
     await respondToCard(host, progressResult());
     assert.equal(host.timerCount(regularProgressInterval), 1);
     assert.deepEqual([...noticeCalls(host), ...manualCalls(host), ...messagesSent(host)], []);
   });
 });
 
-test('V17 reconnect drops only a typed expired checkpoint and reads the same scope once', async t => {
-  const error = { state: 'error', error: { code: 'scopeRejected', message: 'Progress continuation expired' } };
+test('V17 reconnect reads the same scope once without passing an old checkpoint', async t => {
   for (const successor of [false, 'wrong Turn', 'wrong admission on unavailable']) {
     const host = await mountCurrentProgress(t, { plan: progressIntentPlan, stepSequence: 1 });
     await respondToCard(host, progressResult({ plan: progressIntentPlan, stepSequence: 1 }));
@@ -6571,14 +8706,12 @@ test('V17 reconnect drops only a typed expired checkpoint and reads the same sco
     host.setOnline(false);
     assert.equal(host.sent.length, before);
     host.setOnline(true);
-    assert.ok(latestRequest(host).params.arguments.continuation);
-    await respondToCard(host, { ...controlReply(error), isError: true });
     const fresh = latestRequest(host);
     assert.deepEqual(JSON.parse(JSON.stringify(fresh.params.arguments)), boundProgressScope);
     await respondToCard(host, progressResult(successor === 'wrong admission on unavailable'
       ? { state: 'unavailable', admissionGeneration: 'other' }
       : successor ? { scope: { ...progressScope, turnId: 'successor' } } : { plan: progressIntentPlan, stepSequence: 1 }));
-    assert.equal(host.sent.length, before + 2);
+    assert.equal(host.sent.length, before + 1);
     if (successor) {
       assert.equal(host.nodes.get('status').textContent, '卡片作用域已变化');
       assert.match(host.nodes.get('messageRefreshStatus').textContent, /原对话.*历史/);
@@ -6615,16 +8748,23 @@ test('V17 result inspection stays available after claim or uncertain ACK without
       assert.equal(messagesSent(host).length, i + 1);
       assert.equal(host.nodes.get('viewResult').disabled, false);
     }
-    for (const invalid of [{ admissionGeneration: 'other' }, { waiting: 'approval', pendingApprovals: 1 },
-      { state: 'unverified', status: 'unknown', terminalUnconfirmed: true }]) {
+    for (const invalid of [{ waiting: 'approval', pendingApprovals: 1 },
+      { state: 'unverified', status: 'unknown', terminalUnconfirmed: true }, { admissionGeneration: 'other' }]) {
       const preflight = host.click('viewResult');
       assert.equal(latestRequest(host).params.name, 'codex_progress_read');
       await respondToCard(host, progressResult({ ...facts, ...invalid }));
       await preflight;
       assert.equal(messagesSent(host).length, 3);
       assert.equal(host.nodes.get('viewResult').textContent, 'Check history in chat');
+      const before = host.sent.length;
       const restore = host.click('refresh');
-      await respondToCard(host, progressResult(facts));
+      if (invalid.admissionGeneration) {
+        assert.equal(host.nodes.get('refresh').disabled, true);
+        assert.equal(host.sent.length, before);
+      } else {
+        assert.equal(host.sent.length, before + 1);
+        await respondToCard(host, progressResult(facts));
+      }
       await restore;
     }
     assert.deepEqual([...noticeCalls(host), ...manualCalls(host)], []);
@@ -12278,4 +14418,23 @@ test('overall progress fences a lost association across cursor-free reads but ac
     assert.match(n('overallGoal').textContent, /Layout 7/);
     assert.ok(host.sent.slice(2).every(r => r.message.params.name === 'codex_progress_read'));
   });
+});
+
+test('overall progress can verify the same revision after a provisional resume page', async t => {
+  const task = { projectId: 'demo', taskKey: 'one', bindingRevision: 1 };
+  const overall = { revision: 5, goal: 'Layout 5', status: 'pending', needsReconciliation: false, steps: [], groups: [], todo: [] };
+  const host = await mountCurrentProgress(t, { task, overall });
+  await respondToCard(host, progressResult({ task, overall }));
+  await host.click('overallTask');
+  assert.match(host.nodes.get('overallGoal').textContent, /Layout 5/);
+  host.setVisibility('hidden');
+  host.advanceTime(24 * 3_600_000);
+  host.setVisibility('visible');
+  assert.equal(latestRequest(host).params.arguments.cursor, undefined);
+  await respondToCard(host, progressResult({ task, status: 'unknown', terminalUnconfirmed: true,
+    provisionalTerminal: 'completed', notices: ['eventMore'], cursor: 'more-events' }));
+  assert.equal(host.nodes.get('overallGoal').textContent, '');
+  assert.equal(latestRequest(host).params.arguments.cursor, 'more-events');
+  await respondToCard(host, progressResult({ task, overall, status: 'completed' }));
+  assert.match(host.nodes.get('overallGoal').textContent, /Layout 5/);
 });

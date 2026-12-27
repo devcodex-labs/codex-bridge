@@ -777,6 +777,9 @@ function createPanel(prefix = '') {
   let wakeRequested, wakeUsed = false, offlineGeneration = 0;
   let sawOffline = offline(), readWhileOffline = false;
   let recoverReport = false, resumeRequested = false, readRetries = 0, retryDelay;
+  let scopeReadQueued = false, scopeReadRetry = false, scopeReadRefused = false, scopeReadAtCheckpoint = false, scopePages;
+  let scopeReadGeneration = 0;
+  const scopeReadPositions = new Map();
   const tones = {
     inProgress: 'active', failed: 'danger', interrupted: 'waiting',
     unknown: 'waiting', toolRejected: 'danger', bridgeReadFailed: 'danger',
@@ -845,8 +848,43 @@ function createPanel(prefix = '') {
   const transientReadErrors = new Set(['offline', 'timedOut', 'hostUnavailable', 'rpcFailed', 'disconnected', 'readFailed']);
   const recoveringRead = () => issues.length === 1 && transientReadErrors.has(issues[0]);
   const recoveringChatRead = () => recoveringRead() || (issues.length === 1 && issues[0] === 'bridgeReadFailed');
-  const canRecoverProgress = () => !!binding && openingScopeMatches && visible() &&
-    (!issues.length || recoveringRead());
+  const positionReadErrors = new Set(['bridgeReadFailed', 'toolRejected', 'continuationExpired']);
+  const readRejected = error => error.refused ||
+    ['cursorInvalid', 'stale', 'scopeChanged', 'rpcUnavailable', 'rpcParameters'].includes(error.message);
+  const progressConflicts = new Set(['threadFault', 'conflictingStatus', 'conflictingDuration']);
+  const reportPageNotices = new Set(['gap', 'eventTruncated', 'eventMore']);
+  const hasProgressConflict = (notices = view?.notices) => notices?.some(code => progressConflicts.has(code));
+  const hasReadConflict = (notices = view?.notices) =>
+    notices?.some(code => code === 'conflictingStatus' || code === 'threadFault');
+  const hasUnreadPosition = () => scopePages !== 0 && !!continuation && view?.notices.includes('eventMore');
+  const canReadOriginalScope = () => scopedQueries && !!binding && openingScopeMatches && !blocked && !closed &&
+    (!issues.length || !scopeReadRefused && (recoveringRead() || positionReadErrors.has(issues[0])));
+  const canRecoverProgress = (manual = false) => !!binding && openingScopeMatches && visible() &&
+    (!issues.length || recoveringRead() || manual && canReadOriginalScope());
+  function queueScopeRead() {
+    if (!canReadOriginalScope() || offline()) return;
+    if (hasProgressConflict() && !hasUnreadPosition()) return;
+    if (scopePages === 0) {
+      // A foreground check can revisit a drained tail when due, without reopening a stopped suffix.
+      if (checkpointExpired || !continuation || scopeReadAtCheckpoint || issues.length || nextRefresh > Date.now() ||
+          view?.notices.includes('eventMore')) return;
+      scopePages = undefined;
+      scopeReadQueued = scopeReadAtCheckpoint = true;
+      readRetries = 0;
+      return;
+    }
+    // Keep a page chain already started in this mount. A failed continuation
+    // has its own bounded fallback to the original scope.
+    if (scopePages !== undefined && scopePages < progressReadLimit && continuation &&
+        view?.notices.includes('eventMore') && !issues.length) {
+      return;
+    }
+    if (!issues.length && view?.verified && view.status === 'inProgress' &&
+        !view.notices.includes('eventMore') && nextRefresh > Date.now()) return;
+    if (notice && noticeValid() && (!issues.length || notice.lease || notice.grant)) return;
+    scopeReadQueued = true;
+    readRetries = 0;
+  }
   const retryProgressOnly = () => scopedQueries && !notice && !!binding && openingScopeMatches &&
     view?.status === 'inProgress' && !view.terminalSeen && recoveringRead();
   let task, openingReportTaskNumber, latestRevision = 0, withdrawnThrough = 0, overallSelected = taskProgressMode;
@@ -1752,15 +1790,19 @@ function createPanel(prefix = '') {
     }
   });
 
-  function apply(data, readSource) {
-    if (readSource) openingChatCheck = false;
-    const continuous = continuation && data.continuation;
+  function apply(data, readSource, startsAtScope = false) {
+    if (readSource) openingChatCheck = scopeReadAtCheckpoint = false;
+    if (readSource && notice?.recover && data.notices?.includes('eventMore') && data.notices.includes('gap')) {
+      notice.prefixPending = true;
+    }
+    const continuous = !startsAtScope && continuation && data.continuation;
     const stepEvidenceSeen = view?.stepEvidenceSeen || data.planPartial || data.planTruncated || data.reportedStepsOverLimit ||
       [data.plan, data.reportedSteps, data.historicalReportedSteps, data.lastExecutorReport]
         .some(steps => Array.isArray(steps) && steps.length > 0);
     const nativePlanPresent = data.plan !== undefined || data.planPartial || data.planTruncated ||
       view?.plan !== undefined || view?.planTruncated || view?.planPartial;
     ({ cursor, continuation } = data);
+    if (scopedQueries && continuation) scopeReadPositions.set(cursor, scopeReadGeneration);
     // A scoped retry can start before the last displayed steps, including an explicit clear.
     if (number(view?.stepSequence) && (!number(data.stepSequence) || data.stepSequence < view.stepSequence)) {
       data = { ...data, stepSequence: view.stepSequence, plan: undefined, reportedSteps: undefined,
@@ -1768,8 +1810,10 @@ function createPanel(prefix = '') {
     }
     const facts = Array.isArray(data.notices) ? data.notices.filter(n =>
       caution.has(n) || activityEvidenceWarnings.has(n)) : [];
+    // Thread isolation belongs to the admission, not to a particular page.
     const notices = new Set([...(view?.notices ?? []).filter(n =>
-      n === 'conflictingStatus' || n === 'conflictingDuration' || n === 'nativeError'), ...facts]);
+      n === 'conflictingStatus' || n === 'conflictingDuration' || n === 'nativeError' ||
+      scopedQueries && n === 'threadFault'), ...facts]);
     // An immediate cursor read can be clean even when the terminal opening page lost events.
     if (terminal.has(view?.status) && data.status === view.status && view.notices.includes('gap')) notices.add('gap');
     const observation = data.activity;
@@ -1872,16 +1916,18 @@ function createPanel(prefix = '') {
     const verifiedTerminal = notices.has('conflictingStatus') ? undefined :
       confirmed && terminal.has(status) ? status : view?.verifiedTerminal;
     const overall = confirmed ? overallReport(data) : undefined;
-    // A cursor-free read may lose the only Turn evidence without disclosing the clearing revision.
-    if (!continuous && !overall) withdrawnThrough = latestRevision;
+    // A cursor-free read must establish the report again before its page chain ends.
+    const overallUnconfirmed = !overall && (!continuous || view?.overallContinuityPending);
+    const overallContinuityPending = overallUnconfirmed && notices.has('eventMore');
+    if (overallUnconfirmed && !overallContinuityPending) withdrawnThrough = latestRevision;
     const terminalChecked = view?.terminalChecked || (verified && terminal.has(status));
     if (pagePanel && terminal.has(status)) pagePanel.stop();
     else if (!groupIndex && pagePanel && binding && data.activeTurnVerified && data.pageRequest && !data.waiting) {
       pagePanel.offer({ ...scope, ...binding, requestId: data.pageRequest });
     }
-    view = { status, verified, observedTerminal, terminalSeen, terminalChecked, verifiedTerminal,
+    view = { status, verified, readSource, observedTerminal, terminalSeen, terminalChecked, verifiedTerminal,
       plan, reportedSteps, reportedStepsOverLimit, historicalReportedSteps, lastExecutorReport, planStale, planPartial, stepChange, activity, verification,
-      overall, stepSequence: data.stepSequence, stepEvidenceSeen, planTruncated,
+      overall, overallContinuityPending, stepSequence: data.stepSequence, stepEvidenceSeen, planTruncated,
       unverified: data.state === 'unverified' || provisional, notices: [...notices],
       windowLossVerified: verified && data.windowLossVerified === true,
       durationMs, durationSource,
@@ -1985,13 +2031,21 @@ function createPanel(prefix = '') {
       if (!opening && equalJson(data, { state: 'error', error: { code: 'bridgeError', message: 'Bridge request failed' } })) {
         throw new Error('bridgeReadFailed');
       }
-      throw new Error(message === 'Native connection not ready' ? 'disconnected' : 'toolRejected');
+      if (message === 'Native connection not ready' && (code === undefined || code === 'bridgeError')) {
+        throw new Error('disconnected');
+      }
+      if (code !== undefined) {
+        throw Object.assign(new Error('toolRejected'), { refused: true });
+      }
+      throw new Error('toolRejected');
     }
     if (data?.state === 'unavailable') {
-      if (!opening && ((data.scope !== undefined && !sameScope(data.scope)) ||
-          (binding && ((data.deviceId !== undefined && data.deviceId !== binding.expectedDeviceId) ||
-            (data.admissionGeneration !== undefined && data.admissionGeneration !== binding.expectedAdmissionGeneration))) ||
-          (data.task !== undefined && !equalJson(task, data.task)))) throw new Error('scopeChanged');
+      if (!opening && replyScopeChanged(data)) throw new Error('scopeChanged');
+      if (!opening && scopedQueries && resultScopeMatches(data) &&
+          Array.isArray(data.notices) && data.notices.includes('threadFault') && !Object.hasOwn(data, 'error')) {
+        return { state: 'unverified', status: 'unknown', scope: data.scope, task: data.task,
+          deviceId: data.deviceId, admissionGeneration: data.admissionGeneration, notices: ['threadFault'] };
+      }
       throw new Error('readFailed');
     }
     if (!snapshot(data) || (Object.hasOwn(data, 'additionalTurns')
@@ -2057,6 +2111,15 @@ function createPanel(prefix = '') {
         ...scope, ...binding, ...(task && { task, ...(verifyTask && { verifyTaskBinding: true }) }), ...position,
         ...(reportCheck && { reportCheck })
       } }, scopedRead));
+    } catch (error) {
+      // An expiry applies to the exact pair sent, including reads from the result action.
+      if (scopedQueries && error.message === 'continuationExpired' && position?.continuation &&
+          cursor === position.cursor && continuation === position.continuation) {
+        cursor = continuation = undefined;
+        scopeReadAtCheckpoint = false;
+        checkpointExpired = true;
+      }
+      throw error;
     } finally {
       readingProgress = false;
       if (!closed) renderRefreshLabel();
@@ -2066,6 +2129,12 @@ function createPanel(prefix = '') {
   function resultScopeMatches(data) {
     return !!binding && sameScope(data.scope) && data.deviceId === binding.expectedDeviceId &&
       data.admissionGeneration === binding.expectedAdmissionGeneration && equalJson(task, data.task);
+  }
+  function replyScopeChanged(data) {
+    return (data.scope !== undefined && !sameScope(data.scope)) ||
+      (binding && ((data.deviceId !== undefined && data.deviceId !== binding.expectedDeviceId) ||
+        (data.admissionGeneration !== undefined && data.admissionGeneration !== binding.expectedAdmissionGeneration))) ||
+      (data.task !== undefined && !equalJson(task, data.task));
   }
   function verifiedResultSnapshot(data) {
     return !(!resultScopeMatches(data) || !terminal.has(view.verifiedTerminal) || data.state !== 'ready' || data.status !== view.verifiedTerminal ||
@@ -2078,7 +2147,9 @@ function createPanel(prefix = '') {
   }
   const resultNotices = data => (data.notices ?? []).filter(code => code !== 'nativeError' || data.status !== 'failed');
   function resultReadFailure(error) {
-    if (error.message === 'stale' || error.message === 'scopeChanged') readFailure(error.message);
+    if (error.message === 'stale' || error.message === 'scopeChanged' || scopedQueries && readRejected(error)) {
+      readFailure(error.message, { refused: error.refused });
+    }
   }
   async function readQueryResult(current) {
     const expected = view.verifiedTerminal;
@@ -2090,15 +2161,20 @@ function createPanel(prefix = '') {
       try {
         data = await readSnapshot(position, !!task && maxGroupPanels > 1);
       } catch (error) {
-        if (!current()) return false;
-        resultReadFailure(error);
+        const applicable = current();
+        if (applicable || scopedQueries && !closed && readRejected(error)) resultReadFailure(error);
+        if (!applicable) return false;
         if (error.message !== 'continuationExpired' || !position || renewed) return false;
         renewed = true;
         position = undefined;
         seen.clear();
         continue;
       }
-      if (!current() || !resultScopeMatches(data) || data.pendingApprovals !== 0 || data.waiting !== undefined ||
+      if (!resultScopeMatches(data)) {
+        if (scopedQueries && !closed && (namedProgress || replyScopeChanged(data) || reads > 0 && position)) readFailure('scopeChanged');
+        return false;
+      }
+      if (!current() || data.pendingApprovals !== 0 || data.waiting !== undefined ||
           data.reportPending === true || data.activeTurnVerified === true ||
           (data.provisionalTerminal !== undefined && data.provisionalTerminal !== expected) ||
           (data.status !== 'unknown' && data.status !== expected) ||
@@ -2302,6 +2378,10 @@ function createPanel(prefix = '') {
   }
   async function sendNotice(ref, retry, finishBatch, stillCurrent) {
     if (closed || blocked || !visible() || offline() || !noticeValid()) return stopNotice();
+    if (finishBatch && !hasReportBatchTime()) {
+      finishBatch();
+      finishBatch = undefined;
+    }
     const current = notice;
     const { reportTaskNumber } = current;
     const entry = {
@@ -2390,14 +2470,14 @@ function createPanel(prefix = '') {
     if (data.notices?.includes('eventMore')) {
       // These positions can only advance reads. Registration requires a
       // drained suffix and independent proof for any observed gap.
-      const allowed = initial && !current.recover ? ['eventMore'] : ['gap', 'eventTruncated', 'eventMore'];
-      if (data.notices.some(code => !allowed.includes(code)) || conflicting || reportActionConflict() ||
+      const unsupported = data.notices.some(code => initial && !current.recover ? code !== 'eventMore' : !reportPageNotices.has(code));
+      if (unsupported || conflicting || reportActionConflict() ||
           !messageScope || !messageScopeChecked || !continuation) return stopNotice();
       if (current.recover) {
         const seen = current.unreadCursors ??= new Set();
         if (!id(cursor) || cursor === previousCursor || seen.has(cursor) || seen.size >= progressReadLimit) return stopNotice();
         seen.add(cursor);
-        if (data.notices.includes('gap')) current.prefixPending = true;
+        if (scopedQueries && seen.size === progressReadLimit) scopePages = 0;
       }
       if (data.waiting || data.pendingApprovals > 0) {
         if (initial && !current.recover) return skipRegistration('interactionPending');
@@ -2580,7 +2660,7 @@ function createPanel(prefix = '') {
       stopNotice();
     }
   }
-  function readFailure(key) {
+  function readFailure(key, { restartScope = false, refused = false, preserveOffer = false } = {}) {
     readWhileOffline = false;
     if (notice?.grant?.deferred) stopNotice();
     // An isolated read error need not discard an existing, unconsumed hold.
@@ -2590,11 +2670,13 @@ function createPanel(prefix = '') {
         !view.notices.some(code => ['threadFault', 'conflictingStatus', 'conflictingDuration'].includes(code))) {
       notice.rpcRecovery = true;
     }
-    if (notice?.recover ? !(retryable(key) || (key === 'rpcFailed' && notice.rpcRecovery)) || !noticeValid() :
-        !transientReadErrors.has(key) || !noticeCanWait()) stopNotice();
+    const discardNotice = notice?.recover ? !(retryable(key) || (key === 'rpcFailed' && notice.rpcRecovery)) || !noticeValid() :
+      !transientReadErrors.has(key) || !noticeCanWait();
+    if (discardNotice && !preserveOffer) stopNotice();
     messageScopeChecked = false;
     if (view) view.overall = undefined;
-    blocked = ['cursorInvalid', 'stale', 'scopeChanged', 'continuationExpired'].includes(key);
+    blocked = ['cursorInvalid', 'stale', 'scopeChanged'].includes(key) || key === 'continuationExpired' && !restartScope;
+    scopeReadRefused = refused;
     if (!transientReadErrors.has(key) && key !== 'bridgeReadFailed') openingChatCheck = recoveryScopeChecked = false;
     issues = [Object.hasOwn(strings, key) ? key : 'readFailed'];
   }
@@ -2654,6 +2736,7 @@ function createPanel(prefix = '') {
       try { prepareNotice(data, meta); } catch { stopNotice(); }
       if (prefix) root.hidden = false;
       nextRefresh = 0;
+      queueScopeRead();
       if (offline()) {
         onOffline();
         requestWake();
@@ -2665,14 +2748,17 @@ function createPanel(prefix = '') {
   }
   function automaticRefreshEnabled() {
     if (!initialized || !scope || closed || blocked) return false;
+    if (scopePages === 0) return false;
     if (offline()) return readWhileOffline && !issues.length && view?.verified && view.status === 'inProgress';
     if ((notice?.grant?.afterFinish || notice?.grant?.deferred) && !finishFocused) return false;
     if (issues.length) return (retryProgressOnly() && retryDelay !== undefined) ||
       (notice?.recover && noticeValid() && recoveringRead() &&
         (retryDelay !== undefined || (resumeRequested && issues[0] === 'offline' && readRetries < retryDelays.length)));
     if (firstCheck) return true;
-    // A terminal conflict persists across reads. Only unread event pages can justify another scheduled read.
-    if (view?.notices.includes('conflictingStatus')) return view.notices.includes('eventMore');
+    // In original-scope reads, definitive status evidence only permits continuing an unread suffix.
+    if (scopedQueries ? hasProgressConflict() : view?.notices.includes('conflictingStatus')) {
+      return scopedQueries ? hasUnreadPosition() : view.notices.includes('eventMore');
+    }
     if (notice && (terminal.has(view?.status) || view?.notices.includes('eventMore'))) return true;
     return !view?.terminalChecked && !terminal.has(view?.status);
   }
@@ -2691,12 +2777,13 @@ function createPanel(prefix = '') {
   }
   const reportHoldRemaining = () => notice.relativeHold ? notice.holdMs - since(notice.armedTick) :
     (notice.holdUntil ?? notice.expires) - Date.now();
+  const hasReportBatchTime = () => reportHoldRemaining() > requestTimeout + reportCheckWindow;
   const canJoinReportBatch = () => namedProgress && groupIndex && notice?.recover && notice.lease &&
-    noticeCanWait() && validReportTaskNumber(notice.reportTaskNumber);
+    noticeCanWait() && hasReportBatchTime() && validReportTaskNumber(notice.reportTaskNumber);
   const canAlignReportCheck = () => canJoinReportBatch() && canRefreshAutomatically() && !busy &&
     !offline() && !issues.length && !notice.grant && !reportClaimed && !reportActionConflict() &&
     messageScopeChecked && view?.verified && view.status === 'inProgress' && !view.waiting &&
-    view.pendingApprovals === 0 && view.reportPending !== true && reportHoldRemaining() > requestTimeout + reportCheckWindow;
+    view.pendingApprovals === 0 && view.reportPending !== true;
 
   function clearRefreshTimer() {
     clearTimeout(refreshTimer);
@@ -2732,14 +2819,33 @@ function createPanel(prefix = '') {
       stopNotice();
       render();
     }
-    if (notice?.recover && !noticeValid()) stopNotice();
+    if (notice && !noticeValid()) stopNotice();
+    if (canReadOriginalScope() && visible() && !offline() && !busy) {
+      const retryScope = scopeReadRetry && (scopePages !== 0 || scopeReadAtCheckpoint && continuation);
+      if (scopeReadQueued && scopePages !== 0 || retryScope && nextRefresh <= Date.now()) {
+        // The opening position can carry the only running start or terminal evidence.
+        const verifyRunningOpening = firstCheck && view?.status === 'inProgress';
+        const useCheckpoint = continuation && (scopeReadAtCheckpoint ||
+          scopeReadQueued && (verifyRunningOpening || hasUnreadPosition() ||
+            (!issues.length || recoveringRead()) && view?.terminalSeen && !hasProgressConflict()));
+        if (!useCheckpoint) scopePages ??= progressReadLimit;
+        return void refresh(true, false, true, undefined, !useCheckpoint);
+      }
+      if (scopePages && !issues.length && view?.notices.includes('eventMore') && continuation) {
+        return void refresh(true, false, true);
+      }
+      if (retryScope) {
+        refreshTimer = setTimeout(scheduleRefresh, Math.max(0, nextRefresh - Date.now()));
+        return;
+      }
+    }
     if (finishScheduled && !canFinishRead()) cancelFinishRead();
     const takeoverWait = takeoverRemaining();
     const resumeReport = !offline() && notice?.recover && canRefreshAutomatically();
     const existingWake = wakeRequested === 'transport' && !offline() && !recoverReport && recoveryScopeChecked;
     const focusWake = wakeRequested === 'focus' && retryDelay === undefined;
     // While offline, a scoped wake can only probe the original running Turn.
-    const canWake = !scopedQueries || (offline() ? view?.status === 'inProgress' && !view.terminalSeen :
+    const canWake = !scopedQueries || scopePages !== 0 && (offline() ? view?.status === 'inProgress' && !view.terminalSeen :
       notice || (retryDelay === undefined && readRetries < retryDelays.length));
     if ((!resumeReport || focusWake) && wakeRequested && !wakeUsed && recoveringRead() && canWake &&
         (!recoverReport || readRetries < retryDelays.length) &&
@@ -2818,10 +2924,18 @@ function createPanel(prefix = '') {
       void refresh(true, finishScheduled, offline() || progressOnly(), batch);
     }
   }
-  async function refresh(automatic = false, finishing = false, scopedRead = false, batch) {
+  async function refresh(automatic = false, finishing = false, scopedRead = false, batch, startsAtScope = false) {
+    // An expired display position needs a fresh read before report verification,
+    // even if the previous recovery reply was discarded or the expiry came from a result preflight.
+    if (scopedQueries && checkpointExpired && !hasProgressConflict()) {
+      scopedRead = true;
+      if (!offline()) startsAtScope ||= !continuation || automatic && terminal.has(view?.status);
+    }
     if (notice?.rpcRecovery && recoveringRead()) scopedRead = true;
     if (!initialized || !scope || busy || blocked || closed ||
-        (scopedRead ? !canRecoverProgress() : offline()) || ((automatic || firstCheck) && !visible())) return;
+        (scopedQueries && automatic && !firstCheck && hasProgressConflict() && (startsAtScope || !hasUnreadPosition())) ||
+        (startsAtScope ? !canReadOriginalScope() || offline() :
+          scopedRead ? !canRecoverProgress(!automatic) : offline()) || ((automatic || firstCheck) && !visible())) return;
     clearRefreshTimer();
     takeoverTick = undefined;
     if (finishing) finishReads++;
@@ -2838,20 +2952,27 @@ function createPanel(prefix = '') {
     if (firstAttempt) mountStage('first-read');
     firstCheck = false;
     busy = true;
+    if (startsAtScope) scopePages ??= progressReadLimit;
+    const scopedPageChain = scopePages !== undefined;
+    const resumeCheckpoint = scopedRead && !startsAtScope && (scopeReadAtCheckpoint || scopeReadQueued);
+    const recoveredReportRead = !scopedRead && scopedQueries && scopeReadGeneration > 0 && notice?.recover;
+    const hadCheckpoint = !!continuation;
+    if (startsAtScope || scopedPageChain || resumeCheckpoint) scopeReadQueued = scopeReadRetry = false;
+    if (startsAtScope) scopeReadGeneration++;
     if (scopedRead || wakeRequested) {
       wakeRequested = undefined;
       wakeUsed = true;
     }
     if (!scopedRead || scopedQueries) {
-      resumeRequested = false;
+      if (!startsAtScope || !notice) resumeRequested = false;
       retryDelay = undefined;
     }
-    let deferred = false, followup;
+    let deferred = false, followup, restartScope = false, retainCheckpoint = false;
+    let prefixPosition = !startsAtScope && continuation ? { cursor, continuation } : undefined;
     render();
     try {
-      let verifyTask = scopedRead || scopedQueries ? !!task && maxGroupPanels > 1 :
+      let verifyTask = startsAtScope || scopedPageChain || resumeCheckpoint ? !!task : scopedRead || scopedQueries ? !!task && maxGroupPanels > 1 :
         !!groupIndex || resultCheckUnverified || (!!task && !!notice?.recover);
-      let prefixPosition = continuation && { cursor, continuation };
       let data, reportCheck;
       const read = position => {
         if (!scopedRead && notice?.recover && (!position || notice.prefixPending || notice.grant)) {
@@ -2862,31 +2983,59 @@ function createPanel(prefix = '') {
       };
       let readStart = Date.now(), readTick = performance.now();
       const checkRecoveryReply = () => {
-        if (!scopedRead) return;
+        if (!scopedQueries && !scopedRead) return true;
         if (closed) throw new Error('closed');
-        if (network !== offlineGeneration) throw new Error('offline');
-        if (!visible() || generation !== visibilityChange) throw new Error('readFailed');
+        if (network !== offlineGeneration || !visible() || generation !== visibilityChange) {
+          if (scopedQueries) {
+            deferred = true;
+            return false;
+          }
+          throw new Error(network !== offlineGeneration ? 'offline' : 'readFailed');
+        }
         if (!withinRequestTime(readStart, readTick)) throw new Error('timedOut');
+        return true;
       };
       try { data = await read(prefixPosition); }
       catch (error) {
-        checkRecoveryReply();
+        if (scopedQueries && readRejected(error)) throw error;
+        if ((!scopedQueries || error.message !== 'continuationExpired') && !checkRecoveryReply()) return;
         if (error.message === 'continuationExpired') {
           if (notice?.grant?.deferred) stopNotice();
-          checkpointExpired = true;
+          if (!scopedQueries) checkpointExpired = true;
           if (finishing) finishReads = finishLimit;
+          const durationConflict = view?.notices.includes('conflictingDuration');
+          const statusConflict = view?.notices.includes('conflictingStatus');
+          const expiredConflict = scopedQueries && checkpointExpired && (namedProgress || automatic) && hasProgressConflict();
+          const isolatedTerminal = view?.terminalSeen && view.notices.includes('threadFault') &&
+            (scopedPageChain || namedProgress && view.readSource);
+          if (expiredConflict || isolatedTerminal || (statusConflict || durationConflict) &&
+              (!scopedQueries || notice || scopedPageChain || lastRead !== undefined || terminal.has(view?.verifiedTerminal) ||
+                hasReadConflict() && (!automatic || durationConflict))) throw error;
+          if (scopedQueries && automatic && hasReadConflict()) {
+            // The conflicting suffix can no longer advance. Keep the warning for manual review.
+            scopePages = undefined;
+            scopeReadQueued = scopeReadRetry = false;
+            return;
+          }
         }
         const terminalRead = !scopedQueries && !automatic && !notice && binding && view?.verified && terminal.has(view.status);
         const unreadTerminal = view?.terminalSeen && view.notices.includes('eventMore') && !view.notices.includes('threadFault');
-        const freshRead = scopedQueries && !!binding && openingScopeMatches && !!view &&
-          (view.status === 'inProgress' && !view.terminalSeen || terminal.has(view.status) || unreadTerminal);
+        const freshRead = scopedQueries && !!binding && openingScopeMatches &&
+          (scopedPageChain || !notice || view?.status === 'inProgress' && !view.terminalSeen ||
+            terminal.has(view?.status) || unreadTerminal);
+        if (scopedQueries && error.message === 'continuationExpired' && !checkRecoveryReply()) {
+          if (freshRead && checkpointExpired && canReadOriginalScope() && !hasProgressConflict()) scopeReadQueued = true;
+          return;
+        }
         if (firstAttempt) mountStage('first-read-failed');
         firstAttempt = false;
         const legacyFreshRead = !scopedQueries && (terminalRead || (notice?.recover && !notice.grant) ||
           (view?.status === 'inProgress' && !view.terminalSeen));
-        if (closed || error.message !== 'continuationExpired' || !continuation || !(freshRead || legacyFreshRead) ||
-            view?.notices.includes('conflictingStatus') ||
-            view?.notices.includes('conflictingDuration')) throw error;
+        if (closed || error.message !== 'continuationExpired' || !prefixPosition || !(freshRead || legacyFreshRead)) throw error;
+        if (freshRead && scopedPageChain) {
+          restartScope = true;
+          throw error;
+        }
         if (scopedRead && !freshRead) {
           // Leave any report position to its original recovery path. A plain
           // eligible retry may start without the expired pair on the next check.
@@ -2901,7 +3050,10 @@ function createPanel(prefix = '') {
           if (interruptedNetwork) throw new Error('offline');
           scopedRead = true;
           reportCheck = undefined;
-          verifyTask = !!task && maxGroupPanels > 1;
+          verifyTask = !!task;
+          startsAtScope = true;
+          scopePages = progressReadLimit;
+          scopeReadGeneration++;
         }
         if (interruptedNetwork && !notice?.recover) throw new Error('offline');
         // Re-read the original scope. The recovered position must independently
@@ -2925,25 +3077,94 @@ function createPanel(prefix = '') {
         data = await read();
       }
       if (closed) return;
-      checkRecoveryReply();
+      const seenGeneration = scopeReadPositions.get(data.cursor);
+      const more = data.notices?.includes('eventMore');
+      const repeatedPage = more && !!data.continuation && data.cursor === prefixPosition?.cursor;
+      const readConflict = hasReadConflict(data.notices ?? []);
+      const knownConflict = hasProgressConflict(data.notices ?? []) || hasProgressConflict();
+      const unsupportedReportPage = more && data.notices.some(code => !reportPageNotices.has(code));
+      const ordinaryPage = scopedQueries && automatic && more && !!data.continuation &&
+        (!notice || (namedProgress || notice.recover) && !notice.grant);
+      const retainConflicts = () => {
+        const conflicts = data.notices?.filter(code => progressConflicts.has(code));
+        if (conflicts?.length) {
+          apply({ state: 'unverified', status: 'unknown', ...prefixPosition,
+            notices: [...(view?.notices ?? []), ...conflicts] }, source);
+          stopNotice();
+        }
+      };
       if (!sameScope(data.scope) || (binding && (binding.expectedDeviceId !== data.deviceId ||
           binding.expectedAdmissionGeneration !== data.admissionGeneration)) ||
-          ((scopedRead || verifyTask || notice?.recover) && !equalJson(task, data.task))) {
-        if (firstAttempt) mountStage('first-read-failed');
+          ((scopedRead || verifyTask || notice?.recover || ordinaryPage) && !equalJson(task, data.task))) {
         openingScopeMatches = false;
         readFailure('scopeChanged');
-      } else if (scopedRead) {
-        apply(data, source);
-        if (!view.verified) throw new Error('readFailed');
-        messageScopeChecked = recoveryScopeChecked = !!messageScope;
-        checkpointExpired = false;
+      } else if (!checkRecoveryReply()) {
+        return;
+      } else if (prefixPosition && seenGeneration !== undefined && (!scopedRead || seenGeneration === scopeReadGeneration) &&
+          data.cursor !== prefixPosition.cursor) {
+        // A cached prior position does not replace the last advancing position
+        // in either a display read or the independent report check that follows it.
+        scopePages = 0;
+        retainConflicts();
+        scopeReadAtCheckpoint = !!more;
+      } else if ((scopedRead || recoveredReportRead || ordinaryPage || scopedQueries && prefixPosition && (!data.continuation || knownConflict)) &&
+          (more && !data.continuation || repeatedPage ||
+          prefixPosition && !data.continuation && data.state === 'unverified' && !readConflict)) {
+        retainConflicts();
+        if (knownConflict || more && scopePages === 0 || repeatedPage && (namedProgress || !notice || notice.recover || notice.lease)) {
+          scopePages = 0;
+          scopeReadAtCheckpoint = !!prefixPosition;
+        } else {
+          retainCheckpoint = !!prefixPosition;
+          throw new Error('readFailed');
+        }
+      } else if (scopedRead || recoveredReportRead && more || ordinaryPage ||
+          scopedQueries && data.notices && !more && readConflict) {
+        const pagedScopeRead = scopePages !== undefined || (resumeCheckpoint || recoveredReportRead || ordinaryPage) && more;
+        const advances = more && data.continuation && data.cursor !== prefixPosition?.cursor;
+        if (pagedScopeRead && advances) scopePages = Math.max(0, (scopePages ?? progressReadLimit) - 1);
+        const stoppedOrRecovering = checkpointExpired || scopePages === 0;
+        const lastPosition = (namedProgress || stoppedOrRecovering) && !more && !data.continuation && continuation &&
+          { cursor, continuation };
+        apply(data, source, startsAtScope || scopedPageChain && !prefixPosition);
+        const displayConflict = hasProgressConflict();
+        // An unsigned tail can update the display without retiring a valid position for manual review.
+        if (lastPosition && (displayConflict || stoppedOrRecovering && view.verified && terminal.has(view.status))) {
+          ({ cursor, continuation } = lastPosition);
+          scopeReadAtCheckpoint = displayConflict || scopePages === 0;
+        }
+        if (displayConflict || notice?.recover && (unsupportedReportPage || ordinaryPage && !notice.lease && data.report !== undefined)) stopNotice();
+        if ((more || !hasReadConflict()) && ((!view.verified && !pagedScopeRead && !(resumeCheckpoint && continuation)) ||
+            (pagedScopeRead && !advances && (more || prefixPosition && !view.verified)))) throw new Error('readFailed');
+        messageScopeChecked = recoveryScopeChecked = !!messageScope && view.verified;
+        checkpointExpired &&= more || !data.continuation || !view.verified;
+        if (pagedScopeRead && !advances && !scopeReadAtCheckpoint &&
+            (!checkpointExpired || view.verified && view.status === 'inProgress')) {
+          scopePages = undefined;
+        }
         if (data.reportClaimed === true && terminal.has(view.status)) reportClaimed = true;
         if (notice?.rpcRecovery && (reportClaimed || data.resultRequest === 'occupied' ||
-            (terminal.has(view.status) && data.resultRequest !== 'available'))) stopNotice();
+            (terminal.has(view.status) && data.resultRequest !== 'available' && !checkpointExpired))) stopNotice();
         readWhileOffline = offline() && view.status === 'inProgress';
         wakeRequested = undefined;
         wakeUsed = false;
-        if (scopedQueries) readRetries = 0;
+        if (scopedQueries && !more && view.verified) {
+          if (checkpointExpired) {
+            if (notice && view.verifiedTerminal) {
+              // A terminal snapshot can be displayed before it has a position for report verification.
+              if (scopePages !== 0 && noticeCanWait() && !data.waiting && data.pendingApprovals === 0 && data.reportPending !== true &&
+                  ['available', 'unavailable'].includes(data.resultRequest) && !notice.grant && !reportClaimed &&
+                  !claimUncertain && readRetries < retryDelays.length) {
+                scopeReadRetry = true;
+                retryDelay = retryDelays[readRetries++];
+              } else stopNotice();
+            } else if (view.status === 'inProgress') readRetries = 0;
+          } else if (noticeCanWait() && (!notice.lease || (resumeCheckpoint || pagedScopeRead) && view.verifiedTerminal && data.resultRequest === 'available' &&
+              !notice.grant && !reportClaimed && !claimUncertain && !registrationBlocker(data, true))) {
+            // A separate visible check can use the original offer or hold.
+            followup = terminalCheckDelay;
+          } else readRetries = 0;
+        }
         if (firstAttempt) mountStage('first-read-applied');
         firstAttempt = false;
       } else {
@@ -2976,7 +3197,8 @@ function createPanel(prefix = '') {
         } else if (task) recoveryScopeChecked = false;
         wakeRequested = undefined;
         wakeUsed = false;
-        readRetries = 0;
+        if (!recoveredReportRead || view.verified) readRetries = 0;
+        if (!data.notices?.includes('eventMore')) scopePages = undefined;
         if (firstAttempt) mountStage('first-read-applied');
         firstAttempt = false;
         if (notice && !withinRequestTime(readStart, readTick)) stopNotice();
@@ -2996,13 +3218,39 @@ function createPanel(prefix = '') {
         }
       }
     } catch (error) {
-      if (firstAttempt) mountStage('first-read-failed');
       if (!closed) {
-        readFailure(error.message);
-        if ((!scopedRead || scopedQueries) && notice?.recover &&
+        const key = error.message;
+        const retryableScope = restartScope || key !== 'continuationExpired' &&
+          (transientReadErrors.has(key) || positionReadErrors.has(key));
+        const recoverableScope = scopedQueries && !offline() && binding && openingScopeMatches &&
+          !error.refused && retryableScope;
+        const preserveOffer = recoverableScope && (scopedPageChain || startsAtScope || hadCheckpoint) &&
+          notice?.recover && !notice.lease && !notice.grant && noticeCanWait() && !reportClaimed && !claimUncertain &&
+          !view?.notices.some(code => progressConflicts.has(code));
+        const keepBridgePosition = scopedQueries && key === 'bridgeReadFailed' &&
+          (!automatic || !notice && (view?.verified || scopedPageChain || hasUnreadPosition()));
+        // Old resources still recheck an unproven first page from the original scope.
+        const canResumeLegacyPage = (notice?.recover || scopePages < progressReadLimit - 1) && transientReadErrors.has(key);
+        const keepPagePosition = scopedPageChain && retryableScope && !restartScope && (namedProgress || canResumeLegacyPage);
+        const stoppedManualRead = !automatic && scopePages === 0 && retryableScope && !restartScope &&
+          (namedProgress || key !== 'readFailed');
+        readFailure(key, { restartScope, refused: error.refused, preserveOffer });
+        scopeReadAtCheckpoint = !blocked && !error.refused && !!prefixPosition && !!continuation &&
+          (!checkpointExpired || cursor === prefixPosition.cursor && continuation === prefixPosition.continuation) &&
+          (retainCheckpoint || key === 'timedOut' && (scopedPageChain || view?.notices.includes('eventMore')) ||
+            keepBridgePosition || keepPagePosition || stoppedManualRead ||
+            resumeCheckpoint && transientReadErrors.has(key));
+        if (!scopeReadAtCheckpoint && !(checkpointExpired && recoverableScope)) scopePages = undefined;
+        if (scopeReadAtCheckpoint && (keepBridgePosition || stoppedManualRead)) return;
+        const recoveringScope = startsAtScope || scopedPageChain || scopeReadAtCheckpoint ||
+          (hadCheckpoint && (!notice || preserveOffer));
+        if (recoverableScope && readRetries < retryDelays.length && canReadOriginalScope() && (restartScope || recoveringScope)) {
+          scopeReadRetry = true;
+          retryDelay = retryDelays[readRetries++];
+        } else if ((!scopedRead || scopedQueries) && notice?.recover &&
             (retryable(error.message) || (error.message === 'rpcFailed' && notice.rpcRecovery))) {
           if (readRetries < retryDelays.length) retryDelay = retryDelays[readRetries++];
-          else stopNotice();
+          else if (!preserveOffer) stopNotice();
         } else if (retryProgressOnly() && readRetries < retryDelays.length) {
           retryDelay = retryDelays[readRetries++];
         }
@@ -3012,12 +3260,15 @@ function createPanel(prefix = '') {
       busy = false;
       finishReading = false;
       if (!closed) {
+        if (firstAttempt) mountStage('first-read-failed');
         const canFinish = !scopedRead && automatic && generation === visibilityChange && (!finishCurrent || finishCurrent()) && canFinishRead();
         if (finishing && !canFinish) finishReads = finishLimit;
         finishScheduled = canFinish && !deferred && retryDelay === undefined && followup === undefined;
         const interval = refreshIntervalForView();
-        setRefreshDeadline(scopedRead && !scopedQueries ? interval :
-          deferred ? 0 : retryDelay ?? followup ?? (finishScheduled ? finishDelay : interval));
+        if (!deferred || !scopedQueries) {
+          setRefreshDeadline(scopedRead && !scopedQueries ? interval :
+            deferred ? 0 : retryDelay ?? followup ?? (finishScheduled ? finishDelay : interval));
+        }
         render();
         scheduleRefresh();
       }
@@ -3031,6 +3282,17 @@ function createPanel(prefix = '') {
     }
     if (scopedQueries && !busy && !blocked && !notice) readRetries = 0;
     if (offline()) return refresh(false, false, true);
+    if (!busy && canReadOriginalScope() && (scopeReadQueued || issues.length)) {
+      readRetries = 0;
+      if (continuation && (scopeReadAtCheckpoint || scopePages !== undefined || hasUnreadPosition() || hasProgressConflict())) {
+        return refresh(false, false, true);
+      }
+      scopePages = progressReadLimit;
+      return refresh(false, false, true, undefined, true);
+    }
+    if (!busy && canReadOriginalScope() && scopePages !== undefined && continuation) {
+      return refresh(false, false, true);
+    }
     if (busy && notice && !notice.recover && !controlStage && !notice.lease) stopNotice();
     return refresh();
   });
@@ -3064,6 +3326,7 @@ function createPanel(prefix = '') {
     if (taskProgressMode) return updateTaskVisibility();
     diagnose('network', offline() ? 'offline' : 'online');
     if (!offline()) {
+      if (sawOffline) queueScopeRead();
       if (sawOffline && !busy) wakeUsed = false;
       sawOffline = readWhileOffline = false;
     }
@@ -3085,7 +3348,10 @@ function createPanel(prefix = '') {
       visibilityChange++;
       if (notice?.recover && !current) resumeRequested = true;
     }
-    if (current && changed) requestWake();
+    if (current && changed) {
+      queueScopeRead();
+      requestWake();
+    }
     else {
       render();
       scheduleRefresh();

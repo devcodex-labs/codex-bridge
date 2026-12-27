@@ -16,6 +16,8 @@ permissions:
 
 env:
   BRIDGE_NPM_PACKAGE: '@devcodex/codex-bridge'
+  BRIDGE_NPM_UNIQUE_FIELDS: |
+    map(if length == 2 then .[0] else (.[0] | .[:-1]) end) | group_by(.) | all(.[]; length == 1)
 
 concurrency:
   group: codex-bridge-stable-release
@@ -57,6 +59,7 @@ jobs:
       tag_object: ${{ steps.tag.outputs.tag_object }}
       recovery: ${{ steps.tag.outputs.recovery }}
       waiver: ${{ steps.tag.outputs.waiver }}
+      waiver_scope: ${{ steps.tag.outputs.waiver_scope }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -80,6 +83,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       actions: read
+      checks: read
       contents: read
     outputs:
       missing: ${{ steps.regression.outputs.missing }}
@@ -97,6 +101,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           EXPECTED_COMMIT: ${{ needs.guard.outputs.commit }}
           RELEASE_WAIVER: ${{ needs.guard.outputs.waiver }}
+          RELEASE_WAIVER_SCOPE: ${{ needs.guard.outputs.waiver_scope }}
         run: node scripts/release-regression.mjs plan
 
   verify:
@@ -116,7 +121,11 @@ jobs:
     timeout-minutes: 5
     permissions:
       actions: read
+      checks: read
       contents: read
+    outputs:
+      snapshot: ${{ steps.regression.outputs.snapshot }}
+      verifier_sha256: ${{ steps.regression.outputs.verifier_sha256 }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -126,12 +135,14 @@ jobs:
         with:
           node-version: '24.22.2'
           package-manager-cache: false
-      - env:
+      - id: regression
+        env:
           GH_TOKEN: ${{ github.token }}
           EXPECTED_COMMIT: ${{ needs.guard.outputs.commit }}
           MISSING_PLATFORMS: ${{ needs.regression-plan.outputs.missing }}
           VERIFY_RESULT: ${{ needs.verify.result }}
           RELEASE_WAIVER: ${{ needs.guard.outputs.waiver }}
+          RELEASE_WAIVER_SCOPE: ${{ needs.guard.outputs.waiver_scope }}
         run: node scripts/release-regression.mjs gate
 
   build:
@@ -139,6 +150,10 @@ jobs:
     if: ${{ !cancelled() && needs.guard.result == 'success' && needs.regression-gate.result == 'success' }}
     runs-on: windows-latest
     timeout-minutes: 15
+    permissions:
+      actions: read
+      checks: read
+      contents: read
     env:
       GIT_CONFIG_COUNT: '1'
       GIT_CONFIG_KEY_0: core.autocrlf
@@ -155,6 +170,27 @@ jobs:
         with:
           node-version: '24.22.2'
           package-manager-cache: false
+      - name: Recheck regression evidence before packaging
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.guard.outputs.version }}
+          COMMIT: ${{ needs.guard.outputs.commit }}
+          REGRESSION_SNAPSHOT: ${{ needs.regression-gate.outputs.snapshot }}
+          EVIDENCE_SCRIPT_SHA256: ${{ needs.regression-gate.outputs.verifier_sha256 }}
+          BEFORE_BUILD: 'true'
+          BRIDGE_REGRESSION_TOKEN: ${{ github.token }}
+        run: |
+          if ($env:GITHUB_SHA -cnotmatch '^[0-9a-f]{40}$' -or $env:EVIDENCE_SCRIPT_SHA256 -cnotmatch '^[0-9a-f]{64}$') {
+            throw 'Unverified regression verifier identity'
+          }
+          $verifier = Join-Path $env:RUNNER_TEMP ('release-evidence-' + $env:GITHUB_RUN_ID + '-' + $env:GITHUB_RUN_ATTEMPT + '.mjs')
+          $uri = 'https://raw.githubusercontent.com/devcodex-labs/codex-bridge/' + $env:GITHUB_SHA + '/scripts/release-evidence.mjs'
+          Invoke-WebRequest -Uri $uri -OutFile $verifier -TimeoutSec 20 -MaximumRedirection 0 -ErrorAction Stop
+          if ((Get-FileHash -LiteralPath $verifier -Algorithm SHA256).Hash.ToLowerInvariant() -cne $env:EVIDENCE_SCRIPT_SHA256) {
+            throw 'Unverified regression verifier bytes'
+          }
+          node $verifier
+          exit $LASTEXITCODE
       - id: pack
         shell: pwsh
         env:
@@ -202,15 +238,20 @@ jobs:
           }
 
   release-inventory:
-    needs: [guard, build]
-    if: ${{ !cancelled() && needs.guard.result == 'success' && needs.build.result == 'success' }}
+    needs: [guard, regression-gate, build]
+    if: ${{ !cancelled() && needs.guard.result == 'success' && needs.regression-gate.result == 'success' && needs.build.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       # GitHub requires push access to list draft releases. This job only performs GETs.
       contents: write
+      actions: read
+      checks: read
     outputs:
       proof: ${{ steps.inventory.outputs.proof }}
+      checked_at: ${{ steps.inventory.outputs.checked_at }}
+      npm_attempted: ${{ steps.inventory.outputs.npm_attempted }}
+      npm_confirmed: ${{ steps.inventory.outputs.npm_confirmed }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -228,16 +269,20 @@ jobs:
           COMMIT: ${{ needs.guard.outputs.commit }}
           TAG_OBJECT: ${{ needs.guard.outputs.tag_object }}
           FREEZE_DIGEST: ${{ needs.build.outputs.digest }}
+          ARTIFACT_ID: ${{ needs.build.outputs.artifact_id }}
+          REGRESSION_SNAPSHOT: ${{ needs.regression-gate.outputs.snapshot }}
           RELEASE_WAIVER: ${{ needs.guard.outputs.waiver }}
         run: node scripts/release-package.mjs prove-inventory
 
   npm:
-    needs: [guard, build, release-inventory]
-    if: ${{ !cancelled() && needs.guard.result == 'success' && needs.build.result == 'success' && needs.release-inventory.result == 'success' }}
+    needs: [guard, regression-gate, build, release-inventory]
+    if: ${{ !cancelled() && needs.guard.result == 'success' && needs.regression-gate.result == 'success' && needs.build.result == 'success' && needs.release-inventory.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment: npm-release
     permissions:
+      actions: read
+      checks: read
       contents: read
       id-token: write
     steps:
@@ -250,7 +295,8 @@ jobs:
           artifact-ids: ${{ needs.build.outputs.artifact_id }}
           merge-multiple: true
           path: ${{ runner.temp }}/release
-      - name: Verify frozen files and publish through npm OIDC
+      - name: Verify frozen files and check npm publication
+        id: registry
         shell: bash
         working-directory: ${{ runner.temp }}/release
         env:
@@ -259,43 +305,203 @@ jobs:
           TAG_OBJECT: ${{ needs.guard.outputs.tag_object }}
           FREEZE_DIGEST: ${{ needs.build.outputs.digest }}
           INVENTORY_PROOF: ${{ needs.release-inventory.outputs.proof }}
+          INVENTORY_CHECKED_AT: ${{ needs.release-inventory.outputs.checked_at }}
+          NPM_ATTEMPTED: ${{ needs.release-inventory.outputs.npm_attempted }}
+          NPM_CONFIRMED: ${{ needs.release-inventory.outputs.npm_confirmed }}
           RECOVERY: ${{ needs.guard.outputs.recovery }}
+          ARTIFACT_ID: ${{ needs.build.outputs.artifact_id }}
         run: |
           set -euo pipefail
           [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
           [[ "$FREEZE_DIGEST" =~ ^[0-9a-f]{64}$ ]]
-          printf '%s  verified.sha256\n' "$FREEZE_DIGEST" | sha256sum --check --strict
-          sha256sum --check --strict verified.sha256
           ref="refs/tags/v$VERSION"
-          refs=$(git ls-remote --exit-code https://github.com/devcodex-labs/codex-bridge.git "$ref" "$ref^{}")
-          object=$(awk -v ref="$ref" '$2 == ref {print $1}' <<<"$refs")
-          peeled=$(awk -v ref="$ref^{}" '$2 == ref {print $1}' <<<"$refs")
-          [[ "$object" == "$TAG_OBJECT" && "${peeled:-$object}" == "$COMMIT" ]]
           registry=https://registry.npmjs.org
-          packument="$registry/${BRIDGE_NPM_PACKAGE/\//%2f}"
-          # Verify the manual bootstrap and distinguish a missing version from a failed registry request.
-          curl -q --silent --show-error --fail --proto '=https' --max-time 20 "$packument/1.0.1" | jq -e --arg package "$BRIDGE_NPM_PACKAGE" '.name == $package and .version == "1.0.1"'
-          status=$(curl -q --silent --show-error --proto '=https' --max-time 20 --output /dev/null --write-out '%{http_code}' "$packument/$VERSION")
-          [[ "$status" == 404 ]] || { echo "Target version is not confirmed absent (HTTP $status)"; exit 1; }
-          node -e 'const v=process.argv[1]; if (!/^\d+\.\d+\.\d+$/.test(v)) process.exit(1); const [a,b,c]=v.split(".").map(Number); if (a<11 || (a===11 && (b<5 || (b===5 && c<1)))) process.exit(1)' "$(npm --version)"
-          expected_proof="$GITHUB_RUN_ID:$GITHUB_RUN_ATTEMPT:$COMMIT:$TAG_OBJECT:$VERSION:$FREEZE_DIGEST"
+          registry_receipt() {
+            printf 'Verified Bridge npm version %s v1 %s:%s:%s:%s:%s:%s\n' \
+              "$1" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$COMMIT" "$TAG_OBJECT" "$ARTIFACT_ID" "$FREEZE_DIGEST"
+          }
+          if ! printf '%s  verified.sha256\n' "$FREEZE_DIGEST" | sha256sum --check --strict ||
+              ! sha256sum --check --strict verified.sha256; then
+            registry_receipt not-checked
+            exit 1
+          fi
+          expected_proof="$GITHUB_RUN_ID:$GITHUB_RUN_ATTEMPT:$COMMIT:$TAG_OBJECT:$VERSION:$FREEZE_DIGEST:$ARTIFACT_ID:$INVENTORY_CHECKED_AT"
           case "$GITHUB_EVENT_NAME" in
             push) [[ "$RECOVERY" == false && "$GITHUB_REF" == "$ref" ]] || exit 1 ;;
             workflow_dispatch) [[ "$RECOVERY" == true && "$GITHUB_REF" == refs/heads/main ]] || exit 1 ;;
             *) exit 1 ;;
           esac
           [[ "$GITHUB_REPOSITORY" == devcodex-labs/codex-bridge &&
+             "$INVENTORY_CHECKED_AT" =~ ^[1-9][0-9]{9,10}$ &&
              -n "${INVENTORY_PROOF:-}" && "$INVENTORY_PROOF" == "$expected_proof" ]] ||
-            { echo "Release inventory is missing or stale; rerun the entire workflow"; exit 1; }
+            { registry_receipt unavailable; echo "Release inventory is missing or stale; resume from inventory"; exit 1; }
+          [[ "$NPM_ATTEMPTED" == true || "$NPM_ATTEMPTED" == false ]]
+          [[ "$NPM_CONFIRMED" == false || ( "$NPM_CONFIRMED" == true && "$NPM_ATTEMPTED" == true ) ]]
+          tag_conflict() {
+            printf 'Verified Bridge npm tag conflict v1 %s:%s:%s:%s:%s:%s\n' \
+              "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$COMMIT" "$TAG_OBJECT" "$ARTIFACT_ID" "$FREEZE_DIGEST"
+            exit 1
+          }
+          if refs=$(git ls-remote --exit-code https://github.com/devcodex-labs/codex-bridge.git "$ref" "$ref^{}"); then
+            object=$(awk -v ref="$ref" '$2 == ref {print $1}' <<<"$refs")
+            peeled=$(awk -v ref="$ref^{}" '$2 == ref {print $1}' <<<"$refs")
+            [[ "$object" == "$TAG_OBJECT" && "$peeled" == "$COMMIT" ]] || tag_conflict
+          else
+            if [[ "$?" == 2 ]]; then tag_conflict; fi
+            registry_receipt unavailable; exit 1
+          fi
+          packument="$registry/${BRIDGE_NPM_PACKAGE/\//%2f}"
+          curl -q --silent --show-error --fail --proto '=https' --max-time 20 "$packument/1.0.1" |
+            jq -e --arg package "$BRIDGE_NPM_PACKAGE" '.name == $package and .version == "1.0.1"' ||
+            { registry_receipt unavailable; exit 1; }
+          scratch=$(mktemp -d "${RUNNER_TEMP:?}/npm-reconcile.XXXXXX")
+          trap 'rm -f -- "$scratch/"{version.json,published.tgz}; rmdir -- "$scratch"' EXIT
+          transport_ok=true
+          status=$(curl -q --silent --show-error --proto '=https' --max-time 20 --max-filesize 1048576 --header 'Cache-Control: no-cache' --output "$scratch/version.json" --write-out '%{http_code}' "$packument/$VERSION") || transport_ok=false
+          case "$status" in
+            200)
+              if [[ "$NPM_CONFIRMED" != true ]]; then
+                registry_receipt present
+                echo 'The existing npm version requires reconciliation with a confirmed original write'
+                exit 1
+              fi
+              [[ "$transport_ok" == true ]] || { registry_receipt unavailable; exit 1; }
+              tarball="devcodex-codex-bridge-$VERSION.tgz"
+              url="$registry/$BRIDGE_NPM_PACKAGE/-/codex-bridge-$VERSION.tgz"
+              integrity="sha512-$(openssl dgst -sha512 -binary "$tarball" | openssl base64 -A)"
+              node -e 'JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"))' "$scratch/version.json" 2>/dev/null || { registry_receipt conflict; exit 1; }
+              jq --stream -se "$BRIDGE_NPM_UNIQUE_FIELDS" "$scratch/version.json" >/dev/null || { registry_receipt conflict; exit 1; }
+              jq -se --arg package "$BRIDGE_NPM_PACKAGE" --arg version "$VERSION" --arg url "$url" --arg integrity "$integrity" \
+                'length == 1 and (.[0] | .name == $package and .version == $version and .dist.tarball == $url and .dist.integrity == $integrity)' "$scratch/version.json" >/dev/null ||
+                { registry_receipt conflict; exit 1; }
+              download_result=0
+              download_status=$(curl -q --silent --show-error --fail --proto '=https' --max-time 30 --max-filesize "$(stat -c '%s' -- "$tarball")" \
+                --output "$scratch/published.tgz" --write-out '%{http_code}' "$url") || download_result=$?
+              if [[ "$download_result" == 63 && "$download_status" == 200 ]]; then registry_receipt conflict; exit 1; fi
+              [[ "$download_result" == 0 && "$download_status" == 200 ]] || { registry_receipt unavailable; exit 1; }
+              if cmp -- "$tarball" "$scratch/published.tgz"; then
+                echo 'Existing npm package matches the frozen artifact.'
+              else
+                if [[ "$?" == 1 ]]; then registry_receipt conflict; else registry_receipt unavailable; fi
+                exit 1
+              fi
+              ;;
+            404)
+              [[ "$transport_ok" == true ]] || { registry_receipt unavailable; exit 1; }
+              registry_receipt absent
+              [[ "$NPM_ATTEMPTED" == false ]] || { echo 'Prior npm write is unresolved; publication cannot be repeated'; exit 1; }
+              node -e 'const v=process.argv[1]; if (!/^\d+\.\d+\.\d+$/.test(v)) process.exit(1); const [a,b,c]=v.split(".").map(Number); if (a<11 || (a===11 && (b<5 || (b===5 && c<1)))) process.exit(1)' "$(npm --version)"
+              echo 'publish=true' >> "$GITHUB_OUTPUT"
+              ;;
+            *) registry_receipt unavailable; echo "Target version could not be verified (HTTP $status)"; exit 1 ;;
+          esac
+      - name: Publish through npm OIDC
+        if: steps.registry.outputs.publish == 'true'
+        shell: bash
+        working-directory: ${{ runner.temp }}/release
+        env:
+          VERSION: ${{ needs.guard.outputs.version }}
+          COMMIT: ${{ needs.guard.outputs.commit }}
+          TAG_OBJECT: ${{ needs.guard.outputs.tag_object }}
+          ARTIFACT_ID: ${{ needs.build.outputs.artifact_id }}
+          FREEZE_DIGEST: ${{ needs.build.outputs.digest }}
+          INVENTORY_CHECKED_AT: ${{ needs.release-inventory.outputs.checked_at }}
+          REGRESSION_SNAPSHOT: ${{ needs.regression-gate.outputs.snapshot }}
+          EVIDENCE_SCRIPT_SHA256: ${{ needs.regression-gate.outputs.verifier_sha256 }}
+          BRIDGE_REGRESSION_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          npm_started=false
+          verifier=''
+          checkpoint=''
+          dist_tags=''
+          npm_cleanup() {
+            if [[ "$npm_started" == false ]]; then
+              printf 'Verified Bridge npm no write v1 %s:%s:%s:%s:%s:%s\n' \
+                "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$COMMIT" "$TAG_OBJECT" "$ARTIFACT_ID" "$FREEZE_DIGEST"
+            fi
+            if [[ -n "$verifier" ]]; then rm -f -- "$verifier"; fi
+            if [[ -n "$checkpoint" ]]; then rm -f -- "$checkpoint"; fi
+            if [[ -n "$dist_tags" ]]; then rm -f -- "$dist_tags"; fi
+          }
+          version_conflict() {
+            printf 'Verified Bridge npm version conflict v1 %s:%s:%s:%s:%s:%s\n' \
+              "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$COMMIT" "$TAG_OBJECT" "$ARTIFACT_ID" "$FREEZE_DIGEST"
+          }
+          tag_conflict() {
+            printf 'Verified Bridge npm tag conflict v1 %s:%s:%s:%s:%s:%s\n' \
+              "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$COMMIT" "$TAG_OBJECT" "$ARTIFACT_ID" "$FREEZE_DIGEST"
+            exit 1
+          }
+          trap npm_cleanup EXIT
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ && "$EVIDENCE_SCRIPT_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          verifier=$(mktemp --suffix=.mjs "${RUNNER_TEMP:?}/bridge-regression.XXXXXX")
+          checkpoint="$verifier.checkpoint"
+          dist_tags="$verifier.dist-tags.json"
+          curl -q --silent --show-error --fail --proto '=https' --max-time 20 --max-filesize 65536 --output "$verifier" \
+            "https://raw.githubusercontent.com/devcodex-labs/codex-bridge/$GITHUB_SHA/scripts/release-evidence.mjs"
+          printf '%s  %s\n' "$EVIDENCE_SCRIPT_SHA256" "$verifier" | sha256sum --check --strict
+          registry=https://registry.npmjs.org
+          packument="$registry/${BRIDGE_NPM_PACKAGE/\//%2f}"
+          verify_registry_target() {
+            local status transport_ok=true tags_ok=true tags_status tags_result=0
+            : > "$dist_tags"
+            tags_status=$(curl -q --silent --show-error --fail --proto '=https' --max-time 20 --max-filesize 1048576 \
+              --header 'Cache-Control: no-cache' --output "$dist_tags" --write-out '%{http_code}' \
+              "$registry/-/package/${BRIDGE_NPM_PACKAGE/\//%2f}/dist-tags") || tags_ok=false
+            [[ "$tags_status" == 200 ]] || return 1
+            jq --stream -se "$BRIDGE_NPM_UNIQUE_FIELDS" "$dist_tags" >/dev/null || return 1
+            node --input-type=module - "$VERSION" "$dist_tags" <<'NODE' || tags_result=$?
+          import assert from 'node:assert/strict';
+          import { readFileSync } from 'node:fs';
+          function parts(value) {
+            const match = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/u.exec(value);
+            assert(match && match[0] === value, 'Cannot verify npm latest SemVer');
+            return match.slice(1).map(BigInt);
+          }
+          const next = parts(process.argv[2]), current = parts(JSON.parse(readFileSync(process.argv[3], 'utf8')).latest);
+          const first = next.findIndex((part, i) => part !== current[i]);
+          if (first < 0 || next[first] < current[first]) process.exitCode = 3;
+          NODE
+            if [[ "$tags_result" == 3 ]]; then version_conflict; return 1; fi
+            [[ "$tags_result" == 0 && "$tags_ok" == true ]]
+            status=$(curl -q --silent --show-error --proto '=https' --max-time 20 --header 'Cache-Control: no-cache' --output /dev/null --write-out '%{http_code}' "$packument/$VERSION") || transport_ok=false
+            if [[ "$status" == 200 ]]; then version_conflict; fi
+            [[ "$transport_ok" == true && "$status" == 404 ]]
+          }
+          node "$verifier" checkpoint "$checkpoint"
+          verify_registry_target
+          node "$verifier" confirm "$checkpoint"
+          verify_registry_target
+          node "$verifier" confirm-runs "$checkpoint"
+          unset BRIDGE_REGRESSION_TOKEN
+          ref="refs/tags/v$VERSION"
+          if refs=$(git ls-remote --exit-code https://github.com/devcodex-labs/codex-bridge.git "$ref" "$ref^{}"); then
+            object=$(awk -v ref="$ref" '$2 == ref {print $1}' <<<"$refs")
+            peeled=$(awk -v ref="$ref^{}" '$2 == ref {print $1}' <<<"$refs")
+            [[ "$object" == "$TAG_OBJECT" && "$peeled" == "$COMMIT" ]] || tag_conflict
+          else
+            if [[ "$?" == 2 ]]; then tag_conflict; fi
+            exit 1
+          fi
+          # Only the inventory job can see drafts. Reject a proof that aged while this job was queued.
+          [[ "$INVENTORY_CHECKED_AT" =~ ^[1-9][0-9]{9,10}$ ]]
+          age=$(($(date -u +%s) - INVENTORY_CHECKED_AT))
+          ((age >= 0 && age <= 120)) || { echo 'GitHub Release inventory proof expired; resume from inventory'; exit 1; }
+          npm_started=true
+          printf 'Verified Bridge npm entered write v1 %s:%s:%s:%s:%s:%s\n' \
+            "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$COMMIT" "$TAG_OBJECT" "$ARTIFACT_ID" "$FREEZE_DIGEST"
           npm publish "./devcodex-codex-bridge-$VERSION.tgz" --ignore-scripts --access public --registry "$registry/" --provenance
 
   release:
-    needs: [guard, build, npm]
-    if: ${{ !cancelled() && needs.guard.result == 'success' && needs.build.result == 'success' && needs.npm.result == 'success' }}
+    needs: [guard, regression-gate, build, npm]
+    if: ${{ !cancelled() && needs.guard.result == 'success' && needs.regression-gate.result == 'success' && needs.build.result == 'success' && needs.npm.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: write
+      actions: read
+      checks: read
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
@@ -311,63 +517,239 @@ jobs:
           COMMIT: ${{ needs.guard.outputs.commit }}
           TAG_OBJECT: ${{ needs.guard.outputs.tag_object }}
           FREEZE_DIGEST: ${{ needs.build.outputs.digest }}
+          ARTIFACT_ID: ${{ needs.build.outputs.artifact_id }}
+          REGRESSION_SNAPSHOT: ${{ needs.regression-gate.outputs.snapshot }}
+          EVIDENCE_SCRIPT_SHA256: ${{ needs.regression-gate.outputs.verifier_sha256 }}
           RELEASE_WAIVER: ${{ needs.guard.outputs.waiver }}
+          RELEASE_WAIVER_SCOPE: ${{ needs.guard.outputs.waiver_scope }}
         run: |
           set -euo pipefail
           [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
           [[ "$FREEZE_DIGEST" =~ ^[0-9a-f]{64}$ ]]
+          [[ "$GITHUB_RUN_ID" =~ ^[1-9][0-9]*$ && "$GITHUB_RUN_ATTEMPT" =~ ^([1-9]|10)$ &&
+             "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]
+          scratch=''
+          create_started=false
+          patch_started=false
+          draft_under_review=''
+          release_receipt() {
+            printf 'Verified Bridge %s v1 %s:%s:%s:%s:%s:%s' "$1" "$GITHUB_RUN_ID" "$2" "$COMMIT" "$TAG_OBJECT" "$ARTIFACT_ID" "$FREEZE_DIGEST"
+          }
+          release_registry_conflict() {
+            release_receipt 'release npm conflict' "$GITHUB_RUN_ATTEMPT"; printf '\n'
+            exit 1
+          }
+          release_tag_conflict() {
+            release_receipt 'release tag conflict' "$GITHUB_RUN_ATTEMPT"; printf '\n'
+            exit 1
+          }
+          release_inventory_conflict() {
+            release_receipt 'release inventory conflict' "$GITHUB_RUN_ATTEMPT"; printf '\n'
+            exit 1
+          }
+          read_release_refs() {
+            local result=0
+            queried_refs=$(git ls-remote --exit-code "https://github.com/$repo.git" "$ref" "$ref^{}") || result=$?
+            if [[ "$result" == 0 ]]; then return; fi
+            if [[ "$result" == 2 ]]; then release_tag_conflict; fi
+            exit 1
+          }
+          check_release_refs() {
+            read_release_refs
+            [[ "$queried_refs" == "$refs" ]] || release_tag_conflict
+          }
+          cleanup() {
+            if [[ -n "$draft_under_review" ]]; then
+              printf '%s:%s\n' "$(release_receipt 'release unverified draft' "$GITHUB_RUN_ATTEMPT")" "$draft_under_review"
+            fi
+            if [[ "$create_started" == false ]]; then release_receipt 'release no write' "$GITHUB_RUN_ATTEMPT"; printf '\n'; fi
+            if [[ "$patch_started" == false ]]; then release_receipt 'release no patch' "$GITHUB_RUN_ATTEMPT"; printf '\n'; fi
+            if [[ -n "$scratch" ]]; then
+              rm -f -- "$scratch/"{github-releases.json,github-latest.json,version.json,published.tgz,release-evidence.mjs,evidence-checkpoint.json,publication-history.jsonl,current-npm.json,github-releases.jsonl,release-page.http} "$scratch"/job-*.log
+              rmdir -- "$scratch"
+            fi
+          }
+          trap cleanup EXIT
           printf '%s  verified.sha256\n' "$FREEZE_DIGEST" | sha256sum --check --strict
           sha256sum --check --strict verified.sha256
           repo=devcodex-labs/codex-bridge
           tag="v$VERSION"
           ref="refs/tags/$tag"
-          refs=$(git ls-remote --exit-code "https://github.com/$repo.git" "$ref" "$ref^{}")
+          read_release_refs
+          refs=$queried_refs
           object=$(awk -v ref="$ref" '$2 == ref {print $1}' <<<"$refs")
           peeled=$(awk -v ref="$ref^{}" '$2 == ref {print $1}' <<<"$refs")
-          [[ "$object" == "$TAG_OBJECT" && "${peeled:-$object}" == "$COMMIT" ]]
+          [[ "$object" == "$TAG_OBJECT" && "$peeled" == "$COMMIT" ]] || release_tag_conflict
           if [[ "${RELEASE_WAIVER:-false}" == true ]]; then
             [[ "$VERSION" == 1.2.10 && "$COMMIT" == 535861960c2ffc716668994b3532b04c59046d83 ]]
             printf '\n### Release verification\n\nApple Silicon was not tested for v1.2.10. The one-time exception covers two pre-test cancellations in [CI 51716419928](https://github.com/devcodex-labs/codex-bridge/actions/runs/51716419928). Ubuntu, Windows and macOS Intel passed for the released source.\n' >> release-notes.md
+          elif [[ -n "${RELEASE_WAIVER_SCOPE:-}" ]]; then
+            run=$(jq -er --arg ref "$ref" --arg commit "$COMMIT" '
+              select(.ref == $ref and .commit == $commit and .attempts == [1,2])
+              | .run | select(type == "number" and . > 0 and . == floor)' <<<"$RELEASE_WAIVER_SCOPE")
+            [[ "$run" =~ ^[1-9][0-9]*$ ]]
+            printf '\n### Release verification\n\nApple Silicon was not tested for v%s. The one-time exception covers two pre-test cancellations in [CI %s](https://github.com/devcodex-labs/codex-bridge/actions/runs/%s). Ubuntu, Windows and macOS Intel passed for the released source.\n' "$VERSION" "$run" "$run" >> release-notes.md
           fi
           tarball="devcodex-codex-bridge-$VERSION.tgz"
           scratch=$(mktemp -d "${RUNNER_TEMP:?}/release-inventory.XXXXXX")
-          trap 'rm -f -- "$scratch/"{github-releases.json,github-latest.json}; rmdir -- "$scratch"' EXIT
+          registry_seen=false
+          verify_release_registry() {
+            local registry url integrity metadata_status download_result download_status checked=0
+            registry=https://registry.npmjs.org
+            url="$registry/$BRIDGE_NPM_PACKAGE/-/codex-bridge-$VERSION.tgz"
+            integrity="sha512-$(openssl dgst -sha512 -binary "$tarball" | openssl base64 -A)"
+            metadata_status=$(curl -q --silent --show-error --fail --proto '=https' --max-time 20 --max-filesize 1048576 --header 'Cache-Control: no-cache' \
+              --output "$scratch/version.json" --write-out '%{http_code}' "$registry/${BRIDGE_NPM_PACKAGE/\//%2f}/$VERSION") || checked=$?
+            if [[ "$metadata_status" == 404 && "$checked" == 22 && "$registry_seen" == true ]]; then release_registry_conflict; fi
+            [[ "$checked" == 0 && "$metadata_status" == 200 ]]
+            node -e 'JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"))' "$scratch/version.json" 2>/dev/null || release_registry_conflict
+            jq --stream -se "$BRIDGE_NPM_UNIQUE_FIELDS" "$scratch/version.json" >/dev/null || release_registry_conflict
+            jq -se --arg package "$BRIDGE_NPM_PACKAGE" --arg version "$VERSION" --arg url "$url" --arg integrity "$integrity" \
+              'length == 1 and (.[0] | .name == $package and .version == $version and .dist.tarball == $url and .dist.integrity == $integrity)' "$scratch/version.json" >/dev/null || release_registry_conflict
+            download_result=0
+            download_status=$(curl -q --silent --show-error --fail --proto '=https' --max-time 30 --max-filesize "$(stat -c '%s' -- "$tarball")" \
+              --output "$scratch/published.tgz" --write-out '%{http_code}' "$url") || download_result=$?
+            if [[ "$download_result" == 63 && "$download_status" == 200 ]]; then release_registry_conflict; fi
+            [[ "$download_result" == 0 && "$download_status" == 200 ]]
+            if cmp -- "$tarball" "$scratch/published.tgz"; then registry_seen=true
+            else
+              if [[ "$?" == 1 ]]; then release_registry_conflict; fi
+              exit 1
+            fi
+          }
+          if ((GITHUB_RUN_ATTEMPT > 1)); then verify_release_registry; fi
+          verify_prior_release() {
+            local expected=$1 attempt rows id
+            local history="$scratch/publication-history.jsonl"
+            : > "$history"
+            for ((attempt = 1; attempt < GITHUB_RUN_ATTEMPT; attempt++)); do
+              gh api "repos/$repo/actions/runs/$GITHUB_RUN_ID/attempts/$attempt/jobs?per_page=100" |
+                jq -cse 'select(length == 1) | .[0]' >> "$history"
+            done
+            if ((GITHUB_RUN_ATTEMPT > 1)); then
+              verify_regression_snapshot publication-history "$history"
+              rows=$(jq -sr '
+                [.[].jobs[] | select(
+                  .name == "guard" and .conclusion != "success" and .conclusion != "skipped" or
+                  (.name == "release-inventory" or .name == "npm" or .name == "release") and
+                    (.conclusion != "skipped" or (.runner_id // 0) != 0))]
+                | sort_by(.run_attempt, ({"guard":0,"release-inventory":1,"npm":2,"release":3}[.name]))[]
+                | .id | select(type == "number" and . > 0 and . == floor)' "$history")
+              while IFS= read -r id; do
+                [[ -n "$id" ]] || continue
+                [[ "$id" =~ ^[1-9][0-9]*$ ]]
+                gh api "repos/$repo/actions/jobs/$id/logs" > "$scratch/job-$id.log" || rm -f -- "$scratch/job-$id.log"
+              done <<<"$rows"
+            fi
+            # A dependency result can come from an earlier attempt. Verify the
+            # npm write receipt before either GitHub write, even on attempt one.
+            local current="$scratch/current-npm.json"
+            gh api "repos/$repo/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100&page=1" |
+              jq -cse 'select(length == 1) | .[0]' > "$current"
+            rows=$(jq -r '.jobs[] | select(.name == "npm") | .id | select(type == "number" and . > 0 and . == floor)' "$current")
+            while IFS= read -r id; do
+              [[ -n "$id" ]] || continue
+              gh api "repos/$repo/actions/jobs/$id/logs" > "$scratch/job-$id.log" || return 1
+            done <<<"$rows"
+            verify_regression_snapshot release-replay "$history" "$expected"
+          }
+          verify_regression_snapshot() {
+            local verifier="$scratch/release-evidence.mjs"
+            [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ && "$EVIDENCE_SCRIPT_SHA256" =~ ^[0-9a-f]{64}$ ]] || return 1
+            if [[ ! -f "$verifier" ]]; then
+              curl -q --silent --show-error --fail --proto '=https' --max-time 20 --max-filesize 65536 --output "$verifier" \
+                "https://raw.githubusercontent.com/devcodex-labs/codex-bridge/$GITHUB_SHA/scripts/release-evidence.mjs" || return 1
+            fi
+            printf '%s  %s\n' "$EVIDENCE_SCRIPT_SHA256" "$verifier" | sha256sum --check --strict --status || return 1
+            node "$verifier" "$@"
+          }
           verify_release() {
             local entry=$1 draft=$2 asset size digest
-            jq --exit-status --arg tag "$tag" --argjson draft "$draft" --rawfile body release-notes.md \
-              'def normalized: gsub("\r\n"; "\n") | sub("\n*$"; ""); .tag_name == $tag and .name == ("Codex Bridge " + $tag) and .draft == $draft and .prerelease == false and ((.body | normalized) == ($body | normalized)) and (.assets | length == 3)' <<<"$entry" >/dev/null
+            jq --slurp --exit-status --arg tag "$tag" --argjson draft "$draft" --rawfile body release-notes.md \
+              'length == 1 and (.[0] | .tag_name == $tag and .name == ("Codex Bridge " + $tag) and .draft == $draft and .prerelease == false and .body == $body and (.assets | type == "array" and length == 3))' <<<"$entry" >/dev/null || return 1
+            if [[ "$draft" == true ]]; then
+              jq --exit-status '.author.login == "github-actions[bot]"' <<<"$entry" >/dev/null || return 1
+            fi
             for asset in "$tarball" SHA256SUMS THIRD-PARTY-LICENSES.md; do
-              size=$(stat -c '%s' -- "$asset")
-              digest=$(sha256sum "$asset" | cut -d ' ' -f1)
+              size=$(stat -c '%s' -- "$asset") || return 1
+              digest=$(sha256sum "$asset" | cut -d ' ' -f1) || return 1
               jq --exit-status --arg name "$asset" --argjson size "$size" --arg digest "sha256:$digest" \
-                'any(.assets[]; .name == $name and .state == "uploaded" and .size == $size and .digest == $digest)' <<<"$entry" >/dev/null
+                'any(.assets[]; .name == $name and .state == "uploaded" and .size == $size and .digest == $digest)' <<<"$entry" >/dev/null || return 1
             done
           }
-          matching_releases() {
-            jq --compact-output --exit-status --slurp --arg tag "$tag" '
-              def valid_release:
-                type == "object" and
-                (.id | type == "number" and . > 0 and . <= 9007199254740991 and floor == .) and
-                (.tag_name | type == "string" and length > 0) and
-                (has("name") and (.name | . == null or type == "string")) and
-                (.draft | type == "boolean") and (.prerelease | type == "boolean");
-              if length != 1 or (.[0] | type != "array" or length == 0 or any(.[]; type != "array"))
-              then error("Invalid GitHub release pages") else .[0] | add end
-              | if any(.[]; valid_release | not) or (unique_by(.id) | length) != length
-                then error("Invalid or overlapping GitHub release records") else . end
-              | map(select(.tag_name == $tag or .name == $tag or .name == ("Codex Bridge " + $tag)))'
+          scan_release_inventory() {
+            local stage=$1 expected=${2:-} status=0 result listed page previous='{"last":null,"linked":false}'
+            local pages="$scratch/github-releases.jsonl" response="$scratch/release-page.http"
+            : > "$pages"
+            for ((page = 1; page <= 100; page++)); do
+              gh api --method GET --include --header 'Cache-Control: no-cache' "repos/$repo/releases?per_page=100&page=$page" > "$response" || status=$?
+              if ! result=$(verify_regression_snapshot release-inventory-page "$response" "$page" "$previous"); then
+                status=1
+                break
+              fi
+              jq -c '.records' <<<"$result" >> "$pages"
+              [[ "$status" == 0 ]] || break
+              case "$(jq -c '.next' <<<"$result")" in
+                false) break ;;
+                true)
+                  previous=$(jq -c '{last,linked}' <<<"$result")
+                  if ((page == 100)); then status=1; fi ;;
+                *) status=1; break ;;
+              esac
+            done
+            result=$(verify_regression_snapshot release-inventory "$pages")
+            matches=$(jq -ce '.matches' <<<"$result")
+            if [[ "$matches" != '[]' ]]; then
+              if [[ "$stage" == precreate ]]; then
+                echo 'A conflicting release appeared before draft creation'
+                release_inventory_conflict
+              fi
+              listed=$(jq -ce 'select(length == 1) | .[0]' <<<"$matches") || release_inventory_conflict
+              case "$stage" in
+                initial)
+                  local draft_state
+                  draft_state=$(jq -er 'if .draft then "true" else "false" end' <<<"$listed")
+                  verify_release "$listed" "$draft_state" || release_inventory_conflict
+                  if [[ "$draft_state" == false ]]; then
+                    printf '%s:%s\n' "$(release_receipt 'release observed public' "$GITHUB_RUN_ATTEMPT")" "$(jq -er '.id' <<<"$listed")"
+                  fi ;;
+                created) jq -e --arg url "$expected" '.html_url == $url' <<<"$listed" >/dev/null &&
+                  verify_release "$listed" true || release_inventory_conflict ;;
+                final) jq -e --argjson id "$expected" '.id == $id' <<<"$listed" >/dev/null &&
+                  verify_release "$listed" true || release_inventory_conflict ;;
+              esac
+            fi
+            if [[ "$status" != 0 ]] || ! jq -e '.complete == true' <<<"$result" >/dev/null; then
+              if [[ "$stage" == initial && "$matches" != '[]' ]] && jq -e '.draft' <<<"$listed" >/dev/null; then
+                draft_under_review=$(jq -er '.id' <<<"$listed")
+              fi
+              echo 'GitHub Release inventory is incomplete'
+              exit 1
+            fi
+            jq -s '.' "$pages" > "$scratch/github-releases.json"
           }
-          gh api --paginate --slurp "repos/$repo/releases?per_page=100" > "$scratch/github-releases.json"
-          matches=$(matching_releases < "$scratch/github-releases.json")
+          scan_release_inventory initial
+          draft=''
           if [[ "$matches" != '[]' ]]; then
-            jq --exit-status 'length == 1 and .[0].draft == false' <<<"$matches" >/dev/null ||
-              { echo "Conflicting release or existing draft requires manual reconciliation"; exit 1; }
-            verify_release "$(jq --compact-output '.[0]' <<<"$matches")" false
-            echo "Existing GitHub Release matches the frozen build."
-            exit 0
+            jq --exit-status 'length == 1' <<<"$matches" >/dev/null ||
+              { echo "Conflicting releases require manual reconciliation"; release_inventory_conflict; }
+            existing=$(jq --compact-output '.[0]' <<<"$matches")
+            if jq -e '.draft == false' <<<"$existing" >/dev/null; then
+              verify_release "$existing" false || release_inventory_conflict
+              echo "Existing GitHub Release matches the frozen build."
+              exit 0
+            fi
+            verify_release "$existing" true || release_inventory_conflict
+            draft_under_review=$(jq --raw-output --exit-status '.id | floor' <<<"$existing")
+            verify_prior_release "$draft_under_review"
+            draft_under_review=''
+            draft=$existing
+          else
+            verify_prior_release absent
           fi
-          gh api "repos/$repo/releases/latest" > "$scratch/github-latest.json"
-          latest=$(node --input-type=module - "$VERSION" "$scratch" <<'NODE'
+          choose_latest() {
+            gh api "repos/$repo/releases/latest" > "$scratch/github-latest.json" || return 1
+            node --input-type=module - "$VERSION" "$scratch" <<'NODE'
           import assert from 'node:assert/strict';
           import {readFileSync} from 'node:fs';
           import {join} from 'node:path';
@@ -401,28 +783,58 @@ jobs:
           const newer = stable.map(r => higher(r.tag_name)).includes(true) || higher(current.tag_name);
           console.log(!newer);
           NODE
-          )
-          draft_url=$(gh release create "$tag" --repo "$repo" --verify-tag --draft --title "Codex Bridge $tag" \
-            --notes-file release-notes.md "$tarball" SHA256SUMS THIRD-PARTY-LICENSES.md)
-          echo "$draft_url"
-          # The new draft may take time to appear in the release inventory.
-          for ((attempt = 1; attempt <= 5; attempt++)); do
-            matches=$(gh api --method GET --paginate --slurp "repos/$repo/releases?per_page=100" | matching_releases)
-            [[ "$matches" != '[]' ]] && break
-            if ((attempt < 5)); then sleep 2; fi
-          done
-          draft=$(jq --compact-output --exit-status --arg url "$draft_url" '
-            if length == 0 then error("New draft did not appear after five inventory checks")
-            elif length != 1 then error("Multiple GitHub Releases match the draft")
-            elif $url == "" or .[0].html_url != $url then error("GitHub Release does not match the newly created draft")
-            else .[0] end' <<<"$matches")
-          verify_release "$draft" true
+          }
+          verify_regression_snapshot checkpoint "$scratch/evidence-checkpoint.json"
+          if [[ -z "$draft" ]]; then
+            verify_regression_snapshot confirm "$scratch/evidence-checkpoint.json"
+            scan_release_inventory precreate
+            verify_release_registry
+            verify_regression_snapshot confirm-runs "$scratch/evidence-checkpoint.json"
+            check_release_refs
+            create_started=true
+            release_receipt 'release entered create' "$GITHUB_RUN_ATTEMPT"; printf '\n'
+            draft_url=$(gh release create "$tag" --repo "$repo" --verify-tag --draft --title "Codex Bridge $tag" \
+              --notes-file release-notes.md "$tarball" SHA256SUMS THIRD-PARTY-LICENSES.md)
+            [[ "$draft_url" =~ ^https://github\.com/devcodex-labs/codex-bridge/releases/tag/untagged-[A-Za-z0-9-]+$ ]]
+            # The new draft may take time to appear in the release inventory.
+            for ((attempt = 1; attempt <= 5; attempt++)); do
+              scan_release_inventory created "$draft_url"
+              [[ "$matches" != '[]' ]] && break
+              if ((attempt < 5)); then sleep 2; fi
+            done
+            draft=$(jq --compact-output --exit-status --arg url "$draft_url" '
+              if length == 0 then error("New draft did not appear after five inventory checks")
+              elif length != 1 then error("Multiple GitHub Releases match the draft")
+              elif .[0].html_url != $url then error("GitHub Release does not match the newly created draft")
+              else .[0] end' <<<"$matches")
+            verify_release "$draft" true || release_inventory_conflict
+            printf '%s:%s\n' "$(release_receipt draft "$GITHUB_RUN_ATTEMPT")" "$(jq --raw-output --exit-status '.id | floor' <<<"$draft")"
+          fi
           draft_id=$(jq --raw-output --exit-status '.id | floor' <<<"$draft")
-          [[ "$(git ls-remote --exit-code "https://github.com/$repo.git" "$ref" "$ref^{}")" == "$refs" ]]
+          verify_regression_snapshot confirm "$scratch/evidence-checkpoint.json"
           # Keep the verified tag in the update payload, as gh release edit does.
-          gh api --method PATCH "repos/$repo/releases/$draft_id" --field draft=false \
-            --raw-field "tag_name=$tag" --raw-field "make_latest=$latest" --jq .html_url
-          echo "GitHub Release published from the frozen build. Check the separate npm package audit for Registry delivery."
+          scan_release_inventory final "$draft_id"
+          [[ "$matches" != '[]' ]] || { echo 'Verified draft is missing from the final inventory'; exit 1; }
+          listed=$(jq -ce --argjson id "$draft_id" 'select(length == 1) | .[0] | select(.id == $id and .draft == true)' <<<"$matches") || release_inventory_conflict
+          verify_release "$listed" true || release_inventory_conflict
+          latest=$(choose_latest)
+          draft=$(gh api "repos/$repo/releases/$draft_id")
+          jq -e --argjson id "$draft_id" '.id == $id' <<<"$draft" >/dev/null || release_inventory_conflict
+          verify_release "$draft" true || release_inventory_conflict
+          verify_release_registry
+          verify_regression_snapshot confirm-runs "$scratch/evidence-checkpoint.json"
+          check_release_refs
+          draft=$(gh api --method GET --header 'Cache-Control: no-cache' "repos/$repo/releases/$draft_id")
+          jq -e --argjson id "$draft_id" '.id == $id' <<<"$draft" >/dev/null || release_inventory_conflict
+          verify_release "$draft" true || release_inventory_conflict
+          patch_started=true
+          release_receipt 'release entered patch' "$GITHUB_RUN_ATTEMPT"; printf '\n'
+          published=$(gh api --method PATCH "repos/$repo/releases/$draft_id" --field draft=false \
+            --raw-field "tag_name=$tag" --raw-field "make_latest=$latest")
+          jq -e --argjson id "$draft_id" '.id == $id' <<<"$published" >/dev/null || release_inventory_conflict
+          verify_release "$published" false || release_inventory_conflict
+          printf '%s:%s\n' "$(release_receipt 'release published' "$GITHUB_RUN_ATTEMPT")" "$draft_id"
+          jq -r '.html_url' <<<"$published"
 
   publication-gate:
     needs: [guard, regression-gate, build, release-inventory, npm, release]

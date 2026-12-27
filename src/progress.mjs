@@ -706,7 +706,9 @@ export async function readProgress(scope, cursor, reads, resume) {
     if (view.status === 'completed' || view.status === 'interrupted') delete view.nativeErrorDetails;
   }
   if (!verified) {
-    if (!cursor && !page.hasMore && !pending) return { state: 'unavailable', notices: [...notices] };
+    if (!cursor && !page.hasMore && !pending) {
+      return { state: 'unavailable', ...(threadFault && { scope }), notices: [...notices] };
+    }
     view.state = 'unverified';
   }
   let currentActivity;

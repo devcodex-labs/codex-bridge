@@ -1954,7 +1954,12 @@ export class Bridge {
     const taskMatches = (needsReportMatch || resultScope || checkRecoveryTask) &&
       await reportTaskMatches(reportRequest.args, admission.cwd, reportRequest.stores);
     checkBinding();
-    if (reportRequest?.verifyTask && (!taskMatches || !task || tag !== taskTag || !eligible())) {
+    // Isolation prevents active controls. A read of the still-verified task
+    // can show that fault and continue through the original event window.
+    const isolatedProgressRead = reportRequest?.prefixOnly && !reportRequest.args.autoReport &&
+      !reportRequest.args.reportCheck && admission.isolation && view.notices.includes('threadFault') &&
+      this.boundary.isCurrentDirectory(admission.cwd);
+    if (reportRequest?.verifyTask && (!taskMatches || !task || tag !== taskTag || (!eligible() && !isolatedProgressRead))) {
       throw scopeError('Progress task binding changed');
     }
     const projectedRunning = view.state === 'ready' && view.status === 'inProgress';

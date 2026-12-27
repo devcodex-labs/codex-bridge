@@ -1742,7 +1742,7 @@ test('collaboration rules are a scoped local SDK read with the full initializati
     assert.match(guidance, /Keep dedicated device, model, native question, approval and local confirmation flows/);
     // The ordinary approved path can finish its execution steps in the original Turn without a card.
     assert.match(guidance, /user requests automatic execution and the authorized scope is clear.*prefer one native Turn for the approved implementation, tests, fixes and retests/);
-    assert.match(guidance, /execution status and evidence separately from the approved plan version.*optional progress card for read-only display.*without a card, refresh, automatic notice or another host message.*Keep MCP dispatch asynchronous/);
+    assert.match(guidance, /execution status and evidence separately from the approved plan version.*Default progress card rules apply; display is read-only\..*without a card, refresh, automatic notice or another host message.*Keep MCP dispatch asynchronous/);
     // Review, execution authority, native records and final acceptance are separate gates.
     assert.match(guidance, /independently reviews the complete plan at the version proposed for execution.*Plan review grants no implementation authority/);
     assert.match(guidance, /Verify the original task, applicable authorization, role, current baseline and candidate.*Reuse its verified Thread/);
@@ -1771,9 +1771,9 @@ test('collaboration rules are a scoped local SDK read with the full initializati
   assert.equal(instructions.match(/Before ending each reply,/g)?.length, 1);
   assert.equal(reply.structuredContent.result.rules.match(/Before ending each reply,/g)?.length, 1);
   assert.equal(instructions.split('\n\n').length, 41);
-  assert.equal(Buffer.byteLength(instructions, 'utf8'), 77343);
-  assert.equal(digest, '0857e57bb2fb366af1806a92032c18a11b22517839b0ca70c00cb547fcbeb4f6');
-  const expected = { epoch: before.epoch, state: 'ok', result: { revision: '61', digest, rules: instructions } };
+  assert.equal(Buffer.byteLength(instructions, 'utf8'), 77287);
+  assert.equal(digest, '76a8e9e1d0647993eab2da944806b11f94af719ae7717f3d2c56dfa978b3f4d9');
+  const expected = { epoch: before.epoch, state: 'ok', result: { revision: '62', digest, rules: instructions } };
   assert.deepEqual(reply.structuredContent, expected);
   assert.deepEqual(JSON.parse(reply.content[0].text), expected);
   assert.deepEqual((await query({ ...scope, params: {} })).structuredContent, expected);
@@ -9819,7 +9819,7 @@ test('installed Codex non-experimental schema validates approvals and native use
   assert.equal(native.notification('item/fileChange/patchUpdated', { ...scope, changes: [{ path: 'missing.diff' }] }), false);
 });
 
-async function isolationWire(t, { browserApprovals, rpcLedgerOptions, nativeOptions, pagedAccountScope = false } = {}) {
+async function isolationWire(t, { browserApprovals, rpcLedgerOptions, nativeOptions, deviceId, pagedAccountScope = false } = {}) {
   const method = 'item/completed';
   const validateItem = new Ajv().compile({
     type: 'object', required: ['threadId', 'turnId', 'item', 'completedAtMs'],
@@ -9923,7 +9923,7 @@ async function isolationWire(t, { browserApprovals, rpcLedgerOptions, nativeOpti
   const connection = new NativeConnection(child, nativeOptions);
   t.after(() => { connection.close(); resumeWrite?.(); });
   const bridge = new Bridge({ connection, protocol: native, boundary, idKey: nativeIdKey,
-    confirmLocal: async () => true, browserApprovals, waitMs: 10000, rpcLedgerOptions });
+    confirmLocal: async () => true, browserApprovals, deviceId, waitMs: 10000, rpcLedgerOptions });
   await connection.initialize();
   const epoch = connection.epoch;
   let requestKey = 0;
@@ -9951,6 +9951,47 @@ async function isolationWire(t, { browserApprovals, rpcLedgerOptions, nativeOpti
   return { a, b, turnA, turnB, cwd, epoch, method, native, bridge, connection, holdWrite, holdResponse, emit, notify, requestFile, seedSaved,
     goodItem, isolate, call, read, poll, status, writes, kills: () => killed };
 }
+
+test('bound progress pages remain read-only when a verified task Thread becomes isolated', async t => {
+  const deviceId = 'a'.repeat(64);
+  const { a, turnA, cwd, epoch, bridge, method, goodItem, notify, isolate, poll, call, writes } =
+    await isolationWire(t, { deviceId });
+  const nativeScope = { epoch, threadId: a, turnId: turnA };
+  const { admissionGeneration } = await bridge.progress(nativeScope);
+  const task = { projectId: 'fixture', taskKey: 'isolated-progress', bindingRevision: 1 };
+  const binding = { ...task, revision: 1, deviceId, cwd, threadId: a, lastTurnId: turnA, status: 'active' };
+  const handoffs = { read: async () => ({ state: 'notFound' }), discover() {}, save() {}, progress() {} };
+  const sdk = await progressSdk(t, bridge, undefined, async () => ({ state: 'found', binding }), handoffs, true);
+  const scope = { ...nativeScope, expectedDeviceId: deviceId, expectedAdmissionGeneration: admissionGeneration, task };
+  const read = args => sdk.read({ ...scope, verifyTaskBinding: true, ...args });
+  const first = (await read()).structuredContent;
+  assert.equal(first.activeTurnVerified, true);
+  for (let i = 0; i < 80; i++) {
+    const event = goodItem(a, turnA);
+    notify(method, { ...event, item: { ...event.item, id: 'fixture-' + i } });
+  }
+  isolate(a, turnA);
+  assert.ok((await poll(a)).threadFault);
+  const page = await read(progressPosition(first));
+  assert.equal(page.isError, undefined);
+  assert.deepEqual(page.structuredContent.task, task);
+  assert.ok(page.structuredContent.notices.includes('threadFault'));
+  assert.ok(page.structuredContent.notices.includes('eventMore'));
+  assert.equal(page.structuredContent.activeTurnVerified, undefined);
+  assert.equal(page.structuredContent.resultRequest, undefined);
+  assert.notEqual(page.structuredContent.cursor, first.cursor);
+  const follow = await read(progressPosition(page.structuredContent));
+  assert.equal(follow.isError, undefined);
+  assert.ok(follow.structuredContent.notices.includes('threadFault'));
+  const opened = await sdk.open({ ...scope, autoReport: { version: 1 } });
+  assert.equal(opened.structuredContent.report, undefined);
+  assert.match((await read({ expectedAdmissionGeneration: 'wrong-generation' })).structuredContent.error.message, /admission changed/i);
+  binding.revision++;
+  assert.match((await read(progressPosition(page.structuredContent))).structuredContent.error.message, /binding changed/i);
+  const before = writes.length;
+  assert.equal((await call('turn/steer', { threadId: a, expectedTurnId: turnA, input: turnInput })).error.code, 'threadUncertain');
+  assert.ok(writes.slice(before).every(rpc => rpc.method !== 'turn/steer'));
+});
 
 test('A1.2 expires an unanswered native read and dispatched write without changing epoch', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });

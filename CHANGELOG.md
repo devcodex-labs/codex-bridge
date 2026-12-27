@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+## 1.2.12
+
+### Collaboration guidance
+
+- Clarify how the host collects and binds submitted choices, delivers scoped progress updates, and verifies the scope and result of an authorized action.
+- Validate the Revision 62 source candidate in desktop ChatGPT Web on Ubuntu-Test. The checks observed two completed native Turns, an asynchronous progress card and automatic reporting, and single-action, single-choice, and multiple-selection controls. One earlier single-choice host anomaly remains recorded. Mobile Web and Android were outside this check.
+
+### Progress cards
+
+- Refresh the original task when returning to a current progress card after a long absence. Unread pages can continue from the refreshed position. An expired reporting offer still allows a check of the original task.
+
+### Release verification
+
+- Reuse verified platform results across attempts of the same candidate run. A release-specific Apple Silicon exception requires two GitHub-confirmed runner allocation failures and passing results on the other three platforms.
+- Resume interrupted publication from the applicable job using the original tag, frozen artifact and write receipts. Preserve release conflicts found during an incomplete scan, and require reconciliation when earlier write or retry scope is uncertain.
+
 ## 1.2.11
 
 ### Turn input
