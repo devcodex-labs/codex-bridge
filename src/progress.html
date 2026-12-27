@@ -3077,6 +3077,7 @@ function createPanel(prefix = '') {
         data = await read();
       }
       if (closed) return;
+      if (network !== offlineGeneration && !checkRecoveryReply()) return;
       const seenGeneration = scopeReadPositions.get(data.cursor);
       const more = data.notices?.includes('eventMore');
       const repeatedPage = more && !!data.continuation && data.cursor === prefixPosition?.cursor;
