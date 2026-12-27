@@ -252,7 +252,7 @@ jobs:
           VERSION: ${{ needs.guard.outputs.version }}
           COMMIT: ${{ needs.guard.outputs.commit }}
           TAG_OBJECT: ${{ needs.guard.outputs.tag_object }}
-        run: node scripts/release-package.mjs reuse-frozen-build
+        run: node scripts/audit-release.mjs reuse-frozen-build
 
   release-inventory:
     needs: [guard, regression-gate, build]

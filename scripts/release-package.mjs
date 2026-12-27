@@ -168,7 +168,7 @@ async function verifyFrozenDispatch(env, get, readLog) {
   const origin = await verifyFrozenRecoveryOrigin(get, readLog);
   await verifyFrozenRecoveryExecution({ runId: env.GITHUB_RUN_ID, workflowCommit: env.GITHUB_SHA,
     version: env.VERSION, commit: env.COMMIT, tagObject: env.TAG_OBJECT,
-    artifactId: env.ARTIFACT_ID, freezeDigest: env.FREEZE_DIGEST }, get, origin);
+    artifactId: env.ARTIFACT_ID, freezeDigest: env.FREEZE_DIGEST }, get, origin, readLog);
   return origin.artifact;
 }
 
@@ -453,14 +453,10 @@ async function guard() {
     (authorization ? JSON.stringify(authorization) : '') + '\n');
 }
 
-async function reuseFrozenBuild(env) {
+export async function readFrozenBuildSource(env) {
   assert(frozenDispatch(env) && git('rev-parse', 'HEAD') === env.GITHUB_SHA, 'Unexpected recovery build checkout');
-  const artifact = await verifyFrozenDispatch({ ...env, ARTIFACT_ID: String(frozenRecovery.artifactId),
+  return verifyFrozenDispatch({ ...env, ARTIFACT_ID: String(frozenRecovery.artifactId),
     FREEZE_DIGEST: frozenRecovery.freezeDigest }, hostedRead(env.GH_TOKEN), id => readReleaseJobLog(id, env.GH_TOKEN));
-  const { auditArchive, readFrozen } = await import('./audit-release.mjs');
-  const frozen = await readFrozen(frozenRecovery.tag, frozenRecovery.commit, () => auditArchive(artifact, env.GH_TOKEN), env.RUNNER_TEMP);
-  assert.equal(frozen.freezeDigest, frozenRecovery.freezeDigest, 'Original frozen file index changed');
-  await appendFile(env.GITHUB_OUTPUT, 'artifact_id=' + artifact.id + '\ndigest=' + frozen.freezeDigest + '\n');
 }
 
 async function pack(stage, output, expectedVersion) {
@@ -556,11 +552,10 @@ if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === imp
   try {
     if (mode === 'guard' && args.length === 0) await guard();
     else if (mode === 'prove-inventory' && args.length === 0) await proveInventory(process.env);
-    else if (mode === 'reuse-frozen-build' && args.length === 0) await reuseFrozenBuild(process.env);
     else if (mode === 'pack' && args.length === 3) await pack(...args);
-    else throw new Error('Expected guard, prove-inventory, reuse-frozen-build, or pack <stage> <output> <version>');
+    else throw new Error('Expected guard, prove-inventory, or pack <stage> <output> <version>');
   } catch (error) {
-    if (!['reuse-frozen-build', 'prove-inventory'].includes(mode)) throw error;
+    if (mode !== 'prove-inventory') throw error;
     // Network and subprocess diagnostics can contain private download locations or raw logs.
     console.error('Release package check failed: ' + (error instanceof assert.AssertionError
       ? error.message : 'A required operation could not be verified'));

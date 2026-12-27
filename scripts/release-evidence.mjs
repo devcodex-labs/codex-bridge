@@ -17,6 +17,9 @@ export const frozenRecovery = Object.freeze({
   archiveDigest: 'sha256:9357ade44706d60797e1029c9a7a23e11dde26802d78fa7196d35ac2fe79aad2',
   freezeDigest: 'bff2bc8963ff69bed68b117662eae35ba291a67280ed80f92eeb235eedf20dc9'
 });
+const failedFrozenDispatch = Object.freeze({
+  id: 52143915698, sha: '3dfdb63320e5389a4289c72968881970097951b6', actor: 175696301
+});
 
 export async function readHostedJobLog(id, token, request = fetch) {
   assert(positiveId(Number(id)) && String(Number(id)) === String(id) && typeof token === 'string' && token.trim(),
@@ -112,7 +115,54 @@ export async function verifyFrozenRecoveryOrigin(read, readLog) {
   return { artifact, workflow, repositoryId };
 }
 
-export async function verifyFrozenRecoveryExecution(scope, read, origin, active = true) {
+async function verifyUnwrittenFrozenDispatch(row, read, readLog, canonical) {
+  const past = failedFrozenDispatch;
+  const base = '/actions/runs/' + past.id;
+  const exact = run => canonical(run) && run.id === past.id && run.head_sha === past.sha &&
+    run.actor.id === past.actor && run.status === 'completed' && run.conclusion === 'failure' &&
+    run.created_at === row.created_at && run.updated_at === row.updated_at;
+  assert(timestamp(row.created_at) && timestamp(row.updated_at) && Date.parse(row.created_at) <= Date.parse(row.updated_at),
+    'Known unwritten recovery timestamps are invalid');
+  assert(exact(row) && exact(await read(base + '/attempts/1')), 'Known unwritten recovery attempt changed');
+  const expected = {
+    guard: [161239010945, 'success'], 'waiver-tag': [161239012018, 'skipped'],
+    'regression-plan': [161239128971, 'success'], 'regression-gate': [161239290854, 'success'],
+    verify: [161239293102, 'skipped'], build: [161239460126, 'failure'],
+    'publication-gate': [161239600934, 'failure'], 'release-inventory': [161239601518, 'skipped'],
+    npm: [161239602313, 'skipped'], release: [161239602500, 'skipped']
+  };
+  const evidence = await read(base + '/attempts/1/jobs?per_page=100');
+  assert(evidence.total_count === Object.keys(expected).length && evidence.jobs?.length === evidence.total_count &&
+    new Set(evidence.jobs.map(job => job.name)).size === evidence.total_count &&
+    evidence.jobs.every(job => {
+      const binding = expected[job.name];
+      return binding && job.id === binding[0] && job.conclusion === binding[1] && job.status === 'completed' &&
+        job.run_id === past.id && job.run_attempt === 1 && job.head_sha === past.sha &&
+        (job.conclusion === 'skipped' ? !job.runner_id && Array.isArray(job.steps) && job.steps.length === 0 : positiveId(job.runner_id));
+    }), 'Known unwritten recovery job history changed');
+  const all = await read(base + '/jobs?filter=all&per_page=100&page=1');
+  assert(all.total_count === evidence.total_count && Array.isArray(all.jobs) && all.jobs.length === all.total_count &&
+    JSON.stringify(jobEvidence(all.jobs)) === JSON.stringify(jobEvidence(evidence.jobs)),
+  'Known unwritten recovery differs from the complete jobs inventory');
+  const buildFailures = evidence.jobs.find(job => job.name === 'build').steps?.filter(step => step.conclusion === 'failure');
+  assert(buildFailures?.length === 1 && buildFailures[0].name === 'Verify original frozen artifact' &&
+    buildFailures[0].status === 'completed', 'Known frozen build failure changed');
+  const log = receiptLines(await readLog(expected.build[0]));
+  const warning = 'Warning: Detected unsettled top-level await at ' +
+    'file:///home/runner/work/codex-bridge/codex-bridge/scripts/release-package.mjs:559';
+  const exit = '##[error]Process completed with exit code 13.';
+  assert(log.filter(line => line === warning).length === 1 && log.filter(line => line === exit).length === 1 &&
+    log.indexOf(warning) < log.indexOf(exit), 'Known frozen build failure receipt changed');
+  const guard = receiptLines(await readLog(expected.guard[0])).filter(line => line.startsWith('Verified Bridge guarded release v1 '));
+  const source = frozenRecovery;
+  assert(guard.length === 1 && guard[0] === 'Verified Bridge guarded release v1 ' +
+    [past.id, source.commit, source.tagObject, source.version].join(':'), 'Known recovery guard receipt changed');
+  const artifacts = await read(base + '/artifacts?per_page=100');
+  assert(artifacts.total_count === 0 && artifacts.artifacts?.length === 0 && exact(await read(base)),
+    'Known unwritten recovery result changed');
+}
+
+export async function verifyFrozenRecoveryExecution(scope, read, origin, readLog, active = true) {
   const { runId, commit, tagObject, version, artifactId, freezeDigest, workflowCommit } = scope;
   assert(positiveId(Number(runId)) && shaPattern.test(workflowCommit) && workflowCommit !== frozenRecovery.commit &&
     commit === frozenRecovery.commit && tagObject === frozenRecovery.tagObject && version === frozenRecovery.version &&
@@ -126,13 +176,29 @@ export async function verifyFrozenRecoveryExecution(scope, read, origin, active 
   const matches = history.workflow_runs.filter(run => run.display_title === frozenRecovery.title);
   const run = await read('/actions/runs/' + runId);
   const sameRepo = repo => repo?.id === origin.repositoryId && repo.full_name === repository;
-  assert(matches.length === 1 && matches[0].id === Number(runId) && run.id === Number(runId) &&
-    run.display_title === frozenRecovery.title && run.workflow_id === origin.workflow.id &&
-    run.event === 'workflow_dispatch' && run.head_branch === 'main' && run.path === '.github/workflows/publish.yml' &&
-    run.head_sha === workflowCommit && run.run_attempt === 1 && sameRepo(run.repository) && sameRepo(run.head_repository) &&
-    run.actor?.type === 'User' && positiveId(run.actor.id) && run.triggering_actor?.id === run.actor.id &&
+  const canonical = row => row?.display_title === frozenRecovery.title && row.workflow_id === origin.workflow.id &&
+    row.event === 'workflow_dispatch' && row.head_branch === 'main' && row.path === '.github/workflows/publish.yml' &&
+    shaPattern.test(row.head_sha) && row.run_attempt === 1 && sameRepo(row.repository) && sameRepo(row.head_repository) &&
+    row.actor?.type === 'User' && positiveId(row.actor.id) && row.triggering_actor?.id === row.actor.id;
+  const past = matches.find(row => row.id === failedFrozenDispatch.id);
+  const next = matches.filter(row => row.id !== failedFrozenDispatch.id);
+  const historical = run.id === failedFrozenDispatch.id;
+  assert(past && matches.length === next.length + 1 && next.length <= 1 &&
+    next.every(row => canonical(row) && row.id > past.id && row.head_sha !== failedFrozenDispatch.sha &&
+      row.head_sha !== frozenRecovery.commit && Date.parse(row.created_at) > Date.parse(past.updated_at)) &&
+    run.id === Number(runId) && canonical(run) && run.head_sha === workflowCommit &&
+    (historical ? !active && run.conclusion === 'failure' : next[0]?.id === run.id && next[0].head_sha === workflowCommit) &&
     (active ? run.status === 'in_progress' : run.status === 'completed' && conclusions.has(run.conclusion)),
   'Frozen recovery dispatch is duplicated, retried or unverified');
+  await verifyUnwrittenFrozenDispatch(past, read, readLog, canonical);
+  if (next.length) {
+    const listed = next[0];
+    const successor = historical ? await read('/actions/runs/' + listed.id) : run;
+    assert(canonical(successor) && successor.id === listed.id && successor.head_sha === listed.head_sha &&
+      successor.actor.id === listed.actor.id && timestamp(successor.created_at) && successor.created_at === listed.created_at &&
+      Date.parse(successor.created_at) > Date.parse(past.updated_at),
+    'Recovery successor timing or identity disagrees with its run record');
+  }
   if (active) {
     const main = await read('/git/ref/heads/main');
     assert(main.ref === 'refs/heads/main' && main.object?.type === 'commit' && main.object.sha === workflowCommit,
@@ -1042,10 +1108,12 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
       const bytes = await readHostedJobLog(argument, token);
       await writeFile(checkpoint, bytes, { flag: 'wx', mode: 0o600 });
     } else if (mode === 'frozen-origin') {
-      const origin = await verifyFrozenRecoveryOrigin(read, async id => (await readHostedJobLog(id, token)).toString('utf8'));
+      const readLog = async id => (await readHostedJobLog(id, token)).toString('utf8');
+      const origin = await verifyFrozenRecoveryOrigin(read, readLog);
       assert(process.env.GITHUB_EVENT_NAME === 'workflow_dispatch' && process.env.GITHUB_REF === 'refs/heads/main' &&
         process.env.GITHUB_RUN_ATTEMPT === '1', 'Frozen recovery is only available on the first trusted main dispatch');
-      await verifyFrozenRecoveryExecution({ ...scope, tagObject: process.env.TAG_OBJECT, workflowCommit: process.env.GITHUB_SHA }, read, origin);
+      await verifyFrozenRecoveryExecution({ ...scope, tagObject: process.env.TAG_OBJECT, workflowCommit: process.env.GITHUB_SHA },
+        read, origin, readLog);
     } else if (mode === 'release-inventory') {
       console.log(JSON.stringify(observedReleasePages(await readFile(checkpoint, 'utf8'), 'v' + VERSION)));
     } else if (mode === 'release-inventory-page') {

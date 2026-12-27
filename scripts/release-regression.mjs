@@ -344,7 +344,7 @@ export async function releaseEvidence({ scope, token, request = fetch, planned, 
 export async function frozenRegressionSnapshot(runId, workflowCommit, read, readLog) {
   const origin = await verifyFrozenRecoveryOrigin(read, readLog);
   const scope = frozenRecovery;
-  await verifyFrozenRecoveryExecution({ ...scope, runId, workflowCommit }, read, origin);
+  await verifyFrozenRecoveryExecution({ ...scope, runId, workflowCommit }, read, origin, readLog);
   const prefix = 'Verified Bridge regression evidence v1 ';
   const lines = receiptLines(await readLog(scope.gateJob)).filter(line => line.startsWith(prefix));
   assert(lines.length === 1, 'Original frozen regression gate receipt is missing or repeated');

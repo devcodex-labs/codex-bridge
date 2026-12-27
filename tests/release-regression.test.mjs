@@ -677,7 +677,7 @@ test('workflow wiring preserves hosted architecture, the four-platform default a
   assert.match(publish, /build:\n    needs: \[guard, regression-gate\]\n    if: [^\n]+\n    runs-on: \$\{\{ inputs\.tag == 'v1\.2\.12' && 'ubuntu-latest' \|\| 'windows-latest' \}\}/);
   const build = publish.split('\n  build:\n')[1].split(/\n  [\w-]+:\n/u)[0];
   for (const id of ['pack', 'upload']) assert.match(build, new RegExp('id: ' + id + "\\n +if: inputs\\.tag != 'v1\\.2\\.12'"));
-  assert.match(build, /id: reuse\n +if: inputs\.tag == 'v1\.2\.12'[\s\S]+reuse-frozen-build/);
+  assert.match(build, /id: reuse\n +if: inputs\.tag == 'v1\.2\.12'[\s\S]+node scripts\/audit-release\.mjs reuse-frozen-build/);
   for (const job of ['regression-plan', 'regression-gate']) {
     const block = publish.split('\n  ' + job + ':\n')[1].split(/\n  [\w-]+:\n/u)[0];
     assert.match(block, /permissions:\n      actions: read\n      checks: read\n      contents: read/);

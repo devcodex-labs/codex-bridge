@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtemp, unlink, rmdir, writeFile } from 'node:fs/promises';
+import { appendFile, mkdtemp, unlink, rmdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
-import { checkPackBytes, githubRequest, npmWriteMayHaveRun, packageName, registry, registryPackage, repository,
+import { checkPackBytes, githubRequest, npmWriteMayHaveRun, packageName, readFrozenBuildSource, registry, registryPackage, repository,
   verifyFrozenArtifactBinding } from './release-package.mjs';
 import { assertGuardedTag, localGitHubRead, readReleaseJobLog, readWaiverAnnotation, receiptLines, releaseRecovery, releaseWaiver,
   waiverReleaseNotes, waiverTagMessage } from './release-recovery.mjs';
@@ -50,7 +50,7 @@ async function limitedBytes(response, limit) {
 async function frozenAuditSource(run, get, readLog) {
   const origin = await verifyFrozenRecoveryOrigin(get, readLog);
   const runId = String(run.id);
-  await verifyFrozenRecoveryExecution({ ...frozenRecovery, runId, workflowCommit: run.head_sha }, get, origin, false);
+  await verifyFrozenRecoveryExecution({ ...frozenRecovery, runId, workflowCommit: run.head_sha }, get, origin, readLog, false);
   return { runId, runAttempt: 1, tag: frozenRecovery.tag, commit: frozenRecovery.commit, workflowCommit: run.head_sha,
     frozen: true, artifact: origin.artifact };
 }
@@ -704,13 +704,25 @@ async function main(env) {
   }
 }
 
+async function reuseFrozenBuild(env) {
+  const artifact = await readFrozenBuildSource(env);
+  const { freezeDigest } = await readFrozen(frozenRecovery.tag, frozenRecovery.commit,
+    () => auditArchive(artifact, env.GH_TOKEN), env.RUNNER_TEMP);
+  assert.equal(freezeDigest, frozenRecovery.freezeDigest, 'Original frozen file index changed');
+  await appendFile(env.GITHUB_OUTPUT, 'artifact_id=' + artifact.id + '\ndigest=' + freezeDigest + '\n');
+}
+
 if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
+  const [mode, ...args] = process.argv.slice(2);
   try {
-    if (process.argv[2] === 'recover') console.log(JSON.stringify(await recover(process.argv[3], process.env.RUNNER_TEMP ?? '/tmp')));
-    else await main(process.env);
+    if (mode === 'recover' && args.length === 1) console.log(JSON.stringify(await recover(args[0], process.env.RUNNER_TEMP ?? '/tmp')));
+    else if (mode === 'reuse-frozen-build' && !args.length) await reuseFrozenBuild(process.env);
+    else if (mode === undefined) await main(process.env);
+    else assert.fail('Unexpected release verification command or arguments');
   } catch (error) {
     // Never print HTTP responses, signed URLs, child output, or token-bearing options.
-    console.error('npm audit failed: ' + (error.code === 'ERR_ASSERTION' ||
+    const failure = mode === 'reuse-frozen-build' ? 'Frozen build verification failed: ' : 'npm audit failed: ';
+    console.error(failure + (error.code === 'ERR_ASSERTION' ||
       /^(?:Registry verification pending:|Invalid (?:GitHub|registry|frozen) |GitHub audit metadata request failed)/.test(error.message)
       ? error.message : 'A required read or artifact check could not be completed'));
     process.exitCode = 1;

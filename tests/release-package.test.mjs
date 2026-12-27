@@ -1050,7 +1050,7 @@ test('hosted job log reads keep control bytes private and do not forward API cre
   await assert.rejects(readHostedJobLog('123/logs', 'fixture-token', request()), /Invalid authenticated/);
 });
 
-test('frozen v1.2.12 recovery binds exact original inputs, one trusted dispatch, and audit receipts', async t => {
+test('frozen v1.2.12 recovery binds exact original inputs, the unwritten dispatch, and a single successor', async t => {
   const source = frozenRecovery;
   const controller = 'c'.repeat(40), actor = { id: 845, login: 'fixture-maintainer', type: 'User' };
   const repo = { id: 23, full_name: push.repo }, path = '.github/workflows/publish.yml';
@@ -1058,8 +1058,13 @@ test('frozen v1.2.12 recovery binds exact original inputs, one trusted dispatch,
   const identity = { repository: repo, head_repository: repo, path, workflow_id: workflow.id, status: 'completed' };
   const original = { ...identity, id: source.runId, event: 'push', head_branch: source.tag, head_sha: source.commit,
     run_attempt: 2, conclusion: 'failure' };
-  const dispatch = { ...identity, id: 777, event: 'workflow_dispatch', head_branch: 'main', head_sha: controller,
-    run_attempt: 1, display_title: source.title, actor, triggering_actor: actor, status: 'in_progress' };
+  const dispatch = { ...identity, id: 52144999999, event: 'workflow_dispatch', head_branch: 'main', head_sha: controller,
+    run_attempt: 1, display_title: source.title, actor, triggering_actor: actor, status: 'in_progress',
+    created_at: '2026-12-27T17:30:00Z' };
+  const historicalActor = { id: 175696301, type: 'User' };
+  const historical = { ...dispatch, id: 52143915698, head_sha: '3dfdb63320e5389a4289c72968881970097951b6',
+    actor: historicalActor, triggering_actor: historicalActor, status: 'completed', conclusion: 'failure',
+    created_at: '2026-12-27T17:18:38Z', updated_at: '2026-12-27T17:20:18Z' };
   const job = (name, id, run, attempt, conclusion, steps = []) => ({ name, id, run_id: run.id, run_attempt: attempt,
     head_sha: run.head_sha, status: 'completed', conclusion, steps,
     runner_id: conclusion === 'skipped' ? 0 : 12, started_at: '2026-12-27T13:53:00Z', completed_at: '2026-12-27T13:55:00Z' });
@@ -1069,18 +1074,33 @@ test('frozen v1.2.12 recovery binds exact original inputs, one trusted dispatch,
     ['release', 161158584049, 'skipped'], ['publication-gate', 161158582423, 'failure']
   ].map(([name, id, conclusion]) => job(name, id + (attempt - 1) * 1000000, original, attempt, conclusion));
   const pages = jobs => ({ total_count: jobs.length, jobs });
+  const failedJobs = [
+    ['guard', 161239010945, 'success'], ['waiver-tag', 161239012018, 'skipped'],
+    ['regression-plan', 161239128971, 'success'], ['regression-gate', 161239290854, 'success'],
+    ['verify', 161239293102, 'skipped'], ['build', 161239460126, 'failure'],
+    ['publication-gate', 161239600934, 'failure'], ['release-inventory', 161239601518, 'skipped'],
+    ['npm', 161239602313, 'skipped'], ['release', 161239602500, 'skipped']
+  ].map(([name, id, conclusion]) => job(name, id, historical, 1, conclusion, name === 'build' ? [
+    { name: 'Verify original frozen artifact', status: 'completed', conclusion: 'failure' }
+  ] : []));
   const runs = (...workflow_runs) => ({ total_count: workflow_runs.length, workflow_runs });
   const artifact = { id: source.artifactId, name: 'verified-release', digest: source.archiveDigest, expired: false, size_in_bytes: 4200,
     created_at: '2026-12-27T13:54:00Z', expires_at: '2099-12-27T13:54:00Z',
     workflow_run: { id: source.runId, repository_id: repo.id, head_repository_id: repo.id, head_branch: source.tag, head_sha: source.commit } };
   const originRoute = '/actions/runs/' + source.runId;
   const dispatchRoute = '/actions/runs/' + dispatch.id;
+  const failedRoute = '/actions/runs/' + historical.id;
   const listRoute = '/actions/workflows/publish.yml/runs?event=workflow_dispatch&branch=main&per_page=100';
   const logs = new Map();
   const line = value => '2026-12-27T13:54:00Z ' + value + '\n';
   logs.set(source.guardJob, line('\x1b[33mrunner banner\x1b[0m') + line('Verified Bridge guarded release v1 ' +
     [source.runId, source.commit, source.tagObject, source.version].join(':')));
   for (const attempt of [1, 2]) logs.set(oldJobs(attempt)[3].id, line('Read failed'));
+  logs.set(161239460126, line('Warning: Detected unsettled top-level await at ' +
+    'file:///home/runner/work/codex-bridge/codex-bridge/scripts/release-package.mjs:559') +
+    line('##[error]Process completed with exit code 13.'));
+  logs.set(161239010945, line('Verified Bridge guarded release v1 ' +
+    [historical.id, source.commit, source.tagObject, source.version].join(':')));
   const replies = {
     '/actions/workflows/publish.yml': workflow, [originRoute]: original,
     [originRoute + '/attempts/1']: { ...original, run_attempt: 1 }, [originRoute + '/attempts/2']: original,
@@ -1092,7 +1112,11 @@ test('frozen v1.2.12 recovery binds exact original inputs, one trusted dispatch,
     ['/actions/artifacts/' + artifact.id]: artifact,
     ['/git/ref/tags/' + source.tag]: { ref: 'refs/tags/' + source.tag, object: { type: 'tag', sha: source.tagObject } },
     ['/git/tags/' + source.tagObject]: { sha: source.tagObject, tag: source.tag, object: { type: 'commit', sha: source.commit } },
-    [dispatchRoute]: dispatch, [listRoute]: runs(dispatch),
+    [dispatchRoute]: dispatch, [listRoute]: runs(dispatch, historical),
+    [failedRoute]: historical, [failedRoute + '/attempts/1']: historical,
+    [failedRoute + '/attempts/1/jobs?per_page=100']: pages(failedJobs),
+    [failedRoute + '/jobs?filter=all&per_page=100&page=1']: pages(failedJobs),
+    [failedRoute + '/artifacts?per_page=100']: { total_count: 0, artifacts: [] },
     '/git/ref/heads/main': { ref: 'refs/heads/main', object: { type: 'commit', sha: controller } },
     '/collaborators/fixture-maintainer/permission': { role_name: 'maintain', user: actor }
   };
@@ -1117,7 +1141,7 @@ test('frozen v1.2.12 recovery binds exact original inputs, one trusted dispatch,
     [originRoute + '/jobs?filter=all&per_page=100&page=1']: pages([...oldJobs(1), ...rebuilt])
   }), readLog), /prerequisite was not reused/);
   const scope = { ...source, runId: dispatch.id, workflowCommit: controller };
-  assert.deepEqual(await verifyFrozenRecoveryExecution(scope, read(), origin), dispatch);
+  assert.deepEqual(await verifyFrozenRecoveryExecution(scope, read(), origin, readLog), dispatch);
   for (const [changes, expected] of [
     [{ [originRoute]: { ...original, run_attempt: 3 } }, /run changed/],
     [{ ['/actions/artifacts/' + artifact.id]: { ...artifact, digest: 'sha256:' + '0'.repeat(64) } }, /artifact changed/],
@@ -1128,11 +1152,30 @@ test('frozen v1.2.12 recovery binds exact original inputs, one trusted dispatch,
     ? line('Verified Bridge inventory conflict v1 fixture') : readLog(id)), /conflicting GitHub Release/);
   for (const [changes, expected] of [
     [{ [dispatchRoute]: { ...dispatch, run_attempt: 2 } }, /retried/],
-    [{ [listRoute]: runs(dispatch, { ...dispatch, id: 778 }) }, /duplicated/],
+    [{ [listRoute]: runs(dispatch) }, /duplicated/],
+    [{ [listRoute]: runs(dispatch, historical, { ...dispatch, id: dispatch.id + 1 }) }, /duplicated/],
+    [{ [listRoute]: runs(dispatch, { ...historical, run_attempt: 2 }) }, /unwritten recovery attempt changed/],
+    [{ [failedRoute + '/attempts/1']: { ...historical, actor, triggering_actor: actor } }, /unwritten recovery attempt changed/],
+    [{ [failedRoute + '/attempts/1/jobs?per_page=100']: pages(failedJobs.filter(row => row.name !== 'npm')) }, /job history changed/],
+    [{ [failedRoute + '/attempts/1/jobs?per_page=100']: pages(failedJobs.map(row => row.name === 'release' ?
+      { ...row, runner_id: 12, conclusion: 'success' } : row)) }, /job history changed/],
+    [{ [failedRoute + '/jobs?filter=all&per_page=100&page=1']: pages([...failedJobs,
+      { ...failedJobs[0], id: dispatch.id + 2, run_attempt: 2 }]) }, /complete jobs inventory/],
+    [{ [failedRoute + '/jobs?filter=all&per_page=100&page=1']: pages([...failedJobs,
+      { ...failedJobs[0], id: dispatch.id + 2, name: 'unexpected-job' }]) }, /complete jobs inventory/],
+    [{ [dispatchRoute]: { ...dispatch, created_at: historical.created_at } }, /timing or identity disagrees/],
+    [{ [failedRoute]: { ...historical, updated_at: '2026-12-27T17:31:00Z' } }, /result changed/],
+    [{ [failedRoute + '/artifacts?per_page=100']: { total_count: 1, artifacts: [artifact] } }, /result changed/],
     [{ '/collaborators/fixture-maintainer/permission': { role_name: 'write', user: actor } }, /maintenance authority/],
     [{ '/git/ref/heads/main': { ref: 'refs/heads/main', object: { type: 'commit', sha: 'd'.repeat(40) } } }, /no longer the remote main/]
-  ]) await assert.rejects(verifyFrozenRecoveryExecution(scope, read(changes), origin), expected);
-  await assert.rejects(verifyFrozenRecoveryExecution({ ...scope, freezeDigest: '0'.repeat(64) }, read(), origin), /execution binding/);
+  ]) await assert.rejects(verifyFrozenRecoveryExecution(scope, read(changes), origin, readLog), expected);
+  await assert.rejects(verifyFrozenRecoveryExecution({ ...scope, freezeDigest: '0'.repeat(64) }, read(), origin, readLog), /execution binding/);
+  await assert.rejects(verifyFrozenRecoveryExecution(scope, read(), origin,
+    id => id === 161239460126 ? line('Failed for another reason') : readLog(id)), /failure receipt changed/);
+  const pastScope = { ...source, runId: historical.id, workflowCommit: historical.head_sha };
+  await assert.rejects(verifyFrozenRecoveryExecution(pastScope, read(), origin, readLog), /duplicated, retried or unverified/);
+  assert.deepEqual(await verifyFrozenRecoveryExecution(pastScope, read(), origin, readLog, false), historical);
+  assert.deepEqual(await verifyFrozenRecoveryExecution(pastScope, read({ [listRoute]: runs(historical) }), origin, readLog, false), historical);
 
   await t.test('audit verifies the original artifact and the controller write separately', async () => {
     const completed = { ...dispatch, status: 'completed', conclusion: 'success' };
@@ -1148,7 +1191,7 @@ test('frozen v1.2.12 recovery binds exact original inputs, one trusted dispatch,
     logs.set(actual.find(row => row.name === 'npm').id, line('Verified Bridge npm entered write v1 ' + binding));
     const auditEnv = { GITHUB_REPOSITORY: push.repo, GITHUB_REF: 'refs/heads/main', GITHUB_EVENT_NAME: 'workflow_run',
       RELEASE_RUN_ID: String(dispatch.id), EXPECTED_ATTEMPT: '1', EXPECTED_RELEASE_SHA: controller };
-    const check = await auditSource(auditEnv, read({ [dispatchRoute]: completed, [listRoute]: runs(completed),
+    const check = await auditSource(auditEnv, read({ [dispatchRoute]: completed, [listRoute]: runs(completed, historical),
       [dispatchRoute + '/attempts/1/jobs?per_page=100']: pages(actual) }), readLog);
     assert.equal(check.workflowCommit, controller);
     assert.equal(check.commit, source.commit);
@@ -1157,7 +1200,7 @@ test('frozen v1.2.12 recovery binds exact original inputs, one trusted dispatch,
     assert.throws(() => auditWriteAttempt(check, source.tagObject, '0'.repeat(64)), /receipt conflicts/);
     const failed = { ...completed, conclusion: 'failure' };
     const partialJobs = actual.map(row => ['release', 'publication-gate'].includes(row.name) ? { ...row, conclusion: 'failure' } : row);
-    const readPartial = read({ [dispatchRoute]: failed, [listRoute]: runs(failed),
+    const readPartial = read({ [dispatchRoute]: failed, [listRoute]: runs(failed, historical),
       [dispatchRoute + '/attempts/1/jobs?per_page=100']: pages(partialJobs),
       [dispatchRoute + '/jobs?filter=all&per_page=100&page=1']: pages(partialJobs) });
     const partial = await auditSource(auditEnv, readPartial, readLog);
