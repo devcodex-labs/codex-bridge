@@ -524,19 +524,17 @@ Bridge 只检查 `thread/items/list` 明确降序返回的最新一页（最多 
 
 ### 稳定版包发布
 
-标签和版本检查通过后，发布工作流读取确切候选提交在正式仓库中的 GitHub Actions 记录。同一提交的已完成 main push，以及同一标签和提交的既往补验，都可以为单个平台提供证据。Ubuntu、Windows、macOS Intel 和 macOS Apple Silicon 各自都需要托管作业成功，并且所需回归和原生 smoke 步骤均通过。PR、工作流标题和已跳过的作业都无法建立此证据。
+日常 CI 在推送和拉取请求进入 `main` 时独立运行。Ubuntu、Windows、macOS Intel 和 macOS Apple Silicon 均运行 `npm test`、doctor、原生 smoke 和协议检查。每次矩阵统一解析一次当前稳定版 Codex CLI。发布验证在 Ubuntu 上运行 `npm run test:core`，并在 Windows 上实际安装和检查冻结的包及两个 Windows 命令入口。
 
-创建标签前，从干净的候选工作区运行 `node scripts/release-regression.mjs preflight <version> <commit>`。该命令使用现有 GitHub CLI 会话，只读取确切候选提交的托管回归记录。回归正在执行时等待原作业。若唯一缺少通过证据的平台首次确认未获分配托管 runner，可单独重试该作业一次。只有 Apple Silicon 在第二次确认分配失败后适用豁免。取得该版本明确授权的维护者在 `main` 上启动 **Authorize release waiver**，传入确切版本、提交、回归 run 和两个作业。标签注释将这条独立授权 run 绑定到同一范围。发布工作流复核全部证据，并在适用豁免时在发布说明中标记 Apple Silicon 未测试。
+创建已批准的 annotated tag 前，可以在干净的候选工作区运行 `node scripts/release-regression.mjs preflight <version> <commit>`。命令只读取可信回归工作流中此 SHA 的 main push 作业，并附证据链接。缺少记录、作业仍在运行和已确认在执行前发生的托管 runner 故障会标记为进行中或未测试。测试、CLI 解析或协议步骤失败，取消原因不明，读取失败或证据矛盾，都会阻止写入。排队的重试无法消除已有失败。失败结束后开始且已验证通过的结果可以解除拦截。
 
-发布只为缺少有效通过证据的平台调用共用回归工作流。后续失败或终态无法核实，需要一次在该结果之后开始且通过的重新验证。取消不构成通过。候选 CI 尚在运行或 GitHub 证据无法完整读取时，发布门禁阻断。发布在构建前再次核对四平台记录。
+发布工作流校验标签、main 祖先关系、包及锁文件版本和 CHANGELOG 条目。工作流在 Ubuntu 门禁、npm 发布前及每次新的 GitHub 写入前读取候选 CI。作业摘要记录观察到的状态及链接，冻结的 GitHub 发布说明链接到原发布 run。CI 可以独立继续，晚到结果会在原 CI run 和审计摘要中展示。
 
-Windows 构建先冻结发行包，再核对 GitHub Release 清单。写入 npm 时，必须有同一次尝试在过去 120 秒内签发的草稿清单回执。回执过期须重新检查清单。npm 通过 Trusted Publishing 接受冻结包后，GitHub Release 使用同一份文件。已有稳定版决定新 Release 是否标记为 latest。
+Registry 写入使用 npm Trusted Publishing，前置检查为独立的已认证 Release 清单，包含草稿。回执绑定 run、attempt、提交、annotated tag、版本和冻结产物，有效期为 120 秒。GitHub 作业核对 Registry 的实际包字节，并使用同一份冻结的包、校验和及许可证说明。已有 GitHub 稳定版决定新 Release 是否标记为 latest。
 
-独立的 **Audit published npm package** 工作流核对 npm 实际提供的元数据和包字节。Registry 可见性可能延迟。请单独查看核验结果，也可以用原发布 run ID 再查一次。
+出现失败时，运行 `node scripts/audit-release.mjs recover <run-id>`，检查原标签、run、产物、Registry 和草稿清单。在原 run 内重试工具指出的作业。若尚无冻结产物，可重试失败的门禁或构建。确认包未发布且此前未进入写入时，从 **release-inventory** 重跑，以便 npm 作业获得新回执。若 npm 已接受包，核对原写入回执和实际包字节。npm 响应不明时，可以凭原范围内的写入入口回执和相同字节对账。npm 作业已成功时只重试 **release**，需要在继续 GitHub 前对账 npm 时从 **release-inventory** 续接。已有草稿须匹配原创建回执、发布说明和附件，并确认此前未发出公开请求。双端一致时只核验已有发布。证据无法读取、相互冲突或仍待确认时，继续只读对账。
 
-运行 `node scripts/audit-release.mjs recover <run-id>` 检查原标签、作业、Registry、冻结产物及 Release 清单。结果给出可续接的原作业、可独立审计的发布，或仍需对账的写入。续接此前的 npm 写入须核对原范围的成功写入记录和 Registry 实际字节。续接 GitHub 草稿须核对说明及附件、唯一的创建回执，以及此前尚未执行公开的证据。公开 Release 内容匹配但无法确认原写入时，仍须对账。
-
-后续分页失败时，已确认的冲突 Release 仍会阻止写入。确认对象缺失需要完整清单。两份缺行的作业清单一致也无法证明重试的执行范围。若都只显示末尾门禁，须有独立的范围证据才能恢复写入，否则继续只读对账。独立审计仍检查实际发布结果及其归属。
+独立的 **Audit published npm package** 工作流核验原始构建、范围内的写入证据以及 npm 和 GitHub 上实际发布的内容。审计摘要可显示发布检查结束后才到达的 CI 结果。Registry 可见性可能延迟。审计失败时，在审计工作流中使用原发布 run ID 重试。
 
 ### 工具和状态
 

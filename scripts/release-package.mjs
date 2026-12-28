@@ -5,24 +5,24 @@ import { appendFile, mkdir, readFile, readdir, realpath, stat, writeFile } from 
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { checkLauncherDeclaration, packageFiles } from '../src/deployment.mjs';
-import { assertGuardedTag, checkRecoveryWorkflow, readReleaseJobLog, readWaiverAnnotation, receiptLines, releaseRecovery, releaseWaiver,
-  waiverTagMessage } from './release-recovery.mjs';
-import { assessPublicationWrites, assertFrozenNpmLatest, frozenNpmOrigin, frozenRecovery, matchesReleaseTag, npmAttemptMayHaveWritten, releaseInventory, releasePageBoundary,
-  verifyFrozenRecoveryExecution, verifyFrozenRecoveryOrigin, verifyPublicationHistory, verifyRegressionSnapshot } from './release-evidence.mjs';
-export { checkPriorGuard, checkPriorInventory, npmAttemptMayHaveWritten, npmWriteMayHaveRun } from './release-evidence.mjs';
+import { assertGuardedTag, readReleaseJobLog } from './release-recovery.mjs';
+import { assessPublicationWrites, matchesReleaseTag, releaseInventory, releasePageBoundary,
+  verifyPublicationHistory } from './release-evidence.mjs';
 
 const repository = 'devcodex-labs/codex-bridge';
 const origin = 'https://github.com/' + repository;
 const registry = 'https://registry.npmjs.org';
 const packageName = '@devcodex/codex-bridge';
 const archiveStem = packageName.slice(1).replace('/', '-');
-const registryPackage = registry + '/' + packageName.replace('/', '%2f');
+const escapedPackage = packageName.replace('/', '%2f');
+const registryPackage = registry + '/' + escapedPackage;
+const registryTags = registry + '/-/package/' + escapedPackage + '/dist-tags';
 const bootstrap = '1.0.1';
 const hex = /^[0-9a-f]{40}$/;
 const stable = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/;
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 const readJson = async file => JSON.parse(await readFile(file, 'utf8'));
-export { repository, registry, packageName, registryPackage };
+export { repository, registry, packageName, registryPackage, registryTags };
 
 export function githubRequest(resource, token, request = fetch, redirect = 'error') {
   const url = new URL(resource, 'https://api.github.com');
@@ -33,7 +33,7 @@ export function githubRequest(resource, token, request = fetch, redirect = 'erro
   return request(url.href, {
     method: 'GET',
     headers: { authorization: 'Bearer ' + token, accept: 'application/vnd.github+json',
-      'x-github-api-version': '2022-11-28' },
+      'x-github-api-version': '2022-11-28', 'cache-control': 'no-cache' },
     redirect, signal: AbortSignal.timeout(20_000)
   });
 }
@@ -44,7 +44,7 @@ function parts(version) {
   return match.slice(1).map(BigInt);
 }
 
-function isNewer(version, previous) {
+export function isNewer(version, previous) {
   const before = parts(previous);
   const after = parts(version);
   const first = after.findIndex((value, index) => value !== before[index]);
@@ -76,13 +76,49 @@ export function checkPackage(pkg, lock, version) {
   }
 }
 
-export function checkRegistry(status, packument, version) {
-  assert(status === 200, status === 404 ? 'Manual npm bootstrap must complete first' : 'npm registry check failed: ' + status);
-  const registered = packument?.versions?.[bootstrap];
-  assert(packument?.name === packageName && registered?.name === packageName && registered.version === bootstrap,
-    'Cannot verify the registered bootstrap version');
-  if (Object.hasOwn(packument.versions, version)) throw publicationConflict('npm version already exists; inspect the existing release manually');
-  if (!isNewer(version, packument['dist-tags']?.latest)) throw publicationConflict('Release must advance the npm latest version');
+export function parseRegistryJSON(response) {
+  let value;
+  try { value = JSON.parse(response); } catch { assert.fail('Invalid registry metadata JSON'); }
+  const containers = [];
+  for (const [token] of response.toString('utf8').matchAll(/"(?:\\[\s\S]|[^"\\])*"(?:\s*:)?|[{}\[\]]/gu)) {
+    if (token === '{' || token === '[') containers.push(token === '{' ? new Set() : null);
+    else if (token === '}' || token === ']') containers.pop();
+    else if (token.endsWith(':')) {
+      const name = JSON.parse(token.slice(0, -1));
+      const keys = containers.at(-1);
+      assert(keys && !keys.has(name), 'Invalid registry metadata contains a duplicate field');
+      keys.add(name);
+    }
+  }
+  return value;
+}
+
+export async function registryJSON(url, request = fetch) {
+  const response = await request(url, { redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(20_000) });
+  assert.equal(response.status, 200, 'Could not verify the npm Registry');
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of response.body ?? []) {
+    size += chunk.byteLength;
+    assert(size <= 1024 * 1024, 'npm Registry metadata exceeds the size limit');
+    chunks.push(chunk);
+  }
+  return parseRegistryJSON(Buffer.concat(chunks, size));
+}
+
+export async function checkRegistryAvailability(version, request = fetch) {
+  parts(version);
+  const target = await request(registryPackage + '/' + version, {
+    redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(20_000)
+  });
+  await target.body?.cancel();
+  if (target.status === 200) throw publicationConflict('npm version already exists; inspect the existing release');
+  assert.equal(target.status, 404, 'npm version absence could not be verified');
+  const [registered, tags] = await Promise.all([
+    registryJSON(registryPackage + '/' + bootstrap, request), registryJSON(registryTags, request)
+  ]);
+  assert(registered?.name === packageName && registered.version === bootstrap, 'Cannot verify the registered bootstrap version');
+  if (!isNewer(version, tags?.latest)) throw publicationConflict('Release must advance the npm latest version');
 }
 
 function publicationConflict(message) {
@@ -108,7 +144,7 @@ export async function checkGitHubReleaseGuard(version, token, request = fetch) {
   assert(repo.full_name === repository && repo.visibility === 'public', 'Expected the canonical public repository');
 }
 
-export async function readReleaseInventory(token, request = fetch, onPage) {
+export async function readReleaseInventory(token, request = fetch, onPage, { local = false } = {}) {
   const api = 'https://api.github.com/repos/' + repository;
   const get = async url => {
     const response = await githubRequest(url, token, request);
@@ -120,12 +156,15 @@ export async function readReleaseInventory(token, request = fetch, onPage) {
     repo.visibility === 'public', 'Cannot verify the public release repository');
   // The workflow grants this job contents: write. Repository GET does not reliably
   // project collaborator permissions for an installation token.
-  const accessResponse = await get('https://api.github.com/installation/repositories?per_page=100');
-  const access = await accessResponse.json();
-  assert(access?.total_count === 1 && Array.isArray(access.repositories) &&
-    access.repositories.length === 1 && access.repositories[0]?.id === repo.id &&
-    access.repositories[0]?.full_name === repository && accessResponse.headers.get('link') === null,
-  'Cannot verify the repository-scoped GitHub installation credential; npm publish is blocked');
+  if (local) assert(repo.permissions?.push === true, 'Draft visibility could not be verified for the recovery operator');
+  else {
+    const accessResponse = await get('https://api.github.com/installation/repositories?per_page=100');
+    const access = await accessResponse.json();
+    assert(access?.total_count === 1 && Array.isArray(access.repositories) &&
+      access.repositories.length === 1 && access.repositories[0]?.id === repo.id &&
+      access.repositories[0]?.full_name === repository && accessResponse.headers.get('link') === null,
+    'Cannot verify the repository-scoped GitHub installation credential; npm publish is blocked');
+  }
   const inventory = releaseInventory(onPage);
   let boundary;
   for (let page = 1; page <= 100; page++) {
@@ -134,9 +173,7 @@ export async function readReleaseInventory(token, request = fetch, onPage) {
     inventory.add(releases);
     boundary = releasePageBoundary(response.headers.get('link'), page, releases.length, repo.id, boundary);
     if (!boundary.next) {
-      return { pages: page, releases: inventory.records.map(release => ({ id: release.id,
-        tag_name: release.tag_name, name: release.name, draft: release.draft,
-        assetCount: Array.isArray(release.assets) ? release.assets.length : null })) };
+      return { pages: page, releases: inventory.records };
     }
   }
   throw new Error('GitHub release inventory exceeds pagination budget');
@@ -154,76 +191,52 @@ export async function checkReleaseInventory(version, token, request = fetch) {
   return { installationScoped: true, pages, releases: releases.length, drafts: releases.filter(r => r.draft).length };
 }
 
-const frozenDispatch = env => env.GITHUB_EVENT_NAME === 'workflow_dispatch' && env.VERSION === frozenRecovery.version;
-const hostedRead = token => async route => {
-  const response = await githubRequest('/repos/' + repository + route, token);
-  assert.equal(response.status, 200, 'Publication evidence could not be read');
-  return response.json();
-};
-
-async function verifyFrozenDispatch(env, get, readLog) {
-  checkRecoveryWorkflow(env, repository);
-  assert(env.GITHUB_RUN_ATTEMPT === '1' && env.GITHUB_WORKFLOW_SHA === env.GITHUB_SHA &&
-    env.GITHUB_ACTOR === env.GITHUB_TRIGGERING_ACTOR, 'Expected the initial authorized main recovery dispatch');
-  const origin = await verifyFrozenRecoveryOrigin(get, readLog);
-  await verifyFrozenRecoveryExecution({ runId: env.GITHUB_RUN_ID, workflowCommit: env.GITHUB_SHA,
-    version: env.VERSION, commit: env.COMMIT, tagObject: env.TAG_OBJECT,
-    artifactId: env.ARTIFACT_ID, freezeDigest: env.FREEZE_DIGEST }, get, origin, readLog);
-  return origin.artifact;
+function publicationScope(env) {
+  const { GITHUB_RUN_ID: run, GITHUB_RUN_ATTEMPT: attempt, GITHUB_REF: ref,
+    GITHUB_REPOSITORY: repo, COMMIT: commit, TAG_OBJECT: tagObject, VERSION: version } = env;
+  parts(version);
+  assert(env.GITHUB_EVENT_NAME === 'push' && repo === repository && ref === 'refs/tags/v' + version,
+    'Unexpected release proof scope');
+  const fields = [run, attempt, commit, tagObject];
+  const formats = [/^[1-9][0-9]*$/, /^(?:[1-9]|10)$/, hex, hex];
+  assert(fields.every((field, i) => typeof field === 'string' && field.match(formats[i])?.[0] === field),
+    'Incomplete original release attempt scope');
+  return { run, attempt, commit, tagObject, version };
 }
 
 export function inventoryProof(env) {
-  const { GITHUB_RUN_ID: run, GITHUB_RUN_ATTEMPT: attempt, GITHUB_REF: ref,
-    GITHUB_REPOSITORY: repo, COMMIT: commit, TAG_OBJECT: tagObject, VERSION: version, FREEZE_DIGEST: digest } = env;
-  parts(version);
-  if (env.GITHUB_EVENT_NAME === 'workflow_dispatch') {
-    checkRecoveryWorkflow(env, repository);
-    assert(version === releaseRecovery.version && commit === releaseRecovery.commit && tagObject === releaseRecovery.tagObject ||
-      version === frozenRecovery.version && commit === frozenRecovery.commit && tagObject === frozenRecovery.tagObject &&
-        digest === frozenRecovery.freezeDigest && env.ARTIFACT_ID === String(frozenRecovery.artifactId) && attempt === '1' ||
-      version === releaseWaiver.version && commit === releaseWaiver.commit && env.RELEASE_WAIVER === 'true',
-      'Unexpected recovery proof scope');
-  } else {
-    assert(repo === repository && ref === 'refs/tags/v' + version, 'Unexpected release proof scope');
-  }
-  const fields = [run, attempt, commit, tagObject, digest];
-  const formats = [/^[1-9][0-9]*$/, /^[1-9][0-9]*$/, hex, hex, /^[a-f0-9]{64}$/];
-  assert(fields.every((field, i) => typeof field === 'string' && field.match(formats[i])?.[0] === field),
-    'Incomplete release attempt or artifact scope');
-  return [run, attempt, commit, tagObject, version, digest].join(':');
+  const { run, attempt, commit, tagObject, version } = publicationScope(env);
+  assert(typeof env.FREEZE_DIGEST === 'string' && /^[a-f0-9]{64}$/u.test(env.FREEZE_DIGEST),
+    'Incomplete frozen artifact scope');
+  return [run, attempt, commit, tagObject, version, env.FREEZE_DIGEST].join(':');
 }
 
 async function publicationAttempts(env, get, includeCurrent) {
-  const [id, attempt, , , version] = inventoryProof(env).split(':');
+  const { run: id, attempt, version } = publicationScope(env);
   const count = Number(attempt);
-  assert(Number.isSafeInteger(count) && count <= 10, 'Release attempt history exceeds the lookup budget');
-  const workflowSha = env.GITHUB_EVENT_NAME === 'workflow_dispatch' ? env.GITHUB_SHA : env.COMMIT;
-  const branch = env.GITHUB_EVENT_NAME === 'workflow_dispatch' ? 'main' : 'v' + version;
+  assert(Number.isSafeInteger(Number(id)), 'Invalid original release run ID');
+  const workflowSha = env.COMMIT, branch = 'v' + version;
   const sameRepo = repo => repo?.full_name === repository && repo.id === Number(env.GITHUB_REPOSITORY_ID);
+  const workflow = await get('/actions/workflows/publish.yml');
+  assert(Number.isSafeInteger(workflow.id) && workflow.id > 0 && workflow.state === 'active' &&
+    workflow.path === '.github/workflows/publish.yml', 'Unverified publication workflow');
   const attempts = [];
   for (let index = 1; index < count + Number(includeCurrent); index++) {
     const base = '/actions/runs/' + id + '/attempts/' + index;
     const run = await get(base);
     assert(run.id === Number(id) && run.run_attempt === index && run.head_sha === workflowSha && run.head_branch === branch &&
-      run.event === env.GITHUB_EVENT_NAME && run.path === '.github/workflows/publish.yml' &&
+      run.event === 'push' && run.path === workflow.path && run.workflow_id === workflow.id &&
       run.status === (index === count ? 'in_progress' : 'completed') &&
       sameRepo(run.repository) && sameRepo(run.head_repository), 'Unexpected earlier publishing attempt');
     const { total_count: total, jobs } = await get(base + '/jobs?per_page=100');
     assert(Array.isArray(jobs) && jobs.length === total && total <= 100, 'Incomplete earlier publication jobs');
-    const relevant = jobs.filter(job => ['guard', 'regression-gate', 'build', 'release-inventory', 'npm', 'release', 'publication-gate'].includes(job.name));
+    const relevant = jobs.filter(job => ['guard', 'build', 'release-inventory', 'npm', 'release', 'publication-gate'].includes(job.name));
     assert(new Set(relevant.map(job => job.name)).size === relevant.length &&
-      relevant.every(job => job.run_id === run.id && job.run_attempt === index && job.head_sha === workflowSha),
+      relevant.every(job => Number.isSafeInteger(job.id) && job.id > 0 && job.run_id === run.id && job.run_attempt === index && job.head_sha === workflowSha),
     'Ambiguous or invalid earlier npm job or build evidence');
     attempts.push({ run, jobs: relevant });
   }
   return attempts;
-}
-
-export async function previousNpmWrites(env, get) {
-  for (const attempt of await publicationAttempts(env, get, false)) {
-    if (await npmAttemptMayHaveWritten(attempt.jobs)) return true;
-  }
-  return false;
 }
 
 export async function verifyFrozenArtifactBinding(run, build, get, expectedId) {
@@ -247,51 +260,40 @@ export async function verifyFrozenArtifactBinding(run, build, get, expectedId) {
   return artifact;
 }
 
-export async function publicationInventoryEvidence(env, get, readLog = id => readReleaseJobLog(id, env.GH_TOKEN)) {
+export async function publicationContext(env, get, readLog = id => readReleaseJobLog(id, env.GH_TOKEN)) {
   const attempts = await publicationAttempts(env, get, true);
   const prior = attempts.slice(0, -1);
-  if (frozenDispatch(env)) {
-    const artifact = await verifyFrozenDispatch(env, get, readLog);
-    const guard = attempts[0].jobs.find(job => job.name === 'guard' && job.status === 'completed' && job.conclusion === 'success');
-    assert(guard, 'Recovery controller guard has not passed');
-    assertGuardedTag(await readLog(guard.id), { runId: env.GITHUB_RUN_ID, commit: env.COMMIT, tagObject: env.TAG_OBJECT, tag: frozenRecovery.tag });
-    return { artifact, npmConfirmed: false, npmAttempted: false };
-  }
-  await verifyPublicationHistory(env.GITHUB_RUN_ID, attempts[0].run.head_sha, prior.length, get,
+  await verifyPublicationHistory(env.GITHUB_RUN_ID, env.COMMIT, prior.length, get,
     prior.map(({ jobs }) => ({ jobs, total_count: jobs.length })));
-  const first = attempts.find(attempt => attempt.jobs.some(job => job.name === 'build' && job.status === 'completed' &&
-    job.conclusion === 'success'));
-  assert(first && typeof env.ARTIFACT_ID === 'string', 'Missing original successful frozen build or artifact scope');
-  const originalGuard = attempts.flatMap(attempt => attempt.jobs)
-    .find(job => job.name === 'guard' && job.status === 'completed' && job.conclusion === 'success');
-  assert(attempts[0].jobs.some(job => job.name === 'guard') && Number.isSafeInteger(originalGuard?.id) && originalGuard.id > 0 &&
-    originalGuard.run_attempt <= first.run.run_attempt, 'Original publication guard is unverified');
-  assertGuardedTag(await readLog(originalGuard.id), { runId: env.GITHUB_RUN_ID, commit: env.COMMIT, tagObject: env.TAG_OBJECT,
+  const jobs = attempts.flatMap(attempt => attempt.jobs);
+  const originalBuilds = jobs.filter(job => job.name === 'build' && job.status === 'completed' && job.conclusion === 'success');
+  const guard = jobs.find(job => job.name === 'guard' && job.status === 'completed' && job.conclusion === 'success');
+  assert(originalBuilds.length === 1 && guard && guard.run_attempt <= originalBuilds[0].run_attempt,
+    'Missing or ambiguous successful original guard and frozen build');
+  const [build] = originalBuilds;
+  assertGuardedTag(await readLog(guard.id), { runId: env.GITHUB_RUN_ID, commit: env.COMMIT, tagObject: env.TAG_OBJECT,
     tag: 'v' + env.VERSION });
-  const artifact = await verifyFrozenArtifactBinding(first.run, first.jobs.find(job => job.name === 'build'), get, env.ARTIFACT_ID);
+  const artifact = await verifyFrozenArtifactBinding(attempts[build.run_attempt - 1].run, build, get, env.ARTIFACT_ID);
   const scope = { runId: env.GITHUB_RUN_ID, commit: env.COMMIT, tagObject: env.TAG_OBJECT,
     artifactId: artifact.id, freezeDigest: env.FREEZE_DIGEST };
-  const writes = await assessPublicationWrites(prior.map(attempt => attempt.jobs), scope, readLog);
-  return { artifact, npmConfirmed: writes.npmConfirmed && !writes.npmUnresolved,
-    npmAttempted: [writes.npm, writes.create, writes.publish].some(state => state !== 'unexecuted') };
+  return { artifact, scope, prior: prior.map(attempt => attempt.jobs), current: attempts.at(-1).jobs };
+}
+
+export function publicationReader(token) {
+  return async endpoint => {
+    const response = await githubRequest('/repos/' + repository + endpoint, token);
+    assert.equal(response.status, 200, 'Original publication run could not be verified');
+    return response.json();
+  };
 }
 
 async function proveInventory(env) {
   const proof = inventoryProof(env);
-  assert(env.GITHUB_ACTIONS === 'true' && env.RUNNER_ENVIRONMENT === 'github-hosted' &&
-    env.GITHUB_WORKFLOW_REF === repository + '/.github/workflows/publish.yml@' + env.GITHUB_REF,
-  'Expected the canonical GitHub-hosted publishing workflow');
-  const expectedCheckout = env.GITHUB_EVENT_NAME === 'workflow_dispatch' ? env.GITHUB_SHA : env.COMMIT;
-  assert.equal(run('git', ['rev-parse', 'HEAD'], process.cwd()), expectedCheckout, 'Unexpected inventory checkout');
-  const get = async endpoint => {
-    const response = await githubRequest('/repos/' + repository + endpoint, env.GH_TOKEN);
-    assert.equal(response.status, 200, 'Earlier publication attempt could not be verified');
-    return response.json();
-  };
-  const { npmAttempted, npmConfirmed, artifact } = await publicationInventoryEvidence(env, get);
-  const renewal = await verifyRegressionSnapshot(JSON.parse(env.REGRESSION_SNAPSHOT), {
-    version: env.VERSION, commit: env.COMMIT, runId: env.GITHUB_RUN_ID, artifactId: artifact.id, freezeDigest: env.FREEZE_DIGEST
-  }, get);
+  assertPublishJob(env);
+  const { artifact, scope, prior } = await publicationContext(env, publicationReader(env.GH_TOKEN));
+  const writes = await assessPublicationWrites(prior, scope, id => readReleaseJobLog(id, env.GH_TOKEN));
+  const npmAttempted = [writes.npm, writes.create, writes.publish].some(state => state !== 'unexecuted');
+  const npmOwned = writes.npmOwned;
   let inventory;
   try {
     inventory = await checkReleaseInventory(env.VERSION, env.GH_TOKEN);
@@ -301,9 +303,9 @@ async function proveInventory(env) {
     throw error;
   }
   const checkedAt = Math.floor(Date.now() / 1000);
-  console.log(JSON.stringify({ ...inventory, ...(renewal && { renewal }) }));
+  console.log(JSON.stringify(inventory));
   await appendFile(env.GITHUB_OUTPUT, 'proof=' + proof + ':' + artifact.id + ':' + checkedAt + '\nchecked_at=' + checkedAt +
-    '\nnpm_attempted=' + npmAttempted + '\nnpm_confirmed=' + npmConfirmed + '\n');
+    '\nnpm_attempted=' + npmAttempted + '\nnpm_owned=' + npmOwned + '\n');
 }
 
 export function checkPackFiles(pack, version) {
@@ -342,125 +344,69 @@ function run(executable, args, cwd, env = process.env) {
 const git = (...args) => run('git', args, process.cwd());
 
 async function checkVersionAvailable(version, token) {
-  const npmCheck = async () => {
-    const npm = await fetch(registryPackage, { headers: { accept: 'application/vnd.npm.install-v1+json' }, redirect: 'error',
-      signal: AbortSignal.timeout(20_000) });
-    checkRegistry(npm.status, npm.ok ? await npm.json() : null, version);
-  };
   const results = await Promise.allSettled([
-    npmCheck(),
+    checkRegistryAvailability(version),
     checkGitHubReleaseGuard(version, token)
   ]);
   const failures = results.filter(result => result.status === 'rejected');
   if (failures.length) throw (failures.find(result => result.reason?.code === 'BRIDGE_GUARD_PUBLICATION_CONFLICT') ?? failures[0]).reason;
 }
 
-function checkSource(commit, version) {
-  checkPackage(JSON.parse(git('show', commit + ':package.json')), JSON.parse(git('show', commit + ':package-lock.json')), version);
+export function assertPublishJob(env) {
+  assert(env.GITHUB_REPOSITORY === repository && env.GITHUB_EVENT_NAME === 'push' &&
+    env.GITHUB_ACTIONS === 'true' && env.RUNNER_ENVIRONMENT === 'github-hosted' &&
+    env.GITHUB_WORKFLOW_REF === repository + '/.github/workflows/publish.yml@' + env.GITHUB_REF &&
+    env.GITHUB_WORKFLOW_SHA === env.GITHUB_SHA && env.COMMIT === env.GITHUB_SHA &&
+    hex.test(env.COMMIT) && git('rev-parse', 'HEAD') === env.COMMIT,
+  'Expected the canonical GitHub-hosted tag workflow and candidate checkout');
 }
 
-function checkDispatchCheckout(env) {
-  assert.equal(git('rev-parse', 'HEAD'), env.GITHUB_SHA, 'Unexpected publication workflow checkout');
-  assert.equal(git('rev-parse', 'refs/remotes/release/main'), env.GITHUB_SHA, 'Publication main changed after dispatch');
-}
-
-export async function verifyWaiverTag(env, releaseEvidence) {
-  checkRecoveryWorkflow(env, repository);
-  assert((await readJson(env.GITHUB_EVENT_PATH)).inputs?.tag === 'v' + releaseWaiver.version && env.GITHUB_RUN_ATTEMPT === '1',
-    'Expected the initial publication of the pinned v1.2.10 waiver');
-  git('fetch', '--no-tags', origin + '.git', 'refs/heads/main:refs/remotes/release/main', releaseWaiver.ref + ':' + releaseWaiver.ref);
-  checkDispatchCheckout(env);
-  git('merge-base', '--is-ancestor', releaseWaiver.commit, env.GITHUB_SHA);
-  const files = git('diff', '--no-renames', '--name-only', '-z', releaseWaiver.commit, env.GITHUB_SHA).split('\0');
-  const controllerFiles = new Set(['', '.github/workflows/publish.yml', 'scripts/release-recovery.mjs',
-    'scripts/release-package.mjs', 'scripts/release-regression.mjs', 'scripts/audit-release.mjs',
-    'tests/release-package.test.mjs', 'tests/release-regression.test.mjs']);
-  assert(files.every(file => controllerFiles.has(file)), 'Product or package input changed after the frozen waiver candidate');
-  checkSource(releaseWaiver.commit, releaseWaiver.version);
-  const tagObject = git('rev-parse', '--verify', releaseWaiver.ref + '^{tag}');
-  assert.equal(git('rev-parse', '--verify', releaseWaiver.ref + '^{commit}'), releaseWaiver.commit, 'Unexpected waived tag source');
-  assert.equal(git('for-each-ref', '--format=%(contents)', releaseWaiver.ref), waiverTagMessage, 'Unexpected waiver annotation');
-  await checkVersionAvailable(releaseWaiver.version, env.GH_TOKEN);
-  const evidence = await releaseEvidence({ scope: { repositoryId: Number(env.GITHUB_REPOSITORY_ID), runId: Number(env.GITHUB_RUN_ID),
-    attempt: 1, ref: releaseWaiver.ref, commit: releaseWaiver.commit }, token: env.GH_TOKEN, waiver: true });
-  console.log(JSON.stringify(evidence));
-  assert.equal(git('ls-remote', '--exit-code', origin + '.git', 'refs/heads/main'), env.GITHUB_SHA + '\trefs/heads/main',
-    'Publication main changed during waiver verification');
-  assert.equal(git('ls-remote', '--exit-code', origin + '.git', releaseWaiver.ref, releaseWaiver.ref + '^{}'),
-    tagObject + '\t' + releaseWaiver.ref + '\n' + releaseWaiver.commit + '\t' + releaseWaiver.ref + '^{}',
-    'Waiver tag changed during verification');
-  await appendFile(env.GITHUB_OUTPUT, 'tag_object=' + tagObject + '\n');
-}
-
-async function guard() {
-  const env = process.env;
+async function guard(env) {
   const event = await readJson(env.GITHUB_EVENT_PATH);
-  const recovering = env.GITHUB_EVENT_NAME === 'workflow_dispatch';
-  const waiver = recovering && event.inputs?.tag === 'v' + releaseWaiver.version;
-  const frozen = recovering && event.inputs?.tag === frozenRecovery.tag;
-  let version;
-  if (recovering) {
-    checkRecoveryWorkflow(env, repository);
-    assert(waiver || frozen || event.inputs?.tag === 'v' + releaseRecovery.version, 'Unsupported manual publication');
-    version = waiver ? releaseWaiver.version : frozen ? frozenRecovery.version : releaseRecovery.version;
-  } else {
-    version = releaseVersion({ ref: env.GITHUB_REF, repo: env.GITHUB_REPOSITORY,
-      event: env.GITHUB_EVENT_NAME, created: event.created, forced: event.forced, after: event.after },
-    await readJson('package.json'), await readJson('package-lock.json'));
-    assert.equal(event.ref, env.GITHUB_REF);
-    assert.equal(event.deleted, false);
-  }
+  const version = releaseVersion({ ref: env.GITHUB_REF, repo: env.GITHUB_REPOSITORY,
+    event: env.GITHUB_EVENT_NAME, created: event.created, forced: event.forced, after: event.after },
+  await readJson('package.json'), await readJson('package-lock.json'));
+  assert.equal(event.ref, env.GITHUB_REF);
+  assert.equal(event.deleted, false);
   const tagRef = 'refs/tags/v' + version;
   git('fetch', '--no-tags', origin + '.git', 'refs/heads/main:refs/remotes/release/main', tagRef + ':' + tagRef);
   const commit = git('rev-parse', '--verify', tagRef + '^{commit}');
-  const tagObject = git('rev-parse', '--verify', tagRef);
+  const tagObject = git('rev-parse', '--verify', tagRef + '^{tag}');
+  assertPublishJob({ ...env, COMMIT: commit });
   assert(git('cat-file', '-p', tagObject).split('\n').slice(0, 3).join('\n') ===
-    'object ' + commit + '\ntype commit\ntag v' + version, 'Annotated release tag must directly name the release commit');
-  let authorization;
-  if (recovering) {
-    const expected = waiver ? releaseWaiver : frozen ? frozenRecovery : releaseRecovery;
-    assert(commit === expected.commit && tagObject === (waiver ? env.WAIVER_TAG_OBJECT : expected.tagObject), 'Manual tag or source changed');
-    checkDispatchCheckout(env);
-    checkSource(commit, version);
-    if (frozen) {
-      assert(env.GITHUB_RUN_ATTEMPT === '1' && env.GITHUB_WORKFLOW_SHA === env.GITHUB_SHA &&
-        env.GITHUB_ACTOR === env.GITHUB_TRIGGERING_ACTOR, 'Expected the initial authorized main recovery dispatch');
-      const controllerFiles = new Set(['.github/workflows/publish.yml', 'scripts/release-recovery.mjs', 'scripts/release-evidence.mjs',
-        'scripts/release-package.mjs', 'scripts/release-regression.mjs', 'scripts/audit-release.mjs',
-        'tests/release-package.test.mjs', 'tests/release-regression.test.mjs']);
-      assert(git('diff', '--no-renames', '--name-only', '-z', commit, env.GITHUB_SHA).split('\0')
-        .filter(Boolean).every(file => controllerFiles.has(file)), 'Recovery controller changed outside its release-only scope');
-      git('merge-base', '--is-ancestor', frozenNpmOrigin.workflowCommit, env.GITHUB_SHA);
-    }
-  } else {
-    assert(hex.test(commit) && hex.test(tagObject) && tagObject !== commit &&
-      git('cat-file', '-t', tagObject) === 'tag' && [commit, tagObject].includes(event.after),
-    'Expected the original annotated remote tag and its push event');
-    assert.equal(git('rev-parse', 'HEAD'), commit);
-    authorization = readWaiverAnnotation(git('for-each-ref', '--format=%(contents)', tagRef), tagRef, commit);
-  }
+    'object ' + commit + '\ntype commit\ntag v' + version &&
+    [commit, tagObject].includes(event.after), 'Expected the original annotated remote tag and its push event');
   git('merge-base', '--is-ancestor', commit, 'refs/remotes/release/main');
-  assert(/^[1-9][0-9]*$/u.test(env.GITHUB_RUN_ID) && /^[1-9][0-9]*$/u.test(env.GITHUB_RUN_ATTEMPT), 'Invalid release guard run or attempt ID');
+  const get = publicationReader(env.GH_TOKEN);
+  const workflow = await get('/actions/workflows/publish.yml');
+  assert(workflow.path === '.github/workflows/publish.yml' && workflow.state === 'active' &&
+    Number.isSafeInteger(workflow.id) && workflow.id > 0, 'Unverified publication workflow');
+  const { total_count: count, workflow_runs: runs } = await get('/actions/workflows/' + workflow.id +
+    '/runs?event=push&branch=v' + version + '&per_page=2');
+  assert(count === 1 && runs?.length === 1 && String(runs[0].id) === env.GITHUB_RUN_ID &&
+    runs[0].head_sha === commit && runs[0].head_branch === 'v' + version && runs[0].event === 'push' &&
+    runs[0].workflow_id === workflow.id && runs[0].path === workflow.path &&
+    [runs[0].repository, runs[0].head_repository].every(repo => repo?.full_name === repository &&
+      repo.id === Number(env.GITHUB_REPOSITORY_ID)), 'Tag must use its unique original publish run');
   try {
-    if (frozen) {
-      await checkGitHubReleaseGuard(version, env.GH_TOKEN);
-      await assertFrozenNpmLatest();
-    } else await checkVersionAvailable(version, env.GH_TOKEN);
+    await checkVersionAvailable(version, env.GH_TOKEN);
   } catch (error) {
     if (error.code === 'BRIDGE_GUARD_PUBLICATION_CONFLICT') console.log('Verified Bridge guard publication conflict v1 ' +
       [env.GITHUB_RUN_ID, env.GITHUB_RUN_ATTEMPT, commit, tagObject, version].join(':'));
     throw error;
   }
   console.log('Verified Bridge guarded release v1 ' + [env.GITHUB_RUN_ID, commit, tagObject, version].join(':'));
-  await appendFile(env.GITHUB_OUTPUT, 'version=' + version + '\ncommit=' + commit + '\ntag_object=' + tagObject +
-    '\nrecovery=' + String(recovering) + '\nwaiver=' + String(waiver) + '\nwaiver_scope=' +
-    (authorization ? JSON.stringify(authorization) : '') + '\n');
+  await appendFile(env.GITHUB_OUTPUT, 'version=' + version + '\ncommit=' + commit + '\ntag_object=' + tagObject + '\n');
 }
 
-export async function readFrozenBuildSource(env) {
-  assert(frozenDispatch(env) && git('rev-parse', 'HEAD') === env.GITHUB_SHA, 'Unexpected recovery build checkout');
-  return verifyFrozenDispatch({ ...env, ARTIFACT_ID: String(frozenRecovery.artifactId),
-    FREEZE_DIGEST: frozenRecovery.freezeDigest }, hostedRead(env.GH_TOKEN), id => readReleaseJobLog(id, env.GH_TOKEN));
+async function assertUnfrozen(env) {
+  assertPublishJob(env);
+  const get = publicationReader(env.GH_TOKEN);
+  const attempts = await publicationAttempts(env, get, false);
+  const listing = await get('/actions/runs/' + env.GITHUB_RUN_ID + '/artifacts?name=verified-release&per_page=2');
+  assert(listing.total_count === 0 && listing.artifacts?.length === 0 &&
+    !attempts.some(attempt => attempt.jobs.some(job => job.name === 'build' && job.conclusion === 'success')),
+  'Frozen build already exists or is unavailable; resume its downstream jobs in the original run');
 }
 
 async function pack(stage, output, expectedVersion) {
@@ -538,7 +484,9 @@ async function pack(stage, output, expectedVersion) {
     '\x60\x60\x60sh\nnpm install -g ' + packageName + '@' + expectedVersion + '\n\x60\x60\x60\n\n' +
     'An authorized private ChatGPT Connector and Tunnel are required.\n\n' +
     '[Windows guide](' + origin + '/blob/v' + expectedVersion + '/docs/en/windows-workspace.md) · ' +
-    '[Ubuntu guide](' + origin + '/blob/v' + expectedVersion + '/docs/en/ubuntu-workspace.md)\n';
+    '[Ubuntu guide](' + origin + '/blob/v' + expectedVersion + '/docs/en/ubuntu-workspace.md)\n' +
+    (process.env.GITHUB_ACTIONS === 'true' && /^[1-9][0-9]*$/u.test(process.env.GITHUB_RUN_ID) ?
+      '\n[Publication checks and candidate CI evidence](' + origin + '/actions/runs/' + process.env.GITHUB_RUN_ID + ')\n' : '');
   await writeFile(path.join(output, 'release-notes.md'), notes, { flag: 'wx' });
   await writeFile(path.join(output, 'THIRD-PARTY-LICENSES.md'), await readFile('docs/release-licenses.md'), { flag: 'wx' });
   await writeFile(path.join(output, 'SHA256SUMS'), sha256(bytes) + '  ' + result.filename + '\n', { flag: 'wx' });
@@ -554,13 +502,14 @@ async function pack(stage, output, expectedVersion) {
 if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
   const [mode, ...args] = process.argv.slice(2);
   try {
-    if (mode === 'guard' && args.length === 0) await guard();
+    if (mode === 'guard' && args.length === 0) await guard(process.env);
     else if (mode === 'prove-inventory' && args.length === 0) await proveInventory(process.env);
+    else if (mode === 'assert-unfrozen' && args.length === 0) await assertUnfrozen(process.env);
     else if (mode === 'pack' && args.length === 3) await pack(...args);
-    else throw new Error('Expected guard, prove-inventory, or pack <stage> <output> <version>');
+    else throw new Error('Expected guard, assert-unfrozen, prove-inventory, or pack <stage> <output> <version>');
   } catch (error) {
-    if (mode !== 'prove-inventory') throw error;
-    // Network and subprocess diagnostics can contain private download locations or raw logs.
+    // Keep command output and private download locations out of the workflow log.
+    if (mode === 'pack') throw error;
     console.error('Release package check failed: ' + (error instanceof assert.AssertionError
       ? error.message : 'A required operation could not be verified'));
     process.exitCode = 1;

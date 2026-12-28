@@ -13,6 +13,7 @@ on:
 
 permissions:
   actions: read
+  checks: read
   contents: read
 
 jobs:
@@ -29,10 +30,17 @@ jobs:
         with:
           node-version: '24.22.2'
           package-manager-cache: false
-      - name: Verify npm delivery against the original frozen build
+      - name: Verify npm and GitHub delivery against the original frozen build
+        id: delivery
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_RUN_ID: ${{ github.event.workflow_run.id || inputs.run_id }}
           EXPECTED_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
           EXPECTED_RELEASE_SHA: ${{ github.event.workflow_run.head_sha }}
         run: node scripts/audit-release.mjs
+      - name: Report candidate CI at audit time
+        if: ${{ !cancelled() && steps.delivery.outputs.commit != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_COMMIT: ${{ steps.delivery.outputs.commit }}
+        run: node scripts/release-regression.mjs report
