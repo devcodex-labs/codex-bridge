@@ -14,6 +14,7 @@ const publishSpec = { id: 2, path: '.github/workflows/publish.yml', branch: tag,
 const setup = ['Run actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803',
   'Run actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38', 'Verify hosted runner platform and checkout',
   'Run npm ci --ignore-scripts --no-audit --no-fund'];
+const verifiedCodex = 'Verify resolved Codex CLI version';
 const fullTest = 'Run npm test', macTest = 'macOS launcher regression and native launchd smoke';
 const smokes = ['Ubuntu native App Server smoke', 'Windows native App Server smoke',
   'macOS native Codex and Tunnel Runtime smoke', 'macOS native Codex and Tunnel Runtime smoke'];
@@ -30,18 +31,31 @@ function run(spec, overrides = {}) {
     ...overrides };
 }
 
-function platformJob(source, platform, { conclusion = 'success', at = 10, started = at - 1, testFailed = false } = {}) {
+function platformJob(source, platform, { conclusion = 'success', at = 10, started = at - 1, testFailed = false,
+  resolvedCodex = false } = {}) {
   const index = platforms.indexOf(platform);
   const id = 100 * source.id + 10 * source.run_attempt + index;
-  const names = [...setup, index < 2 ? fullTest : macTest, smokes[index]];
+  const testStep = index < 2 ? fullTest : macTest;
+  const names = [...setup, testStep, smokes[index]];
+  if (resolvedCodex) names.splice(3, 0, verifiedCodex);
   const steps = ['cancelled', 'skipped'].includes(conclusion) && !testFailed ? [] :
     names.map((name, number) => ({ name, number: number + 1, status: 'completed',
-      conclusion: testFailed && name === names[4] ? 'failure' : 'success' }));
+      conclusion: testFailed && name === testStep ? 'failure' : 'success' }));
   return { id, run_id: source.id, run_attempt: source.run_attempt, head_sha: source.head_sha,
     check_run_url: 'https://api.github.com' + root + '/check-runs/' + id,
     name: (source.workflow_id === mainSpec.id ? 'verify (' : 'verify / verify (') + platform + ')', labels: [platform],
     status: 'completed', conclusion, started_at: date(started), completed_at: date(at),
     runner_id: steps.length ? 74 : 0, runner_group_name: steps.length ? 'GitHub Actions' : '', steps };
+}
+
+function codexResolver(source, { conclusion = 'success', at = 8 } = {}) {
+  const job = platformJob(source, platforms[0], { conclusion, at });
+  const id = job.id + 7;
+  return { ...job, id, check_run_url: 'https://api.github.com' + root + '/check-runs/' + id,
+    name: (source.workflow_id === mainSpec.id ? '' : 'verify / ') + 'resolve-codex',
+    steps: [setup[1], 'Resolve stable Codex CLI version'].map((name, index) => ({
+      name, number: index + 1, status: 'completed', conclusion: index ? conclusion : 'success'
+    })) };
 }
 
 function publicationJobs(source, selection, options) {
@@ -138,6 +152,59 @@ test('same-candidate main push evidence covers the four platforms with no supple
   assert(planned.results.every(result => result.state === 'passed' && result.decision.source === 'main'));
   assert.deepEqual((await check({ planned: [], verifyResult: 'skipped' })).missing, []);
   await assert.rejects(check({ planned: [], verifyResult: 'success' }), /Supplemental/);
+});
+
+test('main accepts a shared Codex resolver and requires all original platform gates in order', async () => {
+  const main = run(mainSpec);
+  const resolver = codexResolver(main);
+  const matrix = platforms.map(platform => platformJob(main, platform, { resolvedCodex: true }));
+  const check = (rows = [resolver, ...matrix]) => fixture({ main: [main], publication: [],
+    jobs: new Map([['100:1', rows]]) })({ preflight: true });
+  assert.equal((await check([...matrix, resolver])).action, 'tag');
+  const mutations = [
+    rows => { rows[0].labels = ['windows-latest']; },
+    rows => { rows[0].steps.pop(); },
+    rows => { rows[0].steps[1].conclusion = 'skipped'; },
+    rows => { rows[0].completed_at = date(10); },
+    rows => { rows[0].head_sha = 'b'.repeat(40); },
+    rows => { rows[1].steps.splice(3, 1); },
+    rows => { [rows[1].steps[3].number, rows[1].steps[4].number] = [5, 4]; },
+    rows => { rows[1].steps.at(-1).conclusion = 'skipped'; },
+    rows => {
+      const id = rows[0].id + 1;
+      rows.push({ ...rows[0], id, check_run_url: 'https://api.github.com' + root + '/check-runs/' + id });
+    },
+    rows => { rows.pop(); }
+  ];
+  for (const mutate of mutations) {
+    const rows = structuredClone([resolver, ...matrix]);
+    mutate(rows);
+    await assert.rejects(check(rows), /regression|Codex CLI version|GitHub Actions job/i);
+  }
+  await assert.rejects(check(matrix), /Missing original Codex CLI version resolver/);
+});
+
+test('failed Codex resolution provides no platform evidence and a full retry must pass all four', async () => {
+  const first = run(mainSpec, { conclusion: 'failure' });
+  const second = run(mainSpec, { run_attempt: 2 });
+  const stopped = [codexResolver(first, { conclusion: 'failure' }),
+    { ...platformJob(first, platforms[0], { conclusion: 'skipped' }), name: 'verify', labels: [] }];
+  const check = (main, original, retry = []) => fixture({ main, publication: [],
+    jobs: new Map([['100:1', original], ['100:2', retry]]) })({ preflight: true });
+  assert.deepEqual((await check([first], stopped)).missing, platforms);
+  await assert.rejects(check([first], [stopped[0], platformJob(first, platforms[0], { resolvedCodex: true })]),
+    /ran without successful Codex CLI version resolution/);
+  const retry = [codexResolver(second, { at: 18 }),
+    ...platforms.map(platform => platformJob(second, platform, { at: 20, resolvedCodex: true }))];
+  assert.deepEqual((await check([first, second], stopped, retry)).results.map(result => result.decision.attempt), [2, 2, 2, 2]);
+  await assert.rejects(check([first, second], stopped, retry.slice(0, -1)), /regression matrix/);
+  const previouslyPassed = { ...first, conclusion: 'success' };
+  const failedRetry = { ...second, conclusion: 'failure' };
+  const result = await check([previouslyPassed, failedRetry], [codexResolver(previouslyPassed),
+    ...platforms.map(platform => platformJob(previouslyPassed, platform, { resolvedCodex: true }))],
+  [codexResolver(failedRetry, { conclusion: 'failure', at: 18 })]);
+  assert.deepEqual(result.missing, platforms);
+  assert(result.results.every(item => item.state === 'unverified' && item.decision.attempt === 2));
 });
 
 test('a previous publishing run for the same version on another commit blocks before release', async () => {
@@ -361,8 +428,9 @@ test('a release supplemental retry inherits its original guard and unaffected pl
   const first = run(publishSpec, { status: 'completed', conclusion: 'failure' });
   const second = run(publishSpec, { run_attempt: 2 });
   const arm = platforms.at(-1);
-  const initial = publicationJobs(first, platforms.slice(0, -1)).concat(platformJob(first, arm, { conclusion: 'cancelled' }));
-  const replacement = platformJob(second, arm, { at: 20 });
+  const initial = [codexResolver(first), ...publicationJobs(first, platforms.slice(0, -1), { resolvedCodex: true }),
+    platformJob(first, arm, { conclusion: 'cancelled' })];
+  const replacement = platformJob(second, arm, { at: 20, resolvedCodex: true });
   const check = (rows = initial, change) => fixture({ main: [], publication: [first, second], scope: { ...scope, attempt: 2 },
     jobs: new Map([['300:1', rows], ['300:2', [replacement]]]), change });
   const gate = { planned: platforms, verifyResult: 'success', strict: true };
@@ -372,12 +440,14 @@ test('a release supplemental retry inherits its original guard and unaffected pl
   assert(records.has('/actions/runs/300/jobs?filter=all&per_page=100#attempt-1'));
   assert(records.has('/actions/runs/300/jobs?filter=all&per_page=100#attempt-2'));
   await assert.rejects(check(initial.filter(job => job.name !== 'guard'))(gate), /original guard/);
-  await assert.rejects(check(initial, ({ path, body }) => {
-    if (path !== '/actions/runs/300/jobs') return;
-    const jobs = body.jobs.filter(job => job.name !== 'guard');
-    return Response.json({ total_count: jobs.length, jobs });
-  })(gate), /Targeted retry omitted/);
-  const earlierPasses = publicationJobs(first, platforms);
+  for (const omittedName of ['guard', 'verify / resolve-codex']) {
+    await assert.rejects(check(initial, ({ path, body }) => {
+      if (path !== '/actions/runs/300/jobs') return;
+      const jobs = body.jobs.filter(job => job.name !== omittedName);
+      return Response.json({ total_count: jobs.length, jobs });
+    })(gate), /Targeted retry omitted/);
+  }
+  const earlierPasses = [codexResolver(first), ...publicationJobs(first, platforms, { resolvedCodex: true })];
   const laterFailure = platformJob(second, arm, { conclusion: 'failure', testFailed: true, at: 20 });
   const omitted = fixture({ main: [], publication: [first, second], scope: { ...scope, attempt: 2 },
     jobs: new Map([['300:1', earlierPasses], ['300:2', [laterFailure]]]),
@@ -514,7 +584,8 @@ test('renewal retains a verified supplemental pass until a later failure invalid
   const pastPublication = run(publishSpec, { status: 'completed', conclusion: 'failure' });
   const mainJobs = { total_count: 4, jobs: platforms.map(platform => platformJob(first, platform,
     platform === 'windows-latest' ? { conclusion: 'failure', testFailed: true } : {})) };
-  const supplemental = { total_count: 2, jobs: publicationJobs(pastPublication, ['windows-latest'], { at: 20 }) };
+  const supplemental = { total_count: 3, jobs: [codexResolver(pastPublication),
+    ...publicationJobs(pastPublication, ['windows-latest'], { at: 20, resolvedCodex: true })] };
   const attempt = '/actions/runs/300/attempts/1', jobPath = attempt + '/jobs?per_page=20&page=1';
   const snapshot = { runId: String(scope.runId), commit: scope.commit, ref: scope.ref, repositoryId: repo.id,
     main: [[100, 1, 'completed', 'failure']],
@@ -533,7 +604,7 @@ test('renewal retains a verified supplemental pass until a later failure invalid
     assert.fail('unexpected renewal route: ' + route);
   };
   const result = await verifyRegressionSnapshot(snapshot, binding, read(platformJob(second, 'macos-15', { at: 30 })));
-  assert.deepEqual(result.jobs[1], ['windows-latest', pastPublication.id, 1, supplemental.jobs[1].id]);
+  assert.deepEqual(result.jobs[1], ['windows-latest', pastPublication.id, 1, supplemental.jobs[2].id]);
   await assert.rejects(verifyRegressionSnapshot(snapshot, binding, read(platformJob(second, 'windows-latest',
     { conclusion: 'failure', testFailed: true, at: 30 }))), /current genuine passes/);
 });
@@ -672,6 +743,12 @@ test('workflow wiring preserves hosted architecture, the four-platform default a
   assert.ok(verify.includes(JSON.stringify(platforms)));
   assert.doesNotMatch(verify, /1\.2\.7|continue-on-error/);
   assert.match(verify, /Verify hosted runner platform and checkout[\s\S]+npm ci[\s\S]+npm test/);
+  assert.match(verify, /  resolve-codex:[\s\S]+version: \$\{\{ steps\.latest\.outputs\.version \}\}/);
+  assert.match(verify, /  verify:\n(?: +#[^\n]*\n)?    needs: resolve-codex\n    env:\n      CODEX_VERSION: \$\{\{ needs\.resolve-codex\.outputs\.version \}\}/);
+  assert.equal(verify.match(/@openai\/codex@latest/g)?.length, 1);
+  assert.deepEqual(verify.match(/@openai\/codex@\$(?:env:)?CODEX_VERSION/g), [
+    '@openai/codex@$CODEX_VERSION', '@openai/codex@$env:CODEX_VERSION', '@openai/codex@$CODEX_VERSION'
+  ]);
   for (const smoke of smokes) assert.ok(verify.includes(smoke), smoke);
   assert.match(publish, /regression-gate:\n    needs: \[guard, regression-plan, verify\][\s\S]+VERIFY_RESULT: \$\{\{ needs\.verify\.result \}\}/);
   assert.match(publish, /build:\n    needs: \[guard, regression-gate\]\n    if: [^\n]+\n    runs-on: \$\{\{ inputs\.tag == 'v1\.2\.12' && 'ubuntu-latest' \|\| 'windows-latest' \}\}/);

@@ -9757,33 +9757,33 @@ async function installedApprovalProtocol(t) {
   const { stdout } = await run(approvalSchemaExecutable, ['--version']);
   t.diagnostic(stdout.trim());
   await run(approvalSchemaExecutable, ['app-server', 'generate-json-schema', '--out', root]);
-  return { native: await loadProtocol(root), version: stdout.trim() };
+  return loadProtocol(root);
 }
 
 test('installed Codex non-experimental schema validates approvals and native user input', {
   skip: !approvalSchemaExecutable, timeout: 30000
 }, async t => {
-  const { native, version } = await installedApprovalProtocol(t);
+  const native = await installedApprovalProtocol(t);
   assert.deepEqual(native.approvals, [command, file, permission, elicitation]);
-  if (version === 'codex-cli 0.169.1') assert.equal(native.supportsOpenaiFormElicitation, true);
-  if (version === 'codex-cli 0.169.1' || version === 'codex-cli 0.172.0') {
-    assert.equal(native.supportsUserInput, true);
-    assert.equal(native.methods.includes(userInput), false);
-    assert.equal(native.request(userInput, inputNative(0, 'thread', 'turn').params), true);
-    assert.equal(native.request(userInput, inputNative(0, 'thread').params), false);
-    assert.equal(native.reply(userInput, { answers: { path: { answers: ['Tests'] } } }), true);
-    assert.equal(native.reply(userInput, { answers: { path: ['Tests'] } }), false);
-    const supportsRouting = version === 'codex-cli 0.172.0';
-    assert.equal(native.supportsWorkspaceRoutingReady, supportsRouting);
-    assert.equal(native.params('account/read', { refreshToken: false }), supportsRouting);
-    assert.equal(native.methods.includes('account/read'), false);
-    if (supportsRouting) {
-      assert.equal(native.notification('account/updated', { authMode: 'chatgpt', planType: 'plus',
-        reason: 'workspaceRoutingReady' }), true);
-      assert.equal(native.result('account/read', { account: { type: 'chatgpt', email: null, planType: 'plus' },
-        requiresOpenaiAuth: true, userId: 'fixture-user' }), true);
-    }
-  }
+  assert.equal(native.supportsOpenaiFormElicitation, true);
+  assert.equal(native.supportsUserInput, true);
+  assert.equal(native.methods.includes(userInput), false);
+  assert.equal(native.request(userInput, inputNative(0, 'thread', 'turn').params), true);
+  assert.equal(native.request(userInput, inputNative(0, 'thread').params), false);
+  assert.equal(native.reply(userInput, { answers: { path: { answers: ['Tests'] } } }), true);
+  assert.equal(native.reply(userInput, { answers: { path: ['Tests'] } }), false);
+
+  assert.equal(native.supportsWorkspaceRoutingReady, true);
+  assert.equal(native.methods.includes('account/read'), false);
+  assert.equal(native.params('account/read', { refreshToken: false }), true);
+  assert.equal(native.params('account/read', { refreshToken: 'false' }), false);
+  const accountUpdate = { authMode: 'chatgpt', planType: 'plus', reason: 'workspaceRoutingReady' };
+  assert.equal(native.notification('account/updated', accountUpdate), true);
+  assert.equal(native.notification('account/updated', { ...accountUpdate, reason: 'unrecognized' }), false);
+  const accountRead = { account: { type: 'chatgpt', email: null, planType: 'plus' },
+    requiresOpenaiAuth: true, userId: 'fixture-user' };
+  assert.equal(native.result('account/read', accountRead), true);
+  assert.equal(native.result('account/read', { ...accountRead, userId: 42 }), false);
   const scope = { threadId: 'thread', turnId: 'turn', itemId: 'item', startedAtMs: 1234 };
   const cwd = process.cwd();
   const permissions = { network: { enabled: true }, fileSystem: {

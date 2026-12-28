@@ -18,7 +18,35 @@ permissions:
   contents: read
 
 jobs:
+  resolve-codex:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.latest.outputs.version }}
+    steps:
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22.16.0'
+          package-manager-cache: false
+      - name: Resolve stable Codex CLI version
+        id: latest
+        shell: bash
+        run: |
+          metadata=$(npm view @openai/codex@latest version --json --prefer-online --registry=https://registry.npmjs.org/)
+          node --input-type=module -e '
+            import { appendFileSync } from "node:fs";
+            const version = JSON.parse(process.argv[1]);
+            if (typeof version !== "string" || !/^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/u.test(version)) {
+              throw new Error("Expected a stable exact version from the npm latest tag");
+            }
+            appendFileSync(process.env.GITHUB_OUTPUT, `version=${version}\n`);
+            console.log(`Resolved Codex CLI ${version}`);' -- "$metadata"
+
   verify:
+    # GitHub retains the successful resolver output for selective platform reruns.
+    needs: resolve-codex
+    env:
+      CODEX_VERSION: ${{ needs.resolve-codex.outputs.version }}
     strategy:
       fail-fast: false
       matrix:
@@ -39,6 +67,14 @@ jobs:
           EXPECTED_PLATFORM: ${{ matrix.os }}
           EXPECTED_COMMIT: ${{ inputs.commit || github.sha }}
         run: node scripts/release-regression.mjs runner
+      - name: Verify resolved Codex CLI version
+        shell: bash
+        run: |
+          if [[ ! "$CODEX_VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo 'Expected the stable exact Codex CLI version from the resolver job'
+            exit 1
+          fi
+          printf 'Testing Codex CLI %s\n' "$CODEX_VERSION"
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - if: runner.os != 'macOS'
         run: npm test
@@ -60,7 +96,7 @@ jobs:
           native_root=$(cd "$native_root" && pwd -P)
           smoke_home=$(mktemp -d "$HOME/bridge-smoke-home.XXXXXX")
           mkdir "$smoke_home/codex"
-          npm install --global --prefix "$native_root" --ignore-scripts --no-audit --no-fund @openai/codex@0.172.0
+          npm install --global --prefix "$native_root" --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org/ "@openai/codex@$CODEX_VERSION"
           isolated() {
             env -i PATH="$native_root/bin:$PATH" HOME="$smoke_home" CODEX_HOME="$smoke_home/codex" "$@"
           }
@@ -76,7 +112,7 @@ jobs:
           printf '%s\n' "$doctor"
           printf '%s\n' "$doctor" | node -e '
             const { checks } = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
-            if (process.argv[1] !== "1" || checks.native.detail !== "codex-cli 0.172.0" ||
+            if (process.argv[1] !== "1" || checks.native.detail !== `codex-cli ${process.env.CODEX_VERSION}` ||
                 checks.service.detail !== "stopped" || checks.credentials.ok !== false) {
               throw new Error("Doctor must report the real Codex, the stopped instance, and missing credentials.");
             }' "$doctor_exit"
@@ -96,10 +132,10 @@ jobs:
         shell: pwsh
         run: |
           $nativeRoot = Join-Path $env:RUNNER_TEMP 'bridge-codex'
-          npm install --global --prefix $nativeRoot --ignore-scripts --no-audit --no-fund @openai/codex@0.172.0
+          npm install --global --prefix $nativeRoot --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org/ "@openai/codex@$env:CODEX_VERSION"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $executables = @(Get-ChildItem -LiteralPath $nativeRoot -Recurse -File -Filter codex.exe)
-          if ($executables.Count -ne 1) { throw 'Expected exactly one verified native codex.exe from the pinned package' }
+          if ($executables.Count -ne 1) { throw 'Expected exactly one verified native codex.exe from the official npm package' }
           if (-not (Test-Path (Join-Path $nativeRoot 'codex.cmd'))) { throw 'Expected the official npm Windows shim' }
           $env:Path = "$nativeRoot;$env:Path"
           $codexTestHome = Join-Path $env:RUNNER_TEMP 'bridge-codex-home'
@@ -115,7 +151,7 @@ jobs:
           $doctorExit = $LASTEXITCODE
           $doctor | Write-Output
           $diagnostics = $doctor | Select-Object -Last 1 | ConvertFrom-Json
-          if ($doctorExit -ne 1 -or $diagnostics.checks.native.detail -ne 'codex-cli 0.172.0' -or
+          if ($doctorExit -ne 1 -or $diagnostics.checks.native.detail -cne "codex-cli $env:CODEX_VERSION" -or
               $diagnostics.checks.service.detail -ne 'stopped' -or $diagnostics.checks.credentials.ok) {
             throw 'Doctor must report the real Codex, the stopped instance, and missing credentials.'
           }
@@ -128,7 +164,7 @@ jobs:
           native_root=$(mktemp -d "$RUNNER_TEMP/bridge-codex.XXXXXX")
           smoke_home=$(mktemp -d "$HOME/bridge-smoke-home.XXXXXX")
           mkdir "$smoke_home/codex"
-          npm install --global --prefix "$native_root" --ignore-scripts --no-audit --no-fund @openai/codex@0.172.0
+          npm install --global --prefix "$native_root" --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org/ "@openai/codex@$CODEX_VERSION"
           executables=$(find "$native_root" -type f -path '*/vendor/*/bin/codex')
           mapfile -t binaries <<< "$executables"
           if [[ ${#binaries[@]} -ne 1 || ! -x ${binaries[0]} || ! -x "$native_root/bin/codex" ]]; then
@@ -144,7 +180,7 @@ jobs:
           printf '%s\n' "$doctor"
           printf '%s\n' "$doctor" | node -e '
             const { checks } = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
-            if (process.argv[1] !== "1" || checks.native.detail !== "codex-cli 0.172.0" ||
+            if (process.argv[1] !== "1" || checks.native.detail !== `codex-cli ${process.env.CODEX_VERSION}` ||
                 checks.service.detail !== "stopped" || checks.credentials.ok !== false) {
               throw new Error("Doctor must report the real Codex, the stopped instance, and missing credentials.");
             }' "$doctor_exit"

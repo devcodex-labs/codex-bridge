@@ -161,11 +161,11 @@ npm uninstall -g @devcodex/codex-bridge
 | 环境或能力 | 证据状态 | 范围与限制 |
 | --- | --- | --- |
 | Windows 11、Node.js 22.13.0、Codex CLI 0.169.1 | 原生实测 | 已安装 App Server 与生成 schema、作用域内 Thread 操作和隔离 smoke。历史私有 Connector 结果只适用于当时部署；真实 ChatGPT 宿主中的人工批准尚未验收。 |
-| Windows、Codex CLI 0.172.0 | 原生 smoke | 隔离启动与策略、Thread RPC 验证。Windows CI 固定该可执行文件运行四项 smoke，不启动模型 Turn。 |
+| Windows、Codex CLI 0.172.0 | 原生 smoke | 历史四项 smoke 覆盖隔离启动、策略和 Thread RPC，不启动模型 Turn。 |
 | Windows、Node.js 24.22.2、Codex CLI 0.173.0（R10） | 隔离本机验收 | 较早的 Windows 候选通过离线全局安装及两种 shim。解包候选从只读安装树使用合成回环模型运行。隔离 npm 卸载移除了包和 shim，保留合成用户数据。上述试次不证明最新包全局运行、真实旧版本升级、跨机器支持或全新 Connector 绑定。 |
-| 任务设置与 Plan/Default 预设查询 | 生成 schema、fixture 和原生 smoke | 原生预设查询已验证。固定 0.172.0 的 CI smoke 不启动模型 Turn。原生协作模式与 Plan 问答独立于智能体的 `update_plan`。 |
+| 任务设置与 Plan/Default 预设查询 | 生成 schema、fixture 和原生 smoke | 原生预设查询已验证。CI smoke 不启动模型 Turn。原生协作模式与 Plan 问答独立于智能体的 `update_plan`。 |
 | 原生 Plan 问答（H04） | ChatGPT 宿主实测往返 | 在原生 `item/tool/requestUserInput` 问答选择标记 A，收到 `serverRequest/resolved`，同一 Turn 返回 `H04-ANSWER-A` 后完成。只覆盖本次宿主及场景。iOS、Android 和其他模式仍未验证。 |
-| Windows 与 Ubuntu GitHub Runner、Node.js 22.16.0 | CI 已验证 | `npm test` 运行维护中的 Node 套件，包含 G01 marker 和 MCP。Windows 另跑启动器和固定原生版本的 smoke。Ubuntu CI 不代表 Linux 原生端到端已验证。 |
+| Windows 与 Ubuntu GitHub Runner、Node.js 22.16.0 | CI 已验证 | `npm test` 运行维护中的 Node 套件，包含 G01 marker 和 MCP。Ubuntu CI 不代表 Linux 原生端到端已验证。 |
 | Windows 托管生命周期 | Windows 隔离进程测试 | 使用合成 Bridge 和 Tunnel 后端，在调用控制台退出后验证真实 CLI、后台进程归属与回环就绪。关闭隔离审批窗口未产生批准，任务继续可用。现有 Connector 的连通性和真实宿主审批仍待验收。 |
 | Ubuntu 22.04/24.04 x64 与 arm64 | 实施候选，真机待验收 | 统一 CLI 提供 Ubuntu systemd 用户服务。目标机安装、linger、最后 SSH 注销、真实任务、开机自启和 Connector 仍待验证。 |
 | Windows 登录网络 | 固定 Runtime 回环与 Windows 隔离检查 | 本机就绪与新鲜控制平面轮询是独立证据。受控传输中断超过 90 秒，恢复连通后同一 Runtime 自行恢复，无需重启 Bridge。本版真实 VPN、受限网络和用户桌面提示体验仍未验收。 |
@@ -182,6 +182,6 @@ npm uninstall -g @devcodex/codex-bridge
 
 核心要求 Node.js 22.13.0 或以上及本机 Codex CLI，使用 npm 安装锁定的依赖。PowerShell 7.2+ 是 [Windows 启动器](windows-workspace.md#启动与-tunnel-凭据)的要求。非 Windows 平台的入口和验收边界见[Ubuntu 使用指南](ubuntu-workspace.md)。其他版本及架构需核对本机 schema 并做定向实测。
 
-证据见 [CI 工作流](https://github.com/devcodex-labs/codex-bridge/blob/main/.github/workflows/verify.yml)、[原生 smoke 测试](https://github.com/devcodex-labs/codex-bridge/blob/main/tests/startup.test.mjs)、[历史 Windows 验收](https://github.com/devcodex-labs/codex-bridge/blob/main/docs/evidence/R2-verification.md) 和 [Windows 审批验证](windows-workspace.md#本机验证与真实客户端验收)。
+源码工作流在 Ubuntu、Windows、macOS Intel 和 macOS Apple Silicon 上运行完整 Node 套件和隔离原生 smoke。CI 在矩阵开始前解析一次 npm 正式版 `@openai/codex@latest`。各平台安装同一个精确版本，用 doctor 核对并记录到 job 日志。选择性重跑平台沿用已成功解析的版本。完整重跑会为整个矩阵重新解析 `latest`。证据见 [CI 工作流](https://github.com/devcodex-labs/codex-bridge/blob/main/.github/workflows/verify.yml)、[原生 smoke 测试](https://github.com/devcodex-labs/codex-bridge/blob/main/tests/startup.test.mjs)、[历史 Windows 验收](https://github.com/devcodex-labs/codex-bridge/blob/main/docs/evidence/R2-verification.md) 和 [Windows 审批验证](windows-workspace.md#本机验证与真实客户端验收)。
 
 Codex Bridge 可通过 [npm](https://www.npmjs.com/package/@devcodex/codex-bridge) 和 [GitHub Releases](https://github.com/devcodex-labs/codex-bridge/releases) 获取。标为尚未验证的功能仍缺少相应的端到端验证。

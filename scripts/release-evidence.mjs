@@ -295,7 +295,10 @@ export async function frozenReleaseOnlyJobs(run, read, required = []) {
 const verifyPath = '.github/workflows/verify.yml';
 const recordPath = /^(?:\/actions\/runs\/\d+\/attempts\/\d+(?:\/jobs\?per_page=20&page=[1-5])?|\/check-runs\/\d+(?:\/annotations\?per_page=100)?)$/u;
 const retryRecordPath = /^(\/actions\/runs\/\d+\/jobs\?filter=all&per_page=100)#attempt-([1-9]|10)$/u;
-const evidenceJob = /^(?:verify \(|verify \/ verify \(|guard$|Authorize Apple Silicon waiver$)/u;
+const codexResolver = 'resolve-codex';
+const supplementalCodexResolver = 'verify / ' + codexResolver;
+const resolvedCodexStep = 'Verify resolved Codex CLI version';
+const evidenceJob = /^(?:verify \(|verify \/ verify \(|(?:verify \/ )?resolve-codex$|guard$|Authorize Apple Silicon waiver$)/u;
 
 const targets = Object.freeze({
   'ubuntu-latest': ['linux', 'x64', 'Run npm test', 'Ubuntu native App Server smoke'],
@@ -460,6 +463,8 @@ export function checkRun(run, scope, workflow, path, branch) {
 export function inspectJobs(jobs, run, scope, main, inheritedGuard = false) {
   const byPlatform = new Map();
   const names = new Set();
+  const resolver = jobs.find(job => job.name === (main ? codexResolver : supplementalCodexResolver));
+  const resolutionBlocked = !!resolver && resolver.conclusion !== 'success';
   for (const job of jobs) {
     assert(typeof job.name === 'string' && !names.has(job.name) && job.run_id === run.id &&
       job.run_attempt === run.run_attempt && job.head_sha === scope.commit &&
@@ -470,15 +475,23 @@ export function inspectJobs(jobs, run, scope, main, inheritedGuard = false) {
       if (job.name === 'waiver-tag') assert(job.status === 'completed' && job.conclusion === 'skipped', 'Waiver ran during ordinary publication');
       continue;
     }
-    if (!main && job.name === 'verify') {
+    if ((!main && job.name === 'verify') || (resolutionBlocked && job.name === (main ? 'verify' : 'verify / verify'))) {
       assert(job.status === 'completed' && job.conclusion === 'skipped' && Array.isArray(job.steps) &&
         !job.steps.length && !positiveId(job.runner_id), 'Unexpected reusable workflow placeholder');
       continue;
     }
     const prefix = main ? 'verify (' : 'verify / verify (';
     const platform = platforms.find(name => job.name === prefix + name + ')');
-    assert(platform && !byPlatform.has(platform) && Array.isArray(job.labels) &&
-      job.labels.length === 1 && job.labels[0] === platform, 'Unexpected or duplicate regression platform job');
+    const isResolver = job === resolver;
+    assert((platform || isResolver) && Array.isArray(job.labels), 'Unexpected regression job');
+    const matchingLabel = job.labels.length === 1 && job.labels[0] === (isResolver ? 'ubuntu-latest' : platform);
+    if (resolutionBlocked && platform) {
+      assert((matchingLabel || !job.labels.length) && job.status === 'completed' && ['skipped', 'cancelled'].includes(job.conclusion) &&
+        !positiveId(job.runner_id) && Array.isArray(job.steps) && !job.steps.length,
+      'Platform job ran without successful Codex CLI version resolution');
+      continue;
+    }
+    assert(matchingLabel, 'Unexpected regression runner label');
     assert(job.status === 'completed' && conclusions.has(job.conclusion) &&
       timestamp(job.started_at) && timestamp(job.completed_at) && Date.parse(job.started_at) <= Date.parse(job.completed_at) &&
       Array.isArray(job.steps), 'Regression job results are incomplete');
@@ -492,7 +505,11 @@ export function inspectJobs(jobs, run, scope, main, inheritedGuard = false) {
       steps.set(step.name, step);
       numbers.add(step.number);
     }
-    const required = [...requiredSetup, ...targets[platform].slice(2)];
+    assert(!steps.has(resolvedCodexStep) || resolver || run.run_attempt > 1,
+      'Missing original Codex CLI version resolver');
+    const required = isResolver ? [requiredSetup[1], 'Resolve stable Codex CLI version'] :
+      [...requiredSetup.slice(0, 3), ...(resolver || steps.has(resolvedCodexStep) ? [resolvedCodexStep] : []),
+        requiredSetup[3], ...targets[platform].slice(2)];
     const failedSteps = required.filter(name => steps.get(name)?.conclusion === 'failure');
     let state;
     if (job.conclusion === 'success') {
@@ -502,21 +519,30 @@ export function inspectJobs(jobs, run, scope, main, inheritedGuard = false) {
       'Successful regression job lacks complete hosted runner, test or native smoke evidence');
       assert(![...steps.values()].some(step => ['failure', 'cancelled', 'timed_out'].includes(step.conclusion)),
         'Success contradicts regression step results');
+      if (resolver && !isResolver) assert(Date.parse(resolver.completed_at) <= Date.parse(job.started_at),
+        'Regression tests started before Codex CLI version resolution completed');
       state = 'passed';
     } else if (failedSteps.length) state = 'failed';
     else if (job.conclusion === 'cancelled') {
       state = (job.runner_id === 0 || job.runner_id === null) && !job.steps.length ? 'cancelled-without-runner' : 'cancelled';
     } else if (job.conclusion === 'skipped') state = 'skipped';
     else state = 'unverified';
+    if (isResolver) continue;
     byPlatform.set(platform, { platform, state, conclusion: job.conclusion, failedSteps, source: main ? 'main' : 'publish',
       run: run.id, attempt: run.run_attempt, job: job.id, started: Date.parse(job.started_at), time: Date.parse(job.completed_at) });
   }
   if (main) {
+    if (resolutionBlocked) {
+      // A failed shared prerequisite blocks all four platforms in this attempt, even if GitHub lists only a skipped matrix placeholder.
+      for (const platform of platforms) byPlatform.set(platform, { platform, state: 'unverified',
+        conclusion: resolver.conclusion, failedSteps: [], source: 'main', run: run.id, attempt: run.run_attempt,
+        job: resolver.id, started: Date.parse(resolver.started_at), time: Date.parse(resolver.completed_at) });
+    }
     assert(Array.isArray(run.referenced_workflows) && !run.referenced_workflows.length &&
-      (run.conclusion === 'cancelled' || (run.run_attempt > 1 ? byPlatform.size > 0 : byPlatform.size === platforms.length)) &&
+      (run.conclusion === 'cancelled' || (run.run_attempt > 1 && !resolver ? byPlatform.size > 0 : byPlatform.size === platforms.length)) &&
       (run.conclusion !== 'success' || [...byPlatform.values()].every(job => job.state === 'passed')),
     'Incomplete or contradictory main regression matrix');
-  } else if (byPlatform.size) {
+  } else if (byPlatform.size || resolver) {
     const references = run.referenced_workflows;
     assert((jobs.some(job => job.name === 'guard') ? passingGuard(jobs) : inheritedGuard) &&
       Array.isArray(references) && references.length === 1 &&
@@ -976,14 +1002,16 @@ function originalSupplementalEvidence(records, scope) {
     if (/^\/actions\/runs\/\d+\/attempts\/\d+$/u.test(route)) attempts.set(route, body);
     const jobs = /^(\/actions\/runs\/\d+\/attempts\/\d+)\/jobs\?/u.exec(route);
     if (!jobs) continue;
-    const relevant = body.jobs.filter(job => job.name === 'guard' || job.name.startsWith('verify / verify ('));
+    const relevant = body.jobs.filter(job => job.name === 'guard' || job.name === supplementalCodexResolver ||
+      job.name.startsWith('verify / verify ('));
     if (!matrices.has(jobs[1])) matrices.set(jobs[1], []);
     matrices.get(jobs[1]).push(...relevant);
   }
   const observations = [], guards = new Map();
   for (const [route, jobs] of matrices) {
     const run = attempts.get(route);
-    if (run?.path !== '.github/workflows/publish.yml' && !jobs.some(job => job.name.startsWith('verify / verify ('))) continue;
+    if (run?.path !== '.github/workflows/publish.yml' && !jobs.some(job => job.name === supplementalCodexResolver ||
+      job.name.startsWith('verify / verify ('))) continue;
     assert(run, 'Missing original supplemental regression attempt');
     checkRun(run, scope, run.workflow_id, '.github/workflows/publish.yml', scope.ref.slice('refs/tags/'.length));
     observations.push(...inspectJobs(jobs, run, scope, false, guards.get(run.id)).values());
