@@ -200,7 +200,7 @@ jobs:
   release:
     needs: [guard, build, release-inventory, npm]
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     permissions:
       contents: write
       actions: read

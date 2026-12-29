@@ -308,6 +308,12 @@ test('audit retries transient public Registry reads within bounds and refuses un
     return url === metadata ? Response.json(pkg) : new Response(frozen);
   }), 'match');
   assert.deepEqual(recoveryReads, [metadata, tarball]);
+  recoveryReads.length = 0;
+  assert.equal(await currentRegistry(release, frozen, async url => {
+    recoveryReads.push(url);
+    return new Response(null, { status: 404 });
+  }, async () => assert.fail('Version absence must be reported without waiting')), 'absent');
+  assert.deepEqual(recoveryReads, [metadata]);
 });
 
 test('changelog and release notes use English and link both supported launchers', () => {
@@ -514,7 +520,7 @@ const published = { ...draft, draft: false, html_url: publicUrl, published_at: '
 
 function githubSimulation({
   existing, prior, reread, gateError, changedTag, conflictingDraft, lostPatch, invisible, inventoryError,
-  registryError, newer, missingAfterCreate, current, patchResponse = published
+  registryError, newer, missingAfterCreate, current, patchResponse = published, checkRegistry
 } = {}) {
   const calls = [];
   const originalNpm = npmJob(1);
@@ -535,9 +541,10 @@ function githubSimulation({
       return records;
     },
     read: async route => route === '/releases/latest' ? latest : reread ?? target,
-    registryMatch: async () => {
+    registryMatch: async options => {
       calls.push('registry');
       if (registryError) throw new Error('registry conflict');
+      await checkRegistry?.(options);
     },
     verify: async () => {
       calls.push('tag');
@@ -565,6 +572,64 @@ function githubSimulation({
   };
   return { calls, run: () => publishGitHub(publicationEnv(prior ? 2 : 1), { files, notes }, context, services) };
 }
+
+function registryVisibility({ metadataAt = 0, tarballAt = 0, metadataStatus = 200, conflict = false, wrongBytes = false } = {}) {
+  const frozen = files.get(names[0]);
+  const metadata = 'https://registry.npmjs.org/@devcodex%2fcodex-bridge/' + release;
+  const tarball = 'https://registry.npmjs.org/' + scopedName + '/-/codex-bridge-' + release + '.tgz';
+  const integrity = conflict ? 'sha512-conflict' : 'sha512-' + createHash('sha512').update(frozen).digest('base64');
+  const waits = [], checks = [];
+  let elapsed = 0;
+  const item = githubSimulation({ checkRegistry: async options => {
+    checks.push(options?.waitForVisibility === true);
+    await auditRegistry(release, frozen, async url => {
+      assert([metadata, tarball].includes(url));
+      if (url === metadata) {
+        if (elapsed < metadataAt) return new Response(null, { status: 404 });
+        if (metadataStatus !== 200) return new Response(null, { status: metadataStatus });
+        return Response.json({ name: scopedName, version: release, dist: { tarball, integrity } });
+      }
+      if (elapsed < tarballAt) return new Response(null, { status: 404 });
+      return new Response(wrongBytes ? Buffer.alloc(frozen.length) : frozen);
+    }, async ms => {
+      waits.push(ms);
+      elapsed += ms;
+    }, { ...options, now: () => elapsed });
+  } });
+  return { ...item, checks, waits };
+}
+
+test('only the first GitHub check after a confirmed npm write waits for version and tarball visibility', async () => {
+  for (const metadataAt of [0, 310_000]) {
+    const { run, checks, waits } = registryVisibility({ metadataAt, tarballAt: 550_000 });
+    assert.deepEqual(await run(), { action: 'published', id: draft.id });
+    assert.deepEqual(checks, [true, false, false]);
+    assert.deepEqual(waits.slice(0, 5), [2000, 4000, 8000, 16000, 30000]);
+    const elapsed = waits.reduce((total, wait) => total + wait, 0);
+    assert(elapsed >= 550_000 && elapsed < 580_000);
+  }
+});
+
+test('visibility timeout, other Registry errors and mismatches block GitHub writes', async () => {
+  const cases = [
+    [{ metadataAt: 600_000, tarballAt: Infinity }, /tarball retry budget exhausted/, 900_000],
+    [{ metadataAt: Infinity }, /version metadata retry budget exhausted/, 900_000],
+    [{ metadataStatus: 503 }, /version metadata retry budget exhausted/, 30_000],
+    [{ metadataStatus: 403 }, /Unexpected npm registry HTTP status 403/, 0],
+    [{ conflict: true }, /Registry metadata does not match/, 0],
+    [{ wrongBytes: true }, /Tarball bytes differ/, 0]
+  ];
+  for (const [options, error, elapsed] of cases) {
+    const { run, calls, checks, waits } = registryVisibility(options);
+    await assert.rejects(run(), error);
+    assert.deepEqual(checks, [true]);
+    assert.equal(waits.reduce((total, wait) => total + wait, 0), elapsed);
+    assert(calls.includes('release no write'));
+    assert(calls.includes('release no patch'));
+    assert(!calls.includes('create'));
+    assert(!calls.some(entry => Array.isArray(entry) && entry[0] === 'patch'));
+  }
+});
 
 test('GitHub writer uses the original npm bytes, waits for the new draft to appear, then checks and publishes its exact ID', async () => {
   const { run, calls } = githubSimulation({ invisible: 1, newer: true });

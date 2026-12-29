@@ -538,7 +538,7 @@ Bridge 只检查 `thread/items/list` 明确降序返回的最新一页（最多 
 
 发布工作流校验标签、main 祖先关系、包及锁文件版本和 CHANGELOG 条目。工作流在 Ubuntu 门禁、npm 发布前及每次新的 GitHub 写入前读取候选 CI。作业摘要记录观察到的状态及链接，冻结的 GitHub 发布说明链接到原发布 run。CI 可以独立继续，晚到结果会在原 CI run 和审计摘要中展示。
 
-Registry 写入使用 npm Trusted Publishing，前置检查为独立的已认证 Release 清单，包含草稿。回执绑定 run、attempt、提交、annotated tag、版本和冻结产物，有效期为 120 秒。GitHub 作业核对 Registry 的实际包字节，并使用同一份冻结的包、校验和及许可证说明。已有 GitHub 稳定版决定新 Release 是否标记为 latest。
+Registry 写入使用 npm Trusted Publishing，前置检查为独立的已认证 Release 清单，包含草稿。回执绑定 run、attempt、提交、annotated tag、版本和冻结产物，有效期为 120 秒。确认 npm 写入后，GitHub 作业首次核验版本元数据和下载包时，对 HTTP 404 共用 15 分钟的可见性等待预算。作业核对 Registry 的实际包字节，并使用同一份冻结的包、校验和及许可证说明。已有 GitHub 稳定版决定新 Release 是否标记为 latest。
 
 出现失败时，运行 `node scripts/audit-release.mjs recover <run-id>`，检查原标签、run、产物、Registry 和草稿清单。在原 run 内重试工具指出的作业。若尚无冻结产物，可重试失败的门禁或构建。确认包未发布且此前未进入写入时，从 **release-inventory** 重跑，以便 npm 作业获得新回执。若 npm 已接受包，核对原写入回执和实际包字节。npm 响应不明时，可以凭原范围内的写入入口回执和相同字节对账。npm 作业已成功时只重试 **release**，需要在继续 GitHub 前对账 npm 时从 **release-inventory** 续接。已有草稿须匹配原创建回执、发布说明和附件，并确认此前未发出公开请求。双端一致时只核验已有发布。证据无法读取、相互冲突或仍待确认时，继续只读对账。
 

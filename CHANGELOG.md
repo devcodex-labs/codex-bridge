@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 1.2.14
+
+- Give npm version metadata and the tarball a shared, bounded visibility window after a confirmed npm write. GitHub publication still requires the exact frozen bytes.
+- Include the collaboration improvements from npm 1.2.13 for preserving native final answers, tracing acceptance evidence, and reopening disproved requirements.
+
 ## 1.2.13
 
 ### Collaboration guidance

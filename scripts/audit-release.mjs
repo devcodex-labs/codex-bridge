@@ -79,13 +79,19 @@ export function checkFrozenFiles(tag, files) {
   return { tarballBytes, freezeDigest: hash(freeze) };
 }
 
-async function registryRead(phase, url, limit, request, pause) {
-  let status;
-  for (let attempt = 1; attempt <= 5; attempt++) {
+async function registryRead(phase, url, limit, request, pause, remaining) {
+  let status, attempts = 0, missing = 0;
+  for (;;) {
+    const timeout = Math.floor(Math.min(25_000, remaining?.() ?? Infinity));
+    if (timeout <= 0) break;
     try {
-      const response = await request(url, { redirect: 'manual', cache: 'no-store', signal: AbortSignal.timeout(25_000) });
+      const response = await request(url, { redirect: 'manual', cache: 'no-store', signal: AbortSignal.timeout(timeout) });
       status = response.status;
-      if (status === 200) return await limitedBytes(response, limit);
+      if (status === 200) {
+        const bytes = await limitedBytes(response, limit);
+        if (remaining && remaining() <= 0) throw new Error('Registry verification pending: ' + phase + ' visibility deadline exceeded');
+        return bytes;
+      }
       await response.body?.cancel();
       assert([404, 429, 500, 502, 503, 504].includes(status), 'Unexpected npm registry HTTP status ' + status);
     } catch (error) {
@@ -94,26 +100,39 @@ async function registryRead(phase, url, limit, request, pause) {
           .includes(error?.cause?.code ?? error?.code)) throw error;
       status = 'transport error';
     }
-    console.log('npm audit ' + phase + ' attempt ' + attempt + '/5: ' + status);
-    if (attempt < 5) await pause(2000 * 2 ** (attempt - 1));
+    const waitingForVisibility = remaining && status === 404;
+    const attempt = waitingForVisibility ? ++missing : ++attempts;
+    const label = waitingForVisibility ? ' visibility read ' + attempt : ' attempt ' + attempt + '/5';
+    console.log('npm audit ' + phase + label + ': ' + status);
+    if (!waitingForVisibility && attempt === 5) break;
+    const delay = Math.min(30_000, 2000 * 2 ** Math.min(4, attempt - 1), remaining?.() ?? Infinity);
+    if (delay <= 0) break;
+    await pause(delay);
   }
   throw new Error('Registry verification pending: ' + phase + ' retry budget exhausted (' + status + ')');
 }
 
-export async function auditRegistry(version, frozen, request = fetch, pause = sleep) {
+export async function auditRegistry(version, frozen, request = fetch, pause = sleep, {
+  waitForVisibility = false, now = () => performance.now()
+} = {}) {
   assert(valid(stableTag, 'v' + version), 'Invalid audit version');
-  const metadata = await registryRead('version metadata', registryPackage + '/' + version, maxMetadata, request, pause);
-  return await verifyRegistryTarball(version, frozen, metadata, request, pause);
+  let remaining;
+  if (waitForVisibility) {
+    const deadline = now() + 15 * 60_000;
+    remaining = () => deadline - now();
+  }
+  const metadata = await registryRead('version metadata', registryPackage + '/' + version, maxMetadata, request, pause, remaining);
+  return await verifyRegistryTarball(version, frozen, metadata, request, pause, remaining);
 }
 
-async function verifyRegistryTarball(version, frozen, response, request, pause) {
+async function verifyRegistryTarball(version, frozen, response, request, pause, remaining) {
   const url = registry + '/' + packageName + '/-/codex-bridge-' + version + '.tgz';
   const metadata = parseRegistryJSON(response);
   const sha256 = hash(frozen), integrity = 'sha512-' + hash(frozen, 'sha512', 'base64');
   assert(metadata?.name === packageName && metadata.version === version &&
     metadata.dist?.tarball === url && metadata.dist.integrity === integrity,
   'Registry metadata does not match the frozen tarball');
-  const downloaded = await registryRead('tarball', url, frozen.length, request, pause);
+  const downloaded = await registryRead('tarball', url, frozen.length, request, pause, remaining);
   checkPackBytes({ size: frozen.length, integrity }, downloaded);
   assert(hash(downloaded) === sha256 && downloaded.equals(frozen), 'Registry bytes differ from the frozen tarball');
   return { bytes: downloaded.length, sha256, integrity };

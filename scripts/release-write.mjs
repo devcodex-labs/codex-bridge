@@ -66,8 +66,12 @@ async function verifyTag(env, onConflict) {
   assert.equal(actual, env.TAG_OBJECT, 'Original annotated release tag changed');
 }
 
-async function registryState(env, tarballBytes, onConflict, onPresent) {
+async function registryState(env, tarballBytes, onConflict, onPresent, waitForVisibility = false) {
   try {
+    if (waitForVisibility) {
+      await auditRegistry(env.VERSION, tarballBytes, undefined, undefined, { waitForVisibility });
+      return 'match';
+    }
     return await currentRegistry(env.VERSION, tarballBytes, undefined, undefined, onPresent);
   } catch (error) {
     if (error instanceof assert.AssertionError &&
@@ -193,7 +197,7 @@ export async function publishGitHub(env, frozen, context, services) {
     const writes = await assessPublicationWrites(attempts, scope, readLog, draft?.draft ? draft.id : undefined,
       { currentRelease: true });
     assert(writes.npmConfirmed, 'Original npm job requires reconciliation');
-    await registryMatch();
+    await registryMatch({ waitForVisibility: true });
     await verify();
     if (draft && !draft.draft) {
       assert(await verifiedReleaseOrigin(prior, scope, draft.id, readLog),
@@ -282,8 +286,8 @@ async function release(env) {
   const result = await publishGitHub(env, frozen, context, {
     list: async observe => (await readReleaseInventory(env.GH_TOKEN, fetch, observe)).releases,
     read: get,
-    registryMatch: async () => {
-      const state = await registryState(env, frozen.tarballBytes, () => log('release npm conflict'));
+    registryMatch: async ({ waitForVisibility } = {}) => {
+      const state = await registryState(env, frozen.tarballBytes, () => log('release npm conflict'), undefined, waitForVisibility);
       if (state === 'absent') await auditRegistry(env.VERSION, frozen.tarballBytes);
     },
     verify: () => verifyTag(env, () => log('release tag conflict')),
