@@ -1771,9 +1771,9 @@ test('collaboration rules are a scoped local SDK read with the full initializati
   assert.equal(instructions.match(/Before ending each reply,/g)?.length, 1);
   assert.equal(reply.structuredContent.result.rules.match(/Before ending each reply,/g)?.length, 1);
   assert.equal(instructions.split('\n\n').length, 41);
-  assert.equal(Buffer.byteLength(instructions, 'utf8'), 77287);
-  assert.equal(digest, '76a8e9e1d0647993eab2da944806b11f94af719ae7717f3d2c56dfa978b3f4d9');
-  const expected = { epoch: before.epoch, state: 'ok', result: { revision: '62', digest, rules: instructions } };
+  assert.equal(Buffer.byteLength(instructions, 'utf8'), 80098);
+  assert.equal(digest, 'dfb20ed2e000824ae8d42044e77583c96ddf7864eb30f287492773873cdf282e');
+  const expected = { epoch: before.epoch, state: 'ok', result: { revision: '63', digest, rules: instructions } };
   assert.deepEqual(reply.structuredContent, expected);
   assert.deepEqual(JSON.parse(reply.content[0].text), expected);
   assert.deepEqual((await query({ ...scope, params: {} })).structuredContent, expected);

@@ -99,6 +99,7 @@ function assertCollaborationGuidance(instructions) {
   assert.match(firstParagraph, /Readback != acceptance\./);
   assert.match(firstParagraph, /On change pause\/recheck\/reject stale\./);
   assert.match(preview, /Contracts first\./);
+  assert.match(firstParagraph, /Epoch\/device\. No params\. Verify formal originals\. Reopen disproved requirements\./);
   assert.match(preview, /codex_runtime_query: bridge\/status without expectedEpoch.*First use\/change\/doubt: read listed bridge\/collaboration_rules/);
   assert.match(firstParagraph, /If listed in localMethods.*current expectedEpoch, expectedDeviceId when available and no params or \{\}/);
   assert.match(instructions, /host independently analyzes requirements and architecture and judges acceptance/);
@@ -111,14 +112,23 @@ function assertCollaborationGuidance(instructions) {
   assert.match(instructions, /confirmed plan, required methods and prohibitions as constraints on authorized work/);
   assert.match(instructions, /Preserve all implemented features, including pending candidates.*Never hide or disable/);
   assert.match(instructions, /both ways.*full relevant contracts.*revision and digest conditions to each contract.*Independent readers must not edit or delegate/);
+  assert.match(instructions, /both ways using stable references\. One index can provide reverse lookup for external originals/);
+  assert.match(instructions, /Cite existing originals by fixed version\. Save new or revised formal drafts when authorized\. Before formal review or confirmation, verify the draft’s exact text, identity, version, status and links\. An unconfirmed draft, including a first draft, can support only scoped analysis, review and decisions against applicable confirmed upstream originals\. Drafts supply no approval, execution basis or acceptance criteria\./);
+  assert.doesNotMatch(instructions, /Before [^.]*\breview\b[^.]*verify the original’s identity, confirmed version/);
   assert.match(instructions, /Deliver formal plans, designs, implementation checklists, and review or acceptance reports intended for confirmation or follow-up as complete accessible documents at the user’s authorized destination\. Update the authoritative document unless a separate deliverable is requested/);
+  assert.match(instructions, /Bind decisions to the exact text, version and scope.*Record saving, confirmation, implementation authorization, execution and acceptance separately.*Track progress separately from confirmed text.*preserve a verifiable snapshot.*update progress and links at stage changes.*Record plan item, status, verification time, candidate, evidence, blockers and next step/);
   assert.match(instructions, /Deliver the verified result in the visible reply before any dependent choice.*verified link to the complete original the user can open.*A local path alone does not establish access\. Honor explicit inline-only requests\. Ordinary consultation needs no new file unless requested/);
   assert.match(instructions, /Automatic read-only report notices never authorize document writes.*access is unverified.*offer an authorized fallback without rewriting the file/);
+  assert.match(instructions, /On failed, blocked or conflicting writes.*preserve records and evidence and report the gap or pending sync.*when next authorized, before relying on it or claiming archival or closure/);
+  assert.match(instructions, /Before implementation, resumption or final acceptance.*confirmed version and exact text\. Check the effective decision, authorization and links\. Filenames, stale cards.*cannot substitute for the original.*Report source or input gaps and recheck affected links/);
   assert.match(instructions, /progress, native question, approval and Thread resource cards.*Language control to switch between English and Simplified Chinese.*initial language separately from the conversation language/i);
   assert.match(instructions, /Before dispatch, compare the actual assignment with the confirmed source, including required methods, prohibitions and acceptance criteria/);
   assert.match(instructions, /in-flight requests, actual changes and pending approvals against the latest effective requirements/);
   assert.match(instructions, /narrower authority immediately.*Never resume cancelled work without new authorization.*pause affected dispatch.*Update dependent documents/);
   assert.match(instructions, /Before a material departure.*pause the affected work, show evidence and alternatives, and obtain changed authorization\. Continue on details within scope/);
+  assert.match(instructions, /On a reopened requirement.*pause affected dispatch, implementation and judgments, including acceptance and release.*Never assume instant termination or roll back without authorization/);
+  assert.match(instructions, /For a reopened requirement.*original item, version and wording, verified counterexample, user impact and uncertainty.*smallest revision preserving the viable goal.*independently authorized work.*On deferral or refusal.*dependent work paused/);
+  assert.match(instructions, /old and new versions and scope.*Mark work and evidence as retained, to revise, to recheck or superseded\. Preserve failed and superseded results.*keep the effective version.*Update dependent documents and participants at pause and resolution.*Before resuming.*candidate and affected evidence/);
   assert.match(instructions, /stale handoff cannot establish absence.*does not enforce project contract versions or body matching/);
   assert.match(instructions, /minimal runnable client and verification evidence.*needed service and start\/stop instructions.*Errors alone cannot prove zero sends/);
   assert.match(instructions, /new host execution opportunity.*Card refresh cannot prove automatic continuation/);
@@ -142,8 +152,11 @@ function assertCollaborationGuidance(instructions) {
   assert.match(instructions, /Form and adapt task-specific perspectives, quality criteria, roles, tools and acceptance checks.*unfamiliar and mixed domains.*minimums and leave room for new perspectives/);
   assert.match(instructions, /Answer directly when sufficient.*Dispatch through Bridge only when native Codex execution is needed and authorized/);
   assert.match(instructions, /For software engineering, always consider at least.*user and product outcomes.*architecture, authoritative state, interfaces and data contracts.*system composition, concurrency and lifecycle.*correctness, performance, reliability, security, data integrity and compatibility.*maintainability, evolution and migration.*failure isolation, observability, diagnosis and recovery.*regression and real-user acceptance/);
+  assert.match(instructions, /Test requirement value, premises, feasibility, consistency and verifiable acceptance before work and on new evidence\. Reopen the exact requirement as soon as sufficient evidence disproves it, even if confirmed/);
+  assert.match(instructions, /Correct the earliest fault in the requirement, contract, design, plan, implementation or test\. A queue, timeout or missing evidence alone cannot invalidate a requirement.*Never mask a requirement conflict with patches, changed tests, weaker acceptance or a silent goal change/);
   assert.match(instructions, /Scale depth to applicability, impact and risk.*separate phases or reviews.*engineering part of mixed work/);
   assert.match(instructions, /For recurring related failures, challenge shared assumptions, duplicated decisions and coupling before adding another condition/);
+  assert.match(instructions, /pause unproductive repetition\. Retry only with a new hypothesis, evidence or a check that distinguishes causes/);
 }
 
 function assertRuleReadGuidance(description) {
