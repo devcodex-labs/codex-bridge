@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+## 1.2.13
+
+### Collaboration guidance
+
+- Clarify how hosts verify the original native final answer, preserve technical conditions and two-way acceptance links, and resume pending file delivery on an authorized request.
+- Reopen a requirement when evidence disproves it, and explain the concrete user impact before presenting choices.
+
+### Release verification
+
+- Resolve one stable Codex CLI version per regression matrix. Stable publication checks the candidate's CI evidence and verifies one frozen package for npm and GitHub.
+
 ## 1.2.12
 
 ### Collaboration guidance

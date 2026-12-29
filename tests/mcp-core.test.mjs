@@ -112,14 +112,20 @@ function assertCollaborationGuidance(instructions) {
   assert.match(instructions, /confirmed plan, required methods and prohibitions as constraints on authorized work/);
   assert.match(instructions, /Preserve all implemented features, including pending candidates.*Never hide or disable/);
   assert.match(instructions, /both ways.*full relevant contracts.*revision and digest conditions to each contract.*Independent readers must not edit or delegate/);
+  assertConflictImpact(instructions);
+  assertNativeHandoff(instructions);
+  assertReadOnlyDelivery(instructions);
+  assertResumeDelivery(instructions);
+  assert.match(instructions, /Map each confirmed item and applicable contract version to its plan steps, actual status and acceptance checks\. Trace a failed or unrun check back to its source\. Separate numbered lists alone do not establish links/);
+  assert.match(instructions, /The host owns formal delivery\. Check the destination and host access before delegating.*Without further device work, deliver in this authorized request.*ChatGPT Library for new documents when available and authorized.*Honor other destinations and inline-only requests.*Text-only Codex tasks do not change delivery.*Verify saved version and contents.*Missing device evidence keeps delivery pending/);
   assert.match(instructions, /both ways using stable references\. One index can provide reverse lookup for external originals/);
   assert.match(instructions, /Cite existing originals by fixed version\. Save new or revised formal drafts when authorized\. Before formal review or confirmation, verify the draft’s exact text, identity, version, status and links\. An unconfirmed draft, including a first draft, can support only scoped analysis, review and decisions against applicable confirmed upstream originals\. Drafts supply no approval, execution basis or acceptance criteria\./);
   assert.doesNotMatch(instructions, /Before [^.]*\breview\b[^.]*verify the original’s identity, confirmed version/);
   assert.match(instructions, /Deliver formal plans, designs, implementation checklists, and review or acceptance reports intended for confirmation or follow-up as complete accessible documents at the user’s authorized destination\. Update the authoritative document unless a separate deliverable is requested/);
   assert.match(instructions, /Bind decisions to the exact text, version and scope.*Record saving, confirmation, implementation authorization, execution and acceptance separately.*Track progress separately from confirmed text.*preserve a verifiable snapshot.*update progress and links at stage changes.*Record plan item, status, verification time, candidate, evidence, blockers and next step/);
   assert.match(instructions, /Deliver the verified result in the visible reply before any dependent choice.*verified link to the complete original the user can open.*A local path alone does not establish access\. Honor explicit inline-only requests\. Ordinary consultation needs no new file unless requested/);
-  assert.match(instructions, /Automatic read-only report notices never authorize document writes.*access is unverified.*offer an authorized fallback without rewriting the file/);
-  assert.match(instructions, /On failed, blocked or conflicting writes.*preserve records and evidence and report the gap or pending sync.*when next authorized, before relying on it or claiming archival or closure/);
+  assert.match(instructions, /Read-only reports and automatic notices never write.*unverified access.*offer an authorized fallback without rewriting the file/);
+  assert.match(instructions, /For failed, blocked or conflicting writes.*preserve records and evidence.*Report pending sync.*next authorized, reconcile the latest version before use or claiming delivery or closure/);
   assert.match(instructions, /Before implementation, resumption or final acceptance.*confirmed version and exact text\. Check the effective decision, authorization and links\. Filenames, stale cards.*cannot substitute for the original.*Report source or input gaps and recheck affected links/);
   assert.match(instructions, /progress, native question, approval and Thread resource cards.*Language control to switch between English and Simplified Chinese.*initial language separately from the conversation language/i);
   assert.match(instructions, /Before dispatch, compare the actual assignment with the confirmed source, including required methods, prohibitions and acceptance criteria/);
@@ -157,6 +163,26 @@ function assertCollaborationGuidance(instructions) {
   assert.match(instructions, /Scale depth to applicability, impact and risk.*separate phases or reviews.*engineering part of mixed work/);
   assert.match(instructions, /For recurring related failures, challenge shared assumptions, duplicated decisions and coupling before adding another condition/);
   assert.match(instructions, /pause unproductive repetition\. Retry only with a new hypothesis, evidence or a check that distinguishes causes/);
+}
+
+function assertConflictImpact(text) {
+  assert.match(text, /Before choices on conflicting requirements, show the user action, expectation and concrete impact/);
+}
+
+function assertNativeHandoff(text) {
+  assert.match(text, /For native handoffs reuse the original Turn’s verified full final_answer, excluding async questions\. If needed, read small pages newest first where supported/);
+  assert.match(text, /Page thread\/items\/list with nextCursor in the same order\. Recover partial reads at the original position\. Stop on missing or incomplete evidence\. Leave gaps or conflicts pending/);
+}
+
+function assertReadOnlyDelivery(text) {
+  assert.match(text, /Read-only reports and automatic notices never write\. Link due verified originals or report pending delivery, gaps and any draft\. Native completion cannot prove delivery/);
+  assert.match(text, /Keep the verified original unless rewrites pass a group-by-group check of scope, prerequisites, failures, exclusions, open decisions, status and exact evidence/);
+  assert.match(text, /After splits, merges or renumbering link each check both ways to its requirement, contract version, steps, status and evidence/);
+}
+
+function assertResumeDelivery(text) {
+  assert.match(text, /Resume on the next authorized same-task write request\. Compare verified source plus approved edits with the latest destination\. A recap cannot substitute/);
+  assert.match(text, /Defer conflicts and uncertain writes\. Reuse a match or save missing changes once\. Read back version and contents before linking/);
 }
 
 function assertRuleReadGuidance(description) {
@@ -199,6 +225,15 @@ test('collaboration guidance keeps the intent baseline across all eight SDK inte
           const query = tools.find(tool => tool.name === 'codex_runtime_query');
           assertAsyncDispatch(call.description, !!progressHtml);
           assertRuleReadGuidance(query.description);
+          for (const tool of [query, call]) {
+            assertConflictImpact(tool.description);
+            assertResumeDelivery(tool.description);
+            assert.match(tool.description, /link requirements, steps, status and checks both ways\. The host verifies authorized saves or reports pending delivery/);
+          }
+          const history = tools.find(tool => tool.name === 'codex_thread_query');
+          assertNativeHandoff(history.description);
+          assertReadOnlyDelivery(history.description);
+          if (progressHtml) assertReadOnlyDelivery(tools.find(tool => tool.name === 'codex_progress_read').description);
           assert.equal(query.annotations.readOnlyHint, true);
           assert.equal(call.annotations.readOnlyHint, false);
           assert.equal(!!client.getServerCapabilities().resources, !!progressHtml);

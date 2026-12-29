@@ -3,7 +3,7 @@ import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { nativeWriteBufferBytes } from './app-server.mjs';
 import {
   automaticReport, browserScope, cardLanguage, cardMessageScope, collaborationInstructions, executorInput, interruption, modelCatalog, modelChoice, modelDispatch,
-  nativePending, planReview, progressActions, progressDisplay, progressDisplayLead, progressFollowUp, reportCheckGuidance, reportLookupMethod, rulesMethod, stepEvidence,
+  nativePending, planReview, progressActions, progressDisplay, progressDisplayLead, progressFollowUp, readOnlyDelivery, reportCheckGuidance, reportLookupMethod, resumeDelivery, rulesMethod, stepEvidence,
   taskRouting, textHandoff, timingReport, toolIntentDetail, toolIntentLead, toolIntro, toolRules, turnAcceptance, turnDispatch, turnDisplay, turnTiming, writeConfirmation
 } from './collaboration-rules.mjs';
 import { bridgeVersion } from './deployment.mjs';
@@ -120,7 +120,7 @@ const inputGuidance = 'Send native text items with type and text only. Omit text
 const tools = [
   ['codex_runtime_query', 'query', true,
     toolIntro + ' Read bridge/status. Check localMethods for rules. Send current expectedEpoch and, if available, expectedDeviceId. Omit params or pass {}. ' +
-    'Compare result.collaborationRules to the last verified full reference for this Connector. Read the full rules on a change. ' +
+    'Compare result.collaborationRules to the last verified full reference for this Connector. Read the full rules on a change. ' + resumeDelivery + ' ' +
     'Only bridge/status may omit expectedEpoch. Status includes the configured tempArtifactsDir root. If unlisted report the limit and use existing guidance. ' +
     'For a Plan or Default check required by the user’s workflow, use collaborationMode/list with empty params if advertised by bridge/status. ' + modelCatalog,
     z.strictObject({ method: z.enum(['bridge/status', rulesMethod, 'model/list', 'collaborationMode/list']),
@@ -128,11 +128,11 @@ const tools = [
       if: { properties: { method: { not: { const: 'bridge/status' } } } }, then: { required: ['expectedEpoch'] }
     })],
   ['codex_thread_query', 'query', true,
-    'Read native Thread metadata, saved or loaded Threads, Goal metadata, Turn history, items or admitted Threads. Use the current epoch for this Connector. ' +
-    'Check bridge/status for supported methods. When the task requires Goal metadata, read thread/goal/get if advertised by bridge/status, using an admitted threadId and the current epoch. ' +
-    'bridge/thread_admissions requires the expected device identity. Use codex_thread_resources for the separately confirmed release preview when available. ' +
-    'thread/read defaults to metadata only and can include the read-only artifactDirectory, a device path. For a requested file, deliver the existing original if the host can make it openable. State access limits and offer an authorized fallback. ' +
-    'Page native history with thread/turns/list or thread/items/list. For a partial result, follow recovery using the original native page position. ' + planReview + ' ' + timingReport,
+    'Read saved, loaded or admitted Threads, metadata, Goals, Turns and items. ' +
+    'Use the current epoch and bridge/status methods. When the task requires Goal metadata, use thread/goal/get if advertised with an admitted threadId and the current epoch. ' +
+    'bridge/thread_admissions needs expectedDeviceId. For separately confirmed release previews use codex_thread_resources if available. ' +
+    'thread/read defaults to metadata. artifactDirectory is a read-only device path. Provide openable originals or explain limits and authorized alternatives. ' + readOnlyDelivery + ' ' +
+    'Page thread/turns/list or thread/items/list. ' + planReview + ' ' + timingReport,
     z.strictObject({ method: z.enum([...queryMethods.filter(method => method.startsWith('thread/')), 'bridge/thread_admissions']), ...queryScope }).meta({
       if: { properties: { method: { const: 'bridge/thread_admissions' } } }, then: { required: ['expectedDeviceId'] }
     })],
@@ -173,7 +173,7 @@ function turnStartTool(progressHtml, taskRegistry) {
       'Compare the actual handoff input with the confirmed source before dispatch. Pause on missing, clipped or conflicting text.',
       'Each executor input requires local tools and forbids unauthorized redispatch.',
       'Multi-step input: include update_plan and CB_STEPS_V1 fallback.', ...(progressHtml ? [progressDisplayLead] : []),
-      executorInput, toolIntentDetail, ...(progressHtml ? [progressDisplay.slice(progressDisplayLead.length + 1)] : []),
+      executorInput, toolIntentDetail, resumeDelivery, ...(progressHtml ? [progressDisplay.slice(progressDisplayLead.length + 1)] : []),
       'Start one authorized Turn in an admitted Thread. A ready bridge/status confirms a read. Check host access even for a read-only command. Keep the local sandbox and approvals intact. ' +
       'Verify actual output, exit code and terminal state on that Turn. Use its expectedAdmissionGeneration. Omit method. ' +
       'Use turn/start params {"threadId":"T","input":[{"type":"text","text":"Check the project"}]}. ' + inputGuidance +
@@ -499,13 +499,13 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
           ...(grouped && { additionalTurns: z.array(additionalProgressTurn).min(1).max(latestProgress ? maxProgressPanels - 1 : 1).optional() }) },
           { error: 'Invalid progress fields' }), { ui: { resourceUri: statefulProgress ? progressV19 : latestProgress ? progressV18 : pairedProgress ? progressV17 : progressV16 } }],
       ['codex_progress_read', 'progress', true,
-        'Read a bounded snapshot for the exact native Turn without opening a card or dispatching work. ' + turnTiming + ' ' +
+        'Bounded read of the exact Turn. No card or dispatch. ' + readOnlyDelivery + ' ' + turnTiming + ' ' +
         (latestProgress ? 'For a v18 group notice verify each original reportCheck. Never use single-notice lookup for a group. ' : '') +
-        overallGuidance + 'For an automatic card decision verify activeTurnVerified: true on the exact original Connector, epoch, Thread, Turn, device and admission. Use scoped text if evidence is missing. This fact is separate from acceptance and pending native requests. An optional reportPending observation helps an armed card time short completion checks and grants no send permission. Event reads do not long-poll. ' +
-        'A provisional terminal state, stale plan, or missing evidence does not establish a current fact. ' +
+        overallGuidance + 'For an automatic card decision verify activeTurnVerified: true on the exact original Connector, epoch, Thread, Turn, device and admission. Use scoped text if evidence is missing. This fact is separate from acceptance and pending native requests. Optional reportPending guides short checks on armed cards and grants no send permission. Event reads do not long-poll. ' +
+        'Provisional outcomes, stale plans or missing evidence cannot confirm current facts. ' +
         stepEvidence + ' ' +
         'A verified empty plan clears prior steps. When planPartial is true or the plan is stale, do not infer a unique current stage or complete lists. ' +
-        'Activity describes one scoped native item observation. Only activity.state current establishes an active item at read time. State observed is historical evidence. ' +
+        'Activity covers one scoped native item. Only activity.state current confirms activity at read time. State observed is historical evidence. ' +
         (grouped ? 'Combined panels with a task use verifyTaskBinding: true on every scoped read. A changed binding stops that panel’s live read. ' : '') +
         progressFollowUp + ' ' + interruption + ' Use text when cards are unsupported. ' +
         cardMessageScope + ' ' + progressActions + ' ' +
