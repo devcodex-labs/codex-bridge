@@ -2123,6 +2123,28 @@ test('full MCP discovery retains tools and advertises the current progress and a
   }
 });
 
+test('task progress resources keep both addresses across approval and question combinations', async t => {
+  const progressHtml = await readFile(new URL('../src/progress.html', import.meta.url), 'utf8');
+  const handoffs = { discover() {}, read() {}, save() {}, taskProgress() {} };
+  for (const [browserApprovals, supportsUserInput, store, counts] of [
+    [false, true, handoffs, [24, 3, 30]], [true, false, handoffs, [24, 3, 29]],
+    [false, false, handoffs, [21, 1, 25]], [true, true, undefined, [23, 5, 28]]
+  ]) {
+    const server = buildMcp({ browserApprovals, protocol: { supportsUserInput }, userInputCard() {} },
+      undefined, '<title>Approval</title>', progressHtml, () => {}, { deviceId: 'a'.repeat(64) }, '<title>Threads</title>', store);
+    const client = new Client({ name: 'resource-matrix-fixture', version: '1' });
+    const [left, right] = InMemoryTransport.createLinkedPair();
+    await server.connect(right);
+    await client.connect(left);
+    try {
+      const { tools } = await client.listTools();
+      const { resources } = await client.listResources();
+      assert.deepEqual([tools.length, tools.filter(tool => tool._meta?.ui?.visibility?.join() === 'app').length, resources.length], counts);
+      assert.equal(resources.filter(r => r.uri.startsWith('ui://codex-bridge/task-progress-')).length, store ? 2 : 0);
+    } finally { await client.close(); await server.close(); }
+  }
+});
+
 async function reportFixture(t, task, api = protocol, createPageSession, beforeOpen) {
   const deviceId = 'a'.repeat(64);
   const extra = ['item/agentMessage/delta', 'turn/plan/updated'];

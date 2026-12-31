@@ -14212,6 +14212,8 @@ test('F06+ one task view refreshes the same plan across stages, offline recovery
   assert.equal(n('overall').hidden, false);
   assert.match(n('status').textContent, /上次核实的快照/);
   assert.doesNotMatch(n('taskExecutionGroups').textContent, /1 步进行中/);
+  assert.equal(n('overallSteps').children[1].getAttribute('data-step'), 'recorded');
+  assert.match(n('taskExecutionGroups').textContent, /上次观察/);
   host.advanceTime(86_400_000);
   host.setOnline(true);
   assert.equal(host.sent.length, count + 1);
@@ -14306,6 +14308,84 @@ test('F06+ one task view refreshes the same plan across stages, offline recovery
     }
     assert.equal(mounted.nodes.get('overall').hidden, !valid);
   }
+  // A host may keep the same handoff revision while native status changes.
+  const changes = await approvalHost(t, 'https://fixture.invalid', { resourceHtml });
+  changes.receive({ id: changes.sent[0].message.id, result: uiInit });
+  await uiTick();
+  changes.receive({ method: 'ui/notifications/tool-input', params: { arguments: scope } });
+  changes.receive({ method: 'ui/notifications/tool-result', params: { structuredContent: snapshot(5, 0, 'pending') } });
+  const c = id => changes.nodes.get(id);
+  const reply = result => changes.receive({ id: changes.sent.at(-1).message.id, result: { structuredContent: result } });
+  const stageStatus = (status, count = 2) => {
+    const result = snapshot(5, 0, 'pending');
+    result.report.steps[0].status = 'active';
+    result.report.steps[1].status = 'active';
+    if (status) result.execution = { incomplete: false, groups: [{ stageId: 's0', status },
+      ...(count > 1 ? [{ stageId: 's1', status: 'inProgress' }] : [])] };
+    return result;
+  };
+  reply(stageStatus('inProgress'));
+  await uiTick();
+  assert.equal(c('overallSteps').children[0].getAttribute('data-step'), 'inProgress');
+  for (const [status, chinese, english, tone] of [
+    ['waiting', /等待操作/, /Waiting for input/, 'recorded'],
+    ['interrupted', /已中断/, /Interrupted/, 'recorded'],
+    ['failed', /失败/, /Failed/, 'blocked'],
+    ['completed', /执行已结束 · 待验收/, /Turn ended · acceptance pending/, 'recorded'],
+    [undefined, /执行待核实/, /Execution unverified/, 'recorded']
+  ]) {
+    const read = changes.click('refresh');
+    assert.equal(c('overallSteps').children[0].getAttribute('data-step'), 'recorded');
+    reply(stageStatus(status));
+    await read;
+    const row = c('overallSteps').children[0];
+    assert.equal(row.getAttribute('data-step'), tone);
+    assert.match(row.children[2].textContent, chinese);
+    assert.match(c('overallState').textContent, chinese);
+    assert.match(c('overallCount').textContent, /0 \/ 3/);
+    assert.equal(c('overallSteps').children[1].getAttribute('data-step'), status ? 'inProgress' : 'recorded');
+    changes.selectLanguage('en');
+    assert.match(c('overallSteps').children[0].children[2].textContent, english);
+    changes.selectLanguage('zh-CN');
+  }
+  for (const [code, label] of [[-32601, /暂无法调用刷新工具/], [-32602, /拒绝了刷新参数/]]) {
+    const read = changes.click('refresh');
+    changes.receive({ id: changes.sent.at(-1).message.id, error: { code, message: 'Synthetic host error' } });
+    await read;
+    assert.equal(c('refresh').disabled, false);
+    assert.equal(c('overall').hidden, false);
+    assert.equal(c('overallSteps').children[0].getAttribute('data-step'), 'recorded');
+    assert.match(c('status').textContent, label);
+  }
+  const recovered = changes.click('refresh');
+  reply(stageStatus('inProgress'));
+  await recovered;
+  assert.equal(c('overallSteps').children[0].getAttribute('data-step'), 'inProgress');
+  const parallel = snapshot(5, 0, 'pending');
+  parallel.report.steps = Array.from({ length: 8 }, (_, index) => ({ id: 'job-' + index, name: 'Work ' + index, status: 'active' }));
+  parallel.execution = { incomplete: true, groups: parallel.report.steps.map(stage =>
+    ({ stageId: stage.id, status: 'inProgress', stepsUnverified: true })) };
+  const expanded = changes.click('refresh');
+  reply(parallel);
+  await expanded;
+  assert.equal(c('overallSteps').children.length, 8);
+  assert.match(c('taskExecutionGroups').textContent, /Work 7/);
+  assert.match(c('taskExecutionNote').textContent, /暂不可核实/);
+  const legacy = snapshot(5, 1, 'pending');
+  legacy.report.steps = legacy.report.steps.map(({ name, status }) => ({ name, status }));
+  const historic = changes.click('refresh');
+  reply(legacy);
+  await historic;
+  assert.match(c('overallCount').textContent, /已完成 1 \/ 3/);
+  assert.equal(c('overallSteps').children[0].children[2].textContent, '已完成');
+  const bad = changes.click('refresh');
+  const dangling = stageStatus('inProgress');
+  dangling.execution.groups[0].stageId = 'foreign-stage';
+  reply(dangling);
+  await bad;
+  assert.equal(c('refresh').disabled, true);
+  assert.equal(c('overall').hidden, true);
+  assert.match(c('status').textContent, /无法核实原任务作用域/);
   const transient = await approvalHost(t, 'https://fixture.invalid', { resourceHtml });
   transient.receive({ id: transient.sent[0].message.id, result: uiInit });
   await uiTick();

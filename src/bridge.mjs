@@ -1843,9 +1843,9 @@ export class Bridge {
   }
   // A task card may only pass stored, verified stage scope to this internal
   // display read. It never supplies a report request or exposes a cursor.
-  async taskExecution({ deviceId, epoch, admissionGeneration, cwd, threadId, turnId }) {
+  async taskExecution({ deviceId, epoch, admissionGeneration, cwd, threadId, turnId }, signal) {
     const admission = this.#threads.get(threadId);
-    const current = () => deviceId === this.deviceId && epoch === this.epoch && admission &&
+    const current = () => !signal?.aborted && deviceId === this.deviceId && epoch === this.epoch && admission &&
       this.#threads.get(threadId) === admission && admission.generation === admissionGeneration &&
       this.events.generation(threadId) === admissionGeneration && admission.cwd === cwd &&
       !admission.isolation && !admission.uncertain && !admission.releasing && !admission.releaseUnknown &&

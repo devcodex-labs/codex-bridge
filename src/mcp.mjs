@@ -316,12 +316,27 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
         contents: [{ uri, mimeType: appMimeType, text }]
       }));
     }
-    const readExecution = typeof bridge.taskExecution === 'function' ? run => bridge.taskExecution(run) : undefined;
-    const readTaskProgress = async scope => {
-      if (scope.expectedDeviceId !== deviceRouting.deviceId) return { state: 'blocked' };
+    const readExecution = typeof bridge.taskExecution === 'function' ? (run, signal) => bridge.taskExecution(run, signal) : undefined;
+    const readTaskProgress = async (scope, displayLanguage) => {
+      const presentation = displayLanguage ? { displayLanguage } : {};
+      if (scope.expectedDeviceId !== deviceRouting.deviceId) return { state: 'blocked', ...presentation };
       const { expectedDeviceId, ...plan } = scope;
       const result = await taskHandoffs.taskProgress({ ...plan, deviceId: expectedDeviceId }, readExecution);
-      return { ...result, scope };
+      const view = { ...result, scope, ...presentation };
+      const fits = () => Buffer.byteLength(JSON.stringify(view)) <= progressPanelBytes;
+      if (!fits() && view.execution) {
+        // Keep each observed Turn status before spending the remaining byte
+        // budget on step lists. Neither the plan nor its receipts are altered.
+        const full = view.execution.groups;
+        const groups = full.map(({ stageId, status }) => ({ stageId, status, stepsUnverified: true }));
+        view.execution = { groups, incomplete: true };
+        for (const [i, group] of full.entries()) {
+          const summary = groups[i];
+          groups[i] = group;
+          if (!fits()) groups[i] = summary;
+        }
+      }
+      return fits() ? view : { state: 'unavailable', scope, ...presentation };
     };
     const inputSchema = taskProgressInput;
     const annotations = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
@@ -332,8 +347,8 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
         'User language selection takes priority. Use text if the host cannot render the card. ' + cardLanguage,
       inputSchema: inputSchema.extend(cardPresentation), annotations, _meta: { ui: { resourceUri } }
     }, async ({ displayLanguage, ...scope }) => {
-      const result = await readTaskProgress(scope);
-      return { ...envelope({ ...result, ...(displayLanguage && { displayLanguage }) }), ...(result.state !== 'ready' && { isError: true }) };
+      const result = await readTaskProgress(scope, displayLanguage);
+      return { ...envelope(result), ...(result.state !== 'ready' && { isError: true }) };
     });
     mcp.registerTool('codex_task_progress_read', {
       description: 'Read the original task card plan on the same device and primary Thread without opening a card or starting work. ' +

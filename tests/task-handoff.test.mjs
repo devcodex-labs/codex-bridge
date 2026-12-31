@@ -596,6 +596,79 @@ test('F06+ task card keeps one approved plan across binding revisions and never 
   assert.equal(native.mock.callCount(), 0);
 });
 
+test('task card reads later parallel stages and keeps successful results within the deadline and payload budget', { timeout: 10_000 }, async t => {
+  const f = await fixture(t);
+  const threads = [f.task.threadId, ...Array.from({ length: 7 }, () => randomUUID())];
+  const { lastOperation, restore, ...plan } = f.request;
+  plan.requirements = { ...plan.requirements, approvedStages: threads.map((threadId, index) => ({
+    id: 'stage-' + index, name: 'Work ' + index, role: 'author', threadId, dependsOn: [], acceptance: 'Check original evidence'
+  })) };
+  const basis = handoffBasis(plan);
+  const runs = threads.map((threadId, index) => ({ stageId: 'stage-' + index, basis, threadId, turnId: randomUUID(), deviceId,
+    role: 'author', epoch: randomUUID(), admissionGeneration: randomUUID(), acceptanceReceipt: hash(String(index + 1)), status: 'active' }));
+  plan.hostReport = { basis, status: 'pending', steps: [], todo: [], stageRuns: runs,
+    evidence: runs.map(({ role, threadId, turnId }) => ({
+      basis, role, threadId, turnId, scope: 'Original Turn', kind: 'received', referenceDigest: hash('9')
+    })) };
+  assert.equal((await f.registry({ ...f.task, action: 'bind', expectedEpoch: randomUUID(), relatedThreadIds: threads.slice(1) },
+    () => {})).state, 'bound');
+  assert.equal((await f.store.save(plan)).state, 'saved');
+  const { projectId, taskKey, threadId } = f.task;
+  const { revision: planRevision, digest: planDigest } = plan.requirements;
+  const scope = { projectId, taskKey, threadId, planRevision, planDigest };
+  const before = await Promise.all([readFile(f.file), readFile(f.bindings)]);
+  const calls = threads.map(() => ({ entered: Promise.withResolvers(), outcome: Promise.withResolvers() }));
+  let pending = 0, maximum = 0;
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const queried = f.store.taskProgress({ ...scope, deviceId }, async (run, signal) => {
+    const op = calls[runs.findIndex(candidate => candidate.turnId === run.turnId)];
+    maximum = Math.max(maximum, ++pending);
+    op.entered.resolve(signal);
+    try { return await op.outcome.promise; } finally { pending--; }
+  });
+  const signal = await calls[3].entered.promise;
+  const progress = { status: 'inProgress' };
+  calls[1].outcome.reject(new Error('Synthetic native failure'));
+  calls[2].outcome.resolve(progress);
+  calls[3].outcome.resolve(progress);
+  await calls[6].entered.promise;
+  calls[4].outcome.resolve(progress);
+  await calls[7].entered.promise;
+  for (const index of [5, 6, 7]) calls[index].outcome.resolve(progress);
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(5500);
+  const timed = await queried;
+  assert.equal(signal.aborted, true);
+  assert.equal(maximum, 4);
+  assert.deepEqual(timed.execution.groups.map(group => group.stageId), runs.slice(2).map(run => run.stageId));
+  assert.equal(timed.execution.incomplete, true);
+  calls[0].outcome.resolve(progress);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(timed.execution.groups.length, 6);
+  t.mock.timers.reset();
+
+  const longSteps = Array.from({ length: 16 }, () => ({ step: '核'.repeat(180), status: 'inProgress' }));
+  const native = t.mock.fn(async () => ({ source: 'native', steps: longSteps, status: 'inProgress' }));
+  const progressHtml = await readFile(new URL('../src/progress.html', import.meta.url), 'utf8');
+  const server = buildMcp({ taskExecution: native }, undefined, undefined, progressHtml, f.registry, { deviceId }, undefined, f.store);
+  const client = new Client(clientInfo);
+  const [left, right] = InMemoryTransport.createLinkedPair();
+  await server.connect(right);
+  await client.connect(left);
+  t.after(async () => { await client.close(); await server.close(); });
+  for (const name of ['codex_task_progress_read', 'codex_task_progress_card']) {
+    const result = (await client.callTool({ name, arguments: { ...scope, expectedDeviceId: deviceId } })).structuredContent;
+    assert.ok(bytes(result) <= 64 * 1024);
+    assert.equal(result.execution.incomplete, true);
+    assert.deepEqual(result.execution.groups.map(group => group.stageId), runs.map(run => run.stageId));
+    assert.ok(result.execution.groups.some(group => group.stepsUnverified));
+    assert.ok(result.execution.groups.some(group => group.steps?.length === 16));
+    assert.deepEqual(result.report, timed.report);
+  }
+  assert.equal(native.mock.callCount(), 16);
+  assert.deepEqual(await Promise.all([readFile(f.file), readFile(f.bindings)]), before);
+});
+
 async function reportFixture(t) {
   const f = await fixture(t);
   const turnId = randomUUID();

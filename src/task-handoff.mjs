@@ -220,6 +220,30 @@ function forTaskPlan(row, binding, args, observeRun) {
     ...((row.hostReport || row.requirements.approvedStages) && { report }) };
 }
 
+async function readStageExecution(runs, readExecution) {
+  if (!runs.length) return [];
+  const deadline = new AbortController();
+  const results = [];
+  let next = 0, timer;
+  async function worker() {
+    while (next < runs.length && !deadline.signal.aborted) {
+      const i = next++;
+      try {
+        const run = runs[i];
+        const view = await readExecution(run, deadline.signal);
+        if (view && !deadline.signal.aborted) results[i] = { ...view, stageId: run.stageId };
+      } catch { /* Keep verified results from other Turns. */ }
+    }
+  }
+  try {
+    await Promise.race([
+      new Promise(resolve => { timer = setTimeout(() => { deadline.abort(); resolve(); }, 5500); }),
+      Promise.all(Array.from({ length: Math.min(4, runs.length) }, worker))
+    ]);
+    return results.filter(Boolean);
+  } finally { clearTimeout(timer); }
+}
+
 // Changing a basis requires an explicit reset. An old report cannot be carried
 // forward by refreshing just the storage revision.
 function transition(old, next) {
@@ -388,30 +412,19 @@ export function createTaskHandoffs({ dataRoot, deviceId, isCurrentDirectory, san
         const plan = forTaskPlan(row, binding, args, (stage, run) => {
           const associated = (run.threadId === binding.threadId && run.turnId === binding.lastTurnId) ||
             row.hostReport.evidence.some(e => e.threadId === run.threadId && e.turnId === run.turnId);
-          if (!associated || runs.length === 4) incomplete = true;
+          if (!associated) incomplete = true;
           else runs.push({ ...run, stageId: stage.id, cwd: binding.cwd });
         });
         if (plan.state !== 'ready' || plan.report?.status === 'completed') return plan;
-        const groups = [];
-        let timer;
-        try {
-          // No cursor or credentials leave this read. Reconcile the storage
-          // snapshot again after the bounded, parallel native reads.
-          const receipts = await Promise.race([
-            Promise.allSettled(runs.map(run => readExecution(run))),
-            new Promise(resolve => { timer = setTimeout(resolve, 5500); })
-          ]);
-          if (!receipts) incomplete = true;
-          for (const [i, result] of (receipts ?? []).entries()) {
-            if (result.status === 'fulfilled' && result.value) groups.push({ stageId: runs[i].stageId, ...result.value });
-            else incomplete = true;
-          }
-        } finally { clearTimeout(timer); }
+        if (!runs.length && !incomplete) return plan;
+        const groups = await readStageExecution(runs, readExecution);
         if (runs.length) {
+          // A read that straddles a binding or handoff update cannot publish
+          // execution from the old association.
           const current = await access(taskProgress, input);
           if (!isDeepStrictEqual(current, plan)) return current;
         }
-        return { ...plan, execution: { groups, incomplete: incomplete || !groups.length } };
+        return { ...plan, execution: { groups, incomplete: incomplete || groups.length < runs.length } };
       }
       if (!authorized(args)) return blocked;
       if (schema === discover) return summaries(args, rows, bindings);
