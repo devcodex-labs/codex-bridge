@@ -9393,18 +9393,18 @@ test('progress reports reject mixed, clipped and non-commentary content as a who
 
 test('P2 executor blocker accepts one safe bounded reason and preserves old checklist semantics', () => {
   const header = 'CB_STEPS_V1\n';
-  const blocker = '[!] Check CI | 工作流程待确认';
+  const blocker = '[!] Check CI | 工作流程待确认；等待复核';
   const snapshot = text => stepSnapshot({ method: 'item/completed', params: {
     item: { type: 'agentMessage', phase: 'commentary', text: header + text }
   } });
   assert.deepEqual(snapshot('[x] Scope\n' + blocker + '\n[>] Active\n[ ] Review\n').reportedSteps, [
     { step: 'Scope', status: 'completed' },
-    { step: 'Check CI', status: 'inProgress', blocked: true, blockerReason: '工作流程待确认' },
+    { step: 'Check CI', status: 'inProgress', blocked: true, blockerReason: '工作流程待确认；等待复核' },
     { step: 'Active', status: 'inProgress' }, { step: 'Review', status: 'pending' }
   ]);
   for (const invalid of [blocker + '\n' + blocker, '[!] Scope', '[!] Scope | ', '[!] Scope |  Extra',
     '[!] Scope | Reason ', '[!] Scope | Reason | Other', '[!] Scope | [REDACTED]', '[!] Scope | <img>',
-    '[!] Scope | Bad\u202e', '[!] Scope | Bad\t', '[!] Scope | Bad\r', '[!] Scope | ' + '证'.repeat(81),
+    '[!] Scope | Bad\u202e', '[!] Scope | Bad\t', '[!] Scope | Bad\r', '[!] Scope | Bad; next', '[!] Scope | ' + '证'.repeat(81),
     '[!] ' + '证'.repeat(181) + ' | Reason', '[>] Scope | Reason']) assert.equal(snapshot(invalid), undefined);
   assert.deepEqual(snapshot(blocker + '\n[ ] Later'.repeat(16)), { reportedStepsOverLimit: true });
 });
@@ -9974,7 +9974,7 @@ test('v18 distinguishes completion without steps from missing step evidence in b
   });
 
   await t.test('executor checklist preserves three stage names through completion', async t => {
-    const names = ['Build & test', '磁盘 I/O 观察', 'R&D 与 C++ 检查 café / Cafe\u0301'];
+    const names = ['Build & test', '磁盘 I/O 观察；核对读写', 'R&D 与 C++ 检查 café / Cafe\u0301'];
     const snapshot = done => stepSnapshot({ method: 'item/completed', params: {
       item: { type: 'agentMessage', phase: 'commentary', text: ['CB_STEPS_V1',
         ...names.map((name, i) => `[${i < done ? 'x' : i === done ? '>' : ' '}] ${name}`)].join('\n') }
@@ -14378,9 +14378,23 @@ test('F06+ one task view refreshes the same plan across stages, offline recovery
   await historic;
   assert.match(c('overallCount').textContent, /已完成 1 \/ 3/);
   assert.equal(c('overallSteps').children[0].children[2].textContent, '已完成');
+  const primary = snapshot(5, 0, 'pending');
+  primary.execution = { incomplete: false, groups: [{ scope: 'task', status: 'inProgress', source: 'executor',
+    steps: [{ step: 'P01 核实版本；明确基线。', status: 'completed' }, { step: 'P02 检查文档；记录差异。', status: 'inProgress' }] }] };
+  const primaryRead = changes.click('refresh');
+  reply(primary);
+  await primaryRead;
+  assert.match(c('taskExecutionGroups').textContent, /主线程.*P01 核实版本；明确基线。.*P02 检查文档；记录差异。/);
+  assert.match(c('overallState').textContent, /执行中/);
+  assert.doesNotMatch(c('overallState').textContent, /等待宿主/);
+  assert.match(c('overallCount').textContent, /阶段验收 0 \/ 3/);
+  assert.ok(c('overallSteps').children.every(row => row.children[2].textContent === '待验收' && row.getAttribute('data-step') === 'pending'));
+  const noWitness = changes.click('refresh');
+  reply({ ...primary, execution: { incomplete: true, groups: [] } });
+  await noWitness;
+  assert.match(c('overallState').textContent, /执行待核实/);
   const bad = changes.click('refresh');
-  const dangling = stageStatus('inProgress');
-  dangling.execution.groups[0].stageId = 'foreign-stage';
+  const dangling = { ...primary, execution: { incomplete: false, groups: [{ scope: 'task', status: 'inProgress', stageId: 's0' }] } };
   reply(dangling);
   await bad;
   assert.equal(c('refresh').disabled, true);

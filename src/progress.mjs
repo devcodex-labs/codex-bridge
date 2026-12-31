@@ -11,8 +11,8 @@ export const progressStepLimit = 16;
 const stepNameLimit = 180;
 const blockerReasonLimit = 80;
 // Keep these display-only checks aligned with executorSteps in progress.html.
-const stepNamePattern = /^(?!.*\p{Default_Ignorable_Code_Point})[\p{L}\p{N}][\p{L}\p{M}\p{N} ._(),，。、“”（）\/&+·'’-]*$/u;
-const blockerReasonPattern = /^[\p{L}\p{N}][\p{L}\p{N} ._(),，。、“”（）-]*$/u;
+const stepNamePattern = /^(?!.*\p{Default_Ignorable_Code_Point})[\p{L}\p{N}][\p{L}\p{M}\p{N} ._(),，。；、“”（）\/&+·'’-]*$/u;
+const blockerReasonPattern = /^[\p{L}\p{N}][\p{L}\p{N} ._(),，。；、“”（）-]*$/u;
 const safeStepText = (text, limit, pattern) => text.length <= limit && !text.endsWith(' ') && pattern.test(text);
 const activeItemLimit = 8;
 const own = (value, key) => Object.hasOwn(value, key);

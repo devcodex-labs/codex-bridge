@@ -1841,15 +1841,25 @@ export class Bridge {
           (arm && !args.recover && r.state === 'eligible'))) t.report = undefined;
     }
   }
-  // A task card may only pass stored, verified stage scope to this internal
-  // display read. It never supplies a report request or exposes a cursor.
-  async taskExecution({ deviceId, epoch, admissionGeneration, cwd, threadId, turnId }, signal) {
+  // This display read never supplies a report request or exposes a cursor.
+  async taskExecution({ deviceId, epoch, admissionGeneration, cwd, threadId, turnId, taskPrimary }, signal) {
     const admission = this.#threads.get(threadId);
+    const witness = taskPrimary ? admission?.resultTurn : undefined;
+    if (taskPrimary) {
+      // Only an accepted start in this admission creates resultTurn.
+      // A history read, an observed active Turn or a new admission cannot.
+      if (!witness || witness.turnId !== turnId) return;
+      epoch = this.epoch;
+      admissionGeneration = admission.generation;
+    }
+    const witnessed = () => admission.resultTurn === witness && !admission.starting && !witness.fault &&
+      (this.#activeTurn(threadId, admission, turnId) || this.#reportTerminal(admission, witness));
     const current = () => !signal?.aborted && deviceId === this.deviceId && epoch === this.epoch && admission &&
       this.#threads.get(threadId) === admission && admission.generation === admissionGeneration &&
       this.events.generation(threadId) === admissionGeneration && admission.cwd === cwd &&
       !admission.isolation && !admission.uncertain && !admission.releasing && !admission.releaseUnknown &&
-      !this.#accountScopeChanged && !this.#accountRouting && this.boundary.isCurrentDirectory(cwd);
+      !this.#accountScopeChanged && !this.#accountRouting && this.boundary.isCurrentDirectory(cwd) &&
+      (!taskPrimary || witnessed());
     if (!current()) return;
     const scope = { epoch, threadId, turnId, expectedAdmissionGeneration: admissionGeneration };
     const until = performance.now() + 4500;
@@ -1864,7 +1874,7 @@ export class Bridge {
     if (view?.state !== 'ready' || view.terminalUnconfirmed || view.notices?.some(code =>
       ['eventMore', 'threadFault', 'conflictingStatus'].includes(code))) return;
     const running = view.status === 'inProgress' && view.activeTurnVerified && this.#activeTurn(threadId, admission, turnId);
-    if (!running && !reportTerminals.has(view.status)) return;
+    if (!running && (!reportTerminals.has(view.status) || (taskPrimary && witness.terminal !== view.status))) return;
     const stale = view.planStale || view.planPartial || view.planTruncated || view.reportedStepsOverLimit;
     const steps = !stale && (view.plan ?? view.reportedSteps);
     return { status: running && (view.waiting || view.waitingResponding || view.pendingApprovals > 0) ? 'waiting' : view.status,

@@ -328,7 +328,9 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
         // Keep each observed Turn status before spending the remaining byte
         // budget on step lists. Neither the plan nor its receipts are altered.
         const full = view.execution.groups;
-        const groups = full.map(({ stageId, status }) => ({ stageId, status, stepsUnverified: true }));
+        const groups = full.map(({ stageId, scope, status }) => ({
+          ...(scope === 'task' ? { scope } : { stageId }), status, stepsUnverified: true
+        }));
         view.execution = { groups, incomplete: true };
         for (const [i, group] of full.entries()) {
           const summary = groups[i];

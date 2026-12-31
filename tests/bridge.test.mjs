@@ -1080,7 +1080,7 @@ async function fixture(t, { sandbox, approvalPolicy, approvalsReviewer, networkA
 
 const progressPosition = ({ cursor, continuation }) => ({ cursor, continuation });
 
-async function trackedProgressFixture(t) {
+async function trackedProgressFixture(t, { primary = false, lastTurn = 0 } = {}) {
   const deviceId = 'b'.repeat(64), epoch = randomUUID();
   const nativeProtocol = { ...protocol, events: [...protocol.events, 'turn/plan/updated'],
     notification: method => method === 'turn/plan/updated' || protocol.notification(method) };
@@ -1102,12 +1102,21 @@ async function trackedProgressFixture(t) {
     { id: 'review', name: 'Review independently', role: 'reviewer', threadId: threads[1], dependsOn: [], acceptance: 'Review evidence' },
     { id: 'verify', name: 'Verify candidate', role: 'verifier', dependsOn: ['build', 'review'], acceptance: 'Run checks' }
   ];
+  if (primary) {
+    approvedStages[1] = { id: 'review', name: 'Review independently', role: 'reviewer', dependsOn: ['build'], acceptance: 'Review evidence' };
+    approvedStages.push({ id: 'report', name: 'Report evidence', role: 'host', dependsOn: ['verify'], acceptance: 'Keep results' });
+  }
   const hash = c => c.repeat(64);
   const plan = { ...task, deviceId, expectedRevision: 0, bindingRevision: 1,
     requirements: { revision: 1, digest: hash('d'), goal: 'Deliver reviewed work', limits: 'Fixture only', stop: 'After checks', approvedStages },
     candidate: { revision: 1, commit: 'a'.repeat(40), tree: 'b'.repeat(40), diffDigest: hash('a'), untrackedDigest: hash('c') } };
   assert.equal((await registry({ ...task, action: 'bind', expectedEpoch: epoch, relatedThreadIds: threads.slice(1, 2) },
     scope => bridge.assertTaskRegistryAdmission(scope))).state, 'bound');
+  if (primary) {
+    assert.equal((await registry({ ...task, action: 'update', expectedRevision: 1, status: 'active',
+      ...(lastTurn !== null && { lastTurnId: turns[lastTurn].card.scope.turnId }) })).state, 'updated');
+    plan.bindingRevision = 2;
+  }
   const basis = handoffBasis(plan);
   const runs = turns.map(({ card: { scope } }, i) => ({ stageId: approvedStages[i].id, role: approvedStages[i].role,
     basis, deviceId, epoch, admissionGeneration: scope.expectedAdmissionGeneration, threadId: threads[i], turnId: scope.turnId,
@@ -1115,6 +1124,8 @@ async function trackedProgressFixture(t) {
   plan.hostReport = { basis, status: 'pending', steps: [], todo: [], stageRuns: runs.slice(0, 2),
     evidence: runs.slice(0, 2).map(({ role, threadId, turnId }) =>
       ({ basis, role, scope: 'Original native scope', threadId, turnId, kind: 'received', referenceDigest: hash('4') })) };
+  if (primary) plan.hostReport = { basis, status: 'pending', todo: [], evidence: [], steps: approvedStages.map((stage, i) =>
+    ({ name: stage.name, status: ['done', 'active', 'pending', 'pending'][i] })) };
   assert.equal((await store.save(plan)).state, 'saved');
   const scope = { projectId: task.projectId, taskKey: task.taskKey, threadId: task.threadId, expectedDeviceId: deviceId,
     planRevision: plan.requirements.revision, planDigest: plan.requirements.digest };
@@ -1131,8 +1142,99 @@ async function trackedProgressFixture(t) {
   const fileRoot = join(dataRoot, 'task-registry');
   const persisted = async () => Promise.all(['bindings.json', 'handoffs.json'].map(name => readFile(join(fileRoot, name), 'utf8')));
   const nextTurn = threadId => call('turn/start', { threadId, input: turnInput });
-  return { bridge, connection, a, b, runs, plan, scope, client, store, event, report, persisted, nextTurn };
+  return { bridge, connection, a, b, runs, plan, scope, client, store, event, report, persisted, nextTurn, task, registry };
 }
+
+const primaryChecklist = 'CB_STEPS_V1\n[x] P01 核实 Git 分支、Commit SHA、版本号及工作区状态；明确实际核查基线。\n' +
+  '[>] P02 对照中英文安装文档、安装命令、环境依赖、启动方式及版本说明；记录实际差异、遗漏及错误。\n' +
+  '[ ] P03 结合当前源码和配置进行最终复核；确认问题依据、文件位置及未验证事项。\n' +
+  '[ ] P04 汇总结论并保留任务记录；计划、任务编号、执行结果及验收记录可跨会话追踪。';
+
+test('overall task progress observes the exact accepted primary Turn without stage runs', async t => {
+  const f = await trackedProgressFixture(t, { primary: true });
+  const read = async () => (await f.client.callTool({ name: 'codex_task_progress_read', arguments: f.scope })).structuredContent;
+  const before = await f.persisted();
+  const nativeCalls = f.connection.history.length;
+  f.report(0, primaryChecklist);
+  const active = await read();
+  assert.deepEqual(active.report.steps.map(s => s.status), Array(4).fill('pending'));
+  const group = active.execution.groups[0];
+  assert.equal(group.scope, 'task');
+  assert.equal(group.stageId, undefined);
+  assert.equal(group.status, 'inProgress');
+  assert.equal(group.source, 'executor');
+  assert.deepEqual(group.steps.map(s => s.step), primaryChecklist.split('\n').slice(1).map(line => line.slice(4)));
+  assert.equal(active.execution.incomplete, false);
+  f.connection.complete(f.runs[0].threadId, f.runs[0].turnId, 'completed');
+  const ended = await read();
+  assert.equal(ended.execution.groups[0].status, 'completed');
+  assert.deepEqual(ended.report, active.report);
+  assert.equal(ended.finalReport, undefined);
+  assert.deepEqual(await f.persisted(), before);
+  assert.ok(f.connection.history.slice(nativeCalls).every(r => ['thread/turns/list', 'thread/items/list', 'thread/read'].includes(r.method)));
+  assert.equal(f.connection.sent.length, 0);
+});
+
+test('overall task progress rejects missing, wrong and superseded primary Turn witnesses', async t => {
+  const read = async f => (await f.client.callTool({ name: 'codex_task_progress_read', arguments: f.scope })).structuredContent;
+  const unseen = { groups: [], incomplete: true };
+  for (const lastTurn of [null, 1]) {
+    const f = await trackedProgressFixture(t, { primary: true, lastTurn });
+    f.report(0, primaryChecklist);
+    assert.deepEqual((await read(f)).execution, unseen);
+  }
+  const f = await trackedProgressFixture(t, { primary: true });
+  f.report(0, primaryChecklist);
+  f.connection.complete(f.runs[0].threadId, f.runs[0].turnId, 'interrupted');
+  const ended = await read(f);
+  assert.equal(ended.execution.groups[0].status, 'interrupted');
+  f.bridge.events.release(f.runs[0].threadId);
+  f.bridge.events.admit(f.runs[0].threadId, { retainEarly: false });
+  assert.deepEqual((await read(f)).execution, unseen);
+});
+
+test('overall task progress fences a concurrent binding change and never replaces invalid stage runs', async t => {
+  const f = await trackedProgressFixture(t, { primary: true });
+  const read = async () => (await f.client.callTool({ name: 'codex_task_progress_read', arguments: f.scope })).structuredContent;
+  const invalid = { ...f.plan.hostReport, stageRuns: [{ ...f.runs[0], stageId: 'unapproved' }] };
+  assert.equal((await f.store.save({ ...f.plan, expectedRevision: 1, hostReport: invalid })).state, 'saved');
+  assert.equal((await read()).execution, undefined);
+  assert.equal((await f.store.save({ ...f.plan, expectedRevision: 2, hostReport: { ...f.plan.hostReport, stageRuns: [] } })).state, 'saved');
+  f.report(0, primaryChecklist);
+  assert.equal((await read()).execution.groups[0].scope, 'task');
+  const reached = Promise.withResolvers(), resume = Promise.withResolvers();
+  const original = f.bridge.progress.bind(f.bridge);
+  t.mock.method(f.bridge, 'progress', async (...args) => {
+    reached.resolve();
+    await resume.promise;
+    return original(...args);
+  });
+  const pending = read();
+  await reached.promise;
+  assert.equal((await f.registry({ ...f.task, action: 'update', expectedRevision: 2, lastTurnId: f.runs[1].turnId })).state, 'updated');
+  resume.resolve();
+  assert.equal((await pending).state, 'waitingForReport');
+});
+
+test('overall task progress withholds a primary observation if the registry links the Turn to another task during the read', async t => {
+  const f = await trackedProgressFixture(t, { primary: true });
+  const read = async () => (await f.client.callTool({ name: 'codex_task_progress_read', arguments: f.scope })).structuredContent;
+  const reached = Promise.withResolvers(), resume = Promise.withResolvers();
+  const original = f.bridge.progress.bind(f.bridge);
+  t.mock.method(f.bridge, 'progress', async (...args) => {
+    reached.resolve();
+    await resume.promise;
+    return original(...args);
+  });
+  const pending = read();
+  await reached.promise;
+  assert.equal((await f.registry({ ...f.task, taskKey: 'other', action: 'bind', expectedEpoch: f.runs[0].epoch,
+    lastTurnId: f.runs[0].turnId }, scope => f.bridge.assertTaskRegistryAdmission(scope))).state, 'bound');
+  resume.resolve();
+  const result = await pending;
+  assert.deepEqual(result.execution, { groups: [], incomplete: true });
+  assert.deepEqual((await read()).execution, result.execution);
+});
 
 test('overall task progress projects scoped parallel Turns without changing stage receipts', async t => {
   const f = await trackedProgressFixture(t);
