@@ -306,12 +306,13 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
     }, handoff(true));
   }
   if (hasTaskProgress) {
-    const resourceUri = 'ui://codex-bridge/task-progress-v2.html';
+    const resourceUri = 'ui://codex-bridge/task-progress-v3.html';
     const text = progressHtml.replace(taskProgressMarker, 'const taskProgressMode = true;')
-      .replace('const progressVersion = 16;', 'const progressVersion = 18;')
+      .replace('const progressVersion = 16;', 'const progressVersion = 19;')
       .replace('const namedProgress = false;', 'const namedProgress = true;')
       .replace('<ul id="overallGroups"></ul>', '<details id="taskEvidence" hidden><summary id="taskEvidenceLabel"></summary><ul id="overallGroups"></ul></details>');
-    for (const [version, uri] of [[2, resourceUri], [1, 'ui://codex-bridge/task-progress-v1.html']]) {
+    for (const [version, uri] of [[3, resourceUri], [2, 'ui://codex-bridge/task-progress-v2.html'],
+      [1, 'ui://codex-bridge/task-progress-v1.html']]) {
       mcp.registerResource('codex-task-progress-v' + version, uri, { mimeType: appMimeType }, async () => ({
         contents: [{ uri, mimeType: appMimeType, text }]
       }));

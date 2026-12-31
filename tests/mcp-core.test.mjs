@@ -14149,7 +14149,7 @@ test('F06+ one task view refreshes the same plan across stages, offline recovery
   await server.connect(right);
   await client.connect(left);
   t.after(async () => { await client.close(); await server.close(); });
-  const { contents: [{ text: resourceHtml }] } = await client.readResource({ uri: 'ui://codex-bridge/task-progress-v2.html' });
+  const { contents: [{ text: resourceHtml }] } = await client.readResource({ uri: 'ui://codex-bridge/task-progress-v3.html' });
   const host = await approvalHost(t, 'https://fixture.invalid', { resourceHtml });
   const scope = { expectedDeviceId: deviceId, projectId: 'fixture', taskKey: 'plan', threadId: '019b0000-0000-7000-a000-000000000001',
     planRevision: 1, planDigest: 'b'.repeat(64) };

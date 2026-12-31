@@ -486,10 +486,14 @@ test('F06+ task card keeps one approved plan across binding revisions and never 
   assert.equal((await read({ ...scope, planDigest: hash('b') })).state, 'planChanged');
   const card = (await client.listTools()).tools.find(item => item.name === 'codex_task_progress_card');
   const uri = card._meta.ui.resourceUri;
-  assert.equal(uri, 'ui://codex-bridge/task-progress-v2.html');
-  assert.match((await client.readResource({ uri })).contents[0].text, /const taskProgressMode = true/);
-  assert.equal((await client.readResource({ uri: 'ui://codex-bridge/task-progress-v1.html' })).contents[0].text,
-    (await client.readResource({ uri })).contents[0].text);
+  assert.equal(uri, 'ui://codex-bridge/task-progress-v3.html');
+  const taskHtml = (await client.readResource({ uri })).contents[0].text;
+  assert.match(taskHtml, /const taskProgressMode = true/);
+  assert.match(taskHtml, /const progressVersion = 19;/);
+  assert.match(taskHtml, /部分执行进度暂不可核实/);
+  for (const version of [1, 2]) {
+    assert.equal((await client.readResource({ uri: 'ui://codex-bridge/task-progress-v' + version + '.html' })).contents[0].text, taskHtml);
+  }
   assert.equal((await client.callTool({ name: 'codex_task_progress_read', arguments: { ...scope, displayLanguage: 'en' } })).isError, true);
 
   await f.registry({ ...f.task, action: 'update', expectedRevision: 1, lastTurnId: turns[0] });

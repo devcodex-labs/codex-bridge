@@ -220,9 +220,11 @@ function forTaskPlan(row, binding, args, observeRun) {
     ...((row.hostReport || row.requirements.approvedStages) && { report }) };
 }
 
-function unambiguousPrimaryTurn(binding, bindings) {
-  return binding.lastTurnId && !bindings.some(other => other !== binding && other.deviceId === binding.deviceId &&
-    other.threadId === binding.threadId && other.lastTurnId === binding.lastTurnId && other.status !== 'archived');
+function unambiguousPrimaryTurn(binding, bindings, rows, turnId) {
+  return turnId && !bindings.some(other => other !== binding && other.deviceId === binding.deviceId &&
+    other.status !== 'archived' && (other.threadId === binding.threadId || other.relatedThreadIds.includes(binding.threadId)) &&
+    (other.lastTurnId === turnId || rows.some(row => sameTask(row, other) && row.bindingRevision === other.revision &&
+      row.hostReport?.stageRuns?.some(run => run.threadId === binding.threadId && run.turnId === turnId))));
 }
 
 async function readStageExecution(runs, readExecution) {
@@ -390,7 +392,7 @@ export function createTaskHandoffs({ dataRoot, deviceId, isCurrentDirectory, san
     return { state: 'ok', items, truncated: false };
   }
 
-  async function access(schema, input, readExecution, primaryTurn) {
+  async function access(schema, input, readExecution, recheck) {
     let release, publishing = false;
     try {
       const parsed = schema.safeParse(input);
@@ -414,35 +416,41 @@ export function createTaskHandoffs({ dataRoot, deviceId, isCurrentDirectory, san
         if (!row || row.bindingRevision !== binding.revision) return { state: 'waitingForReport' };
         if (!readExecution) {
           const plan = forTaskPlan(row, binding, args);
-          return primaryTurn && plan.state === 'ready' &&
-            (primaryTurn !== binding.lastTurnId || !unambiguousPrimaryTurn(binding, bindings))
-            ? { ...plan, execution: { groups: [], incomplete: true } } : plan;
+          if (plan.state === 'ready') recheck?.(binding, bindings, rows);
+          return plan;
         }
         const runs = [];
         let incomplete = false;
+        const cleanReport = row.hostReport?.status === 'pending' && !row.hostReport.waitingFor &&
+          (!row.lastOperation || row.lastOperation.outcome === 'ok');
         const plan = forTaskPlan(row, binding, args, (stage, run) => {
           const associated = (run.threadId === binding.threadId && run.turnId === binding.lastTurnId) ||
             row.hostReport.evidence.some(e => e.threadId === run.threadId && e.turnId === run.turnId);
-          if (!associated) incomplete = true;
-          else runs.push({ ...run, stageId: stage.id, cwd: binding.cwd });
+          const requireStartWitness = !associated && cleanReport && run.threadId === binding.threadId &&
+            !binding.lastTurnId && unambiguousPrimaryTurn(binding, bindings, rows, run.turnId);
+          if (associated || requireStartWitness) {
+            runs.push({ ...run, stageId: stage.id, cwd: binding.cwd, requireStartWitness });
+          } else incomplete = true;
         });
         if (plan.state !== 'ready' || plan.report?.status === 'completed') return plan;
         if (row.requirements.approvedStages && binding.status === 'active' &&
-            row.hostReport?.status === 'pending' && !row.hostReport.waitingFor && !row.hostReport.stageRuns?.length &&
-            (!row.lastOperation || row.lastOperation.outcome === 'ok')) {
+            cleanReport && !row.hostReport.stageRuns?.length) {
           // The registry is authoritative for which Turn to observe. The
           // current native admission must still attest its exact start.
-          if (unambiguousPrimaryTurn(binding, bindings)) runs.push({ taskPrimary: true, deviceId: binding.deviceId,
+          if (unambiguousPrimaryTurn(binding, bindings, rows, binding.lastTurnId)) runs.push({ taskPrimary: true, deviceId: binding.deviceId,
             cwd: binding.cwd, threadId: binding.threadId, turnId: binding.lastTurnId });
           else incomplete = true;
         }
         if (!runs.length && !incomplete) return plan;
-        const groups = await readStageExecution(runs, readExecution);
+        let groups = await readStageExecution(runs, readExecution);
         if (runs.length) {
           // A read that straddles a binding or handoff update cannot publish
           // execution from the old association.
-          const primary = runs[0].taskPrimary ? runs[0].turnId : undefined;
-          const current = await access(taskProgress, input, undefined, primary);
+          const current = await access(taskProgress, input, undefined, (latest, latestBindings, latestRows) => {
+            const rejected = runs.filter(run => (run.taskPrimary || run.requireStartWitness) &&
+              !unambiguousPrimaryTurn(latest, latestBindings, latestRows, run.turnId));
+            groups = groups.filter(group => !rejected.some(run => group.stageId === run.stageId));
+          });
           if (!isDeepStrictEqual(current, plan)) return current;
         }
         return { ...plan, execution: { groups, incomplete: incomplete || groups.length < runs.length } };

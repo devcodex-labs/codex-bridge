@@ -1080,7 +1080,7 @@ async function fixture(t, { sandbox, approvalPolicy, approvalsReviewer, networkA
 
 const progressPosition = ({ cursor, continuation }) => ({ cursor, continuation });
 
-async function trackedProgressFixture(t, { primary = false, lastTurn = 0 } = {}) {
+async function trackedProgressFixture(t, { primary = false, serial = false, lastTurn = 0 } = {}) {
   const deviceId = 'b'.repeat(64), epoch = randomUUID();
   const nativeProtocol = { ...protocol, events: [...protocol.events, 'turn/plan/updated'],
     notification: method => method === 'turn/plan/updated' || protocol.notification(method) };
@@ -1105,6 +1105,10 @@ async function trackedProgressFixture(t, { primary = false, lastTurn = 0 } = {})
   if (primary) {
     approvedStages[1] = { id: 'review', name: 'Review independently', role: 'reviewer', dependsOn: ['build'], acceptance: 'Review evidence' };
     approvedStages.push({ id: 'report', name: 'Report evidence', role: 'host', dependsOn: ['verify'], acceptance: 'Keep results' });
+  }
+  if (serial) {
+    approvedStages[1] = { id: 'review', name: 'Review manifest', role: 'author', threadId: threads[0],
+      dependsOn: ['build'], acceptance: 'Check version evidence' };
   }
   const hash = c => c.repeat(64);
   const plan = { ...task, deviceId, expectedRevision: 0, bindingRevision: 1,
@@ -1234,6 +1238,31 @@ test('overall task progress withholds a primary observation if the registry link
   const result = await pending;
   assert.deepEqual(result.execution, { groups: [], incomplete: true });
   assert.deepEqual((await read()).execution, result.execution);
+});
+
+test('overall task progress observes an accepted primary stage after an independently accepted prerequisite', async t => {
+  const f = await trackedProgressFixture(t, { serial: true });
+  const first = f.runs[0];
+  f.connection.complete(first.threadId, first.turnId, 'completed');
+  const { card } = await f.nextTurn(first.threadId);
+  const next = { ...first, stageId: 'review', turnId: card.scope.turnId, acceptanceReceipt: '9'.repeat(64) };
+  const done = { ...first, status: 'done', resultStatus: 'completed', resultReceipt: '6'.repeat(64), reviewReceipt: '7'.repeat(64) };
+  const save = (expectedRevision, stage = next) => f.store.save({ ...f.plan, expectedRevision,
+    hostReport: { ...f.plan.hostReport, stageRuns: [done, stage], evidence: [f.plan.hostReport.evidence[0]] } });
+  assert.equal((await save(1)).state, 'saved');
+  f.event(0, 'turn/plan/updated', { turnId: next.turnId, plan: [{ step: 'Check package version', status: 'inProgress' }] });
+  const read = async () => (await f.client.callTool({ name: 'codex_task_progress_read', arguments: f.scope })).structuredContent;
+  const tracked = await read();
+  assert.deepEqual(tracked.report.steps.map(step => step.status), ['done', 'active', 'pending']);
+  assert.deepEqual(tracked.execution, { incomplete: false, groups: [{ stageId: 'review', status: 'inProgress', source: 'native',
+    steps: [{ step: 'Check package version', status: 'inProgress' }] }] });
+  f.connection.complete(next.threadId, next.turnId, 'completed');
+  assert.equal((await read()).execution.groups[0].status, 'completed');
+  assert.deepEqual((await read()).report, tracked.report);
+  for (const [i, patch] of [{ epoch: randomUUID() }, { admissionGeneration: randomUUID() }, { turnId: randomUUID() }].entries()) {
+    assert.equal((await save(i + 2, { ...next, ...patch })).state, 'saved');
+    assert.deepEqual((await read()).execution, { groups: [], incomplete: true });
+  }
 });
 
 test('overall task progress projects scoped parallel Turns without changing stage receipts', async t => {
@@ -2213,7 +2242,8 @@ test('full MCP discovery retains tools and advertises the current progress and a
     ['approval-v4', 'approval-v5', 'approval-v6', 'approval-v7', 'approval-v8', 'progress', 'progress-v2', 'progress-v3', 'progress-v4',
       'progress-v5', 'progress-v6', 'progress-v7', 'progress-v8', 'progress-v9', 'progress-v10', 'progress-v11', 'progress-v12',
       'progress-v13', 'progress-v14', 'progress-v15', 'progress-v16', 'progress-v17', 'progress-v18', 'progress-v19',
-      'thread-admissions', 'thread-admissions-v2', 'thread-admissions-v3', 'thread-admissions-v4', 'task-progress-v1', 'task-progress-v2']
+      'thread-admissions', 'thread-admissions-v2', 'thread-admissions-v3', 'thread-admissions-v4',
+      'task-progress-v1', 'task-progress-v2', 'task-progress-v3']
       .map(name => 'ui://codex-bridge/' + name + '.html').sort());
   const appOnly = tools.filter(tool => tool._meta?.ui?.visibility?.join() === 'app');
   assert.deepEqual(appOnly.map(tool => tool.name).sort(), [
@@ -2229,8 +2259,8 @@ test('task progress resources keep both addresses across approval and question c
   const progressHtml = await readFile(new URL('../src/progress.html', import.meta.url), 'utf8');
   const handoffs = { discover() {}, read() {}, save() {}, taskProgress() {} };
   for (const [browserApprovals, supportsUserInput, store, counts] of [
-    [false, true, handoffs, [24, 3, 30]], [true, false, handoffs, [24, 3, 29]],
-    [false, false, handoffs, [21, 1, 25]], [true, true, undefined, [23, 5, 28]]
+    [false, true, handoffs, [24, 3, 31]], [true, false, handoffs, [24, 3, 30]],
+    [false, false, handoffs, [21, 1, 26]], [true, true, undefined, [23, 5, 28]]
   ]) {
     const server = buildMcp({ browserApprovals, protocol: { supportsUserInput }, userInputCard() {} },
       undefined, '<title>Approval</title>', progressHtml, () => {}, { deviceId: 'a'.repeat(64) }, '<title>Threads</title>', store);
@@ -2242,7 +2272,7 @@ test('task progress resources keep both addresses across approval and question c
       const { tools } = await client.listTools();
       const { resources } = await client.listResources();
       assert.deepEqual([tools.length, tools.filter(tool => tool._meta?.ui?.visibility?.join() === 'app').length, resources.length], counts);
-      assert.equal(resources.filter(r => r.uri.startsWith('ui://codex-bridge/task-progress-')).length, store ? 2 : 0);
+      assert.equal(resources.filter(r => r.uri.startsWith('ui://codex-bridge/task-progress-')).length, store ? 3 : 0);
     } finally { await client.close(); await server.close(); }
   }
 });

@@ -1842,13 +1842,13 @@ export class Bridge {
     }
   }
   // This display read never supplies a report request or exposes a cursor.
-  async taskExecution({ deviceId, epoch, admissionGeneration, cwd, threadId, turnId, taskPrimary }, signal) {
+  async taskExecution({ deviceId, epoch, admissionGeneration, cwd, threadId, turnId, taskPrimary, requireStartWitness }, signal) {
     const admission = this.#threads.get(threadId);
-    const witness = taskPrimary ? admission?.resultTurn : undefined;
+    const needsWitness = taskPrimary || requireStartWitness;
+    const witness = needsWitness ? admission?.resultTurn : undefined;
+    // Only an accepted start in this admission creates resultTurn.
+    if (needsWitness && (!witness || witness.turnId !== turnId)) return;
     if (taskPrimary) {
-      // Only an accepted start in this admission creates resultTurn.
-      // A history read, an observed active Turn or a new admission cannot.
-      if (!witness || witness.turnId !== turnId) return;
       epoch = this.epoch;
       admissionGeneration = admission.generation;
     }
@@ -1859,7 +1859,7 @@ export class Bridge {
       this.events.generation(threadId) === admissionGeneration && admission.cwd === cwd &&
       !admission.isolation && !admission.uncertain && !admission.releasing && !admission.releaseUnknown &&
       !this.#accountScopeChanged && !this.#accountRouting && this.boundary.isCurrentDirectory(cwd) &&
-      (!taskPrimary || witnessed());
+      (!needsWitness || witnessed());
     if (!current()) return;
     const scope = { epoch, threadId, turnId, expectedAdmissionGeneration: admissionGeneration };
     const until = performance.now() + 4500;
@@ -1874,7 +1874,7 @@ export class Bridge {
     if (view?.state !== 'ready' || view.terminalUnconfirmed || view.notices?.some(code =>
       ['eventMore', 'threadFault', 'conflictingStatus'].includes(code))) return;
     const running = view.status === 'inProgress' && view.activeTurnVerified && this.#activeTurn(threadId, admission, turnId);
-    if (!running && (!reportTerminals.has(view.status) || (taskPrimary && witness.terminal !== view.status))) return;
+    if (!running && (!reportTerminals.has(view.status) || (needsWitness && witness.terminal !== view.status))) return;
     const stale = view.planStale || view.planPartial || view.planTruncated || view.reportedStepsOverLimit;
     const steps = !stale && (view.plan ?? view.reportedSteps);
     return { status: running && (view.waiting || view.waitingResponding || view.pendingApprovals > 0) ? 'waiting' : view.status,
