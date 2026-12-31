@@ -14149,7 +14149,7 @@ test('F06+ one task view refreshes the same plan across stages, offline recovery
   await server.connect(right);
   await client.connect(left);
   t.after(async () => { await client.close(); await server.close(); });
-  const { contents: [{ text: resourceHtml }] } = await client.readResource({ uri: 'ui://codex-bridge/task-progress-v3.html' });
+  const { contents: [{ text: resourceHtml }] } = await client.readResource({ uri: 'ui://codex-bridge/task-progress-v4.html' });
   const host = await approvalHost(t, 'https://fixture.invalid', { resourceHtml });
   const scope = { expectedDeviceId: deviceId, projectId: 'fixture', taskKey: 'plan', threadId: '019b0000-0000-7000-a000-000000000001',
     planRevision: 1, planDigest: 'b'.repeat(64) };
@@ -14179,7 +14179,8 @@ test('F06+ one task view refreshes the same plan across stages, offline recovery
   await uiTick();
   assert.equal(n('overall').hidden, false);
   assert.match(n('status').textContent, /Plan revision 1 · Candidate revision 1 · Last checked/);
-  assert.match(n('overallState').textContent, /Waiting for the host/);
+  assert.match(n('overallState').textContent, /Execution unverified/);
+  assert.match(n('overallSteps').textContent, /Acceptance not recorded/);
   assert.equal(host.timerCount(30000), 1);
   host.expireTimer(30000);
   const count = host.sent.length;
@@ -14260,9 +14261,19 @@ test('F06+ one task view refreshes the same plan across stages, offline recovery
   host.setFocus(false);
   host.setFocus(true);
   assert.equal(n('overall').hidden, false);
-  deliver(snapshot(10, 2, 'pending'));
+  deliver(snapshot(10, 2, 'pending', { execution: { incomplete: false, groups: [], primary: {
+    scope: 'task', status: 'completed', goal: { status: 'active', unverifiedTurnStart: true },
+    nativeObservation: { status: 'inProgress' }
+  } } }));
   await uiTick();
   assert.match(n('overallCount').textContent, /2 \/ 3/);
+  assert.match(n('overallSteps').children[2].textContent, /待验收/);
+  assert.match(n('taskExecutionGroups').textContent, /主线程.*原生轮次已启动.*关联待核实/);
+  assert.match(n('taskExecutionGroups').textContent, /原生线程显示有一轮正在执行.*任务归属和控制作用域尚未核实/);
+  assert.doesNotMatch(n('overallState').textContent, /等待宿主继续/);
+  host.selectLanguage('en');
+  assert.match(n('taskExecutionGroups').textContent, /Primary Thread.*association with this Goal is unverified/);
+  host.selectLanguage('zh-CN');
   const read = host.click('refresh');
   deliver({ state: 'planChanged', scope });
   await read;

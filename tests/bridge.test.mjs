@@ -1082,8 +1082,9 @@ const progressPosition = ({ cursor, continuation }) => ({ cursor, continuation }
 
 async function trackedProgressFixture(t, { primary = false, serial = false, lastTurn = 0 } = {}) {
   const deviceId = 'b'.repeat(64), epoch = randomUUID();
-  const nativeProtocol = { ...protocol, events: [...protocol.events, 'turn/plan/updated'],
-    notification: method => method === 'turn/plan/updated' || protocol.notification(method) };
+  const taskEvents = ['turn/plan/updated', 'thread/goal/updated', 'thread/goal/cleared'];
+  const nativeProtocol = { ...protocol, events: [...protocol.events, ...taskEvents],
+    notification: method => taskEvents.includes(method) || protocol.notification(method) };
   const { bridge, connection, call, start, a, b } = await fixture(t, { deviceId, epoch, nativeProtocol });
   connection.makeId = () => {
     const hex = Date.now().toString(16).padStart(12, '0') + '7' + randomBytes(10).toString('hex');
@@ -1263,6 +1264,95 @@ test('overall task progress observes an accepted primary stage after an independ
     assert.equal((await save(i + 2, { ...next, ...patch })).state, 'saved');
     assert.deepEqual((await read()).execution, { groups: [], incomplete: true });
   }
+});
+
+test('overall task progress shows an exact primary Turn without treating its dependency as accepted', async t => {
+  const f = await trackedProgressFixture(t, { primary: true, serial: true });
+  const first = f.runs[0];
+  f.connection.complete(first.threadId, first.turnId, 'completed');
+  const { card } = await f.nextTurn(first.threadId);
+  const next = { ...first, stageId: 'review', turnId: card.scope.turnId, acceptanceReceipt: '9'.repeat(64) };
+  const done = { ...first, status: 'done', resultStatus: 'completed', resultReceipt: '6'.repeat(64) };
+  const save = (expectedRevision, stage = next) => f.store.save({ ...f.plan, expectedRevision,
+    hostReport: { ...f.plan.hostReport, stageRuns: [done, stage] } });
+  const read = async () => (await f.client.callTool({ name: 'codex_task_progress_read', arguments: f.scope })).structuredContent;
+  assert.equal((await save(1)).state, 'saved');
+  const before = await f.persisted();
+  const nativeCalls = f.connection.history.length;
+  f.event(0, 'turn/plan/updated', { turnId: next.turnId, plan: [{ step: 'Check package version', status: 'inProgress' }] });
+  const active = await read();
+  assert(active.report.steps.every(stage => stage.status === 'pending'));
+  assert.deepEqual(active.execution, { incomplete: false, groups: [], primary: { scope: 'task', status: 'inProgress', source: 'native',
+    steps: [{ step: 'Check package version', status: 'inProgress' }] } });
+  f.connection.complete(next.threadId, next.turnId, 'completed');
+  const ended = await read();
+  assert.equal(ended.execution.primary.status, 'completed');
+  assert.deepEqual(ended.report, active.report);
+  assert.deepEqual(await f.persisted(), before);
+  assert(f.connection.history.slice(nativeCalls).every(entry => ['thread/turns/list', 'thread/items/list', 'thread/read'].includes(entry.method)));
+  for (const [index, mismatch] of [{ epoch: randomUUID() }, { admissionGeneration: randomUUID() }, { turnId: randomUUID() }].entries()) {
+    assert.equal((await save(index + 2, { ...next, ...mismatch })).state, 'saved');
+    assert.deepEqual((await read()).execution, { groups: [], incomplete: true });
+  }
+});
+
+test('overall task progress preserves the Goal anchor without admitting same-root native Turns', async t => {
+  const f = await trackedProgressFixture(t, { primary: true });
+  const { threadId, epoch, turnId, admissionGeneration } = f.runs[0];
+  const activeGoal = { threadId, status: 'active', createdAt: 1 };
+  const read = async () => (await f.client.callTool({ name: 'codex_task_progress_read', arguments: f.scope })).structuredContent;
+  const before = await f.persisted();
+  f.event(0, 'thread/goal/updated', { goal: activeGoal });
+  f.report(0, 'CB_STEPS_V1\n[x] Original Turn checklist');
+  f.connection.complete(threadId, turnId, 'completed');
+  assert.deepEqual((await read()).execution.groups[0]?.goal, { status: 'active', unverifiedTurnStart: false });
+  const another = randomUUID();
+  f.event(0, 'turn/started', { turnId: another, turn: { id: another, rootTurnId: turnId, status: 'inProgress' } });
+  const thread = f.connection.threads.get(threadId);
+  thread.status = { type: 'active' };
+  thread.turns = [{ id: another, status: 'inProgress', items: [] }];
+  f.event(0, 'item/completed', { turnId: another, item: { id: randomUUID(), type: 'agentMessage', phase: 'commentary',
+    text: 'CB_STEPS_V1\n[>] Unverified step' } });
+  const seen = await read();
+  assert.deepEqual(seen.execution.groups[0], { scope: 'task', status: 'completed', source: 'executor',
+    steps: [{ step: 'Original Turn checklist', status: 'completed' }],
+    goal: { status: 'active', unverifiedTurnStart: true }, nativeObservation: { status: 'inProgress' } });
+  assert(!JSON.stringify(seen.execution).includes(another));
+  assert(!JSON.stringify(seen.execution).includes('Unverified step'));
+  assert(seen.report.steps.every(stage => stage.status === 'pending'));
+  const unknown = await f.bridge.progress({ epoch, threadId, turnId: another, expectedAdmissionGeneration: admissionGeneration });
+  assert.equal(unknown.status, 'unknown');
+  assert.equal(unknown.activeTurnVerified, undefined);
+  assert.deepEqual(unknown.nativeObservation, { status: 'inProgress' });
+  thread.turns = [{ id: randomUUID(), status: 'inProgress', items: [] }];
+  assert.equal((await read()).execution.groups[0]?.nativeObservation, undefined);
+  const previous = await f.bridge.progress({ epoch, threadId, turnId, expectedAdmissionGeneration: admissionGeneration });
+  assert.equal(previous.status, 'completed');
+  assert.equal(previous.goal.unverifiedTurnStart, true);
+  const scope = { epoch, threadId, turnId, expectedAdmissionGeneration: admissionGeneration,
+    expectedDeviceId: f.scope.expectedDeviceId, task: { projectId: f.scope.projectId, taskKey: f.scope.taskKey, bindingRevision: 2 },
+    verifyTaskBinding: true };
+  const singleRead = arguments_ => f.client.callTool({ name: 'codex_progress_read', arguments: arguments_ });
+  const original = (await singleRead(scope)).structuredContent;
+  assert.equal(original.status, 'completed');
+  assert.deepEqual(original.goal, previous.goal);
+  assert.equal(original.activeTurnVerified, undefined);
+  assert.equal(original.resultRequest, 'unavailable');
+  assert.equal((await singleRead({ ...scope, turnId: another })).structuredContent.error.code, 'scopeRejected');
+  const nativeWrites = () => f.connection.history.filter(entry => entry.method.startsWith('turn/')).length;
+  const writes = nativeWrites();
+  for (const target of [turnId, another]) {
+    const result = await f.bridge.call({ method: 'turn/interrupt', expectedEpoch: epoch, requestKey: target,
+      params: { threadId, turnId: target } });
+    assert.equal(result.state, 'error');
+  }
+  assert.equal(nativeWrites(), writes);
+  f.event(0, 'thread/goal/updated', { turnId: another, goal: { ...activeGoal, status: 'complete' } });
+  f.event(0, 'turn/completed', { turnId: another, turn: { id: another, status: 'completed' } });
+  assert.deepEqual((await read()).execution.groups[0]?.goal, { status: 'complete', unverifiedTurnStart: false });
+  f.event(0, 'thread/goal/cleared', {});
+  assert.deepEqual((await read()).execution, { groups: [], incomplete: true });
+  assert.deepEqual(await f.persisted(), before);
 });
 
 test('overall task progress projects scoped parallel Turns without changing stage receipts', async t => {
@@ -2243,7 +2333,7 @@ test('full MCP discovery retains tools and advertises the current progress and a
       'progress-v5', 'progress-v6', 'progress-v7', 'progress-v8', 'progress-v9', 'progress-v10', 'progress-v11', 'progress-v12',
       'progress-v13', 'progress-v14', 'progress-v15', 'progress-v16', 'progress-v17', 'progress-v18', 'progress-v19',
       'thread-admissions', 'thread-admissions-v2', 'thread-admissions-v3', 'thread-admissions-v4',
-      'task-progress-v1', 'task-progress-v2', 'task-progress-v3']
+      'task-progress-v1', 'task-progress-v2', 'task-progress-v3', 'task-progress-v4']
       .map(name => 'ui://codex-bridge/' + name + '.html').sort());
   const appOnly = tools.filter(tool => tool._meta?.ui?.visibility?.join() === 'app');
   assert.deepEqual(appOnly.map(tool => tool.name).sort(), [
@@ -2255,12 +2345,12 @@ test('full MCP discovery retains tools and advertises the current progress and a
   }
 });
 
-test('task progress resources keep both addresses across approval and question combinations', async t => {
+test('task progress resources retain cached addresses across approval and question combinations', async t => {
   const progressHtml = await readFile(new URL('../src/progress.html', import.meta.url), 'utf8');
   const handoffs = { discover() {}, read() {}, save() {}, taskProgress() {} };
   for (const [browserApprovals, supportsUserInput, store, counts] of [
-    [false, true, handoffs, [24, 3, 31]], [true, false, handoffs, [24, 3, 30]],
-    [false, false, handoffs, [21, 1, 26]], [true, true, undefined, [23, 5, 28]]
+    [false, true, handoffs, [24, 3, 32]], [true, false, handoffs, [24, 3, 31]],
+    [false, false, handoffs, [21, 1, 27]], [true, true, undefined, [23, 5, 28]]
   ]) {
     const server = buildMcp({ browserApprovals, protocol: { supportsUserInput }, userInputCard() {} },
       undefined, '<title>Approval</title>', progressHtml, () => {}, { deviceId: 'a'.repeat(64) }, '<title>Threads</title>', store);
@@ -2272,7 +2362,7 @@ test('task progress resources keep both addresses across approval and question c
       const { tools } = await client.listTools();
       const { resources } = await client.listResources();
       assert.deepEqual([tools.length, tools.filter(tool => tool._meta?.ui?.visibility?.join() === 'app').length, resources.length], counts);
-      assert.equal(resources.filter(r => r.uri.startsWith('ui://codex-bridge/task-progress-')).length, store ? 3 : 0);
+      assert.equal(resources.filter(r => r.uri.startsWith('ui://codex-bridge/task-progress-')).length, store ? 4 : 0);
     } finally { await client.close(); await server.close(); }
   }
 });

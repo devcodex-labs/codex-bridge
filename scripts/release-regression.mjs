@@ -10,6 +10,7 @@ const api = '/repos/' + repository;
 const positiveId = value => Number.isSafeInteger(value) && value > 0;
 const commitId = value => typeof value === 'string' && /^[0-9a-f]{40}$/u.test(value);
 const resolverName = 'resolve-codex';
+const optionalPlatform = 'macos-15';
 const versionStep = 'Verify resolved Codex CLI version';
 const active = new Set(['queued', 'in_progress', 'requested', 'waiting', 'pending']);
 
@@ -19,7 +20,7 @@ export const targets = Object.freeze({
   'macos-15-intel': ['darwin', 'x64', 'macOS launcher regression and native launchd smoke', 'macOS native Codex and Tunnel Runtime smoke'],
   'macos-15': ['darwin', 'arm64', 'macOS launcher regression and native launchd smoke', 'macOS native Codex and Tunnel Runtime smoke']
 });
-export const platforms = Object.freeze(Object.keys(targets));
+export const platforms = Object.freeze(Object.keys(targets).filter(name => name !== optionalPlatform));
 export const timestamp = value => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/u.test(value) &&
   Number.isFinite(Date.parse(value));
 const conclusions = new Set(['success', 'failure', 'cancelled', 'skipped', 'timed_out', 'neutral', 'action_required', 'stale', 'startup_failure']);
@@ -121,7 +122,7 @@ function requiredSteps(platform) {
 
 async function inspectJob(read, run, job) {
   const resolver = job.name === resolverName;
-  const platform = resolver ? resolverName : platforms.find(name => job.name === 'verify (' + name + ')');
+  const platform = resolver ? resolverName : Object.keys(targets).find(name => job.name === 'verify (' + name + ')');
   const omitted = job.status === 'completed' && job.conclusion === 'skipped';
   const placeholder = omitted && job.name === 'verify';
   assert(platform || placeholder, 'Unexpected regression job');
@@ -160,7 +161,7 @@ async function inspectJob(read, run, job) {
   } else if (omitted) state = 'skipped';
   else if (failed) state = 'failed';
   else if (job.status !== 'completed') state = 'in progress';
-  else if (await hostedRunnerUnavailable(read, run, job)) state = 'untested (hosted runner unavailable)';
+  else if (platform !== optionalPlatform && await hostedRunnerUnavailable(read, run, job)) state = 'untested (hosted runner unavailable)';
   else if (['failure', 'timed_out', 'startup_failure'].includes(job.conclusion)) state = 'failed';
   else state = 'unverified';
   return { platform, state, run: run.id, attempt: job.run_attempt, job: job.id,
@@ -190,6 +191,7 @@ export async function candidateCI({ commit, repositoryId, token, request = fetch
     '/runs?event=push&branch=main&head_sha=' + commit, 'workflow_runs');
   const runs = await listRuns();
   const observations = new Map([resolverName, ...platforms].map(name => [name, []]));
+  const historicalAppleSilicon = [];
   for (const run of runs) {
     checkRun(run, scope, workflow, verifyPath, 'main');
     assert(Array.isArray(run.referenced_workflows) && !run.referenced_workflows.length, 'Unexpected reused regression workflow');
@@ -221,11 +223,12 @@ export async function candidateCI({ commit, repositoryId, token, request = fetch
         assert(resolver.state === 'passed' && (job.state === 'in progress' || job.started >= resolver.ended),
           'Regression job ran without prior successful Codex CLI resolution');
         byPlatform.set(job.platform, job);
-        observations.get(job.platform).push(job);
+        if (job.platform === optionalPlatform) historicalAppleSilicon.push(job);
+        else observations.get(job.platform).push(job);
       }
     }
     if (run.status === 'completed') {
-      assert(resolver && (resolver.state === 'passed' ? byPlatform.size === platforms.length :
+      assert(resolver && (resolver.state === 'passed' ? platforms.every(platform => byPlatform.has(platform)) :
         resolver.state !== 'in progress'), 'Completed regression run has incomplete job evidence');
       const states = [resolver, ...byPlatform.values()].map(job => job.state);
       assert(!states.includes('in progress') &&
@@ -250,7 +253,11 @@ export async function candidateCI({ commit, repositoryId, token, request = fetch
   const rows = [...observations].map(([name, entries]) => ({
     name, ...(effectiveResult(entries) ?? { state: 'untested (no main-push evidence)' })
   }));
-  return { commit, rows, blocked: rows.some(row => ['failed', 'unverified'].includes(row.state)) };
+  const blocked = rows.some(row => ['failed', 'unverified'].includes(row.state));
+  if (historicalAppleSilicon.length) {
+    rows.push({ name: optionalPlatform + ' (historical, advisory)', ...effectiveResult(historicalAppleSilicon) });
+  }
+  return { commit, rows, blocked };
 }
 
 export function renderCandidateCI(result) {

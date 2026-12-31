@@ -1,0 +1,13 @@
+name: Apple Silicon regression
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    uses: ./.github/workflows/verify.yml
+    with:
+      apple-silicon: true

@@ -172,10 +172,9 @@ function taskPlanReport(row, binding, observeRun) {
     const run = runById.get(stage.id);
     const compatible = uniqueRuns && run?.role === stage.role && run.deviceId === binding.deviceId &&
       (!stage.threadId || run.threadId === stage.threadId) &&
-      registered.has(run.threadId) && (stage.role !== 'reviewer' || !authorThreads.has(run.threadId)) &&
-      stage.dependsOn.every(dependency => done.has(dependency));
+      registered.has(run.threadId) && (stage.role !== 'reviewer' || !authorThreads.has(run.threadId));
     let state = 'pending';
-    if (compatible) {
+    if (compatible && stage.dependsOn.every(dependency => done.has(dependency))) {
       if (run.status === 'done' && run.resultStatus === 'completed' && run.resultReceipt && run.reviewReceipt) {
         done.add(stage.id);
         state = 'done';
@@ -185,6 +184,8 @@ function taskPlanReport(row, binding, observeRun) {
       if (!sessions.has(run.threadId)) sessions.set(run.threadId, sessions.size + 1);
       groups.push({ role: run.role, scope: stage.name, session: sessions.get(run.threadId),
         kinds: state === 'done' ? ['received', 'verified', 'accepted'] : ['received'] });
+    } else if (compatible && ['active', 'blocked', 'failed'].includes(run.status)) {
+      observeRun?.(stage, run, false);
     }
     return { id: stage.id, name: stage.name, status: state };
   });
@@ -224,7 +225,8 @@ function unambiguousPrimaryTurn(binding, bindings, rows, turnId) {
   return turnId && !bindings.some(other => other !== binding && other.deviceId === binding.deviceId &&
     other.status !== 'archived' && (other.threadId === binding.threadId || other.relatedThreadIds.includes(binding.threadId)) &&
     (other.lastTurnId === turnId || rows.some(row => sameTask(row, other) && row.bindingRevision === other.revision &&
-      row.hostReport?.stageRuns?.some(run => run.threadId === binding.threadId && run.turnId === turnId))));
+      (row.hostReport?.stageRuns?.some(run => run.threadId === binding.threadId && run.turnId === turnId) ||
+        row.hostReport?.evidence.some(item => item.threadId === binding.threadId && item.turnId === turnId)))));
 }
 
 async function readStageExecution(runs, readExecution) {
@@ -420,19 +422,28 @@ export function createTaskHandoffs({ dataRoot, deviceId, isCurrentDirectory, san
           return plan;
         }
         const runs = [];
+        const taskCandidates = [];
         let incomplete = false;
         const cleanReport = row.hostReport?.status === 'pending' && !row.hostReport.waitingFor &&
           (!row.lastOperation || row.lastOperation.outcome === 'ok');
-        const plan = forTaskPlan(row, binding, args, (stage, run) => {
+        const plan = forTaskPlan(row, binding, args, (stage, run, dependenciesAccepted = true) => {
           const associated = (run.threadId === binding.threadId && run.turnId === binding.lastTurnId) ||
             row.hostReport.evidence.some(e => e.threadId === run.threadId && e.turnId === run.turnId);
           const requireStartWitness = !associated && cleanReport && run.threadId === binding.threadId &&
             !binding.lastTurnId && unambiguousPrimaryTurn(binding, bindings, rows, run.turnId);
-          if (associated || requireStartWitness) {
+          if (dependenciesAccepted && (associated || requireStartWitness)) {
             runs.push({ ...run, stageId: stage.id, cwd: binding.cwd, requireStartWitness });
+          } else if (cleanReport && binding.status === 'active' && run.threadId === binding.threadId &&
+              unambiguousPrimaryTurn(binding, bindings, rows, run.turnId)) {
+            // An explicitly registered primary Turn can be shown independently
+            // of stage dependencies and acceptance, with its exact native start witness.
+            taskCandidates.push({ taskPrimary: true, deviceId: binding.deviceId, cwd: binding.cwd,
+              threadId: binding.threadId, turnId: run.turnId, epoch: run.epoch, admissionGeneration: run.admissionGeneration });
           } else incomplete = true;
         });
         if (plan.state !== 'ready' || plan.report?.status === 'completed') return plan;
+        if (taskCandidates.length === 1) runs.push(taskCandidates[0]);
+        else if (taskCandidates.length > 1) incomplete = true;
         if (row.requirements.approvedStages && binding.status === 'active' &&
             cleanReport && !row.hostReport.stageRuns?.length) {
           // The registry is authoritative for which Turn to observe. The
@@ -447,13 +458,18 @@ export function createTaskHandoffs({ dataRoot, deviceId, isCurrentDirectory, san
           // A read that straddles a binding or handoff update cannot publish
           // execution from the old association.
           const current = await access(taskProgress, input, undefined, (latest, latestBindings, latestRows) => {
+            const latestRow = latestRows.find(candidate => sameTask(candidate, latest));
             const rejected = runs.filter(run => (run.taskPrimary || run.requireStartWitness) &&
-              !unambiguousPrimaryTurn(latest, latestBindings, latestRows, run.turnId));
+              (!isDeepStrictEqual(binding, latest) || !isDeepStrictEqual(row, latestRow) ||
+                !unambiguousPrimaryTurn(latest, latestBindings, latestRows, run.turnId)));
             groups = groups.filter(group => !rejected.some(run => group.stageId === run.stageId));
           });
           if (!isDeepStrictEqual(current, plan)) return current;
         }
-        return { ...plan, execution: { groups, incomplete: incomplete || groups.length < runs.length } };
+        const primary = taskCandidates.length === 1 && groups.find(group => group.scope === 'task');
+        // Older mounted cards can still read their original stage groups.
+        return { ...plan, execution: { groups: primary ? groups.filter(group => group !== primary) : groups,
+          ...(primary && { primary }), incomplete: incomplete || groups.length < runs.length } };
       }
       if (!authorized(args)) return blocked;
       if (schema === discover) return summaries(args, rows, bindings);

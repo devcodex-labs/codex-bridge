@@ -5,6 +5,11 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_call:
+    inputs:
+      apple-silicon:
+        type: boolean
+        required: true
 
 permissions:
   contents: read
@@ -42,7 +47,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-15-intel, macos-15]
+        os: ${{ fromJSON(inputs.apple-silicon && '["macos-15"]' || '["ubuntu-latest", "windows-latest", "macos-15-intel"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     steps:

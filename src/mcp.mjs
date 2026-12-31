@@ -306,12 +306,12 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
     }, handoff(true));
   }
   if (hasTaskProgress) {
-    const resourceUri = 'ui://codex-bridge/task-progress-v3.html';
+    const resourceUri = 'ui://codex-bridge/task-progress-v4.html';
     const text = progressHtml.replace(taskProgressMarker, 'const taskProgressMode = true;')
-      .replace('const progressVersion = 16;', 'const progressVersion = 19;')
+      .replace('const progressVersion = 16;', 'const progressVersion = 20;')
       .replace('const namedProgress = false;', 'const namedProgress = true;')
       .replace('<ul id="overallGroups"></ul>', '<details id="taskEvidence" hidden><summary id="taskEvidenceLabel"></summary><ul id="overallGroups"></ul></details>');
-    for (const [version, uri] of [[3, resourceUri], [2, 'ui://codex-bridge/task-progress-v2.html'],
+    for (const [version, uri] of [[4, resourceUri], [3, 'ui://codex-bridge/task-progress-v3.html'], [2, 'ui://codex-bridge/task-progress-v2.html'],
       [1, 'ui://codex-bridge/task-progress-v1.html']]) {
       mcp.registerResource('codex-task-progress-v' + version, uri, { mimeType: appMimeType }, async () => ({
         contents: [{ uri, mimeType: appMimeType, text }]
@@ -328,15 +328,22 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
       if (!fits() && view.execution) {
         // Keep each observed Turn status before spending the remaining byte
         // budget on step lists. Neither the plan nor its receipts are altered.
-        const full = view.execution.groups;
-        const groups = full.map(({ stageId, scope, status }) => ({
-          ...(scope === 'task' ? { scope } : { stageId }), status, stepsUnverified: true
-        }));
-        view.execution = { groups, incomplete: true };
+        const { groups: full, primary } = view.execution;
+        const summaryOnly = ({ stageId, scope, status, goal, nativeObservation }) => ({
+          ...(scope === 'task' ? { scope } : { stageId }), status, ...(goal && { goal }),
+          ...(nativeObservation && { nativeObservation }), stepsUnverified: true
+        });
+        const groups = full.map(summaryOnly);
+        view.execution = { groups, ...(primary && { primary: summaryOnly(primary) }), incomplete: true };
         for (const [i, group] of full.entries()) {
           const summary = groups[i];
           groups[i] = group;
           if (!fits()) groups[i] = summary;
+        }
+        if (primary) {
+          const summary = view.execution.primary;
+          view.execution.primary = primary;
+          if (!fits()) view.execution.primary = summary;
         }
       }
       return fits() ? view : { state: 'unavailable', scope, ...presentation };

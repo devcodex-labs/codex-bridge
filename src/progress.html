@@ -650,6 +650,19 @@ function createPanel(prefix = '') {
     taskExecutionCompleted: ['Turn completed, stage acceptance is separate', '执行已结束，阶段验收另行核对'],
     taskExecutionWaiting: ['Waiting for native input or approval', '等待原生输入或审批'],
     taskExecutionNoSteps: ['No steps recorded for this Turn.', '本轮尚无执行步骤记录。'],
+    taskStageNotRecorded: ['Acceptance not recorded', '尚未登记验收'],
+    taskGoalActive: ['Goal active. Waiting for a verified continuation.', '目标仍在进行，等待核实接续轮次。'],
+    taskGoalActiveUnverified: ['Goal active. A native Turn started and its association with this Goal is unverified.',
+      '目标仍在进行。原生轮次已启动，与此目标的关联待核实。'],
+    taskGoalUnverified: ['A native Turn started. Its association with this Goal is unverified.', '原生轮次已启动，与此目标的关联待核实。'],
+    taskGoalPaused: ['Goal paused.', '目标已暂停。'],
+    taskGoalBlocked: ['Goal blocked.', '目标遇到阻塞。'],
+    taskGoalUsage: ['Goal reached a usage limit.', '目标已达到用量限制。'],
+    taskGoalBudget: ['Goal reached its token budget.', '目标已达到令牌预算。'],
+    taskGoalComplete: ['Native Goal completed. Task acceptance is separate.', '原生目标已完成，任务验收另行核对。'],
+    taskGoalOriginalCompleted: ['Original Turn completed. Stage acceptance is separate.', '原轮已结束，阶段验收另行核对。'],
+    nativeTurnObserved: ['The native thread reports a Turn in progress. Its task association and control scope are unverified.',
+      '原生线程显示有一轮正在执行。该轮的任务归属和控制作用域尚未核实。'],
     taskOperationFailed: ['A recorded operation failed', '有操作记录为失败'],
     taskDeliveryEligible: ['Final report awaiting delivery', '最终报告待交付'],
     taskDeliveryReserved: ['Final report reserved for delivery', '最终报告已保留发送机会'],
@@ -1113,8 +1126,10 @@ function createPanel(prefix = '') {
     elements.overallGoal.textContent = label('hostReport') + ' · ' + displayText(goal);
     const state = taskProgressMode && status === 'completed' ? 'taskHistoricalComplete' : status === 'waiting' ? 'waitingReport' : status === 'pending'
       ? taskProgressMode && !steps.some(step => step.status === 'active') ? 'taskWaitingHost' : 'openReport' : status;
-    const observed = taskProgressMode && !prior && status !== 'completed' ? execution?.groups.map(g => stageExecutionLabels[g.status]) : [];
-    const headline = taskProgressMode && status === 'pending' && (state === 'openReport' || execution)
+    const observed = taskProgressMode && !prior && status !== 'completed'
+      ? executionGroups(execution).map(group => stageExecutionLabels[group.status]) : [];
+    const approvedPlan = taskProgressMode && steps.length && steps.every(s => typeof s.id === 'string');
+    const headline = taskProgressMode && status === 'pending' && (approvedPlan || state === 'openReport' || execution)
       ? (observed?.length ? [] : ['taskStageNeedsCheck']) : [state];
     const executionSummary = observed?.length ? label('taskExecution') + ' · ' + [...new Set(observed)].map(label).join(' / ') : '';
     elements.overallState.textContent = [...headline.map(label), executionSummary, waitingFor && displayText(waitingFor),
@@ -1122,7 +1137,6 @@ function createPanel(prefix = '') {
     elements.overallNote.textContent = [label('overallNote'), scopedQueries && status === 'completed' &&
       steps.some(step => step.status !== 'done') && label('priorPlan')].filter(Boolean).join(' · ');
     const done = steps.filter(s => s.status === 'done').length;
-    const approvedPlan = taskProgressMode && steps.every(s => typeof s.id === 'string');
     elements.overallCount.textContent = steps.length ? label(approvedPlan ? 'taskStageAcceptance' : 'planCount') +
       ' ' + done + ' / ' + steps.length : '';
     elements.overallSteps.hidden = elements.overallSegments.hidden = elements.overallCount.hidden = !steps.length;
@@ -1151,10 +1165,23 @@ function createPanel(prefix = '') {
   const executionStatuses = { inProgress: 'inProgress', waiting: 'taskExecutionWaiting', completed: 'taskExecutionCompleted',
     failed: 'failed', interrupted: 'interrupted' };
   const stageExecutionLabels = { ...executionStatuses, waiting: 'taskStageWaiting', completed: 'taskStageAwaitingReview' };
+  const taskGoalLabels = { active: 'taskGoalActive', paused: 'taskGoalPaused', blocked: 'taskGoalBlocked',
+    usageLimited: 'taskGoalUsage', budgetLimited: 'taskGoalBudget', complete: 'taskGoalComplete' };
+  function validGoal(goal) {
+    return record(goal) && Object.hasOwn(taskGoalLabels, goal.status) && typeof goal.unverifiedTurnStart === 'boolean';
+  }
+  function taskGoalText(goal) {
+    if (goal.status === 'active' && goal.unverifiedTurnStart) return label('taskGoalActiveUnverified');
+    return label(taskGoalLabels[goal.status]) + (goal.unverifiedTurnStart ? ' ' + label('taskGoalUnverified') : '');
+  }
+  function executionGroups(execution) {
+    return execution?.primary ? [...execution.groups, execution.primary] : execution?.groups ?? [];
+  }
   function taskStagePresentation(stage, execution, prior) {
     if (stage.status === 'done' && typeof stage.id === 'string') return { tone: 'completed', label: 'taskStageAccepted' };
-    if (stage.status === 'pending' && execution?.groups[0]?.scope === 'task') {
-      return { tone: 'pending', label: 'taskStagePendingReview' };
+    if (stage.status === 'pending' && typeof stage.id === 'string') {
+      return { tone: 'pending', label: executionGroups(execution).some(group => group.scope === 'task') ?
+        'taskStagePendingReview' : 'taskStageNotRecorded' };
     }
     if (stage.status !== 'active') return;
     const observed = !prior && execution?.groups.find(g => g.stageId === stage.id)?.status;
@@ -1164,12 +1191,16 @@ function createPanel(prefix = '') {
   function validTaskExecution(execution, report) {
     const ids = new Set();
     return record(execution) && typeof execution.incomplete === 'boolean' && Array.isArray(execution.groups) &&
-      execution.groups.length <= 16 && execution.groups.every(group => {
+      (execution.primary === undefined || execution.primary?.scope === 'task') &&
+      execution.groups.length + Number(execution.primary !== undefined) <= 16 && executionGroups(execution).every(group => {
         if (!record(group) || !Object.hasOwn(executionStatuses, group.status) ||
             (group.stepsUnverified !== undefined && group.stepsUnverified !== true)) return false;
+        if (group.goal !== undefined && (group.status !== 'completed' || !validGoal(group.goal))) return false;
+        if (group.nativeObservation !== undefined && (!group.goal || group.nativeObservation?.status !== 'inProgress')) return false;
         if (group.scope === 'task') {
-          if (execution.groups.length !== 1 || Object.hasOwn(group, 'stageId') || !report?.steps.length ||
-              !report.steps.every(stage => typeof stage.id === 'string' && stage.status === 'pending')) return false;
+          if (ids.has(null) || Object.hasOwn(group, 'stageId') || !report?.steps.length ||
+              !report.steps.every(stage => typeof stage.id === 'string')) return false;
+          ids.add(null);
         } else {
           if (group.scope !== undefined || typeof group.stageId !== 'string' || ids.has(group.stageId) ||
               !report?.steps.some(stage => stage.id === group.stageId && ['active', 'blocked'].includes(stage.status))) return false;
@@ -1196,14 +1227,14 @@ function createPanel(prefix = '') {
     getNode('taskExecutionTitle').textContent = label('taskExecution');
     getNode('taskExecutionNote').textContent = [prior && label('taskExecutionPrior'),
       execution.incomplete && label('taskExecutionUnavailable')].filter(Boolean).join(' · ');
-    for (const group of execution.groups) {
+    for (const group of executionGroups(execution)) {
       const heading = document.createElement('h4');
       const summary = document.createElement('p');
       const list = document.createElement('ol');
       const name = group.scope === 'task' ? label('taskExecutionPrimary') :
         displayText(report.steps.find(s => s.id === group.stageId).name);
       heading.textContent = [name, prior && label('taskPriorExecution'),
-        label(executionStatuses[group.status])].filter(Boolean).join(' · ');
+        label(group.goal ? 'taskGoalOriginalCompleted' : executionStatuses[group.status])].filter(Boolean).join(' · ');
       if (group.steps?.length) {
         const done = group.steps.filter(s => s.status === 'completed').length;
         const active = group.steps.filter(s => s.status === 'inProgress' && !s.blocked).length;
@@ -1220,7 +1251,10 @@ function createPanel(prefix = '') {
         summary.textContent = label(group.stepsUnverified ? 'taskExecutionUnavailable' : 'taskExecutionNoSteps');
         list.hidden = true;
       }
-      details.append(heading, summary, list);
+      details.append(heading);
+      if (group.goal && !prior) details.append(row(taskGoalText(group.goal)));
+      if (group.nativeObservation && !prior) details.append(row(label('nativeTurnObserved')));
+      details.append(summary, list);
     }
   }
   function renderTaskProgress() {
@@ -1584,15 +1618,18 @@ function createPanel(prefix = '') {
     const warnReplay = (display === 'unknown' && !shownOutdated) ||
       alerts.some(k => !['nativeError', 'historyPending', 'conflictingDuration'].includes(k));
     const blockerAlert = terminalEvidence && blocker && elements.planSection.hidden;
-    elements.warning.hidden = !alerts.length && !warnReplay && !blockerAlert;
+    const goalNote = current && !shownOutdated && view.status === 'completed' && view.goal;
+    const nativeNote = !closed && !blocked && !issues.length && view?.nativeObserved && !shownOutdated;
+    elements.warning.hidden = !alerts.length && !warnReplay && !blockerAlert && !goalNote && !nativeNote;
     elements.warning.setAttribute('data-tone', view?.nativeError ? 'danger' : '');
     elements.alerts.replaceChildren(...alerts.map(k => row(k === 'nativeError' ? taskErrorLabel(view?.nativeErrorDetails)
       : k === 'notVerified' || (k === 'continuationExpired' && evidence)
         ? [label('snapshot'), label(view.status), label(k)].join(' · ') :
         retainedOutcome && k === readProblem && Object.hasOwn(readHeadings, k) ?
           readHeadings[k][language === 'zh-CN' ? 1 : 0] + ' · ' + label(k === 'rpcFailed' ? 'rpcFailedAfterEnd' : k) :
-          label(k))), ...(blockerAlert ? [row(label(blockerLabel) + ' · ' + displayText(blocker.blockerReason))] : []));
-    elements.alerts.hidden = !alerts.length && !blockerAlert;
+          label(k))), ...(blockerAlert ? [row(label(blockerLabel) + ' · ' + displayText(blocker.blockerReason))] : []),
+      ...(goalNote ? [row(taskGoalText(goalNote))] : []), ...(nativeNote ? [row(label('nativeTurnObserved'))] : []));
+    elements.alerts.hidden = !alerts.length && !blockerAlert && !goalNote && !nativeNote;
     elements.noReplay.hidden = !warnReplay;
     renderOverall(current && !shownOutdated ? view?.overall : undefined);
     scheduleClock();
@@ -2062,6 +2099,8 @@ function createPanel(prefix = '') {
       nativeErrorDetails: succeeded || status === 'interrupted'
         ? undefined : nativeErrorDetails ?? view?.nativeErrorDetails,
       resultRequest: data.resultRequest, reportPending: data.reportPending,
+      goal: verified && status === 'completed' && validGoal(data.goal) ? data.goal : undefined,
+      nativeObserved: data.state === 'ready' && status === 'unknown' && data.nativeObservation?.status === 'inProgress',
       waitingResponding: data.waitingResponding === true,
       waiting: ['userInput', 'form', 'url'].includes(data.waiting) ||
         (data.waiting === 'approval' && number(data.pendingApprovals) && data.pendingApprovals > 0) ? data.waiting : undefined };

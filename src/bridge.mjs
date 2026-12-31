@@ -389,18 +389,24 @@ export class Bridge {
   #goalNotification({ method, params }) {
     const { threadId, turnId } = params;
     const t = this.#threads.get(threadId);
-    if (!t || t.releasing || t.releaseRisk || t.releaseUnknown || t.isolation || t.uncertain ||
+    if (!t || t.releasing || t.releaseRisk || t.releaseUnknown || t.isolation || (t.uncertain && !t.goalObservation) ||
         this.#accountRouting || this.#accountScopeChanged) return;
     if (method === 'thread/goal/cleared') {
-      this.events.append(this.sanitize({ method, params: { threadId } }));
+      t.goalStatus = undefined;
+      t.goalCreatedAt = undefined;
+      t.goalObservation = undefined;
+      if (!t.uncertain) this.events.append(this.sanitize({ method, params: { threadId } }));
       return;
     }
-    if (turnId != null && (turnId !== t.verifiedTurn && turnId !== t.completedTurn ||
+    if (turnId != null && ((turnId !== t.verifiedTurn && turnId !== t.completedTurn && turnId !== t.goalObservation?.turnId) ||
         this.#turnScopeConflict(threadId, { method, params }))) return;
     const goal = publicGoal(params.goal);
     if (!goal || goal.threadId !== threadId) return;
+    if (t.goalCreatedAt !== undefined && t.goalCreatedAt !== goal.createdAt) t.goalObservation = undefined;
+    t.goalCreatedAt = goal.createdAt;
+    t.goalStatus = goal.status;
     // Metadata belongs to the admitted event window and never admits a Turn.
-    this.events.append(this.sanitize({ method, params: { threadId, turnId: turnId ?? null, goal } }));
+    if (!t.uncertain) this.events.append(this.sanitize({ method, params: { threadId, turnId: turnId ?? null, goal } }));
   }
   #turnScopeConflict(threadId, { method, params }) {
     const turnId = notificationTurnId({ method, params });
@@ -469,6 +475,21 @@ export class Bridge {
     }
     if (m.method === 'turn/completed') {
       this.pending.completed(id, p.turn?.id);
+      const anchor = t?.goalObservation?.anchor;
+      if (anchor?.turnId === p.turn.id && (p.turn.status !== 'completed' || p.turn.error != null ||
+          (p.turnId !== undefined && p.turnId !== p.turn.id) ||
+          (anchor.duration != null && p.turn.durationMs != null && anchor.duration !== p.turn.durationMs))) {
+        t.goalObservation = undefined;
+      }
+      if (t?.goalStatus === 'active' && !t.starting && !t.releaseRisk && t.resultTurn?.terminal === 'completed' &&
+          !t.resultTurn.fault && t.resultTurn.turnId === p.turn.id && this.#activeTurn(id, t, p.turn.id)) {
+        // Retain the already verified completion even if later activity
+        // fences the Thread. This witness does not extend to any other Turn.
+        t.goalObservation = { anchor: t.resultTurn, turnId: undefined, observedStart: false };
+      }
+      if (t?.goalObservation?.observedStart && t.goalObservation.turnId === p.turn.id) {
+        t.goalObservation = { ...t.goalObservation, observedStart: false };
+      }
       if (t && t.active === p.turn.id) {
         t.active = null;
         t.verifiedTurn = undefined;
@@ -485,6 +506,11 @@ export class Bridge {
     if (t && m.method === 'turn/started') {
       if (t.starting) t.active = identifier(p.turn?.id);
       else if (t.active !== p.turn?.id) {
+        if (t.goalObservation && t.goalStatus === 'active' && !t.releasing && !t.active &&
+            p.turn.id !== t.goalObservation.anchor.turnId && p.turn.id !== t.goalObservation.turnId &&
+            p.turn.status === 'inProgress') {
+          t.goalObservation = { ...t.goalObservation, turnId: p.turn.id, observedStart: true };
+        }
         t.uncertain = true;
         this.pending.invalidateUserInput(id);
       }
@@ -804,7 +830,8 @@ export class Bridge {
   }
   #canRelease(id, thread) {
     return !!thread && this.#threads.get(id) === thread && !thread.active && !thread.starting && !thread.uncertain &&
-      !thread.isolation && !this.#resuming.has(id) && !this.#scoped.has(id) && !thread.writeWaits.size && !this.pending.hasOutstanding(id);
+      thread.goalStatus !== 'active' && !thread.isolation && !this.#resuming.has(id) && !this.#scoped.has(id) &&
+      !thread.writeWaits.size && !this.pending.hasOutstanding(id);
   }
   #finishRelease(id) {
     this.#releasedThreads.remember(id);
@@ -887,6 +914,7 @@ export class Bridge {
     const fence = () => {
       if (t) {
         t.uncertain = true;
+        t.goalObservation = undefined;
         this.pending.invalidateUserInput(prepared.threadId);
       }
       if (transaction) {
@@ -963,12 +991,13 @@ export class Bridge {
         t = this.#threads.get(prepared.threadId);
         if (!t || t.uncertain) return error('Start or resume a verified idle Thread; uncertain native state requires local reconciliation');
         if (method === 'turn/start') {
-          if (t.starting || t.active || meta.thread.status?.type !== 'idle') return error('Thread is not idle');
+          if (t.starting || t.active || t.goalStatus === 'active' || meta.thread.status?.type !== 'idle') return error('Thread is not idle');
           t.starting = true; t.completedDuringStart = null; start = true;
           // Invalidate even an in-flight claim before dispatching a successor.
           t.report = undefined;
           // Old Turns can still be read. Only the latest accepted Turn can send.
           t.resultTurn = undefined;
+          t.goalObservation = undefined;
           t.pageSession?.close();
           t.pageObservation = undefined;
           this.events.beginReportWindow(prepared.threadId, observeReportEvent);
@@ -1139,6 +1168,8 @@ export class Bridge {
       const blockedReason = thread.isolation ? 'isolated' : thread.releaseUnknown || thread.uncertain ? 'uncertain' :
         thread.releasing ? 'releasing' : status === 'active' ? 'active' : idle ? null : 'pendingWork';
       const row = { threadId, cwd, generation, ...(name && { name }), status, blockedReason, lastBridgeActivityAt, activityVersion };
+      const goal = this.#observedGoal(threadId, thread);
+      if (goal) row.goal = goal;
       if (matchesAdmission(row, filter, now)) rows.push(row);
     }
     return rows.sort((a, b) => (a.lastBridgeActivityAt ?? Infinity) - (b.lastBridgeActivityAt ?? Infinity) ||
@@ -1446,6 +1477,36 @@ export class Bridge {
       !admission.releasing && !admission.releaseUnknown && !admission.uncertain &&
       admission.active === turnId && admission.verifiedTurn === turnId;
   }
+  #observedGoal(threadId, thread, anchorTurnId) {
+    const observation = thread.goalObservation;
+    if (!observation || observation.anchor !== thread.resultTurn || (anchorTurnId && observation.anchor.turnId !== anchorTurnId) ||
+        thread.starting || thread.releasing || thread.releaseUnknown || thread.isolation || thread.releaseRisk ||
+        this.events.generation(threadId) !== thread.generation || !this.boundary.isCurrentDirectory(thread.cwd) ||
+        !thread.goalStatus || this.#accountScopeChanged || this.#accountRouting || this.connection.state !== 'ready') return;
+    return { status: thread.goalStatus, unverifiedTurnStart: observation.observedStart };
+  }
+  async #nativeGoalActivity(threadId, thread, turnId, signal) {
+    const observation = thread.goalObservation;
+    const current = () => observation?.observedStart && observation.turnId === turnId &&
+      thread.goalObservation === observation && this.#threads.get(threadId) === thread &&
+      !signal?.aborted && this.#observedGoal(threadId, thread);
+    if (!current()) return;
+    const method = 'thread/turns/list', fields = this.protocol.fields.get(method);
+    if (!fields?.has('limit') || !fields.has('sortDirection')) return;
+    const reportPreflight = {};
+    let snapshot;
+    try {
+      snapshot = await this.query({ method, expectedEpoch: this.epoch, params: {
+        threadId, limit: 1, sortDirection: 'desc', ...(fields.has('itemsView') && { itemsView: 'summary' })
+      } }, { waitMs: Math.min(this.waitMs, 1500), reportPreflight });
+    } catch { return; }
+    const latest = snapshot.result?.data?.[0];
+    if (current() && reportPreflight.status === 'active' && snapshot.state === 'ok' && !snapshot.truncated &&
+        !snapshot.result?.truncated && snapshot.result?.data?.length === 1 &&
+        latest?.id === turnId && latest.status === 'inProgress' && !latest.truncated && latest.error == null) {
+      return { status: 'inProgress' };
+    }
+  }
   #reportScope(args, t) {
     const { epoch, threadId, turnId, expectedDeviceId, expectedAdmissionGeneration, task } = args;
     this.#check(epoch);
@@ -1464,6 +1525,7 @@ export class Bridge {
   }
   #reportTerminal(t, record) {
     return (t.report === record || t.resultTurn === record) &&
+      !(t.report === record && t.goalStatus === 'active') &&
       !t.starting && !t.active && !t.verifiedTurn && !record.fault &&
       reportTerminals.has(record.terminal) && t.completedTurn === record.turnId;
   }
@@ -1848,36 +1910,50 @@ export class Bridge {
     const witness = needsWitness ? admission?.resultTurn : undefined;
     // Only an accepted start in this admission creates resultTurn.
     if (needsWitness && (!witness || witness.turnId !== turnId)) return;
-    if (taskPrimary) {
+    if (taskPrimary && epoch === undefined && admissionGeneration === undefined) {
       epoch = this.epoch;
       admissionGeneration = admission.generation;
     }
     const witnessed = () => admission.resultTurn === witness && !admission.starting && !witness.fault &&
       (this.#activeTurn(threadId, admission, turnId) || this.#reportTerminal(admission, witness));
-    const current = () => !signal?.aborted && deviceId === this.deviceId && epoch === this.epoch && admission &&
+    const scoped = () => !signal?.aborted && deviceId === this.deviceId && epoch === this.epoch && admission &&
       this.#threads.get(threadId) === admission && admission.generation === admissionGeneration &&
       this.events.generation(threadId) === admissionGeneration && admission.cwd === cwd &&
-      !admission.isolation && !admission.uncertain && !admission.releasing && !admission.releaseUnknown &&
-      !this.#accountScopeChanged && !this.#accountRouting && this.boundary.isCurrentDirectory(cwd) &&
-      (!needsWitness || witnessed());
+      !admission.isolation && !admission.releasing && !admission.releaseUnknown &&
+      !this.#accountScopeChanged && !this.#accountRouting && this.boundary.isCurrentDirectory(cwd);
+    const originalGoal = () => scoped() && this.#observedGoal(threadId, admission, turnId);
+    const current = () => scoped() && (admission.uncertain ? originalGoal() : !needsWitness || witnessed());
     if (!current()) return;
     const scope = { epoch, threadId, turnId, expectedAdmissionGeneration: admissionGeneration };
     const until = performance.now() + 4500;
     let position, view;
     for (let page = 0; page < 6 && performance.now() < until; page++) {
-      view = await this.progress({ ...scope, ...position });
+      try { view = await this.progress({ ...scope, ...position }); }
+      catch { view = undefined; break; }
       if (!current()) return;
       if (!view.notices?.includes('eventMore')) break;
-      if (!view.cursor || !view.continuation || view.cursor === position?.cursor) return;
+      if (!view.cursor || !view.continuation || view.cursor === position?.cursor) break;
       position = { cursor: view.cursor, continuation: view.continuation };
     }
-    if (view?.state !== 'ready' || view.terminalUnconfirmed || view.notices?.some(code =>
-      ['eventMore', 'threadFault', 'conflictingStatus'].includes(code))) return;
-    const running = view.status === 'inProgress' && view.activeTurnVerified && this.#activeTurn(threadId, admission, turnId);
-    if (!running && (!reportTerminals.has(view.status) || (needsWitness && witness.terminal !== view.status))) return;
-    const stale = view.planStale || view.planPartial || view.planTruncated || view.reportedStepsOverLimit;
+    const clean = view?.state === 'ready' && !view.terminalUnconfirmed && !view.notices?.some(code =>
+      ['eventMore', 'threadFault', 'conflictingStatus'].includes(code));
+    const running = clean && view.status === 'inProgress' && view.activeTurnVerified && this.#activeTurn(threadId, admission, turnId);
+    const historicalGoal = admission.uncertain && originalGoal();
+    if (!historicalGoal && !running && (!clean || !reportTerminals.has(view.status) ||
+        (needsWitness && witness.terminal !== view.status))) return;
+    // Preserve the original Turn's readable checklist. The following query
+    // contributes only a status observation, never a successor's steps or ID.
+    const nativeObservation = historicalGoal &&
+      await this.#nativeGoalActivity(threadId, admission, admission.goalObservation.turnId, signal);
+    if (!current()) return;
+    const stale = !clean || (historicalGoal && view.status !== 'completed') ||
+      view.planStale || view.planPartial || view.planTruncated || view.reportedStepsOverLimit;
     const steps = !stale && (view.plan ?? view.reportedSteps);
-    return { status: running && (view.waiting || view.waitingResponding || view.pendingApprovals > 0) ? 'waiting' : view.status,
+    const status = historicalGoal ? 'completed' : view.status;
+    const currentGoal = status === 'completed' && originalGoal();
+    return { status: running && (view.waiting || view.waitingResponding || view.pendingApprovals > 0) ? 'waiting' : status,
+      ...(currentGoal && { goal: currentGoal }),
+      ...(nativeObservation && { nativeObservation }),
       ...(steps && { source: view.plan ? 'native' : 'executor',
         steps: steps.map(({ step, status, blocked }) => ({ step, status, ...(blocked && { blocked: true }) })) }),
       ...(stale && { stepsUnverified: true }) };
@@ -1980,6 +2056,10 @@ export class Bridge {
         (field === undefined || this.protocol.fields.get(method)?.has(field)),
       active: () => this.#activeTurn(threadId, admission, turnId)
     }, resume);
+    // Report native activity separately from this Turn's verified control scope.
+    const observedNativeTurn = admission.goalObservation;
+    const nativeObservation = view.status === 'unknown' && args.expectedAdmissionGeneration === admission.generation &&
+      !view.notices.includes('conflictingStatus') && await this.#nativeGoalActivity(threadId, admission, turnId);
     // Recheck the admission and activity *after* any optional storage I/O.
     const gapOnly = view.notices.every(code => code === 'gap' || code === 'eventTruncated') && tag === taskTag;
     const prefix = view.notices.includes('gap') && gapOnly;
@@ -2000,7 +2080,12 @@ export class Bridge {
     const isolatedProgressRead = reportRequest?.prefixOnly && !reportRequest.args.autoReport &&
       !reportRequest.args.reportCheck && admission.isolation && view.notices.includes('threadFault') &&
       this.boundary.isCurrentDirectory(admission.cwd);
-    if (reportRequest?.verifyTask && (!taskMatches || !task || tag !== taskTag || (!eligible() && !isolatedProgressRead))) {
+    const goal = args.expectedAdmissionGeneration === admission.generation && this.#observedGoal(threadId, admission, turnId);
+    const goalHistoryRead = goal && admission.uncertain && reportRequest?.prefixOnly && !reportRequest.args.autoReport &&
+      !reportRequest.args.reportCheck && view.state === 'ready' && view.status === 'completed' && !view.terminalUnconfirmed &&
+      !view.notices.includes('conflictingStatus');
+    if (reportRequest?.verifyTask && (!taskMatches || !task || tag !== taskTag ||
+        (!eligible() && !isolatedProgressRead && !goalHistoryRead))) {
       throw scopeError('Progress task binding changed');
     }
     const projectedRunning = view.state === 'ready' && view.status === 'inProgress';
@@ -2045,9 +2130,13 @@ export class Bridge {
       }
     }
     const result = { ...view, ...(this.deviceId && { deviceId: this.deviceId, admissionGeneration: admission.generation }),
+      ...(goal && { goal }),
+      ...(nativeObservation && admission.goalObservation === observedNativeTurn &&
+        this.#observedGoal(threadId, admission) && { nativeObservation }),
       ...(overall && view.state === 'ready' && !view.terminalUnconfirmed && view.status !== 'unknown' &&
         !view.notices.includes('conflictingStatus') && !admission.isolation && { task, overall }),
-      ...(checkRecoveryTask && taskMatches && view.state === 'ready' && eligible() && { task }),
+      ...((checkRecoveryTask && taskMatches && view.state === 'ready' && eligible() ||
+        goalHistoryRead && taskMatches && tag === taskTag && task) && { task }),
       ...(activeTurnVerified && { activeTurnVerified: true }) };
     const r = admission.report;
     if (activeTurnVerified && r?.turnId === turnId &&
