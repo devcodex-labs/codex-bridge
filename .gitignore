@@ -6,3 +6,5 @@ node_modules/
 .tmp/
 /config.json
 config.local.json
+/poc/ubuntu-test-live/
+/poc/ubuntu-test-page/

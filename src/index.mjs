@@ -147,7 +147,8 @@ async function main() {
     return;
   }
   if (args.length || !process.send) throw new Error('Usage: codex-bridge start or codex-bridge start --foreground');
-  const { build, approvalHtml, progressHtml, pageHtml, admissionsHtml, approvalHelper, installed } = await requireDeployment();
+  const { build, approvalHtml, progressHtml, pageHtml, admissionsHtml, approvalHelper, ubuntuTestPageHtml,
+    ubuntuLiveTestPageAvailable, installed } = await requireDeployment();
   const signal = AbortSignal.timeout(10000);
   const input = await new Promise((resolve, reject) => {
     process.once('message', resolve);
@@ -242,6 +243,7 @@ async function main() {
   const dedicated = process.platform === 'win32'
     ? (await import('../scripts/managed-chrome.mjs')).watchDedicated(root) : undefined;
   let http;
+  let testPage;
   let shutdown;
   const shutdownFailed = reason => {
     process.stderr.write(`Codex Bridge shutdown failed (${reason})\n`);
@@ -254,6 +256,7 @@ async function main() {
       else shutdownFailed(result.reason);
     }, () => shutdownFailed('shutdown-close-unconfirmed')).finally(async () => {
       await dedicated?.close().catch(() => shutdownFailed('dedicated-close-unconfirmed'));
+      await testPage?.close?.().catch(() => shutdownFailed('test-page-close-unconfirmed'));
       process.removeListener('SIGINT', stop);
       process.removeListener('SIGTERM', stop);
       process.removeListener('disconnect', stop);
@@ -272,11 +275,31 @@ async function main() {
     if (shutdown) { await shutdown; return; }
     const verified = await readDeployment(undefined, { installed });
     if (JSON.stringify(verified.build) !== JSON.stringify(build) || verified.approvalHtml !== approvalHtml ||
-        verified.pageHtml !== pageHtml || verified.progressHtml !== progressHtml || verified.admissionsHtml !== admissionsHtml) {
+        verified.pageHtml !== pageHtml || verified.progressHtml !== progressHtml || verified.admissionsHtml !== admissionsHtml ||
+        verified.ubuntuTestPageHtml !== ubuntuTestPageHtml || verified.ubuntuLiveTestPageAvailable !== ubuntuLiveTestPageAvailable) {
       throw new Error('Could not verify a stable Bridge deployment during startup. Retry after the checkout or install finishes.');
     }
+    const testPageMode = process.env.CODEX_BRIDGE_UBUNTU_TEST_PAGE;
+    if (!installed && process.platform === 'linux' && deviceId && ['1', 'docs'].includes(testPageMode)) {
+      if (ubuntuTestPageHtml === undefined) throw new Error('Ubuntu-Test prototype is incomplete or missing');
+      const { createTestPage } = await import('../poc/ubuntu-test-page/sample.mjs');
+      if (shutdown) { await shutdown; return; }
+      testPage = createTestPage(ubuntuTestPageHtml, { mode: testPageMode });
+    } else if (!installed && process.platform === 'linux' && deviceId && testPageMode === 'live-docs') {
+      if (!ubuntuLiveTestPageAvailable) throw new Error('Ubuntu-Test live prototype is unavailable');
+      const { createLiveTestPage } = await import('../poc/ubuntu-test-live/mcp-page.mjs');
+      if (shutdown) { await shutdown; return; }
+      testPage = createLiveTestPage();
+    }
+    let registerBrowserTakeover;
+    const takeoverOrigin = process.env.CODEX_BRIDGE_BROWSER_TAKEOVER_ORIGIN;
+    if (process.platform === 'linux' && deviceId && takeoverOrigin) {
+      const { createBrowserTakeover } = await import('./browser-takeover.mjs');
+      if (shutdown) { await shutdown; return; }
+      registerBrowserTakeover = createBrowserTakeover({deviceId,instanceId,origin:takeoverOrigin});
+    }
     http = await startMcp({ capture: () => controller.capture(), token, port: config.port,
-      approvalHtml, progressHtml,
+      approvalHtml, progressHtml, registerTestPage: testPage?.register, registerBrowserTakeover,
       admissionsHtml, taskRegistry: createTaskRegistry({ dataRoot: root, directory: boundary.directory, sanitize, deviceId }),
       taskHandoffs: deviceId && handoffModule.createTaskHandoffs({ dataRoot: root, isCurrentDirectory: boundary.isCurrentDirectory, sanitize, deviceId }),
       deviceRouting: deviceId && { deviceId, directory: boundary.directory, defaultCwd: boundary.roots[0], sanitize } });

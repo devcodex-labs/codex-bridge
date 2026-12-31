@@ -127,7 +127,7 @@ test('source deployment snapshot releases only approval helper bytes matching th
   assert.equal((await readDeployment(root)).approvalHelper, undefined);
 });
 
-test('source deployment identity includes all managed Chrome scripts', async t => {
+test('source identity requires managed Chrome scripts and fingerprints optional Test prototypes when present', async t => {
   const fixture = await realpath(await mkdtemp(join(tmpdir(), 'codex-bridge-managed-source-')));
   t.after(() => rm(fixture, { recursive: true, force: true }));
   const git = (...args) => {
@@ -136,6 +136,10 @@ test('source deployment identity includes all managed Chrome scripts', async t =
     { cwd: fixture, encoding: 'utf8', windowsHide: true });
     assert.equal(result.status, 0, result.stderr);
   };
+  const testPageFiles = ['browser.mjs', 'docs-browser.mjs', 'card.html', 'sample.mjs'].map(name => 'poc/ubuntu-test-page/' + name);
+  testPageFiles.push('poc/ubuntu-test-live/mcp-page.mjs');
+  assert.ok(packageFiles.includes('src/browser-takeover.mjs'));
+  assert.ok(packageFiles.every(file => !file.startsWith('poc/ubuntu-test-')));
   for (const file of packageFiles) {
     if (file === 'npm-shrinkwrap.json') continue;
     const dest = join(fixture, file);
@@ -153,20 +157,50 @@ test('source deployment identity includes all managed Chrome scripts', async t =
   git('init', '-q');
   git('add', '--', 'scripts', 'src', 'package.json', 'package-lock.json', 'config.example.json');
   git('commit', '-qm', 'Isolated managed source fixture');
-  const clean = (await readDeployment(fixture)).build;
-  assert.equal(clean.state, 'clean');
-  for (const name of ['managed-chrome.mjs', 'managed-chrome.ps1', 'managed-tabs.mjs']) {
-    const file = join(fixture, 'scripts', name);
+  const clean = await readDeployment(fixture, { testPageMode: '' });
+  assert.equal(clean.build.state, 'clean');
+  assert.equal(clean.ubuntuTestPageHtml, undefined);
+  assert.equal(clean.ubuntuLiveTestPageAvailable, false);
+  for (const name of ['scripts/managed-chrome.mjs', 'scripts/managed-chrome.ps1', 'scripts/managed-tabs.mjs',
+    'src/browser-takeover.mjs']) {
+    const file = join(fixture, name);
     const bytes = await readFile(file);
     await writeFile(file, Buffer.concat([bytes, Buffer.from('\n# isolated alteration\n')]));
     const changed = (await readDeployment(fixture)).build;
     assert.equal(changed.state, 'dirty');
-    assert.notEqual(changed.sha256, clean.sha256);
+    assert.notEqual(changed.sha256, clean.build.sha256);
     await rename(file, file + '.absent');
     const absent = (await readDeployment(fixture)).build;
     assert.equal(absent.state, 'unknown');
-    assert.notEqual(absent.sha256, clean.sha256);
+    assert.notEqual(absent.sha256, clean.build.sha256);
     await writeFile(file, bytes);
+  }
+  for (const name of testPageFiles) {
+    const file = join(fixture, name);
+    await mkdir(join(file, '..'), { recursive: true });
+    await writeFile(file, 'isolated optional prototype\n');
+  }
+  assert.deepEqual((await readDeployment(fixture, { testPageMode: '' })).build, clean.build);
+  const local = await readDeployment(fixture, { testPageMode: 'docs' });
+  const live = await readDeployment(fixture, { testPageMode: 'live-docs' });
+  assert.equal(local.build.state, 'dirty');
+  assert.notEqual(local.build.sha256, clean.build.sha256);
+  assert.equal(local.ubuntuTestPageHtml, 'isolated optional prototype\n');
+  assert.equal(local.ubuntuLiveTestPageAvailable, false);
+  assert.equal(live.build.state, 'dirty');
+  assert.notEqual(live.build.sha256, clean.build.sha256);
+  assert.equal(live.ubuntuTestPageHtml, undefined);
+  assert.equal(live.ubuntuLiveTestPageAvailable, true);
+  for (const name of testPageFiles) {
+    const file = join(fixture, name);
+    await rename(file, file + '.absent');
+    const liveMode = name.endsWith('/mcp-page.mjs');
+    const incomplete = await readDeployment(fixture, { testPageMode: liveMode ? 'live-docs' : 'docs' });
+    assert.notEqual(incomplete.build.sha256, (liveMode ? live : local).build.sha256);
+    assert.equal(incomplete.ubuntuLiveTestPageAvailable, false);
+    assert.equal(incomplete.ubuntuTestPageHtml, undefined);
+    assert.deepEqual((await readDeployment(fixture, { testPageMode: '' })).build, clean.build);
+    await rename(file + '.absent', file);
   }
 });
 

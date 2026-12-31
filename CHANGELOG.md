@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 1.3.0
+
+- Add an opt-in, read-only Linux browser takeover status tool. It returns the fixed HTTPS entry and session status for a verified device and Bridge instance that have a matching local gateway. The owner opens the link and authenticates if prompted. Bridge does not start or control the browser.
+- Keep local Test browser prototypes and gateway deployment files outside the npm package. An ordinary source checkout starts without those files. General remote control and automated sign-in handoff remain outside this release.
+
 ## 1.2.14
 
 - Give npm version metadata and the tarball a shared, bounded visibility window after a confirmed npm write. GitHub publication still requires the exact frozen bytes.

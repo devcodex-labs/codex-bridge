@@ -46,6 +46,8 @@ Desktop Web checks for 1.2.7 observed a combined four-task report. In two cross-
 
 ## Browser tasks
 
+**Optional owner takeover status on Linux.** When a maintainer has already configured a matching local gateway for this device and Bridge instance, the Bridge launch environment can set `CODEX_BRIDGE_BROWSER_TAKEOVER_ORIGIN` to that gateway's HTTPS origin without a trailing slash. Restart the intended instance and refresh its Connector tools. `codex_browser_takeover_status` reads the fixed entry and session status. The owner opens the link and authenticates if prompted. Without the setting, the tool is absent. If the gateway cannot be verified, the tool reports unavailable. npm does not install the gateway, provision HTTPS, or expose browser controls. The local Test prototypes remain outside the package.
+
 **Managed Dedicated Chrome on Windows.** Start with a fresh dedicated profile or explicitly adopt a verified existing dedicated profile. Ordinary sessions can share its tabs and site data. After closing Chrome or reconnecting, list the pages again and verify the tab and document. Matching URLs alone cannot establish continuity.
 
 [Windows managed Dedicated setup](en/windows-workspace.md#optional-managed-dedicated-chrome-on-windows)

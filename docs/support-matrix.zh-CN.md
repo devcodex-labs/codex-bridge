@@ -46,6 +46,8 @@
 
 ## 浏览器任务
 
+**Linux 可选的本人接管状态查询**　维护者已为该设备和 Bridge 实例配置匹配的本机网关后，可在 Bridge 启动环境将 `CODEX_BRIDGE_BROWSER_TAKEOVER_ORIGIN` 设为该网关的 HTTPS 源，末尾不带斜杠。重启指定实例并刷新其 Connector 工具。`codex_browser_takeover_status` 只读取固定入口和场次状态。本人打开链接，按提示认证。未设置时工具不出现。网关无法核实时工具报告不可用。npm 包不安装网关、不配置 HTTPS 或开放浏览器控制。本机 Test 原型也不随包分发。
+
 **Windows 托管专用 Chrome**　可以新建专用配置，也可以经本人确认后沿用核验通过的已有专用配置。多个普通会话可以共享其中的标签页和站点数据。关闭浏览器或重连后，先重新列出页面并核对原标签和文档，仅凭网址相同无法确认是原页。
 
 [Windows 托管专用 Chrome 配置](windows-workspace.md#windows-可选的托管-dedicated-chrome)

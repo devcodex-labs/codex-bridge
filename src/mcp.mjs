@@ -206,11 +206,13 @@ const reportLookupTool = ['codex_report_lookup', 'query', true,
     params: z.preprocess(preserveQueryParams, z.strictObject({ reportTaskNumber: z.string().regex(reportTaskNumberPattern) })) }),
   undefined, reportLookupMethod];
 
-export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRegistry, deviceRouting, admissionsHtml, taskHandoffs, pageHtml, planSession) {
+export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRegistry, deviceRouting, admissionsHtml, taskHandoffs, pageHtml, planSession, registerTestPage, registerBrowserTakeover) {
   const mcp = new McpServer({ name: 'codex-bridge', version: bridgeVersion }, {
     instructions: collaborationInstructions({ deviceRouting, taskRegistry, progressHtml })
   });
   const envelope = result => ({ content: [{ type: 'text', text: JSON.stringify(result) }], structuredContent: result });
+  registerTestPage?.(mcp, envelope);
+  if (deviceRouting?.deviceId) registerBrowserTakeover?.(mcp, envelope);
   const rejected = e => ({ isError: true, ...envelope({ state: 'error', error: e instanceof BridgeRequestError
     ? { code: e.code, message: e.message }
     : { code: 'bridgeError', message: 'Bridge request failed' } }) });
@@ -731,7 +733,7 @@ async function body(req, reserve, declaredSize, drainLimit) {
   return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks, size)));
 }
 // MCP exchanges own only their SDK transport, never the native connection or Thread.
-export async function startMcp({ bridge, capture = () => ({ bridge }), token, port = 8765, approvalHtml, progressHtml, admissionsHtml, taskRegistry, deviceRouting, makeServer, taskHandoffs }) {
+export async function startMcp({ bridge, capture = () => ({ bridge }), token, port = 8765, approvalHtml, progressHtml, admissionsHtml, taskRegistry, deviceRouting, makeServer, taskHandoffs, registerTestPage, registerBrowserTakeover }) {
   if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{32,128}$/.test(token)) throw new Error('Independent random loopback token required');
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('Invalid port');
   let active = 0, inFlightBodyBytes = 0;
@@ -829,7 +831,8 @@ export async function startMcp({ bridge, capture = () => ({ bridge }), token, po
       const generation = makeServer ? null : capture();
       const parsed = await parseBody();
       if (res.destroyed) return;
-      mcp = makeServer ? makeServer() : buildMcp(generation.bridge, generation.queryStatus, approvalHtml, progressHtml, taskRegistry, deviceRouting, admissionsHtml, taskHandoffs);
+      mcp = makeServer ? makeServer() : buildMcp(generation.bridge, generation.queryStatus, approvalHtml, progressHtml, taskRegistry,
+        deviceRouting, admissionsHtml, taskHandoffs, undefined, undefined, registerTestPage, registerBrowserTakeover);
       const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
       await mcp.connect(transport);
       if (res.destroyed) { await mcp.close(); return; }

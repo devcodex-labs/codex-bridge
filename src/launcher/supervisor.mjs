@@ -24,7 +24,7 @@ export const fatalControlPlane = state => ['authorization-failed', 'stopped'].in
 const commandLock = instance => path.join(instance.directory, 'commands.lock');
 const runLock = instance => path.join(instance.directory, 'launcher.lock');
 const stopping = new Set(['stopped', 'failed']);
-const explicitEnv = /^(path|pathext|systemroot|windir|systemdrive|comspec|localappdata|appdata|userprofile|programfiles(?:\(x86\))?|programw6432|home|homedrive|homepath|user|username|logname|term|shell|xdg_data_home|xdg_config_home|xdg_state_home|codex_home|codex_sqlite_home|node_extra_ca_certs|lang|lc_[a-z_]+|temp|tmp|tmpdir)$/i;
+const explicitEnv = /^(path|pathext|systemroot|windir|systemdrive|comspec|localappdata|appdata|userprofile|programfiles(?:\(x86\))?|programw6432|home|homedrive|homepath|user|username|logname|term|shell|xdg_data_home|xdg_config_home|xdg_state_home|codex_home|codex_sqlite_home|node_extra_ca_certs|lang|lc_[a-z_]+|temp|tmp|tmpdir|CODEX_BRIDGE_UBUNTU_TEST_PAGE|CODEX_BRIDGE_BROWSER_TAKEOVER_ORIGIN)$/i;
 
 export async function serviceInput(instance, deployment) {
   return { instanceId: instance.instanceId, configPath: instance.configPath, root: instance.dataRoot,
@@ -582,7 +582,6 @@ export async function stopManaged(instance, specific) {
 }
 
 async function managedMain(args) {
-  const deployment = await requireDeployment();
   const posixService = platform.validateManagedLaunch;
   const [first, second, third] = args;
   const autoWindows = !posixService && first === '--autostart-windows' && args.length === 2;
@@ -590,6 +589,8 @@ async function managedMain(args) {
     : autoWindows || args.length === 1)) throw new LauncherError('invalid-internal-entry');
   const file = posixService || autoWindows ? second : first;
   const input = await readState(file);
+  // The service manager may not inherit the caller's explicit Test source mode.
+  const deployment = await requireDeployment(input.environment?.CODEX_BRIDGE_UBUNTU_TEST_PAGE ?? '');
   for (const [key, value] of Object.entries(input.environment ?? {})) {
     if (!explicitEnv.test(key) || typeof value !== 'string') throw new LauncherError('invalid-service-environment');
     process.env[key] = value;

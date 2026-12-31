@@ -28,6 +28,10 @@ export function checkLauncherDeclaration(manifest) {
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const approvalHelperFile = 'scripts/local-approval.ps1';
+const ubuntuTestPageHtml = 'poc/ubuntu-test-page/card.html';
+const ubuntuTestPageFiles = [ubuntuTestPageHtml, 'poc/ubuntu-test-page/browser.mjs',
+  'poc/ubuntu-test-page/docs-browser.mjs', 'poc/ubuntu-test-page/sample.mjs'];
+const ubuntuLiveTestPage = 'poc/ubuntu-test-live/mcp-page.mjs';
 const files = [
   'package.json', 'package-lock.json', 'config.example.json', 'scripts/cli.mjs', 'scripts/chrome-doctor.mjs', approvalHelperFile,
   'scripts/managed-chrome.mjs', 'scripts/managed-chrome.ps1', 'scripts/managed-tabs.mjs',
@@ -53,7 +57,7 @@ const files = [
   'src/launcher/update.mjs',
   'src/launcher/validation.mjs',
   'src/app-server.mjs', 'src/approval.html', 'src/approvals.mjs', 'src/boundary.mjs',
-  'src/bridge.mjs', 'src/browser-approval.mjs', 'src/codex-executable.mjs', 'src/collaboration-rules.mjs', 'src/deployment.mjs',
+  'src/bridge.mjs', 'src/browser-approval.mjs', 'src/browser-takeover.mjs', 'src/codex-executable.mjs', 'src/collaboration-rules.mjs', 'src/deployment.mjs',
   'src/device-routing.mjs', 'src/diagnostics.mjs', 'src/elicitation.mjs', 'src/index.mjs', 'src/mcp.mjs',
   'src/messages.mjs', 'src/native-controller.mjs', 'src/progress.html', 'src/progress.mjs', 'src/protocol.mjs',
   'src/thread-admissions.html', 'src/thread-resources.mjs',
@@ -92,7 +96,8 @@ async function gitState(directory, snapshot) {
     if (path.relative(await realpath(directory), await realpath(await git('rev-parse', '--show-toplevel')))) return null;
     const commit = await git('rev-parse', '--verify', 'HEAD^{commit}');
     if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(commit)) return null;
-    const tree = await git('ls-tree', '-r', commit, '--', ...files);
+    const observed = [...snapshot.keys()];
+    const tree = await git('ls-tree', '-r', commit, '--', ...observed);
     const blobs = new Map(tree.split(/\r?\n/).map(line => {
       const [, id, file] = /^100(?:644|755) blob ([0-9a-f]+)\t(.+)$/.exec(line) ?? [];
       return [file, id];
@@ -108,8 +113,8 @@ async function gitState(directory, snapshot) {
       const normalized = Buffer.from(data.toString('utf8').replaceAll('\r\n', '\n'));
       if (blobId(normalized, algorithm) === expected) return normalized;
     };
-    const differs = files.some(file => !verifiedBytes(file));
-    const staged = await git('diff', '--cached', '--name-only', commit, '--', ...files);
+    const differs = observed.some(file => !verifiedBytes(file));
+    const staged = await git('diff', '--cached', '--name-only', commit, '--', ...observed);
     if (await git('rev-parse', '--verify', 'HEAD^{commit}') !== commit) return null;
     return { commit, dirty: differs || !!staged, approvalHelper: verifiedBytes(approvalHelperFile)?.toString('base64') };
   } catch {
@@ -295,11 +300,19 @@ async function readPackage(directory) {
   approvalHelper: state === 'package-match' ? snapshot.get(approvalHelperFile)?.toString('base64') : undefined };
 }
 
-export async function readDeployment(directory = root, { installed = false } = {}) {
+export async function readDeployment(directory = root, { installed = false,
+  testPageMode = process.env.CODEX_BRIDGE_UBUNTU_TEST_PAGE } = {}) {
   directory = await realpath(directory);
   if (installed) return readPackage(directory);
   const snapshot = new Map(await Promise.all(files.map(async file =>
     [file, await readSnapshotFile(directory, file).catch(() => null)])));
+  // Only the explicitly selected source prototype participates in the snapshot.
+  const testFiles = ['1', 'docs'].includes(testPageMode) ? ubuntuTestPageFiles :
+    testPageMode === 'live-docs' ? [ubuntuLiveTestPage] : [];
+  for (const [file, bytes] of await Promise.all(testFiles.map(async file =>
+    [file, await readSnapshotFile(directory, file).catch(() => null)]))) {
+    if (bytes) snapshot.set(file, bytes);
+  }
   const deps = await installedDependencies(directory, snapshot.get('package-lock.json'));
   const git = await gitState(directory, snapshot);
   const packageMatches = snapshot.get('package.json') && JSON.stringify(JSON.parse(snapshot.get('package.json'))) === JSON.stringify(pkg);
@@ -312,15 +325,17 @@ export async function readDeployment(directory = root, { installed = false } = {
   return { build: Object.freeze({ state, commit: git?.commit ?? null, sha256: sha, dependencies: deps.state }),
     approvalHtml: snapshot.get('src/approval.html')?.toString('utf8'),
     pageHtml: snapshot.get('src/page.html')?.toString('utf8'),
+    ubuntuTestPageHtml: ubuntuTestPageFiles.every(file => snapshot.has(file)) ? snapshot.get(ubuntuTestPageHtml).toString('utf8') : undefined,
+    ubuntuLiveTestPageAvailable: snapshot.has(ubuntuLiveTestPage),
     progressHtml: snapshot.get('src/progress.html')?.toString('utf8'),
     admissionsHtml: snapshot.get('src/thread-admissions.html')?.toString('utf8'),
     approvalHelper: git?.approvalHelper };
 }
 
-export async function requireDeployment() {
+export async function requireDeployment(testPageMode) {
   // npm installs and copied directories cannot use an enclosing repository's identity.
   const entry = await realpath(root);
-  const source = await readDeployment(entry);
+  const source = await readDeployment(entry, { testPageMode });
   if (source.build.commit && ['clean', 'dirty'].includes(source.build.state)) {
     // Check package markers even when an installation is inside a Git checkout.
     const packaged = await Promise.all([packageManifestName, 'npm-shrinkwrap.json'].map(file =>
