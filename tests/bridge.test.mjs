@@ -1078,6 +1078,104 @@ async function fixture(t, { sandbox, approvalPolicy, approvalsReviewer, networkA
   return { bridge, connection, a, b, outside, call, start, tempArtifactsDir };
 }
 
+test('Test owner browser native tool stays in its explicit admission and fences native replies', async t => {
+  const method = 'item/tool/call', name = 'test_owner_browser';
+  const deviceId = 'b'.repeat(64), epoch = randomUUID();
+  const tool = {type:'function',name,description:'Synthetic Test tool',inputSchema:{type:'object'}};
+  const fields = new Map(protocolFields).set('thread/start',new Set([...protocolFields.get('thread/start'),'dynamicTools']));
+  const nativeProtocol = {...protocol, fields,supportsOwnerBrowser:true,
+    params:(m,p)=>Object.keys(p).every(k=>fields.get(m)?.has(k)),request:m=>m===method || protocol.request(m)};
+  let held = false, invoked = 0, deliveries = 0;
+  const ownerBrowser = { tool, canRegister:async task=>task.taskKey==='browser',
+    async perform(scope, operation, current, deliver) {
+      invoked++;
+      assert.equal(scope.taskKey,'browser');
+      assert.equal(operation,'read');
+      const delivered = await deliver({sameTab:true,documentReady:true},()=>current() && !held);
+      if (delivered) deliveries++;
+      return delivered;
+    }
+  };
+  const {bridge,connection,a,call,start} = await fixture(t,{nativeProtocol,ownerBrowser,deviceId,epoch,
+    build:{state:'unknown',instanceId:'test-instance'}});
+  const credential = {cwd:a,projectId:'synthetic',taskKey:'browser',expectedEpoch:epoch,requestKey:'test-owner'};
+  await assert.rejects(bridge.startOwnerBrowserThread({...credential,taskKey:'other'}),{code:'scopeRejected'});
+  const server = buildMcp(bridge,undefined,undefined,undefined,async()=>({state:'notFound'}),{deviceId});
+  const client = new Client({name:'synthetic-owner-host',version:'1'});
+  const [left,right] = InMemoryTransport.createLinkedPair();
+  await server.connect(left);
+  await client.connect(right);
+  t.after(()=>client.close());
+  const hostTool = 'codex_test_owner_browser_thread_start';
+  assert.ok((await client.listTools()).tools.some(tool=>tool.name===hostTool));
+  const opened = await client.callTool({name:hostTool,arguments:{...credential,expectedDeviceId:deviceId}});
+  const selected = opened.structuredContent.result.thread.id;
+  assert.deepEqual(connection.history[0].p.dynamicTools,[tool]);
+  assert.equal(Object.hasOwn(connection.history[0].p,'isolatedDynamicTools'),false);
+  const ordinary = await start(a);
+  assert.equal(Object.hasOwn(connection.history.findLast(rpc=>rpc.method==='thread/start').p,'dynamicTools'),false);
+  const active = (await call('turn/start',{threadId:selected,input:turnInput})).result.turn.id;
+  const other = (await call('turn/start',{threadId:ordinary,input:turnInput})).result.turn.id;
+  const respond = connection.respond.bind(connection);
+  t.mock.method(connection,'respond',async (id,payload,guard)=>{
+    const sent = await respond(id,payload,guard);
+    if (sent) connection.emit('notification',{method:'serverRequest/resolved',params:{threadId:selected,requestId:id}});
+    return sent;
+  });
+  const request = (id,threadId=selected,turnId=active,args={operation:'read'},callId=String(id)) =>
+    connection.emit('request',{id,method,params:{threadId,turnId,namespace:null,callId,tool:name,arguments:args}});
+  const tick = () => new Promise(resolve=>setImmediate(resolve));
+  request(1,ordinary,other);
+  request(2,selected,'stale');
+  request(3,selected,active,{operation:'read',threadId:ordinary});
+  await tick();
+  assert.equal(invoked,0);
+  assert.ok(connection.sent.slice(0,3).every(row=>row.payload.result.success===false));
+  request(4);
+  await tick();
+  assert.equal(invoked,1);
+  assert.deepEqual(connection.sent.find(row=>row.id===4).payload.result,{success:true,
+    contentItems:[{type:'inputText',text:'{"sameTab":true,"documentReady":true}'}]});
+  assert.equal(deliveries,0,'a serverRequest/resolved event does not prove a dynamic tool completion');
+  const completion = (threadId,turnId,callId,success=true) => connection.emit('notification',{
+    method:'item/completed',params:{threadId,turnId,completedAtMs:1,item:{type:'dynamicToolCall',id:callId,tool:name,arguments:{operation:'read'},
+      status:success?'completed':'failed',success}}
+  });
+  completion(ordinary,other,'4');
+  completion(selected,'stale','4');
+  completion(selected,active,'wrong-call');
+  await tick();
+  assert.equal(deliveries,0);
+  completion(selected,active,'4');
+  await tick();
+  assert.equal(deliveries,1);
+  request(4);
+  request(5,selected,active,undefined,'4');
+  await tick();
+  assert.equal(invoked,1);
+  assert.equal(connection.sent.filter(row=>row.id===4).length,1);
+  let unblock;
+  connection.waitForWrite = () => new Promise(resolve=>{unblock=resolve;});
+  request(6);
+  await tick();
+  held = true;
+  connection.waitForWrite = undefined;
+  unblock();
+  await tick();
+  assert.equal(connection.sent.find(row=>row.id===6).payload.result.success,false);
+  held = false;
+  request(8);
+  await tick();
+  completion(selected,active,'8',false);
+  await tick();
+  assert.equal(deliveries,1,'failed completion never confirms successful delivery');
+  connection.complete(selected,active);
+  request(7);
+  await tick();
+  assert.equal(invoked,3);
+  assert.equal(connection.sent.find(row=>row.id===7).payload.result.success,false);
+});
+
 const progressPosition = ({ cursor, continuation }) => ({ cursor, continuation });
 
 async function trackedProgressFixture(t, { primary = false, serial = false, lastTurn = 0 } = {}) {
@@ -2107,9 +2205,9 @@ test('collaboration rules are a scoped local SDK read with the full initializati
   assert.equal(instructions.match(/Before ending each reply,/g)?.length, 1);
   assert.equal(reply.structuredContent.result.rules.match(/Before ending each reply,/g)?.length, 1);
   assert.equal(instructions.split('\n\n').length, 41);
-  assert.equal(Buffer.byteLength(instructions, 'utf8'), 81558);
-  assert.equal(digest, '5091cb7b867141510491695e6826dcb9049ad6326ca95dc6ec0c2641459d8616');
-  const expected = { epoch: before.epoch, state: 'ok', result: { revision: '66', digest, rules: instructions } };
+  assert.equal(Buffer.byteLength(instructions, 'utf8'), 82223);
+  assert.equal(digest, '63a32c0471fcf472b68ba78267ca0590655c6b747111c5c20cf5bd4cc50c1a24');
+  const expected = { epoch: before.epoch, state: 'ok', result: { revision: '68', digest, rules: instructions } };
   assert.deepEqual(reply.structuredContent, expected);
   assert.deepEqual(JSON.parse(reply.content[0].text), expected);
   assert.deepEqual((await query({ ...scope, params: {} })).structuredContent, expected);
@@ -2333,7 +2431,7 @@ test('full MCP discovery retains tools and advertises the current progress and a
       'progress-v5', 'progress-v6', 'progress-v7', 'progress-v8', 'progress-v9', 'progress-v10', 'progress-v11', 'progress-v12',
       'progress-v13', 'progress-v14', 'progress-v15', 'progress-v16', 'progress-v17', 'progress-v18', 'progress-v19',
       'thread-admissions', 'thread-admissions-v2', 'thread-admissions-v3', 'thread-admissions-v4',
-      'task-progress-v1', 'task-progress-v2', 'task-progress-v3', 'task-progress-v4']
+      'task-progress-v1', 'task-progress-v2', 'task-progress-v3', 'task-progress-v4', 'task-progress-v5']
       .map(name => 'ui://codex-bridge/' + name + '.html').sort());
   const appOnly = tools.filter(tool => tool._meta?.ui?.visibility?.join() === 'app');
   assert.deepEqual(appOnly.map(tool => tool.name).sort(), [
@@ -2349,8 +2447,8 @@ test('task progress resources retain cached addresses across approval and questi
   const progressHtml = await readFile(new URL('../src/progress.html', import.meta.url), 'utf8');
   const handoffs = { discover() {}, read() {}, save() {}, taskProgress() {} };
   for (const [browserApprovals, supportsUserInput, store, counts] of [
-    [false, true, handoffs, [24, 3, 32]], [true, false, handoffs, [24, 3, 31]],
-    [false, false, handoffs, [21, 1, 27]], [true, true, undefined, [23, 5, 28]]
+    [false, true, handoffs, [24, 3, 33]], [true, false, handoffs, [24, 3, 32]],
+    [false, false, handoffs, [21, 1, 28]], [true, true, undefined, [23, 5, 28]]
   ]) {
     const server = buildMcp({ browserApprovals, protocol: { supportsUserInput }, userInputCard() {} },
       undefined, '<title>Approval</title>', progressHtml, () => {}, { deviceId: 'a'.repeat(64) }, '<title>Threads</title>', store);
@@ -2362,7 +2460,7 @@ test('task progress resources retain cached addresses across approval and questi
       const { tools } = await client.listTools();
       const { resources } = await client.listResources();
       assert.deepEqual([tools.length, tools.filter(tool => tool._meta?.ui?.visibility?.join() === 'app').length, resources.length], counts);
-      assert.equal(resources.filter(r => r.uri.startsWith('ui://codex-bridge/task-progress-')).length, store ? 4 : 0);
+      assert.equal(resources.filter(r => r.uri.startsWith('ui://codex-bridge/task-progress-')).length, store ? 5 : 0);
     } finally { await client.close(); await server.close(); }
   }
 });
@@ -10106,6 +10204,132 @@ test('N05 compiled schema and production MCP routes expose only scoped Goal read
   } });
   assert.equal((await call('turn/start', { threadId: other, input: turnInput })).state, 'error');
   assert.equal(connection.history.filter(entry => entry.method === 'turn/start').length, 0);
+});
+
+test('P0 scoped Goal control pauses before interrupt and never adopts a same-root successor', async t => {
+  const deviceId = 'a'.repeat(64), instanceId = 'b'.repeat(64);
+  const fields = new Map(protocolFields)
+    .set('thread/goal/get', new Set(['threadId']))
+    .set('thread/goal/set', new Set(['threadId', 'origin', 'status']));
+  const nativeProtocol = { ...protocol, fields, events: [...protocol.events, 'thread/goal/updated', 'thread/goal/cleared'],
+    params: (method, params) => Object.keys(params).every(k => fields.get(method)?.has(k)),
+    notification: method => protocol.notification(method) || method.startsWith('thread/goal/') };
+  const { bridge, connection, a, start, call } = await fixture(t, { deviceId, build: { instanceId }, nativeProtocol });
+  const threadId = await start(a), other = await start(a);
+  const turnId = (await call('turn/start', { threadId, input: turnInput })).result.turn.id;
+  const otherTurn = (await call('turn/start', { threadId: other, input: turnInput })).result.turn.id;
+  connection.threads.get(threadId).turns = [{ id: turnId, status: 'inProgress' }];
+  const goal = { threadId, status: 'active', createdAt: 1, updatedAt: 1, objective: 'synthetic-goal', tokenBudget: 1000 };
+  const notify = (turn = null) => connection.emit('notification', { method: 'thread/goal/updated',
+    params: { threadId, turnId: turn, goal: { ...goal } } });
+  notify(turnId);
+  const outbound = [];
+  const original = connection.request.bind(connection);
+  let race = false, loseReceipt = false;
+  connection.request = (method, params, guard) => {
+    if (method === 'turn/interrupt') outbound.push([method, params.turnId]);
+    if (!method.startsWith('thread/goal/')) return original(method, params, guard);
+    if (!guard()) return { promise: Promise.reject(new NativeWriteSkipped()) };
+    if (method === 'thread/goal/set') {
+      outbound.push([method, params.status]);
+      assert.deepEqual(params, { threadId, origin: 'user', status: params.status });
+      if (race) {
+        race = false;
+        connection.complete(threadId, turnId);
+        connection.threads.get(threadId).status = { type: 'active' };
+        connection.emit('notification', { method: 'turn/started', params: { threadId,
+          turn: { id: 'same-root-successor', rootTurnId: turnId, status: 'inProgress' } } });
+      }
+      goal.status = params.status;
+      notify();
+      if (loseReceipt) return { promise: Promise.reject(new Error('synthetic lost receipt')) };
+    }
+    return { promise: Promise.resolve({ result: { goal: { ...goal } } }) };
+  };
+  const epoch = 'e', expectedAdmissionGeneration = (await bridge.progress({ epoch, threadId, turnId })).admissionGeneration;
+  const scope = { cwd: a, threadId, turnId, expectedEpoch: epoch, expectedAdmissionGeneration,
+    expectedDeviceId: deviceId, expectedInstanceId: instanceId, projectId: 'fixture', taskKey: 'p0', bindingRevision: 2 };
+  const control = (action, extra, binding = turnId) => bridge.controlTaskGoal({ ...scope, action, requestKey: randomUUID(), ...extra },
+    async run => run({ lastTurnId: binding }));
+  const goalView = extra => bridge.taskGoalObservation({ deviceId, threadId, lastTurnId: turnId, cwd: a, ...extra });
+  assert.deepEqual((await goalView()).actions, ['pause', 'stop']);
+  assert.equal(await goalView({ lastTurnId: otherTurn }), undefined);
+  const limitWrites = outbound.length;
+  for (const limited of ['blocked', 'usageLimited', 'budgetLimited']) {
+    goal.status = limited;
+    notify();
+    for (const action of ['pause', 'stop', 'resume']) {
+      assert.equal((await control(action)).error.code, 'goalTransitionRejected');
+    }
+    assert.equal(goal.status, limited);
+  }
+  assert.equal(outbound.length, limitWrites);
+  goal.status = 'active';
+  notify();
+  const child = randomUUID(), unrelated = randomUUID();
+  for (const id of [child, unrelated]) connection.threads.set(id, { id, cwd: a, status: { type: 'active' } });
+  const spawnEvent = (receiverThreadIds, tool) => connection.emit('notification', { method: 'item/completed', params: {
+    threadId, turnId, item: { id: randomUUID(), type: 'collabAgentToolCall', tool, status: 'completed', senderThreadId: threadId, receiverThreadIds }
+  } });
+  spawnEvent([unrelated], 'sendInput');
+  spawnEvent([child], 'spawnAgent');
+  const beforePause = await goalView();
+  assert.equal(beforePause.relatedWork, 'runningObserved');
+  assert.equal(connection.history.some(entry => entry.method === 'thread/read' && entry.p.threadId === unrelated), false);
+  await assert.rejects(control('pause', { expectedEpoch: 'stale' }), /Stale epoch/);
+  await assert.rejects(control('pause', { expectedInstanceId: deviceId }), /could not be verified/);
+  assert.equal((await control('pause', {}, otherTurn)).state, 'error');
+  assert.deepEqual(outbound, []);
+  const key = randomUUID();
+  const paused = await control('pause', { requestKey: key, expectedControlRevision: beforePause.revision });
+  assert.deepEqual(paused.result, { goalStatus: 'paused', threadState: 'active', interruption: 'notDispatched', relatedWork: 'runningObserved' });
+  assert.deepEqual(await control('pause', { requestKey: key, expectedControlRevision: beforePause.revision }), paused);
+  connection.threads.get(child).status = { type: 'idle' };
+  assert.equal((await goalView()).relatedWork, 'unverified');
+  const interrupted = await control('stop', { expectedActiveTurnId: turnId });
+  assert.equal(interrupted.result.interruption, 'accepted');
+  assert.equal(interrupted.result.threadState, 'idle');
+  assert.deepEqual(outbound, [['thread/goal/set', 'paused'], ['turn/interrupt', turnId]]);
+  connection.threads.get(child).status = { type: 'active' };
+  assert.equal((await control('resume')).state, 'error');
+  assert.equal(goal.status, 'paused');
+  connection.threads.get(child).status = { type: 'idle' };
+  assert.equal((await control('resume')).result.goalStatus, 'active');
+  await assert.rejects(control('stop', { expectedControlRevision: beforePause.revision }), /Goal and task admission changed/);
+  race = true;
+  const late = await control('pause', { expectedActiveTurnId: 'same-root-successor' });
+  assert.equal(late.result.interruption, 'activeTurnUnverified');
+  const observed = await goalView();
+  assert.ok(observed.revision > beforePause.revision);
+  assert.deepEqual(observed, { goalStatus: 'paused', threadState: 'active', relatedWork: 'unverified', actions: [], revision: observed.revision,
+    originalActive: false, scope: { epoch, deviceId, instanceId, threadId, turnId, admissionGeneration: expectedAdmissionGeneration } });
+  assert.equal((await call('turn/interrupt', { threadId, turnId: 'same-root-successor' })).state, 'error');
+  assert.equal(connection.threads.get(other).status.type, 'active');
+  assert.deepEqual(outbound.filter(([method]) => method === 'turn/interrupt'), [['turn/interrupt', turnId]]);
+  assert.equal((await control('resume')).state, 'error');
+  connection.complete(threadId, 'same-root-successor');
+  loseReceipt = true;
+  assert.equal((await control('resume')).state, 'unknown');
+  const afterLoss = outbound.length;
+  assert.equal((await control('pause')).state, 'error');
+  assert.equal(outbound.length, afterLoss);
+  connection.emit('notification', { method: 'thread/goal/cleared', params: { threadId } });
+  await assert.rejects(control('pause'), /could not be verified/);
+
+  connection.emit('notification', { method: 'thread/goal/updated', params: { threadId: other, turnId: otherTurn,
+    goal: { ...goal, threadId: other, status: 'active' } } });
+  const otherGeneration = (await bridge.progress({ epoch, threadId: other, turnId: otherTurn })).admissionGeneration;
+  const goalRequest = connection.request;
+  connection.request = (method, params, guard) => {
+    if (method !== 'turn/steer') return goalRequest(method, params, guard);
+    assert.equal(guard(), true);
+    return { promise: Promise.resolve({ result: { turnId: 'wrong-native-turn' } }) };
+  };
+  const verdict = await call('turn/steer', { threadId: other, expectedTurnId: otherTurn, input: turnInput });
+  assert.equal(verdict.state, 'unknown');
+  await assert.rejects(bridge.controlTaskGoal({ ...scope, threadId: other, turnId: otherTurn,
+    expectedAdmissionGeneration: otherGeneration, action: 'pause', requestKey: randomUUID() }, async run => run({ lastTurnId: otherTurn })),
+  /could not be verified/);
 });
 
 const approvalSchemaExecutable = process.env.BRIDGE_APPROVAL_SCHEMA_EXECUTABLE;

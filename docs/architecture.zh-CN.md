@@ -44,7 +44,7 @@ flowchart TD
 | --- | ---: | ---: | ---: |
 | v1.1.2 标签 | 17 | 4 | 3 |
 | 1.2.0 发行候选 | 20 | 5 | 23 |
-| 当前源码，具备任务进度交接 | 27 | 5 | 32 |
+| 当前源码，具备任务进度交接 | 27 | 5 | 33 |
 | 显式组装页面接管的测试，不含任务进度交接 | 27 | 6 | 28 |
 
 初始化指引和完整规则使用相同的当前工具名及调用规则。旧的通用工具名不注册，进度与审批等卡片实际调用的工具及历史资源保留。其他功能齐备时，关闭浏览器审批仍有 24 个工具，其中 3 个仅 App 可用。原生问答仍注册共享审批 HTML 和它的历史资源地址，资源总数仍为 31。启用审批、停用问答时为 24 个工具、3 个仅 App 工具和 30 个资源。两者均停用时为 21 个工具、1 个仅 App 工具和 26 个资源。原生请求读取和回复工具独立于这些卡片条件。缺少任务总卡及其作用域读取时，少两个工具和三个资源。交接能力也未启用时，再少两个交接工具。
@@ -65,7 +65,7 @@ Bridge 将 `cwd` 解析为实际目录，再核对它是否为本机配置的根
 
 CLI 帮助列出 `--experimental` 时，Bridge 用它生成 schema。较旧的生成器使用稳定 schema。Plan 需要 schema 同时支持预设查询和 `turn/start` 模式字段，并使用 `initialize.params.capabilities.experimentalApi`。预设响应只返回公开字段。`thread/settings/update` 等方法和用户自定义 developer instructions 均不在边界内。稳定的 `turn/start.model` 和 `effort` 只需原生 schema 支持，与 Plan 能力无关。
 
-MCP 初始化说明是给宿主的建议，原生 Turn 输入保持原样。读取 Goal 元数据需要安装 schema 和当前已接入的 Thread。通过 schema 校验的 Goal 更新与清除事件可投影到对应接入代的窗口，归属不明确的事件省略。Turn ID 为 null 的 Goal 更新只提供 Thread 元数据。Goal 写入需要可核验的用户授权，原生 Review 派发仍需真实执行证据。
+MCP 初始化说明是给宿主的建议，原生 Turn 输入保持原样。读取 Goal 元数据需要安装 schema 和当前已接入的 Thread。通过 schema 校验的 Goal 更新与清除事件可投影到对应接入代的窗口，归属不明确的事件省略。Turn ID 为 null 的 Goal 更新只提供 Thread 元数据。暂停或恢复 Goal 需要本次明确授权、原任务绑定和已核实的 Goal 见证。原生 Review 派发仍不可用。
 
 R20-B1 是 Bridge 自身契约。Bridge 传递并固定本机支持的沙箱、审批和工作区网络设置，校验原生回执，拒绝不匹配的接入。远端不能改变策略。配置的 `cwd` 选择会话工作目录，工具访问能力由 Codex 决定。R20-B2 属于 Codex 与操作系统，包括原生审批策略、沙箱、Windows unelevated/elevated 后端、文件系统边界、防火墙和 DNS/TCP/网络执行；模型及工具也由其执行。R20-C 的上游密钥签发与轮换由外部负责。本机凭据保存是启动器的部署便利功能。
 
@@ -141,7 +141,7 @@ Thread 被隔离后，只要原任务绑定仍匹配且目录仍在当前范围�
 
 ### 自动请求汇报结果
 
-启用任务进度交接后，当前源码最多注册 27 个工具和 32 个资源。新开的只读任务总卡使用 `ui://codex-bridge/task-progress-v4.html`，v1–v3 资源继续供旧卡使用。页面接管延期，仅在隔离测试中组装。新开的单卡和组合进度卡均使用 `ui://codex-bridge/progress-v19.html`，新审批和表单卡使用 `ui://codex-bridge/approval-v7.html`，新原生问答卡使用 `ui://codex-bridge/approval-v8.html`，新会话资源卡使用 `ui://codex-bridge/thread-admissions-v4.html`。进度 v2–v10 继续提供单 Turn 卡片，v11–v17 继续提供双面板卡。审批 v4–v6 和旧会话资源地址在同等权限和功能条件下仍提供对应新版 HTML。原 `ui://codex-bridge/progress.html` 仍为手动模式。已挂载或历史卡可能仍使用宿主此前加载的 HTML。版本化进度资源使用通知协议 1。卡片缺少已核实的作用域、消息能力或旧版结果发送许可时，使用同作用域文字回查。
+启用任务进度交接后，安装的 schema 支持有作用域的 Goal 控制时，当前源码最多注册 28 个工具和 33 个资源。新开的任务总卡使用 `ui://codex-bridge/task-progress-v5.html`，v1–v4 资源继续供旧卡使用。核实原计划、任务及轮次作用域后，目标控制按钮只向原对话发送请求。刷新保持只读。页面接管延期，仅在隔离测试中组装。新开的单卡和组合进度卡均使用 `ui://codex-bridge/progress-v19.html`，新审批和表单卡使用 `ui://codex-bridge/approval-v7.html`，新原生问答卡使用 `ui://codex-bridge/approval-v8.html`，新会话资源卡使用 `ui://codex-bridge/thread-admissions-v4.html`。进度 v2–v10 继续提供单 Turn 卡片，v11–v17 继续提供双面板卡。审批 v4–v6 和旧会话资源地址在同等权限和功能条件下仍提供对应新版 HTML。原 `ui://codex-bridge/progress.html` 仍为手动模式。已挂载或历史卡可能仍使用宿主此前加载的 HTML。版本化进度资源使用通知协议 1。卡片缺少已核实的作用域、消息能力或旧版结果发送许可时，使用同作用域文字回查。
 
 阶段尚未验收时，任务总卡可单独展示已核实的主线程轮次。原轮次完成已经核实时，总卡还可显示该线程的 Goal 状态，并在线程与最新轮次均报告活动时单独显示原生观察。共享根轮次及私有历史归因无法通过公开协议证明新轮来源。原生观察不包含尚未核实轮次的步骤，也不授予控制权。原轮结果与阶段验收独立保留。
 
@@ -377,7 +377,7 @@ Bridge 在用户数据根目录的 `task-registry/bindings.json` 保存最多 1,
 
 MCP 初始化响应说明如何选择能力，以及宿主、Codex 和 Bridge 如何分工。分析、设计、审查和验收时，宿主在授权范围内优先直接核对需求、实际源码、diff 和测试证据。Codex 可以辅助分析、质疑假设、实施、本地测试和回传原始证据。宿主自行判断、说明缺口并按风险决定额外复证。SDK fixture 核对指导送达。真实宿主是否遵循仍待验收。
 
-如果 `bridge/status` 列出 `thread/goal/get`，可用 `codex_thread_query` 传入当前 epoch 和已接入的 `threadId`，只读查询原生 Goal 状态、预算和用量。Bridge 省略目标原文。Goal 是有独立生命周期的 Thread 级持久状态。Bridge 暂未开放 Goal 写入和原生 Review 派发。隔离原生 POC 已验证暂停 Goal 的元数据和清除，真实 Goal 与 Review 执行仍待验收。
+如果 `bridge/status` 列出 `thread/goal/get`，可用 `codex_thread_query` 传入当前 epoch 和已接入的 `threadId`，只读查询原生 Goal 状态、预算和用量。Bridge 省略目标原文。Goal 是有独立生命周期的 Thread 级持久状态。如果工具列表中存在 `codex_task_goal_control`，可在用户明确授权后，用准确的任务绑定、设备、实例、epoch、接入代次和原轮次暂停或恢复已有 Goal。暂停和停止阻止 Goal 继续自动发起轮次，并保留历史。只有用户明确选择当前轮次且 Bridge 独立核实它为原活动轮次时才会中断。相同根轮次无法单独授权控制。分别核对 Goal、当前轮次和子任务状态。仅对原轮通过原生创建事件确认的直接子 Agent 查询活动状态。已观察到子 Agent 在运行时不能恢复 Goal。原生阻塞与用量限制不通过任务控制改写。Bridge 重启会使旧接入及内存控制见证失效。
 
 #### 方案与实现复审
 
@@ -522,7 +522,7 @@ Bridge 只检查 `thread/items/list` 明确降序返回的最新一页（最多 
 | --- | --- |
 | 设备、目录与任务归属 | 只提供真实可选项，选择后重验。离线绑定可以用来确认原归属，派发需要就绪且目录获准的已选 Connector。确属全新任务且选定目标明确报告同一任务 `notFound`、无任何已知绑定时，其他连接器离线或未知仍可走明确新建路径。每项任务独立探测和登记。保留历史、归档、冲突和未知派发的阻塞。 |
 | 历史、交接及中断后恢复 | 每项报告原作用域和实际观测时间。读取历史或显式接回符合条件的原 Thread。启动新 Turn 要求原 Thread 已核实空闲且用户授权。保留不可用或未知证据。 |
-| 模型、推理强度、模式及浏览器 | 使用实际广告和支持的选项，适合时继承默认值。Goal 读取依赖已安装 schema。Goal 写入、原生 Review 派发、通过 steer 改模型当前不可用。普通浏览器操作默认 Dedicated，明确隔离时用 Headless。保留已选 Profile，区分工具清单、Doctor 和实际调用。 |
+| 模型、推理强度、模式及浏览器 | 使用实际广告和支持的选项，适合时继承默认值。Goal 读取依赖已安装 schema。在工具已公布且用户授权时可使用有作用域的 Goal 控制。原生 Review 派发和通过 steer 改模型当前不可用。普通浏览器操作默认 Dedicated，明确隔离时用 Headless。保留已选 Profile，区分工具清单、Doctor 和实际调用。 |
 | Windows 托管 Dedicated | 显式启用，使用独立持久目录，新 Profile 为空。关窗或上游 MCP 重连后先用 `list_pages` 获取新的页面或元素标识。取消时已发出的操作可能生效，先只读核对。单条 stdio 消息编码后上限为 8 MiB，较小范围截图或压缩格式可减小体积。托管 Chrome 脚本继续纳入部署身份。 |
 | 方案、整改及发布决策 | 仅为未授权的决策提供证据、风险和明确选项。继续执行仍有效的原授权。Git 与配置操作须核对项目规则、当前和目标状态及影响实例。按实际操作固定 SHA、run/job/attempt，或 Tag、冻结产物及发布渠道。部分发布先核对库存。重启需另行授权并核实活动任务和审批。 |
 | 资源查看与管理 | 普通统计用正文。用户明确查看或管理时按 Connector、设备和 epoch 打开资源卡。保留固定释放预览、授权和逐项回执。 |
@@ -559,6 +559,7 @@ Registry 写入使用 npm Trusted Publishing，前置检查为独立的已认证
 | `codex_device_select` | 根据宿主提供的探测结果选择设备、返回候选项或说明阻塞原因。 |
 | `codex_runtime_query` | 读运行时状态、协作规则、模型和模式。仅 `bridge/status` 可省略 `expectedEpoch`。 |
 | `codex_thread_query` | 用当前 `expectedEpoch` 查询 Thread、Goal、历史和接入列表。接入列表还须提供设备标识。 |
+| `codex_task_goal_control` | 暂停或恢复已核实的登记 Goal。停止会暂停自动续轮并保留任务历史。 |
 | `codex_report_lookup` | 用已核实的原始设备、代次和编号恢复自动汇报关联。参见[编号关联](#chat-只读进度)。 |
 | `codex_thread_lifecycle` | 选择 `thread/start`、`thread/resume` 或 `thread/unsubscribe`。 |
 | `codex_turn_start` | 派发一个已授权的 Turn。传入 `params` 和写请求作用域，省略 `method`。 |

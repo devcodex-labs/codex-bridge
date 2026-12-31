@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawn, spawnSync } from 'node:child_process';
+import { fork, spawn, spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { EventEmitter, once } from 'node:events';
 import { createServer as httpServer } from 'node:http';
@@ -24,7 +24,66 @@ import { userSystemctl } from '../src/launcher/platform/linux.mjs';
 import { parseListenerDiagnostics } from '../src/launcher/platform/windows.mjs';
 import { downloadReleaseAsset, launchRuntime, loopback, nativeProxySettings, pollState, runtimeEnvironment, runtimeSpec } from '../src/launcher/runtime.mjs';
 import { readState, runDirectory, stateDirectory, writeExclusive } from '../src/launcher/state.mjs';
-import { configure, ensureState, inspectInstance, serviceInput } from '../src/launcher/supervisor.mjs';
+import { configure, confirmShutdown, ensureState, inspectInstance, observeCoreShutdown, serviceInput, stopChildOutcome } from '../src/launcher/supervisor.mjs';
+import { waitChild } from '../src/launcher/platform/common.mjs';
+
+test('P0 shutdown evidence distinguishes late release, abnormal exit and unresolved ownership', async () => {
+  const owner = { pid: 1, birth: 'original', user: 0, image: '/test/node' };
+  const core = { request: 'ipc', outcome: 'clean', code: 0, signal: null };
+  const runtime = { request: 'terminate', outcome: 'clean', code: null, signal: 'SIGTERM' };
+  const record = { bridge: owner, port: 5000 };
+  let attempts = 0;
+  const settled = await confirmShutdown({ record, core, runtime, healthPort: 6000,
+    identity: async () => ++attempts === 1 ? owner : null,
+    released: async () => attempts > 1, settleMs: 500 });
+  assert.equal(settled.unconfirmed, false);
+  assert.equal(settled.abnormal, false);
+  assert.deepEqual(settled.processes, { bridge: 'gone', runtime: 'notStarted' });
+  const forced = await confirmShutdown({ record, runtime, core: { ...core, outcome: 'forcedExit', code: null, signal: 'SIGKILL' },
+    identity: async () => null, released: async () => true });
+  assert.equal(forced.abnormal, true);
+  assert.equal(forced.unconfirmed, false);
+  assert.equal(forced.core.signal, 'SIGKILL');
+  const unknown = await confirmShutdown({ record, core, runtime, expectHealthPort: true, settleMs: 0,
+    identity: async () => ({ ...owner, birth: 'reused' }), released: async () => false });
+  assert.equal(unknown.abnormal, false);
+  assert.equal(unknown.unconfirmed, true);
+  assert.equal(unknown.processes.bridge, 'reusedPid');
+  assert.deepEqual(unknown.ports, { bridge: 'unavailable', runtime: 'unverified' });
+});
+
+test('P0 supervised child exit records the real IPC exit code and preserves failures', async t => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'bridge-stop-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'child.cjs');
+  await writeFile(file, `process.once('message', message => {
+    if (message !== 'stop') return process.exit(99);
+    const code = Number(process.argv[2]);
+    process.send({type:'bridge-shutdown-failure', reasons:['unexpected-detail']});
+    if (code) process.send({type:'bridge-shutdown-failure', reasons:['shutdown-close-unconfirmed']}, () => process.exit(code));
+    else process.disconnect();
+  }); process.send('ready');`);
+  for (const code of [0, 9]) {
+    const child = fork(file, [String(code)], { execArgv: [], stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
+    const done = waitChild(child), shutdownReasons = observeCoreShutdown(child);
+    t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill(); });
+    assert.equal((await once(child, 'message'))[0], 'ready');
+    assert.deepEqual(await stopChildOutcome({ child, done, exited: false, shutdownReasons }, true), {
+      request: 'ipc', outcome: code === 0 ? 'clean' : 'abnormalExit', code, signal: null,
+      ...(code && { reasons: ['shutdown-close-unconfirmed'] })
+    });
+  }
+});
+
+test('P0 foreground Runtime interrupt is clean only for a requested foreground stop', { skip: process.platform === 'win32' }, async () => {
+  const child = spawn(process.execPath, ['-e', 'process.kill(process.pid, "SIGINT");'], { stdio: 'ignore' });
+  const done = waitChild(child);
+  assert.deepEqual(await done, { code: null, signal: 'SIGINT' });
+  const exited = { child, done, exited: true };
+  assert.equal((await stopChildOutcome(exited, false, true)).outcome, 'clean');
+  assert.equal((await stopChildOutcome(exited)).outcome, 'abnormalExit');
+  assert.equal((await stopChildOutcome(exited, true, true)).outcome, 'abnormalExit');
+});
 import { validationEndpoint } from '../src/launcher/validation.mjs';
 
 const bin = fileURLToPath(new URL('../scripts/cli.mjs', import.meta.url));
@@ -643,6 +702,24 @@ async function restartFixture(t, { mode = 'manual', state = 'active', os = 'linu
     readState(file, { optional: true, json: false })));
   return { ...local, calls, registrationBytes, restart: () => local.command('restart') };
 }
+
+test('P0 stop reports the sanitized failed exit instead of printing stopped', async t => {
+  const local = await restartFixture(t);
+  const { operations } = local.context;
+  operations.stopManaged = async () => { throw new LauncherError('stop-abnormal-exit'); };
+  operations.inspectInstance = async () => ({ state: 'failed', record: { phase: 'failed', shutdown: {
+    core: { request: 'ipc', outcome: 'abnormalExit', code: 1, signal: null, reasons: ['shutdown-close-unconfirmed'] },
+    runtime: { request: 'terminate', outcome: 'clean', code: 0, signal: null, reasons: ['synthetic-private-text'] },
+    processes: { bridge: 'gone', runtime: 'gone' }, ports: { bridge: 'released', runtime: 'released' },
+    abnormal: true, unconfirmed: false
+  } } });
+  await assert.rejects(local.command('stop'), { code: 'stop-abnormal-exit' });
+  const output = JSON.parse(local.stdout());
+  assert.equal(output.state, 'failed');
+  assert.deepEqual(output.shutdown.core.reasons, ['shutdown-close-unconfirmed']);
+  assert.equal(output.shutdown.runtime.reasons, undefined);
+  assert.doesNotMatch(local.stdout(), /synthetic-private-text/);
+});
 
 test('Linux user systemctl shares a trusted non-root bus across reads and controls', async () => {
   const uid = 2345;

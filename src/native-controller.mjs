@@ -4,6 +4,13 @@ import { setTimeout as delay } from 'node:timers/promises';
 // One budget across short-lived generations. A successful handshake alone does not reset it.
 const defaults = { backoffMs: [500, 2000, 5000], stableMs: 300000, closeMs: 5000, initializeMs: 15000 };
 
+const shutdownReasons = new Set(['shutdown-launch-unconfirmed', 'shutdown-close-unconfirmed',
+  'dedicated-close-unconfirmed', 'test-page-close-unconfirmed']);
+export function verifiedShutdownReasons(values) {
+  return Array.isArray(values) && values.length > 0 && values.length <= shutdownReasons.size &&
+    new Set(values).size === values.length && values.every(value => shutdownReasons.has(value)) ? [...values] : undefined;
+}
+
 export class NativeController {
   #shutdown = new AbortController();
   #state = 'starting';

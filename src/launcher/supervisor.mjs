@@ -6,6 +6,7 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { requireDeployment } from '../deployment.mjs';
+import { verifiedShutdownReasons } from '../native-controller.mjs';
 import { digest, LauncherError, loadInstanceConfig, selectInstance, startupSnapshot } from './config.mjs';
 import { collectCredentials, commitCredentials, savedCredentials, savedToken } from './credentials.mjs';
 import { beginInstallationUse } from './installation.mjs';
@@ -24,7 +25,7 @@ export const fatalControlPlane = state => ['authorization-failed', 'stopped'].in
 const commandLock = instance => path.join(instance.directory, 'commands.lock');
 const runLock = instance => path.join(instance.directory, 'launcher.lock');
 const stopping = new Set(['stopped', 'failed']);
-const explicitEnv = /^(path|pathext|systemroot|windir|systemdrive|comspec|localappdata|appdata|userprofile|programfiles(?:\(x86\))?|programw6432|home|homedrive|homepath|user|username|logname|term|shell|xdg_data_home|xdg_config_home|xdg_state_home|codex_home|codex_sqlite_home|node_extra_ca_certs|lang|lc_[a-z_]+|temp|tmp|tmpdir|CODEX_BRIDGE_UBUNTU_TEST_PAGE|CODEX_BRIDGE_BROWSER_TAKEOVER_ORIGIN)$/i;
+const explicitEnv = /^(path|pathext|systemroot|windir|systemdrive|comspec|localappdata|appdata|userprofile|programfiles(?:\(x86\))?|programw6432|home|homedrive|homepath|user|username|logname|term|shell|xdg_data_home|xdg_config_home|xdg_state_home|codex_home|codex_sqlite_home|node_extra_ca_certs|lang|lc_[a-z_]+|temp|tmp|tmpdir|CODEX_BRIDGE_UBUNTU_TEST_PAGE|CODEX_BRIDGE_UBUNTU_TEST_OWNER_NATIVE|CODEX_BRIDGE_BROWSER_TAKEOVER_ORIGIN)$/i;
 
 export async function serviceInput(instance, deployment) {
   return { instanceId: instance.instanceId, configPath: instance.configPath, root: instance.dataRoot,
@@ -180,8 +181,18 @@ function stopSignals(watchParent = false) {
   } };
 }
 
-async function childProcess(child, parent, done = waitChild(child)) {
-  const tracked = { child, done, exited: false };
+export function observeCoreShutdown(child) {
+  let reasons;
+  child.on('message', message => {
+    if (!reasons && message?.type === 'bridge-shutdown-failure' && Object.keys(message).length === 2) {
+      reasons = verifiedShutdownReasons(message.reasons);
+    }
+  });
+  return () => reasons;
+}
+
+async function childProcess(child, parent, done = waitChild(child), core = false) {
+  const tracked = { child, done, exited: false, ...(core && { shutdownReasons: observeCoreShutdown(child) }) };
   void done.then(() => { tracked.exited = true; });
   if (!child.pid) {
     await done;
@@ -205,22 +216,72 @@ async function waitUntilExit(process, timeout) {
   } finally { clearTimeout(timer); }
 }
 
-async function stopChild(tracked, core = false) {
-  if (!tracked) return true;
+export async function stopChildOutcome(tracked, core = false, foregroundInterrupt = false) {
+  if (!tracked) return { request: 'none', outcome: 'notStarted', code: null, signal: null };
+  let request = 'alreadyExited';
   if (!tracked.exited) {
-    if (core && tracked.child.connected) tracked.child.send('stop', () => {});
-    else tracked.child.kill('SIGTERM');
+    if (core && tracked.child.connected) {
+      request = 'ipc';
+      tracked.child.send('stop', () => {});
+    } else {
+      request = 'terminate';
+      tracked.child.kill('SIGTERM');
+    }
   }
-  const result = await waitUntilExit(tracked, core ? 14000 : 7000);
-  if (result) return !core || result.code === 0;
-  tracked.child.kill('SIGKILL');
-  await waitUntilExit(tracked, 4000);
-  return false;
+  let result = await waitUntilExit(tracked, core ? 14000 : 7000);
+  const timedOut = !result;
+  if (timedOut) {
+    tracked.child.kill('SIGKILL');
+    result = await waitUntilExit(tracked, 4000);
+  }
+  const reasons = tracked.shutdownReasons?.();
+  // A terminal interrupt also reaches the foreground Tunnel Runtime in the
+  // same process group. The Core still needs to confirm its own cleanup.
+  const expectedSignal = !core && ((request === 'terminate' && result?.signal === 'SIGTERM') ||
+    (foregroundInterrupt && result?.signal === 'SIGINT'));
+  return { request, code: result?.code ?? null, signal: result?.signal ?? null,
+    ...(reasons && { reasons }),
+    outcome: timedOut ? (result ? 'forcedExit' : 'exitUnconfirmed') :
+      !reasons && (result.code === 0 || expectedSignal) ? 'clean' :
+        result.code === null && result.signal === null ? 'exitUnconfirmed' : 'abnormalExit' };
+}
+
+async function stopChild(tracked) {
+  const result = await stopChildOutcome(tracked);
+  return ['notStarted', 'clean'].includes(result.outcome);
 }
 
 async function checkPortReleased(port) {
   if (!port) return true;
   return portFree(port).then(() => true, () => false);
+}
+
+export async function confirmShutdown({ record, healthPort, core, runtime, identity = platform.identity,
+  released = checkPortReleased, settleMs = 1000, expectHealthPort = false }) {
+  const processState = async owner => {
+    if (!owner) return 'notStarted';
+    try {
+      const live = await identity(owner.pid);
+      return !live ? 'gone' : platform.sameProcess(owner, live) ? 'present' : 'reusedPid';
+    } catch { return 'identityUnverified'; }
+  };
+  const portState = async port => !port ? 'notRecorded' : await released(port) ? 'released' : 'unavailable';
+  const deadline = performance.now() + settleMs;
+  let processes, ports;
+  do {
+    const [bridgeProcess, runtimeProcess, bridgePort, runtimePort] = await Promise.all([
+      processState(record.bridge), processState(record.tunnel), portState(record.bridge && record.port), portState(healthPort)
+    ]);
+    processes = { bridge: bridgeProcess, runtime: runtimeProcess };
+    ports = { bridge: bridgePort, runtime: expectHealthPort && !healthPort ? 'unverified' : runtimePort };
+    if (!Object.values(processes).some(state => state === 'present') && !Object.values(ports).includes('unavailable')) break;
+    if (performance.now() >= deadline) break;
+    await delay(75);
+  } while (true);
+  const abnormal = [core, runtime].some(child => !['notStarted', 'clean'].includes(child.outcome));
+  const unconfirmed = Object.values(processes).some(state => !['gone', 'notStarted'].includes(state)) ||
+    Object.values(ports).some(state => state === 'unavailable' || state === 'unverified');
+  return { core, runtime, processes, ports, abnormal, unconfirmed };
 }
 
 async function waitFor(callback, deadline, signals, stopped = () => false) {
@@ -384,7 +445,7 @@ export async function supervise(instance, deployment, mode, runId, { releaseComm
       env: input?.environment ?? (await serviceInput(instance, deployment)).environment,
       stdio: mode === 'foreground' ? ['inherit', 'inherit', 'inherit', 'ipc'] : ['ignore', 'ignore', 'ignore', 'ipc'],
       windowsHide: true });
-    core = await childProcess(child, record.owner);
+    core = await childProcess(child, record.owner, undefined, true);
     record.bridge = core.owner;
     await update(instance, record, 'starting');
     // Read proxy values from the live supervisor environment, never from a saved descriptor or snapshot.
@@ -432,13 +493,14 @@ export async function supervise(instance, deployment, mode, runId, { releaseComm
   } finally {
     try {
       if (record) {
+        const expectHealthPort = record.phase === 'active' && !!record.tunnel;
         await update(instance, record, 'stopping', 'shutdown-begun').catch(() => {});
         const healthPort = run && await getHealthPort(run).catch(() => null);
-        const outcomes = await Promise.all([stopChild(runtime), stopChild(core, true)]);
-        if (outcomes.includes(false) || !await processGone(record.bridge) || !await processGone(record.tunnel) ||
-            (record.bridge && !await checkPortReleased(record.port)) || !await checkPortReleased(healthPort)) {
-          failed = new LauncherError('stop-unconfirmed');
-        }
+        const foregroundInterrupt = process.platform !== 'win32' && mode === 'foreground' && signals.signal === 'SIGINT';
+        const [runtimeExit, coreExit] = await Promise.all([stopChildOutcome(runtime, false, foregroundInterrupt), stopChildOutcome(core, true)]);
+        record.shutdown = await confirmShutdown({ record, healthPort, core: coreExit, runtime: runtimeExit, expectHealthPort });
+        const shutdownFailure = record.shutdown.unconfirmed ? 'stop-unconfirmed' : record.shutdown.abnormal ? 'stop-abnormal-exit' : undefined;
+        failed ??= shutdownFailure && new LauncherError(shutdownFailure);
         await update(instance, record, failed ? 'failed' : 'stopped', failed?.code ?? (failed ? 'operation-failed' : 'shutdown-complete'));
       }
     } finally {
@@ -578,7 +640,9 @@ export async function stopManaged(instance, specific) {
   }
   const final = await readLifecycle(instance);
   if (final?.runId === wanted.runId && !await terminalRecord(final)) throw new LauncherError('stop-unconfirmed');
-  if (final?.runId === wanted.runId && final.phase === 'failed' && record?.phase !== 'failed') throw new LauncherError('stop-unconfirmed');
+  if (final?.runId === wanted.runId && final.phase === 'failed' && record?.phase !== 'failed') {
+    throw new LauncherError(final.shutdown?.abnormal && !final.shutdown.unconfirmed ? 'stop-abnormal-exit' : 'stop-unconfirmed');
+  }
 }
 
 async function managedMain(args) {
@@ -590,7 +654,8 @@ async function managedMain(args) {
   const file = posixService || autoWindows ? second : first;
   const input = await readState(file);
   // The service manager may not inherit the caller's explicit Test source mode.
-  const deployment = await requireDeployment(input.environment?.CODEX_BRIDGE_UBUNTU_TEST_PAGE ?? '');
+  const deployment = await requireDeployment(input.environment?.CODEX_BRIDGE_UBUNTU_TEST_PAGE ?? '',
+    input.environment?.CODEX_BRIDGE_UBUNTU_TEST_OWNER_NATIVE === '1');
   for (const [key, value] of Object.entries(input.environment ?? {})) {
     if (!explicitEnv.test(key) || typeof value !== 'string') throw new LauncherError('invalid-service-environment');
     process.env[key] = value;

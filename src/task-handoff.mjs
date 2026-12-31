@@ -394,7 +394,7 @@ export function createTaskHandoffs({ dataRoot, deviceId, isCurrentDirectory, san
     return { state: 'ok', items, truncated: false };
   }
 
-  async function access(schema, input, readExecution, recheck) {
+  async function access(schema, input, readExecution, recheck, readGoal) {
     let release, publishing = false;
     try {
       const parsed = schema.safeParse(input);
@@ -416,7 +416,7 @@ export function createTaskHandoffs({ dataRoot, deviceId, isCurrentDirectory, san
         if (!binding || binding.status === 'archived' || binding.threadId !== args.threadId || !authorized(binding)) return blocked;
         const row = rows.find(candidate => sameTask(candidate, binding));
         if (!row || row.bindingRevision !== binding.revision) return { state: 'waitingForReport' };
-        if (!readExecution) {
+        if (!readExecution && !readGoal) {
           const plan = forTaskPlan(row, binding, args);
           if (plan.state === 'ready') recheck?.(binding, bindings, rows);
           return plan;
@@ -452,13 +452,20 @@ export function createTaskHandoffs({ dataRoot, deviceId, isCurrentDirectory, san
             cwd: binding.cwd, threadId: binding.threadId, turnId: binding.lastTurnId });
           else incomplete = true;
         }
-        if (!runs.length && !incomplete) return plan;
-        let groups = await readStageExecution(runs, readExecution);
-        if (runs.length) {
+        const goalEligible = readGoal && row.requirements.approvedStages && plan.report && !plan.report.needsReconciliation &&
+          ['active', 'idle'].includes(binding.status) && unambiguousPrimaryTurn(binding, bindings, rows, binding.lastTurnId);
+        if (!runs.length && !incomplete && !goalEligible) return plan;
+        let [groups, goalControl] = await Promise.all([
+          readExecution ? readStageExecution(runs, readExecution) : [],
+          goalEligible ? readGoal(binding) : undefined
+        ]);
+        if (runs.length || goalControl) {
           // A read that straddles a binding or handoff update cannot publish
           // execution from the old association.
           const current = await access(taskProgress, input, undefined, (latest, latestBindings, latestRows) => {
             const latestRow = latestRows.find(candidate => sameTask(candidate, latest));
+            if (goalControl && (!isDeepStrictEqual(binding, latest) || !isDeepStrictEqual(row, latestRow) ||
+                !unambiguousPrimaryTurn(latest, latestBindings, latestRows, binding.lastTurnId))) goalControl = undefined;
             const rejected = runs.filter(run => (run.taskPrimary || run.requireStartWitness) &&
               (!isDeepStrictEqual(binding, latest) || !isDeepStrictEqual(row, latestRow) ||
                 !unambiguousPrimaryTurn(latest, latestBindings, latestRows, run.turnId)));
@@ -468,8 +475,10 @@ export function createTaskHandoffs({ dataRoot, deviceId, isCurrentDirectory, san
         }
         const primary = taskCandidates.length === 1 && groups.find(group => group.scope === 'task');
         // Older mounted cards can still read their original stage groups.
-        return { ...plan, execution: { groups: primary ? groups.filter(group => group !== primary) : groups,
-          ...(primary && { primary }), incomplete: incomplete || groups.length < runs.length } };
+        return { ...plan, ...(goalControl && { goalControl }), ...(readExecution && (runs.length > 0 || incomplete) && {
+          execution: { groups: primary ? groups.filter(group => group !== primary) : groups,
+            ...(primary && { primary }), incomplete: incomplete || groups.length < runs.length }
+        }) };
       }
       if (!authorized(args)) return blocked;
       if (schema === discover) return summaries(args, rows, bindings);
@@ -573,5 +582,5 @@ export function createTaskHandoffs({ dataRoot, deviceId, isCurrentDirectory, san
   }
   return { discover: args => access(discover, args), read: args => access(read, args), save: args => access(save, args),
     progress: async args => (await access(progress, args)).overall,
-    taskProgress: (args, readExecution) => access(taskProgress, args, readExecution) };
+    taskProgress: (args, readExecution, readGoal) => access(taskProgress, args, readExecution, undefined, readGoal) };
 }

@@ -372,7 +372,8 @@ test('official MCP HTTP discovery, auth, scoped tools and reconnect', async t =>
   assert.match(advisory, /assist analysis, challenge assumptions and implement changes/);
   assert.match(advisory, /Simple tasks can run directly in Default/);
   assert.match(advisory, /methods advertised by bridge\/status/);
-  assert.match(advisory, /does not expose Goal mutations or native Review dispatch/);
+  assert.match(advisory, /scoped Goal control tool is listed.*fresh authorization for the original tracked task and verified Goal/);
+  assert.match(advisory, /Native Review dispatch remains unavailable/);
   assert.match(advisory, /Reconcile unknown or expired writes read-only in the original scope/);
   assert.match(advisory, /interactionForwarded card message reports a native reply forwarded for the original request/);
   assert.match(advisory, /Never dispatch, resume, steer, or repeat a reply from this message/);
@@ -14136,6 +14137,115 @@ test('progress UI drops fallback history on a truncated native plan', async t =>
   assert.equal(host.nodes.get('planSection').hidden, true);
   assert.equal(host.nodes.get('planCount').hidden, true);
   assert.equal(host.nodes.get('planStatus').textContent, '步骤待核实');
+});
+
+test('P0 v5 task card separates paused Goal from a running Turn and sends one bound request to chat', async t => {
+  const progressHtml = await readFile(new URL('../src/progress.html', import.meta.url), 'utf8');
+  const deviceId = 'a'.repeat(64);
+  const native = t.mock.fn();
+  const server = buildMcp({ call: native, query: native }, undefined, undefined, progressHtml, () => {}, { deviceId }, undefined,
+    { discover() {}, read() {}, save() {}, taskProgress() {} });
+  const client = new Client({ name: 'task-goal-card-fixture', version: '1' });
+  const [left, right] = InMemoryTransport.createLinkedPair();
+  await server.connect(right);
+  await client.connect(left);
+  t.after(async () => { await client.close(); await server.close(); });
+  const { contents: [{ text: resourceHtml }] } = await client.readResource({ uri: 'ui://codex-bridge/task-progress-v5.html' });
+  const host = await approvalHost(t, 'https://fixture.invalid', { resourceHtml });
+  const scope = { expectedDeviceId: deviceId, projectId: 'fixture', taskKey: 'plan', threadId: '019b0000-0000-7000-a000-000000000001',
+    planRevision: 1, planDigest: 'b'.repeat(64) };
+  const identity = { threadId: scope.threadId, turnId: '019b0000-0000-7000-a000-000000000002',
+    epoch: '019b0000-0000-7000-a000-000000000003', instanceId: 'c'.repeat(64), deviceId, admissionGeneration: 'original-admission' };
+  const snapshot = (goalStatus, threadState, actions, extra = {}) => ({ state: 'ready', scope,
+    revision: 1, bindingRevision: 2, candidateRevision: 1,
+    report: { revision: 1, goal: 'Verified goal', status: 'pending', needsReconciliation: false,
+      steps: [{ id: 'one', name: 'Implement', status: 'active' }], todo: [], groups: [] },
+    goalControl: { goalStatus, threadState, actions, scope: identity, revision: 1, originalActive: false, relatedWork: 'unverified' }, ...extra });
+  const active = snapshot('active', 'active', ['pause', 'stop']);
+  host.receive({ id: host.sent[0].message.id, result: { ...uiInit, hostCapabilities: chatCapabilities, hostContext: { locale: 'zh-CN' } } });
+  await uiTick();
+  host.receive({ method: 'ui/notifications/tool-input', params: { arguments: scope } });
+  host.receive({ method: 'ui/notifications/tool-result', params: { structuredContent: active } });
+  const n = name => host.nodes.get(name);
+  const deliver = async result => {
+    const { message } = host.sent.at(-1);
+    assert.equal(message.method, 'tools/call');
+    assert.equal(message.params.name, 'codex_task_progress_read');
+    assert.deepEqual(JSON.parse(JSON.stringify(message.params.arguments)), scope);
+    host.receive({ id: message.id, result: { structuredContent: result } });
+    await uiTick();
+  };
+  await deliver(active);
+  assert.equal(n('taskGoalPause').disabled, false);
+  assert.equal(n('taskGoalStop').textContent, '请求停止自动续跑');
+  const initialRead = host.sent.length;
+  await host.click('taskGoalPause', false);
+  assert.equal(host.sent.length, initialRead);
+  const sent = host.click('taskGoalPause');
+  await host.click('taskGoalPause');
+  assert.equal(host.sent.length, initialRead + 1);
+  await deliver(active);
+  const { message } = host.sent.at(-1);
+  assert.equal(message.method, 'ui/message');
+  assert.match(message.params.content[0].text, /请暂停/);
+  assert.deepEqual(Array.from(message.params.content[1].annotations.audience), ['assistant']);
+  const { requestKey, ...intent } = JSON.parse(message.params.content[1].text);
+  assert.match(requestKey, /^[0-9a-f-]{36}$/);
+  assert.deepEqual(intent, { version: 1, action: 'taskGoalControl', operation: 'pause', scope: identity,
+    task: { projectId: scope.projectId, taskKey: scope.taskKey, bindingRevision: 2 }, plan: { revision: 1, digest: scope.planDigest },
+    expectedControlRevision: 1 });
+  host.receive({ id: message.id, result: { unexpected: true } });
+  await sent;
+  assert.match(n('taskGoalFeedback').textContent, /请求结果未知/);
+  assert.equal(n('taskGoalPause').disabled, true);
+  const refresh = host.click('refresh');
+  await deliver(snapshot('paused', 'active', []));
+  await refresh;
+  assert.match(n('taskGoalState').textContent, /自动续跑已暂停.*主线程仍在执行.*Agent 状态待核实/);
+  assert.equal(n('taskGoalResume').hidden, true);
+  const children = host.click('refresh');
+  const runningChild = snapshot('paused', 'idle', []);
+  runningChild.goalControl.relatedWork = 'runningObserved';
+  await deliver(runningChild);
+  await children;
+  assert.match(n('taskGoalState').textContent, /主线程当前空闲.*子 Agent 仍在运行/);
+  host.selectLanguage('en');
+  assert.match(n('taskGoalState').textContent, /continuation paused.*Agent is still running/);
+  const idle = host.click('refresh');
+  const paused = snapshot('paused', 'idle', ['resume']);
+  await deliver(paused);
+  await idle;
+  assert.equal(n('taskGoalResume').disabled, false);
+  const resume = host.click('taskGoalResume');
+  await deliver(paused);
+  const resumedMessage = host.sent.at(-1).message;
+  assert.equal(resumedMessage.method, 'ui/message');
+  assert.equal(JSON.parse(resumedMessage.params.content[1].text).operation, 'resume');
+  host.receive({ id: resumedMessage.id, result: {} });
+  await resume;
+  const confirmActive = host.click('refresh');
+  const originalActive = { ...active, goalControl: { ...active.goalControl, originalActive: true } };
+  await deliver(originalActive);
+  await confirmActive;
+  const stop = host.click('taskGoalStop');
+  await deliver(originalActive);
+  const stoppedMessage = host.sent.at(-1).message;
+  assert.equal(stoppedMessage.method, 'ui/message');
+  const stopContext = JSON.parse(stoppedMessage.params.content[1].text);
+  assert.equal(stopContext.operation, 'stop');
+  assert.equal(stopContext.expectedActiveTurnId, identity.turnId);
+  host.receive({ id: stoppedMessage.id, result: {} });
+  await stop;
+  const confirmPaused = host.click('refresh');
+  await deliver(paused);
+  await confirmPaused;
+  const retry = host.click('taskGoalResume');
+  await deliver({ ...paused, bindingRevision: 3 });
+  await retry;
+  assert.equal(n('taskGoalResume').hidden, true);
+  assert.match(n('taskGoalFeedback').textContent, /scope has moved/i);
+  assert.equal(host.sent.filter(row => row.message.method === 'ui/message').length, 3);
+  assert.equal(native.mock.callCount(), 0);
 });
 
 test('F06+ one task view refreshes the same plan across stages, offline recovery and language changes', async t => {

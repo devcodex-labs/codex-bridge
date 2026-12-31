@@ -12,12 +12,14 @@ export const approvalFiles = Object.freeze({
 });
 export const notificationMethods = new Set(['thread/started', 'thread/closed', 'thread/status/changed', 'thread/name/updated', 'thread/tokenUsage/updated', 'turn/started', 'turn/completed', 'turn/diff/updated', 'turn/plan/updated', 'item/started', 'item/completed', 'item/agentMessage/delta', 'item/plan/delta', 'item/commandExecution/outputDelta', 'item/commandExecution/terminalInteraction', 'item/fileChange/outputDelta', 'item/fileChange/patchUpdated', 'item/mcpToolCall/progress', 'item/reasoning/summaryTextDelta', 'item/reasoning/summaryPartAdded', 'serverRequest/resolved', 'error']);
 export const goalNotifications = new Set(['thread/goal/updated', 'thread/goal/cleared']);
+export const ownerBrowserRequest = 'item/tool/call';
 const responseFiles = Object.freeze({
   'config/read': 'ConfigReadResponse.json',
   'thread/start': 'ThreadStartResponse.json', 'thread/resume': 'ThreadResumeResponse.json',
   'thread/unsubscribe': 'ThreadUnsubscribeResponse.json',
   'thread/read': 'ThreadReadResponse.json', 'thread/list': 'ThreadListResponse.json',
   'thread/goal/get': 'ThreadGoalGetResponse.json',
+  'thread/goal/set': 'ThreadGoalSetResponse.json',
   'thread/loaded/list': 'ThreadLoadedListResponse.json', 'model/list': 'ModelListResponse.json',
   'collaborationMode/list': 'CollaborationModeListResponse.json',
   'thread/turns/list': 'ThreadTurnsListResponse.json', 'thread/items/list': 'ThreadItemsListResponse.json',
@@ -55,7 +57,7 @@ function validate(fn, data) {
   const plain = JSON.parse(JSON.stringify(data));
   return !!fn(plain);
 }
-export async function loadProtocol(dir, { compile } = {}) {
+export async function loadProtocol(dir, { compile, ownerBrowser = false } = {}) {
   // Production always uses Ajv; injected compiler is only for internal test fixtures.
   if (!compile) {
     const { default: Ajv } = await import('ajv');
@@ -76,7 +78,7 @@ export async function loadProtocol(dir, { compile } = {}) {
   const serverVariants = new Map((server.oneOf ?? server.anyOf ?? []).map(variant => [methodOf(variant), variant]));
   const reviewerSchemas = new Map();
   const clientVariants = client.oneOf ?? client.anyOf ?? [];
-  for (const m of [...queryMethods, ...callMethods, 'config/read']) {
+  for (const m of [...queryMethods, ...callMethods, 'config/read', 'thread/goal/set']) {
     const variant = clientVariants.find(v => methodOf(v) === m);
     const part = variant?.properties?.params;
     const resolved = resolve(client, part);
@@ -90,13 +92,19 @@ export async function loadProtocol(dir, { compile } = {}) {
     const validateResult = compile(result);
     if (m === 'thread/goal/get' && (!resolved.properties?.threadId ||
         !validateParams({ threadId: 'schema-probe' }) || !validateResult({ goal: null }))) continue;
+    if (m === 'thread/goal/set' && (!resolved.properties?.origin || !['paused', 'active'].every(status =>
+      validateParams({ threadId: 'schema-probe', status, origin: 'user' })))) continue;
     fields.set(m, new Set(emptyParams ? [] : Object.keys(resolved.properties ?? {})));
     if (resolved.properties?.approvalsReviewer) reviewerSchemas.set(m, resolved.properties.approvalsReviewer);
     params.set(m, validateParams);
     results.set(m, validateResult);
   }
   const inputResponseFile = 'ToolRequestUserInputResponse.json';
-  for (const [m, file] of [...Object.entries(approvalFiles), [userInputRequest, inputResponseFile]]) {
+  const nativeRequests = [...Object.entries(approvalFiles), [userInputRequest, inputResponseFile]];
+  if (ownerBrowser && fields.get('thread/start')?.has('dynamicTools')) {
+    nativeRequests.push([ownerBrowserRequest, 'DynamicToolCallResponse.json']);
+  }
+  for (const [m, file] of nativeRequests) {
     const variant = serverVariants.get(m);
     if (!variant?.properties?.params) continue;
     const response = await read(file, true);
@@ -144,6 +152,7 @@ export async function loadProtocol(dir, { compile } = {}) {
     schemaSha256: fingerprint.digest('hex'), fields, methods: [...fields.keys()],
     approvals: Object.keys(approvalFiles).filter(method => requests.has(method)), events: [...events.keys()],
     supportsUserInput: requests.has(userInputRequest),
+    ...(ownerBrowser && { supportsOwnerBrowser: requests.has(ownerBrowserRequest) }),
     supportsOpenaiFormElicitation, supportsWorkspaceRoutingReady, supportsStartupWorkspaceRouting,
     supportsCollaborationMode: supportsCollaborationMode(fields),
     supportsApprovalsReviewer: (method, reviewer) => {

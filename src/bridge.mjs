@@ -10,7 +10,7 @@ import { userInputRequest } from './user-input.mjs';
 import { NativeCapacityError, NativeFrameError, NativeWriteSkipped } from './app-server.mjs';
 import { nativeErrorDetails, nativeFault } from './diagnostics.mjs';
 import { progressContinuations, progressEventPageBytes as receiveBytes, readProgress, reportOffers, reportTaskMatches, reportTaskNumber, reportTaskNumberPattern, stepSnapshot } from './progress.mjs';
-import { goalNotifications } from './protocol.mjs';
+import { goalNotifications, ownerBrowserRequest } from './protocol.mjs';
 import { admissionList, matchesAdmission, releaseAction, resourceInput, ThreadResources } from './thread-resources.mjs';
 
 const object = v => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -194,7 +194,17 @@ function publicGoal(goal) {
   return facts;
 }
 
+function goalIdentity(goal) {
+  if (!publicGoal(goal) || !Number.isSafeInteger(goal.createdAt) || goal.createdAt < 0 ||
+      typeof goal.objective !== 'string' || !goal.objective.length ||
+      !(goal.tokenBudget === null || Number.isSafeInteger(goal.tokenBudget))) return;
+  return createHash('sha256').update(JSON.stringify([goal.threadId, goal.createdAt, goal.objective, goal.tokenBudget])).digest('hex');
+}
+
 function publicItem(item) {
+  if (item?.type === 'dynamicToolCall' && item.tool === 'test_owner_browser') {
+    return pick(item, ['id','type','status','success','durationMs']);
+  }
   if (item?.type === 'mcpToolCall') {
     // Native history cannot reliably link an MCP item to an elicitation, including
     // after resolution or across process epochs. Expose only its status and timing.
@@ -268,6 +278,7 @@ export class Bridge {
   #offers = reportOffers();
   #nativeBeforeReport = new WeakMap();
   #createPageSession;
+  #ownerBrowser;
   #releaseEnabled;
   #releasedThreads;
   #threadResources;
@@ -277,10 +288,14 @@ export class Bridge {
   #startupAccountRouting;
   constructor({ connection, protocol, boundary, idKey, confirmLocal, browserApprovals = false, sanitize = createSanitizer(),
     codexVersion = 'unknown', build = { state: 'unknown' }, nativeIdentity = null, nativeProxyVariables = [],
-    waitMs = 15000, rpcLedgerOptions, threadReleaseThreshold = 32, deviceId, createPageSession }) {
+    waitMs = 15000, rpcLedgerOptions, threadReleaseThreshold = 32, deviceId, createPageSession, ownerBrowser }) {
     Object.assign(this, { connection, protocol, boundary, sanitize, codexVersion, build, nativeIdentity,
       nativeProxyVariables, waitMs, epoch: connection.epoch, browserApprovals, threadReleaseThreshold, deviceId });
     this.#createPageSession = createPageSession;
+    if (ownerBrowser) {
+      if (!protocol.supportsOwnerBrowser || !deviceId || !build.instanceId) throw new Error('Owner browser requires scoped native support');
+      this.#ownerBrowser = ownerBrowser;
+    }
     this.ledger = new RpcLedger(this.epoch, rpcLedgerOptions);
     this.events = new ThreadEvents(this.epoch, { contentBudget: cacheBudget - earlyCacheBudget,
       active: id => { const t = this.#threads.get(id); return !!(t?.active || t?.starting); } });
@@ -308,6 +323,10 @@ export class Bridge {
         (boundary.sandbox === 'workspace-write' && boundary.networkAccess === true) });
     this.pending.onFailure = (reason, method) => connection.close(reason, { method });
     connection.on('request', m => {
+      if (this.#ownerBrowser && m.method === ownerBrowserRequest) {
+        void this.#ownerBrowserCall(m).catch(() => {});
+        return;
+      }
       const t = this.#threads.get(m.params?.threadId);
       if (t?.releasing) t.releasing.conflict = true;
       // A missing Turn ID can only inherit a confirmed active Turn in a window with no release evidence.
@@ -326,7 +345,10 @@ export class Bridge {
     });
     connection.on('notification', m => this.#receiveNotification(m));
     connection.on('disconnected', reason => {
-      for (const t of this.#threads.values()) t.pageSession?.close();
+      for (const [threadId,t] of this.#threads) {
+        t.pageSession?.close();
+        if (t.ownerTask) this.#endOwnerBrowser(threadId,t,t.active);
+      }
       this.pending.disconnect(); this.ledger.disconnect(reason); this.#threadResources.disconnect(reason); this.events.disconnect();
     });
   }
@@ -389,15 +411,29 @@ export class Bridge {
   #goalNotification({ method, params }) {
     const { threadId, turnId } = params;
     const t = this.#threads.get(threadId);
-    if (!t || t.releasing || t.releaseRisk || t.releaseUnknown || t.isolation || (t.uncertain && !t.goalObservation) ||
+    if (!t || t.releasing || t.releaseRisk || t.releaseUnknown || t.isolation ||
         this.#accountRouting || this.#accountScopeChanged) return;
     if (method === 'thread/goal/cleared') {
+      t.goalControlWitness = undefined;
       t.goalStatus = undefined;
       t.goalCreatedAt = undefined;
       t.goalObservation = undefined;
       if (!t.uncertain) this.events.append(this.sanitize({ method, params: { threadId } }));
       return;
     }
+    const identity = params.goal?.threadId === threadId && goalIdentity(params.goal);
+    const changed = t.goalControlWitness && t.goalControlWitness.identity !== identity;
+    if (changed) t.goalControlWitness = undefined;
+    // Only the exact admitted Turn may establish the first witness for the Goal.
+    // Replacement and clear revoke it even while successor notifications are fenced.
+    if (!t.goalControlWitness && !changed && identity && turnId != null && t.goalControlWitnessTurn !== turnId &&
+        t.resultTurn?.turnId === turnId && !t.resultTurn.fault && this.#activeTurn(threadId, t, turnId)) {
+      t.goalControlWitness = { identity, turnId, children: new Set() };
+      t.goalControlWitnessTurn = turnId;
+      t.goalControlRevision = (t.goalControlRevision ?? 0) + 1;
+    }
+    if (identity && t.goalControlWitness?.identity === identity) this.#updateGoalControlStatus(t, params.goal.status);
+    if (t.uncertain && !t.goalObservation) return;
     if (turnId != null && ((turnId !== t.verifiedTurn && turnId !== t.completedTurn && turnId !== t.goalObservation?.turnId) ||
         this.#turnScopeConflict(threadId, { method, params }))) return;
     const goal = publicGoal(params.goal);
@@ -448,6 +484,13 @@ export class Bridge {
     // Terminal approval bookkeeping still applies to discarded notifications. It matches native IDs
     // within the exact Thread and does not make an old event visible in a new window.
     if (m.method === 'serverRequest/resolved') this.pending.resolved(id, p.requestId);
+    const browserReply = t?.ownerCalls?.pending;
+    if (m.method === 'item/completed' && browserReply?.dispatched && !browserReply.completed &&
+        p.turnId === t.ownerCalls.turnId && this.#activeTurn(id,t,p.turnId) && p.item?.type === 'dynamicToolCall' &&
+        p.item.id === browserReply.callId && p.item.tool === this.#ownerBrowser?.tool.name && p.item.namespace == null) {
+      browserReply.completed = true;
+      browserReply.confirm(p.item.status === 'completed' && p.item.success === true);
+    }
     const unattached = !t && this.#releasedThreads?.risk(id) &&
       (m.method !== 'thread/started' || this.#starts === this.#resuming.size);
     if (unattached || t?.releaseUnknown || (t?.releaseRisk && !this.#acceptResumedEvent(t, m))) {
@@ -455,6 +498,17 @@ export class Bridge {
       return;
     }
     if (this.#turnScopeConflict(id, m)) throw new Error('Conflicting native notification scope');
+    const goalWitness = t?.goalControlWitness;
+    if (goalWitness && ['turn/started', 'turn/completed'].includes(m.method)) t.goalControlRevision++;
+    if (goalWitness && m.method === 'item/completed' && p.turnId === goalWitness.turnId && this.#activeTurn(id, t, p.turnId) &&
+        p.item?.type === 'collabAgentToolCall' && p.item.tool === 'spawnAgent' && p.item.status === 'completed' &&
+        p.item.senderThreadId === id && Array.isArray(p.item.receiverThreadIds) && p.item.receiverThreadIds.length <= 4) {
+      for (const child of p.item.receiverThreadIds) {
+        if (goalWitness.children.size >= 4) break;
+        if (typeof child === 'string' && /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/.test(child) && child !== id &&
+            this.sanitize(child) === child && !this.#threads.has(child) && !this.#releasedThreads?.risk(child)) goalWitness.children.add(child);
+      }
+    }
     if (t?.pageSession && (m.method === 'turn/completed' || m.method === 'error' ||
         (m.method === 'item/completed' && p.item?.id === t.pageSession.itemId))) t.pageSession.close();
     let reportPending;
@@ -491,6 +545,7 @@ export class Bridge {
         t.goalObservation = { ...t.goalObservation, observedStart: false };
       }
       if (t && t.active === p.turn.id) {
+        if (t.ownerTask) this.#endOwnerBrowser(id,t,p.turn.id);
         t.active = null;
         t.verifiedTurn = undefined;
         t.completedTurn = p.turn.id;
@@ -803,7 +858,7 @@ export class Bridge {
       throw cause;
     }
   }
-  async #admit(method, params, result, signal) {
+  async #admit(method, params, result, signal, ownerTask) {
     const thread = result.thread, id = identifier(thread.id), cwd = await this.boundary.scope(thread, id);
     const { approvalPolicy, approvalsReviewer, sandboxType, networkAccess } = this.boundary;
     const { approvalsReviewer: nativeReviewer = 'user' } = result;
@@ -824,13 +879,14 @@ export class Bridge {
     const generation = this.events.admit(id, { retainEarly: !releaseRisk,
       ...(method === 'thread/resume' && { historyScope }) });
     this.#threads.set(id, { cwd, generation, releaseRisk, resumed: method === 'thread/resume', lastBridgeActivityAt: Date.now(), activityVersion: 0,
+      ...(ownerTask && {ownerTask}),
       ...(typeof thread.name === 'string' && { name: this.sanitize(thread.name).slice(0, 256) }),
       active: null, starting: false, completedDuringStart: null, uncertain: false, writeWaits: new Set() });
     return releaseRisk;
   }
   #canRelease(id, thread) {
     return !!thread && this.#threads.get(id) === thread && !thread.active && !thread.starting && !thread.uncertain &&
-      thread.goalStatus !== 'active' && !thread.isolation && !this.#resuming.has(id) && !this.#scoped.has(id) &&
+      thread.goalStatus !== 'active' && !thread.goalControlBusy && !thread.isolation && !this.#resuming.has(id) && !this.#scoped.has(id) &&
       !thread.writeWaits.size && !this.pending.hasOutstanding(id);
   }
   #finishRelease(id) {
@@ -876,7 +932,7 @@ export class Bridge {
       ...(!threadWrite && { threadId, ...(method === 'turn/interrupt' && { turnId }) }),
       ...(artifactDirectory !== undefined && { artifactDirectory }), recovery: 'Use scoped native history for details.' };
   }
-  async #run(kind, method, params, { signal, markDispatched, onExpire, onOversize, reportPreflight, planEvidence }, writeGuard, planStage) {
+  async #run(kind, method, params, { signal, markDispatched, onExpire, onOversize, reportPreflight, planEvidence }, writeGuard, planStage, ownerTask) {
     let prepared, t, writeThread, meta, resumeId, reserved = false, start = false, dispatched = false;
     let scopedId, admission, releaseId, transaction;
     const goalRead = method === 'thread/goal/get';
@@ -915,6 +971,7 @@ export class Bridge {
       if (t) {
         t.uncertain = true;
         t.goalObservation = undefined;
+        t.goalControlWitness = undefined;
         this.pending.invalidateUserInput(prepared.threadId);
       }
       if (transaction) {
@@ -961,6 +1018,7 @@ export class Bridge {
         if (reportPreflight && method === 'thread/turns/list') reportPreflight.status = meta.thread.status?.type;
         return meta.thread;
       }, { readOnlyTurn: planStage?.role === 'reviewer' });
+      if (ownerTask) prepared.dynamicTools = [this.#ownerBrowser.tool];
       if (this.nativeProxyVariables.length && (method === 'thread/start' || method === 'thread/resume')) {
         await this.#excludeNativeProxyFromShell(prepared, rpc);
       }
@@ -990,6 +1048,7 @@ export class Bridge {
       if (method.startsWith('turn/')) {
         t = this.#threads.get(prepared.threadId);
         if (!t || t.uncertain) return error('Start or resume a verified idle Thread; uncertain native state requires local reconciliation');
+        if (t.goalControlBusy) return error('A Goal control operation is in progress');
         if (method === 'turn/start') {
           if (t.starting || t.active || t.goalStatus === 'active' || meta.thread.status?.type !== 'idle') return error('Thread is not idle');
           t.starting = true; t.completedDuringStart = null; start = true;
@@ -998,6 +1057,7 @@ export class Bridge {
           // Old Turns can still be read. Only the latest accepted Turn can send.
           t.resultTurn = undefined;
           t.goalObservation = undefined;
+          t.goalControlWitness = undefined;
           t.pageSession?.close();
           t.pageObservation = undefined;
           this.events.beginReportWindow(prepared.threadId, observeReportEvent);
@@ -1017,7 +1077,7 @@ export class Bridge {
           transaction.dispatched = true;
         }
         if (resumeId && this.#unconfirmedStarts > 0) return false;
-        if (t && (this.#threads.get(prepared.threadId) !== t || t.uncertain ||
+        if (t && (this.#threads.get(prepared.threadId) !== t || t.uncertain || t.goalControlBusy ||
             (start ? !t.starting || t.active : t.active !== (prepared.expectedTurnId ?? prepared.turnId)))) return false;
         dispatched = true;
         if (t) { t.lastBridgeActivityAt = Date.now(); t.activityVersion++; }
@@ -1045,7 +1105,7 @@ export class Bridge {
       });
       signal.throwIfAborted();
       if (planEvidence) planEvidence(result);
-      const scope = eventScope(reserved && await this.#admit(method, prepared, result, signal));
+      const scope = eventScope(reserved && await this.#admit(method, prepared, result, signal, ownerTask));
       if (method === 'turn/steer' && result.turnId !== prepared.expectedTurnId) throw new Error('Native Turn scope mismatch');
       if (start && !t.isolation) {
         const turn = result.turn, id = identifier(turn?.id);
@@ -1080,6 +1140,7 @@ export class Bridge {
         if (turn.status === 'inProgress' && t.completedDuringStart !== id) {
           t.active = id;
           t.verifiedTurn = id;
+          if (t.ownerTask) t.ownerTurnId ??= id;
           this.pending.fileTurnStarted(prepared.threadId, id);
         }
         else if (t.active === id) t.active = null;
@@ -1319,7 +1380,282 @@ export class Bridge {
     if (generation !== undefined && (args.method === 'thread/start' || args.method === 'thread/resume')) throw scopeError('Admission generation requires an existing Thread');
     return this.#write(args, generation);
   }
-  async #write(args, generation, ledger = this.ledger, current = () => true, writeScope = generation, planStage) {
+  get taskGoalControlEnabled() {
+    return !!this.deviceId && !!this.build.instanceId && this.boundary.methods.includes('thread/goal/get') &&
+      this.protocol.fields.has('thread/goal/set');
+  }
+  #updateGoalControlStatus(thread, status) {
+    if (thread.goalControlStatus !== status) thread.goalControlRevision++;
+    thread.goalControlStatus = status;
+  }
+  async #taskGoalRelatedWork(witness, cwd, current, signal) {
+    if (!witness.children.size) return 'unverified';
+    const rpc = { signal: AbortSignal.any([signal, AbortSignal.timeout(600)]), lane: 'query' };
+    for (const child of witness.children) {
+      const eligible = () => current() && !this.#threads.has(child) && !this.#releasedThreads?.risk(child);
+      if (!eligible() || rpc.signal.aborted) continue;
+      try {
+        const reply = await this.#rpc('thread/read', { threadId: child, includeTurns: false }, rpc, eligible);
+        const native = reply.result?.thread;
+        if (native?.status?.type === 'active' && await this.boundary.scope(native, child) === cwd && eligible() && !rpc.signal.aborted) {
+          return 'runningObserved';
+        }
+      } catch { /* A missing or inaccessible child supplies no evidence. */ }
+    }
+    return 'unverified';
+  }
+  #currentTaskGoal(threadId, thread, witness, cwd, generation) {
+    // An unseen Turn may fence Turn controls while the original Goal witness remains valid.
+    return !!witness && this.#threads.get(threadId) === thread && thread.cwd === cwd && thread.generation === generation &&
+      this.events.generation(threadId) === generation && thread.goalControlWitness === witness &&
+      !thread.releasing && !thread.releaseUnknown && !thread.releaseRisk && !thread.starting && !thread.isolation && !thread.ownerTask &&
+      this.connection.state === 'ready' && !this.#accountRouting && !this.#accountScopeChanged && this.boundary.isCurrentDirectory(cwd);
+  }
+  async taskGoalObservation({ deviceId, threadId, lastTurnId, cwd }) {
+    if (!this.taskGoalControlEnabled || deviceId !== this.deviceId) return;
+    const thread = this.#threads.get(threadId), witness = thread?.goalControlWitness;
+    const generation = thread?.generation;
+    const current = () => this.#currentTaskGoal(threadId, thread, witness, cwd, generation);
+    if (!witness || witness.turnId !== lastTurnId || !current()) return;
+    const rpc = { signal: AbortSignal.timeout(2100), lane: 'query' };
+    const activity = thread.activityVersion;
+    const notice = thread.goalControlStatus;
+    const revision = thread.goalControlRevision;
+    try {
+      const { thread: native } = await this.#metadata(threadId, rpc);
+      const reply = await this.#rpc('thread/goal/get', { threadId }, rpc, current);
+      const goal = reply.result?.goal;
+      if (!current() || goal?.threadId !== threadId || goalIdentity(goal) !== witness.identity || thread.goalControlStatus !== notice) return;
+      const relatedWork = await this.#taskGoalRelatedWork(witness, cwd, current, rpc.signal);
+      if (!current() || thread.goalControlRevision !== revision) return;
+      const threadState = thread.activityVersion !== activity ? 'unverified' :
+        native.status?.type === 'idle' ? 'idle' : native.status?.type === 'active' ? 'active' : 'unverified';
+      const originalActive = threadState === 'active' && this.#activeTurn(threadId, thread, lastTurnId);
+      const available = !thread.goalControlBusy && !thread.goalControlUnconfirmed;
+      const actions = !available || threadState === 'unverified' ? [] : goal.status === 'active' ? ['pause', 'stop'] :
+        goal.status === 'paused' && threadState === 'idle' && relatedWork !== 'runningObserved' && !this.#reportPending(threadId) ? ['resume'] :
+          goal.status === 'paused' && originalActive ? ['stop'] : [];
+      return { goalStatus: goal.status, threadState, relatedWork, actions, originalActive, revision,
+        scope: { epoch: this.epoch, deviceId, instanceId: this.build.instanceId, threadId, turnId: lastTurnId, admissionGeneration: generation } };
+    } catch { /* A failed read supplies no action. */ }
+  }
+  async controlTaskGoal(args, withBinding) {
+    const { action, cwd, threadId, turnId, expectedDeviceId, expectedInstanceId, expectedControlRevision,
+      expectedEpoch, expectedAdmissionGeneration, requestKey } = args;
+    if (this.#accountRouting) await this.verifyAccountRouting();
+    this.#check(expectedEpoch);
+    identifier(requestKey);
+    const thread = this.#threads.get(identifier(threadId));
+    const witness = thread?.goalControlWitness;
+    const current = () => this.#currentTaskGoal(threadId, thread, witness, cwd, expectedAdmissionGeneration);
+    if (!this.taskGoalControlEnabled || !['pause', 'stop', 'resume'].includes(action) ||
+        expectedDeviceId !== this.deviceId || expectedInstanceId !== this.build.instanceId ||
+        witness?.turnId !== turnId || !current()) throw scopeError('Original Goal and task admission could not be verified');
+    return this.#submit({ epoch: expectedEpoch, requestKey, method: 'task/goal/control', params: args,
+      writeScope: expectedAdmissionGeneration, beforeNew: () => {
+        if (!current() || (expectedControlRevision !== undefined && thread.goalControlRevision !== expectedControlRevision)) {
+          throw scopeError('Original Goal and task admission changed');
+        }
+        return { threadId, generation: expectedAdmissionGeneration, cwd };
+      } }, context => this.#withGoalControlBinding(context, withBinding, { args, thread, witness, current }),
+    dispatched => dispatched ? unknownWrite() : error('Goal control was not dispatched'));
+  }
+  async #withGoalControlBinding({ signal, markDispatched, onExpire }, withBinding, { args, thread, witness, current }) {
+    const { action, cwd, threadId, turnId, expectedActiveTurnId, expectedControlRevision } = args;
+    let dispatched = false;
+    const unconfirmed = () => {
+      thread.goalControlUnconfirmed = true;
+      return unknownWrite();
+    };
+    onExpire(() => dispatched ? unconfirmed() : rpcError('rpcAssociationExpired', 'Goal control expired before dispatch'));
+    return withBinding(async binding => {
+      const fresh = () => expectedControlRevision === undefined || thread.goalControlRevision === expectedControlRevision;
+      if (!current() || !fresh() || binding.lastTurnId !== turnId || thread.goalControlBusy || thread.writeWaits.size || thread.goalControlUnconfirmed) {
+        return rpcError('scopeRejected', 'Task binding changed or an earlier Goal control requires reconciliation');
+      }
+      thread.goalControlBusy = true;
+      const rpc = { signal: AbortSignal.any([signal, AbortSignal.timeout(8000)]), lane: 'control' };
+      const dispatch = () => {
+        if (!current()) return false;
+        dispatched = true;
+        markDispatched(unknownWrite);
+        return true;
+      };
+      const getGoal = async () => {
+        const reply = await this.#rpc('thread/goal/get', { threadId }, rpc, current, thread);
+        const goal = reply.result?.goal;
+        if (!current() || goal?.threadId !== threadId || goalIdentity(goal) !== witness.identity) {
+          throw scopeError('Goal changed');
+        }
+        return goal;
+      };
+      const readThread = async () => (await this.#metadata(threadId, rpc, thread)).thread;
+      try {
+        const initial = await getGoal();
+        const status = action === 'resume' ? 'active' : 'paused';
+        if (initial.status !== status && initial.status !== (action === 'resume' ? 'paused' : 'active')) {
+          return rpcError('goalTransitionRejected', 'The native Goal state does not allow this transition');
+        }
+        const activityAtRead = thread.activityVersion;
+        const before = await readThread();
+        if (action === 'resume' && initial.status !== 'active' &&
+            (initial.status !== 'paused' || before.status?.type !== 'idle' || this.#reportPending(threadId))) {
+          return error('Resume requires the original paused Goal and a verified idle Thread');
+        }
+        if (action === 'resume' && initial.status === 'paused' &&
+            await this.#taskGoalRelatedWork(witness, cwd, current, rpc.signal) === 'runningObserved') {
+          return error('A directly started Agent is still running');
+        }
+        if (initial.status !== status) {
+          // Recheck the original Goal at the last read before the scoped mutation.
+          const notice = thread.goalControlStatus;
+          if ((await getGoal()).status !== initial.status) return error('Goal status changed before control');
+          const reply = await this.#rpc('thread/goal/set', { threadId, origin: 'user', status }, rpc,
+            () => fresh() && thread.goalControlStatus === notice && (action !== 'resume' || thread.activityVersion === activityAtRead) && dispatch(), thread);
+          if (reply.result?.goal?.status !== status || goalIdentity(reply.result.goal) !== witness.identity) throw scopeError('Goal write unverified');
+        }
+        const saved = await getGoal();
+        if (saved.status !== status && saved.status !== 'complete') throw scopeError('Goal status unverified');
+        this.#updateGoalControlStatus(thread, saved.status);
+        // Control a Turn only with its own original admission witness. In particular,
+        // a successor with the same root is still not authorized by this operation.
+        let interruption = 'notDispatched';
+        const interruptVersion = thread.activityVersion;
+        const exactTurn = () => current() && expectedActiveTurnId === turnId && interruptVersion === thread.activityVersion &&
+          this.#activeTurn(threadId, thread, turnId);
+        if (status === 'paused' && saved.status === 'paused' && exactTurn() && this.boundary.methods.includes('turn/interrupt')) {
+          const fields = this.protocol.fields.get('thread/turns/list');
+          if (fields?.has('limit') && fields.has('sortDirection') && (await readThread()).status?.type === 'active') {
+            const reply = await this.#rpc('thread/turns/list', { threadId, sortDirection: 'desc', limit: 1,
+              ...(fields.has('itemsView') && { itemsView: 'summary' }) }, rpc, current, thread);
+            const latest = reply.result?.data?.[0];
+            if (!reply.result?.truncated && reply.result?.data?.length === 1 && latest?.id === turnId &&
+                latest.status === 'inProgress' && !latest.truncated && latest.error == null && exactTurn()) {
+              const interrupted = await this.#rpc('turn/interrupt', { threadId, turnId }, rpc, () => exactTurn() &&
+                thread.goalControlStatus === 'paused' && dispatch(), thread).catch(cause => {
+                if (!(cause instanceof NativeWriteSkipped) || exactTurn()) throw cause;
+              });
+              if (interrupted) interruption = Object.hasOwn(interrupted, 'error') ? 'rejected' : 'accepted';
+            }
+          }
+        }
+        const activity = thread.activityVersion;
+        const observed = await readThread();
+        const relatedWork = await this.#taskGoalRelatedWork(witness, cwd, current, rpc.signal);
+        const finalGoal = await getGoal();
+        if (finalGoal.status !== status && finalGoal.status !== 'complete') throw scopeError('Goal changed during control');
+        thread.goalStatus = finalGoal.status;
+        const threadState = activity !== thread.activityVersion ? 'unverified' :
+          observed.status?.type === 'idle' ? 'idle' : observed.status?.type === 'active' ? 'active' : 'unverified';
+        if (status === 'paused' && expectedActiveTurnId !== undefined && threadState === 'active' && interruption === 'notDispatched') {
+          interruption = 'activeTurnUnverified';
+        }
+        return { state: 'ok', result: { goalStatus: finalGoal.status, threadState, interruption, relatedWork } };
+      } catch (cause) {
+        if (dispatched) return unconfirmed();
+        return cause instanceof BridgeRequestError ? rpcError(cause.code, cause.message) : error('Could not verify native Goal state');
+      } finally { thread.goalControlBusy = false; }
+    }).catch(() => dispatched ? unconfirmed() : rpcError('scopeRejected', 'The task binding could not be verified'));
+  }
+  get ownerBrowserEnabled() { return !!this.#ownerBrowser; }
+  #ownerScope(threadId,admission,turnId) {
+    return Object.freeze({...admission.ownerTask,deviceId:this.deviceId,instanceId:this.build.instanceId,
+      epoch:this.epoch,admissionGeneration:admission.generation,threadId,turnId,cwd:admission.cwd});
+  }
+  #endOwnerBrowser(threadId,admission,turnId) {
+    if (this.#ownerBrowser?.end) {
+      void Promise.resolve(this.#ownerBrowser.end(this.#ownerScope(threadId,admission,turnId))).catch(()=>{});
+    }
+  }
+  async requestOwnerBrowser({expectedEpoch,...proposal}) {
+    if (this.#accountRouting) await this.verifyAccountRouting();
+    this.#check(expectedEpoch);
+    if (!this.#ownerBrowser?.propose) throw scopeError('Test owner browser unavailable');
+    const cwd = await this.boundary.directory(proposal.cwd);
+    this.#check(expectedEpoch);
+    return this.#ownerBrowser.propose({...proposal,cwd,epoch:this.epoch});
+  }
+  async startOwnerBrowserThread({ cwd, projectId, taskKey, expectedEpoch, requestKey }) {
+    if (!this.#ownerBrowser || !this.boundary.methods.includes('thread/start')) throw scopeError('Test owner browser unavailable');
+    if (this.#accountRouting) await this.verifyAccountRouting();
+    this.#check(expectedEpoch);
+    identifier(requestKey);
+    const ownerTask = Object.freeze({projectId:identifier(projectId),taskKey:identifier(taskKey)});
+    cwd = await this.boundary.directory(cwd);
+    if (await this.#ownerBrowser.canRegister({...ownerTask,cwd,epoch:this.epoch}) !== true) throw scopeError('Test owner browser unavailable');
+    this.#check(expectedEpoch);
+    // Keep this choice in the idempotency scope, independent of ordinary Thread starts.
+    return this.#write({method:'thread/start',params:{cwd},requestKey}, undefined, this.ledger,
+      undefined, JSON.stringify(['test-owner-browser',ownerTask]), undefined, ownerTask);
+  }
+  async #ownerBrowserCall(message) {
+    const {params, id} = message;
+    const reject = () => this.connection.respond(id,{result:{success:false,contentItems:[]}});
+    if (!this.protocol.request(ownerBrowserRequest,params) || params.namespace != null ||
+        params.tool !== this.#ownerBrowser.tool.name) return reject();
+    const {threadId,turnId,callId} = params;
+    const admission = this.#threads.get(threadId);
+    let receipt;
+    const admittedCurrent = () => this.connection.state === 'ready' && !this.#accountScopeChanged &&
+      !this.#accountRouting && !!admission?.ownerTask && !admission.releaseRisk &&
+      admission.ownerTurnId === turnId &&
+      this.#activeTurn(threadId,admission,turnId) && this.boundary.isCurrentDirectory(admission.cwd) &&
+      !this.pending.hasOutstanding(threadId);
+    const isCurrent = () => admittedCurrent() && !receipt?.completed;
+    const args = params.arguments;
+    if (!isCurrent() || !object(args) || Object.keys(args).length !== 1 ||
+        !['read','scrollDown','navigate','click'].includes(args.operation) ||
+        typeof callId !== 'string' || !callId.length || callId.length > 128) return reject();
+    if (admission.ownerCalls?.turnId !== turnId) admission.ownerCalls = {turnId,calls:new Set(),running:false};
+    const state = admission.ownerCalls;
+    const rpc = this.pending.idKey(id);
+    if (rpc.length > 256) return reject();
+    if (state.calls.has(rpc)) return;
+    if (state.running || state.calls.size >= 256 || state.calls.has('call:'+callId)) return reject();
+    state.calls.add(rpc);
+    state.calls.add('call:'+callId);
+    state.running = true;
+    const settled = Promise.withResolvers();
+    receipt = state.pending = {callId,confirm:settled.resolve,dispatched:false,completed:false};
+    let wrote = false, outcomeUnknown = false;
+    try {
+      const scope = this.#ownerScope(threadId,admission,turnId);
+      await this.#ownerBrowser.perform(scope,args.operation,isCurrent,async (value, canDeliver) => {
+        if (wrote || !isCurrent() || canDeliver() !== true || !object(value) ||
+            Object.keys(value).some(key => key==='matches'
+              ? !Array.isArray(value.matches) || value.matches.length>6 || value.matches.some(match=>typeof match!=='boolean')
+              : !['sameTab','documentReady','scrolled','navigated','clicked','approvedPage'].includes(key) ||
+                typeof value[key] !== 'boolean') || value.sameTab !== true) return false;
+        const result = {success:true,contentItems:[{type:'inputText',text:JSON.stringify(value)}]};
+        if (!this.protocol.reply(ownerBrowserRequest,result)) return false;
+        try {
+          wrote = await this.connection.respond(id,{result},()=>{
+            if (!isCurrent() || canDeliver() !== true) return false;
+            receipt.dispatched = true;
+            return true;
+          }) === true;
+        } catch (error) {
+          outcomeUnknown = true;
+          throw error;
+        }
+        if (wrote) {
+          const expired = AbortSignal.timeout(4000);
+          const confirmed = await Promise.race([settled.promise,new Promise((_,reject) => {
+            expired.addEventListener('abort',()=>reject(new Error('Owner browser receipt unverified')),{once:true});
+          })]);
+          if (!confirmed || !admittedCurrent()) throw new Error('Owner browser completion failed or expired');
+        }
+        return wrote;
+      });
+    } catch {
+      // The receipt is deliberately content-free on denial, disconnect or an uncertain write.
+    } finally {
+      state.running = false;
+      state.pending = undefined;
+    }
+    if (!wrote && !outcomeUnknown && !receipt.completed && this.connection.state === 'ready') await reject();
+  }
+  async #write(args, generation, ledger = this.ledger, current = () => true, writeScope = generation, planStage, ownerTask) {
     const guard = generation === undefined ? undefined : (dispatch = false) => {
       const thread = this.#threads.get(args.params?.threadId);
       if (thread?.generation === generation && this.boundary.isCurrentDirectory(thread.cwd) && current(thread)) return true;
@@ -1332,7 +1668,7 @@ export class Bridge {
         const { threadId } = args.params;
         return { threadId, generation, cwd: this.#threads.get(threadId).cwd, release: args.method === unsubscribeMethod };
       }), writeScope },
-    context => this.#run('call', args.method, args.params, context, guard, planStage),
+    context => this.#run('call', args.method, args.params, context, guard, planStage, ownerTask),
     // A plan holds the registry lock only through a short dispatch window.
     // An accepted write can settle later through its existing receipt.
     dispatched => dispatched ? unknownWrite() : error('Native connection closed before the write was dispatched'),

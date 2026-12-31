@@ -486,13 +486,16 @@ test('F06+ task card keeps one approved plan across binding revisions and never 
   assert.equal((await read({ ...scope, planDigest: hash('b') })).state, 'planChanged');
   const card = (await client.listTools()).tools.find(item => item.name === 'codex_task_progress_card');
   const uri = card._meta.ui.resourceUri;
-  assert.equal(uri, 'ui://codex-bridge/task-progress-v4.html');
+  assert.equal(uri, 'ui://codex-bridge/task-progress-v5.html');
   const taskHtml = (await client.readResource({ uri })).contents[0].text;
   assert.match(taskHtml, /const taskProgressMode = true/);
-  assert.match(taskHtml, /const progressVersion = 20;/);
+  assert.match(taskHtml, /const progressVersion = 21;/);
+  assert.match(taskHtml, /const taskGoalActions = true;/);
   assert.match(taskHtml, /部分执行进度暂不可核实/);
-  for (const version of [1, 2, 3]) {
-    assert.equal((await client.readResource({ uri: 'ui://codex-bridge/task-progress-v' + version + '.html' })).contents[0].text, taskHtml);
+  for (const version of [1, 2, 3, 4]) {
+    assert.equal((await client.readResource({ uri: 'ui://codex-bridge/task-progress-v' + version + '.html' })).contents[0].text,
+      taskHtml.replace('const taskGoalActions = true;', 'const taskGoalActions = false;')
+        .replace('const progressVersion = 21;', 'const progressVersion = 20;'));
   }
   assert.equal((await client.callTool({ name: 'codex_task_progress_read', arguments: { ...scope, displayLanguage: 'en' } })).isError, true);
 
@@ -598,6 +601,35 @@ test('F06+ task card keeps one approved plan across binding revisions and never 
   assert.equal((await f.registry({ ...f.task, action: 'archive', expectedRevision: 2 })).state, 'archived');
   assert.equal((await read({ ...scope, planRevision: 2, planDigest: hash('7') })).state, 'blocked');
   assert.equal(native.mock.callCount(), 0);
+});
+
+test('P0 task card reads Goal controls only for the current binding and drops a racing observation', async t => {
+  const f = await fixture(t), turnId = randomUUID(), started = Promise.withResolvers(), finish = Promise.withResolvers();
+  const { lastOperation, restore, ...plan } = f.request;
+  plan.requirements = { ...plan.requirements, approvedStages: [{ id: 'one', name: 'Work', role: 'author',
+    threadId: f.task.threadId, dependsOn: [], acceptance: 'Check evidence' }] };
+  plan.hostReport = { basis: handoffBasis(plan), status: 'pending', steps: [], todo: [], evidence: [] };
+  assert.equal((await f.registry({ ...f.task, action: 'bind', expectedEpoch: randomUUID(), lastTurnId: turnId, status: 'active' },
+    () => {})).state, 'bound');
+  assert.equal((await f.store.save(plan)).state, 'saved');
+  const scope = { projectId: f.task.projectId, taskKey: f.task.taskKey, threadId: f.task.threadId,
+    deviceId, planRevision: plan.requirements.revision, planDigest: plan.requirements.digest };
+  const read = goal => f.store.taskProgress(scope, undefined, goal);
+  const goalControl = { goalStatus: 'paused', threadState: 'active', actions: [] };
+  const probe = t.mock.fn(async binding => {
+    assert.equal(binding.threadId, f.task.threadId);
+    assert.equal(binding.lastTurnId, turnId);
+    return goalControl;
+  });
+  assert.deepEqual((await read(probe)).goalControl, goalControl);
+  const racing = read(async () => { started.resolve(); return finish.promise; });
+  await started.promise;
+  try {
+    assert.equal((await f.registry({ ...f.task, action: 'update', expectedRevision: 1, lastTurnId: randomUUID() })).state, 'updated');
+  } finally { finish.resolve(goalControl); }
+  assert.deepEqual(await racing, { state: 'waitingForReport' });
+  assert.deepEqual(await read(probe), { state: 'waitingForReport' });
+  assert.equal(probe.mock.callCount(), 1);
 });
 
 test('task card reads later parallel stages and keeps successful results within the deadline and payload budget', { timeout: 10_000 }, async t => {

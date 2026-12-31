@@ -6,6 +6,9 @@
 
 - Open overall task progress cards for native UUID v7 Thread IDs. The card shows execution steps for verified Turns separately from stage acceptance and keeps the last verified snapshot visible during a refresh.
 - Show a separately labeled native activity observation when a Goal continues after its original verified Turn. Bridge keeps unverified successor steps and controls out of the task card. Native Goal completion leaves task acceptance independent.
+- Add scoped pause and resume for a Goal witnessed on the original tracked Turn. Pausing prevents future Goal continuation. A separately verified and explicitly selected original Turn can be interrupted. Report an active or unverified Turn and unverified child activity separately.
+- Let the task card request Goal control in the original conversation. Show automatic continuation, current Thread activity and observed direct Agent activity separately while retaining read-only refresh.
+- Record bounded shutdown diagnostics for child exits, process identity and port release. Allow a short settling interval while preserving abnormal exit and unconfirmed shutdown results.
 - Run Apple Silicon regression through a separate manual workflow. Main-push release evidence still covers Ubuntu, Windows, and macOS Intel.
 - Ubuntu-Test's fixed browser takeover entry received a separate gateway update with a manual fallback when automatic entry is unavailable. The gateway is deployed independently of the npm package.
 

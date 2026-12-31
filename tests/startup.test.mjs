@@ -202,6 +202,19 @@ test('source identity requires managed Chrome scripts and fingerprints optional 
     assert.deepEqual((await readDeployment(fixture, { testPageMode: '' })).build, clean.build);
     await rename(file + '.absent', file);
   }
+  if (process.platform === 'linux') {
+    const nativeFiles = ['owner-native-tools.mjs','owner-native-channel.mjs'].map(name=>join(fixture,'poc/ubuntu-test-live',name));
+    for (const file of nativeFiles) await writeFile(file,'isolated native prototype\n');
+    const optIn = await readDeployment(fixture,{testPageMode:'live-docs',ownerNative:true});
+    assert.equal(optIn.ubuntuOwnerNativeAvailable,true);
+    assert.equal(optIn.ubuntuLiveTestPageAvailable,true);
+    assert.notEqual(optIn.build.sha256,live.build.sha256);
+    await rename(nativeFiles[0],nativeFiles[0]+'.absent');
+    const incomplete = await readDeployment(fixture,{testPageMode:'live-docs',ownerNative:true});
+    assert.equal(incomplete.ubuntuOwnerNativeAvailable,false);
+    assert.notEqual(incomplete.build.sha256,optIn.build.sha256);
+    assert.deepEqual((await readDeployment(fixture,{testPageMode:'live-docs',ownerNative:false})).build,live.build);
+  }
 });
 
 

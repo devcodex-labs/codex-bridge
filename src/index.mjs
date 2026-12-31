@@ -19,7 +19,7 @@ export function productionBrowserApproval(interactive, approvalPolicy) {
 const exec = promisify(execFile);
 const tokenPattern = /^[A-Za-z0-9_-]{32,128}$/;
 
-async function nativeProtocol(executable, cwd, { filteredEnvironment, pinNativeExecutable, verifyNativeExecutable, loadProtocol }, signal) {
+async function nativeProtocol(executable, cwd, { filteredEnvironment, pinNativeExecutable, verifyNativeExecutable, loadProtocol, ownerBrowser }, signal) {
   const directory = await mkdtemp(path.join(tmpdir(), 'codex-bridge-schema-'));
   const options = { cwd, env: filteredEnvironment(), timeout: 30000, maxBuffer: 65536, windowsHide: true, signal };
   try {
@@ -32,7 +32,7 @@ async function nativeProtocol(executable, cwd, { filteredEnvironment, pinNativeE
     } catch {
       throw new Error('Could not generate the installed Codex protocol schema');
     }
-    const protocol = await loadProtocol(directory);
+    const protocol = await loadProtocol(directory,{ownerBrowser});
     await verifyNativeExecutable(executable, pinned, options);
     return { pinned, protocol };
   } finally {
@@ -148,7 +148,7 @@ async function main() {
   }
   if (args.length || !process.send) throw new Error('Usage: codex-bridge start or codex-bridge start --foreground');
   const { build, approvalHtml, progressHtml, pageHtml, admissionsHtml, approvalHelper, ubuntuTestPageHtml,
-    ubuntuLiveTestPageAvailable, installed } = await requireDeployment();
+    ubuntuLiveTestPageAvailable, ubuntuOwnerNativeAvailable, installed } = await requireDeployment();
   const signal = AbortSignal.timeout(10000);
   const input = await new Promise((resolve, reject) => {
     process.once('message', resolve);
@@ -186,6 +186,9 @@ async function main() {
   const { startMcp } = mcp;
   const { NativeController } = controllerModule;
   const { createTaskRegistry } = registryModule;
+  const ownerNativeMode = !installed && process.platform === 'linux' && !!deviceId &&
+    process.env.CODEX_BRIDGE_UBUNTU_TEST_OWNER_NATIVE === '1';
+  if (ownerNativeMode && !ubuntuOwnerNativeAvailable) throw new Error('Ubuntu-Test owner native prototype is unavailable');
   const browserApproval = productionBrowserApproval(interactive || approvalShell, config.approvalPolicy);
   if (browserApproval.bridgeOptions.browserApprovals && !approvalHtml?.trim()) throw new Error('Cannot read the browser approval resource at startup');
   if (!progressHtml?.trim()) throw new Error('Cannot read the browser progress resource at startup');
@@ -199,7 +202,8 @@ async function main() {
   let checked;
   try {
     if (!process.connected) return;
-    checked = await checkNativeConfiguration(snapshot, { ...native, ...schema, createBoundary, filteredEnvironment },
+    checked = await checkNativeConfiguration(snapshot, { ...native, ...schema, createBoundary, filteredEnvironment,
+      ownerBrowser:ownerNativeMode },
       abortStartup.signal, input.nativeProxy ?? {});
     if (abortStartup.signal.aborted) return;
   } catch (error) {
@@ -217,6 +221,18 @@ async function main() {
   const nativeIdentity = Object.freeze({ sha256: pinned.sha256, schemaSha256: protocol.schemaSha256 });
   const sanitize = createSanitizer([token, process.env.CONTROL_PLANE_API_KEY, process.env.OPENAI_API_KEY,
     process.env.OPENAI_ADMIN_KEY, ...Object.values(nativeProxy)]);
+  const taskRegistry = createTaskRegistry({ dataRoot:root,directory:boundary.directory,sanitize,deviceId });
+  let ownerBrowser;
+  if (ownerNativeMode) {
+    if (!protocol.supportsOwnerBrowser) throw new Error('Installed native protocol lacks Test owner browser tools');
+    const [{ownerNativeToolAdapter},{ownerNativeSocket},{takeoverPath}] = await Promise.all([
+      import('../poc/ubuntu-test-live/owner-native-tools.mjs'),
+      import('../poc/ubuntu-test-live/owner-native-channel.mjs'),
+      import('./browser-takeover.mjs')
+    ]);
+    ownerBrowser = ownerNativeToolAdapter({registry:taskRegistry,
+      ...ownerNativeSocket({socketPath:takeoverPath,deviceId,instanceId})});
+  }
   const confirmLocal = approvalShell ? windowConfirmation(sanitize, approvalShell, approvalHelper) : localConfirmation(sanitize);
   const controller = new NativeController({
     spawnConnection: async signal => {
@@ -226,14 +242,15 @@ async function main() {
       if (path.relative(selected, executable)) throw new NativeIdentityError('native-identity-mismatch');
       await verifyNativeExecutable(executable, pinned, { cwd, env: filteredEnvironment(), signal }, true);
       return spawnAppServer({
-        executable, cwd: boundary.roots[0], experimentalApi: protocol.supportsCollaborationMode || protocol.supportsStartupWorkspaceRouting,
+        executable, cwd: boundary.roots[0], experimentalApi: protocol.supportsCollaborationMode || protocol.supportsStartupWorkspaceRouting ||
+          protocol.supportsOwnerBrowser,
         openaiFormElicitation: protocol.supportsOpenaiFormElicitation, nativeProxy, signal
       });
     },
     verifyIdentity: signal => verifyNativeExecutable(executable, pinned, { signal }),
     makeBridge: connection => new Bridge({ connection, protocol, boundary, idKey, confirmLocal,
       ...browserApproval.bridgeOptions, sanitize, nativeProxyVariables, codexVersion: pinned.version,
-      threadReleaseThreshold: config.threadReleaseThreshold, deviceId,
+      threadReleaseThreshold: config.threadReleaseThreshold, deviceId, ownerBrowser,
       build: { ...build, instanceId, runId, snapshotHash }, nativeIdentity }),
     validateInitialization: protocol.initialization,
     reportDisconnect: diagnostic => process.stderr.write(`Native App Server disconnected (${diagnostic.reason}) ${JSON.stringify(diagnostic)}\n`)
@@ -245,8 +262,11 @@ async function main() {
   let http;
   let testPage;
   let shutdown;
+  const shutdownReasons = new Set();
   const shutdownFailed = reason => {
-    process.stderr.write(`Codex Bridge shutdown failed (${reason})\n`);
+    const code = controllerModule.verifiedShutdownReasons([reason])?.[0] ?? 'shutdown-close-unconfirmed';
+    shutdownReasons.add(code);
+    process.stderr.write(`Codex Bridge shutdown failed (${code})\n`);
     process.exitCode = 1;
   };
   const stop = () => {
@@ -260,6 +280,11 @@ async function main() {
       process.removeListener('SIGINT', stop);
       process.removeListener('SIGTERM', stop);
       process.removeListener('disconnect', stop);
+      if (process.connected && shutdownReasons.size) await new Promise(resolve => {
+        const timer = setTimeout(resolve, 250);
+        const done = () => { clearTimeout(timer); resolve(); };
+        try { process.send({ type: 'bridge-shutdown-failure', reasons: [...shutdownReasons] }, done); } catch { done(); }
+      });
       if (process.connected) process.disconnect();
     });
     http?.close();
@@ -276,7 +301,8 @@ async function main() {
     const verified = await readDeployment(undefined, { installed });
     if (JSON.stringify(verified.build) !== JSON.stringify(build) || verified.approvalHtml !== approvalHtml ||
         verified.pageHtml !== pageHtml || verified.progressHtml !== progressHtml || verified.admissionsHtml !== admissionsHtml ||
-        verified.ubuntuTestPageHtml !== ubuntuTestPageHtml || verified.ubuntuLiveTestPageAvailable !== ubuntuLiveTestPageAvailable) {
+        verified.ubuntuTestPageHtml !== ubuntuTestPageHtml || verified.ubuntuLiveTestPageAvailable !== ubuntuLiveTestPageAvailable ||
+        verified.ubuntuOwnerNativeAvailable !== ubuntuOwnerNativeAvailable) {
       throw new Error('Could not verify a stable Bridge deployment during startup. Retry after the checkout or install finishes.');
     }
     const testPageMode = process.env.CODEX_BRIDGE_UBUNTU_TEST_PAGE;
@@ -300,7 +326,7 @@ async function main() {
     }
     http = await startMcp({ capture: () => controller.capture(), token, port: config.port,
       approvalHtml, progressHtml, registerTestPage: testPage?.register, registerBrowserTakeover,
-      admissionsHtml, taskRegistry: createTaskRegistry({ dataRoot: root, directory: boundary.directory, sanitize, deviceId }),
+      admissionsHtml, taskRegistry,
       taskHandoffs: deviceId && handoffModule.createTaskHandoffs({ dataRoot: root, isCurrentDirectory: boundary.isCurrentDirectory, sanitize, deviceId }),
       deviceRouting: deviceId && { deviceId, directory: boundary.directory, defaultCwd: boundary.roots[0], sanitize } });
     if (shutdown) { http.close(); http.closeAllConnections(); await shutdown; return; }

@@ -233,6 +233,15 @@
       <p id="taskExecutionNote" role="status"></p>
       <div id="taskExecutionGroups"></div>
     </section>
+    <section id="taskGoalControl" class="rule" aria-labelledby="taskGoalControlTitle" hidden>
+      <h3 id="taskGoalControlTitle"></h3>
+      <p id="taskGoalState" role="status"></p>
+      <p id="taskGoalStopHint" hidden></p>
+      <p id="taskGoalFeedback" role="status" hidden></p>
+      <button id="taskGoalPause" type="button" hidden></button>
+      <button id="taskGoalStop" type="button" hidden></button>
+      <button id="taskGoalResume" type="button" hidden></button>
+    </section>
     <ul id="overallTodo"></ul>
     <ul id="overallGroups"></ul>
   </section>
@@ -302,6 +311,7 @@ const progressVersion = 16;
 const namedProgress = false;
 const widgetDisplayState = false;
 const taskProgressMode = false;
+const taskGoalActions = false;
 const taskPlanMode = false;
 const maxGroupPanels = groupVersion === 2 ? 4 : groupVersion === 1 ? 2 : 1;
 const panelPrefix = index => index === 0 ? '' : index === 1 ? 'second-' : `panel-${index + 1}-`;
@@ -655,7 +665,27 @@ function createPanel(prefix = '') {
     taskGoalActiveUnverified: ['Goal active. A native Turn started and its association with this Goal is unverified.',
       '目标仍在进行。原生轮次已启动，与此目标的关联待核实。'],
     taskGoalUnverified: ['A native Turn started. Its association with this Goal is unverified.', '原生轮次已启动，与此目标的关联待核实。'],
-    taskGoalPaused: ['Goal paused.', '目标已暂停。'],
+    taskGoalPaused: ['Automatic Goal continuation paused.', '目标自动续跑已暂停。'],
+    taskGoalContinuationEnabled: ['Automatic Goal continuation enabled.', '目标自动续跑已启用。'],
+    taskGoalControlTitle: ['Goal control', '目标控制'],
+    taskGoalThreadActive: ['Primary Thread still running.', '主线程仍在执行。'],
+    taskGoalThreadIdle: ['Primary Thread idle.', '主线程当前空闲。'],
+    taskGoalThreadUnknown: ['Current Thread activity unverified.', '主线程当前状态待核实。'],
+    taskGoalChildUnknown: ['Related Agent activity unverified.', '关联 Agent 状态待核实。'],
+    taskGoalChildRunning: ['At least one directly started Agent is still running.', '至少一个直接启动的子 Agent 仍在运行。'],
+    taskGoalPause: ['Request pause', '请求暂停'],
+    taskGoalStop: ['Request stop', '请求停止'],
+    taskGoalStopContinuation: ['Request stop of automatic continuation', '请求停止自动续跑'],
+    taskGoalStopHint: ['Stopping preserves saved progress and history.', '停止会保留已保存的进度和历史。'],
+    taskGoalResume: ['Request resume', '请求恢复'],
+    taskGoalPauseChat: ['Pause this tracked Goal and verify whether the current Turn can be interrupted safely.', '请暂停此登记目标，并核实当前轮次能否安全中断。'],
+    taskGoalStopChat: ['Stop this tracked task where verified and preserve progress and history.', '请停止此登记任务中已核实的执行，并保留进度及历史。'],
+    taskGoalResumeChat: ['Verify and resume this same paused Goal.', '请核实并恢复此暂停的原目标。'],
+    taskGoalSent: ['Request sent to chat. Waiting for the verified result.', '请求已发到对话，等待核实结果。'],
+    taskGoalUnknown: ['Request outcome unknown. Check the original conversation before taking another action.', '请求结果未知，请先在原对话中核实。'],
+    taskGoalNotSent: ['Request not sent. Check the original task in chat.', '请求未发出，请在对话中核实原任务。'],
+    taskGoalStale: ['Goal control scope has moved. Check the original task in chat.', '目标控制范围已变化，请在对话中核实原任务。'],
+    taskGoalChatOnly: ['Use the original conversation to request control.', '请在原对话中请求控制。'],
     taskGoalBlocked: ['Goal blocked.', '目标遇到阻塞。'],
     taskGoalUsage: ['Goal reached a usage limit.', '目标已达到用量限制。'],
     taskGoalBudget: ['Goal reached its token budget.', '目标已达到令牌预算。'],
@@ -938,6 +968,7 @@ function createPanel(prefix = '') {
     view?.status === 'inProgress' && !view.terminalSeen && recoveringRead();
   let task, openingReportTaskNumber, latestRevision = 0, withdrawnThrough = 0, overallSelected = taskProgressMode;
   let taskPlanScope, taskSnapshot, taskReadStatus = 'loading', taskBindingRevision = 0;
+  let taskGoalOrigin, taskGoalRevision, taskGoalStale = false, taskGoalRequest, taskGoalFeedback;
   let taskCheckedAt, taskReadQueued = false, taskReadFailures = 0, taskFocusLost = false;
   const validReportTaskNumber = value => typeof value === 'string' && /^CB-[A-Za-z0-9_-]{16}$/.test(value);
   const messageId = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,511}$/.test(value);
@@ -1174,6 +1205,80 @@ function createPanel(prefix = '') {
     if (goal.status === 'active' && goal.unverifiedTurnStart) return label('taskGoalActiveUnverified');
     return label(taskGoalLabels[goal.status]) + (goal.unverifiedTurnStart ? ' ' + label('taskGoalUnverified') : '');
   }
+  const goalButtons = { pause: 'taskGoalPause', stop: 'taskGoalStop', resume: 'taskGoalResume' };
+  const goalThreadLabels = { active: 'taskGoalThreadActive', idle: 'taskGoalThreadIdle', unverified: 'taskGoalThreadUnknown' };
+  function validTaskGoal(value) {
+    if (!record(value) || !Object.hasOwn(taskGoalLabels, value.goalStatus) || !Object.hasOwn(goalThreadLabels, value.threadState) ||
+        !['unverified', 'runningObserved'].includes(value.relatedWork) || !number(value.revision) || value.revision < 1 ||
+        typeof value.originalActive !== 'boolean' || !Array.isArray(value.actions) ||
+        value.actions.length > 2 || new Set(value.actions).size !== value.actions.length || !record(value.scope)) return false;
+    const scope = value.scope;
+    return Object.keys(scope).length === 6 && scope.threadId === taskPlanScope.threadId && scope.deviceId === taskPlanScope.expectedDeviceId &&
+      /^[a-f0-9]{64}$/.test(scope.instanceId) && nativeUuid(scope.epoch) && nativeUuid(scope.turnId) && messageId(scope.admissionGeneration) &&
+      (!value.originalActive || value.threadState === 'active') && value.actions.every(action =>
+        value.threadState !== 'unverified' && (value.goalStatus === 'active' ? action === 'pause' || action === 'stop' :
+          value.goalStatus === 'paused' && (value.threadState === 'idle' ? action === 'resume' && value.relatedWork !== 'runningObserved' :
+            action === 'stop' && value.originalActive)));
+  }
+  function renderTaskGoal(prior) {
+    const goal = taskSnapshot?.goalControl;
+    const section = getNode('taskGoalControl');
+    section.hidden = closed || !goal;
+    if (section.hidden) return;
+    getNode('taskGoalControlTitle').textContent = label('taskGoalControlTitle');
+    const status = goal.goalStatus === 'active' ? 'taskGoalContinuationEnabled' : taskGoalLabels[goal.goalStatus];
+    getNode('taskGoalState').textContent = [prior && label('taskPriorExecution'), label(status),
+      label(goalThreadLabels[prior ? 'unverified' : goal.threadState]),
+      label(!prior && goal.relatedWork === 'runningObserved' ? 'taskGoalChildRunning' : 'taskGoalChildUnknown')].filter(Boolean).join(' · ');
+    const feedback = taskGoalStale ? 'taskGoalStale' : taskGoalFeedback ?? ((!canMessage || !window.crypto?.randomUUID) && 'taskGoalChatOnly');
+    getNode('taskGoalFeedback').hidden = !feedback;
+    getNode('taskGoalFeedback').textContent = feedback ? label(feedback) : '';
+    getNode('taskGoalStopHint').hidden = !taskGoalActions || !goal.actions.includes('stop');
+    getNode('taskGoalStopHint').textContent = label('taskGoalStopHint');
+    for (const [action, name] of Object.entries(goalButtons)) {
+      const button = getNode(name);
+      button.textContent = label(action === 'stop' && !goal.originalActive ? 'taskGoalStopContinuation' : name);
+      button.hidden = !taskGoalActions || !canMessage || !window.crypto?.randomUUID || taskGoalStale || !goal.actions.includes(action);
+      button.disabled = prior || blocked || !!taskGoalRequest || !taskGoalOrigin;
+    }
+  }
+  async function requestTaskGoal(action) {
+    const initial = taskSnapshot?.goalControl;
+    if (!taskGoalActions || !canMessage || !window.crypto?.randomUUID || !taskGoalOrigin || taskGoalStale || taskGoalRequest || closed || blocked ||
+        busy || offline() || !visible() || taskReadFailures || !initial?.actions.includes(action)) return;
+    const request = taskGoalRequest = { action, goalStatus: initial.goalStatus, threadState: initial.threadState, phase: 'checking' };
+    const round = visibilityChange;
+    await refreshTaskProgress();
+    const current = taskSnapshot?.goalControl;
+    if (closed || blocked || offline() || !visible() || visibilityChange !== round || taskReadFailures || taskGoalStale ||
+        !equalJson(initial, current) || !current?.actions.includes(action)) {
+      taskGoalRequest = undefined;
+      taskGoalFeedback = 'taskGoalNotSent';
+      return render();
+    }
+    const intent = { version: 1, action: 'taskGoalControl', operation: action, scope: current.scope,
+      task: { projectId: taskPlanScope.projectId, taskKey: taskPlanScope.taskKey, bindingRevision: taskBindingRevision },
+      plan: { revision: taskPlanScope.planRevision, digest: taskPlanScope.planDigest }, requestKey: window.crypto.randomUUID(),
+      expectedControlRevision: current.revision,
+      ...(current.originalActive && action !== 'resume' && { expectedActiveTurnId: current.scope.turnId }) };
+    request.phase = 'sent';
+    let ack;
+    try {
+      ack = await noticeRequest('ui/message', { role: 'user', content: [
+        { type: 'text', text: label(goalButtons[action] + 'Chat') },
+        { type: 'text', text: JSON.stringify(intent), annotations: { audience: ['assistant'] } }
+      ] });
+    } catch { /* An absent acknowledgement does not permit another send. */ }
+    if (taskGoalRequest !== request) return;
+    taskGoalFeedback = received(ack) ? 'taskGoalSent' : refused(ack) ? 'taskGoalNotSent' : 'taskGoalUnknown';
+    render();
+  }
+  if (taskGoalActions) for (const [action, name] of Object.entries(goalButtons)) {
+    getNode(name).addEventListener('click', event => {
+      event.preventDefault();
+      if (event.isTrusted) return requestTaskGoal(action);
+    });
+  }
   function executionGroups(execution) {
     return execution?.primary ? [...execution.groups, execution.primary] : execution?.groups ?? [];
   }
@@ -1252,8 +1357,8 @@ function createPanel(prefix = '') {
         list.hidden = true;
       }
       details.append(heading);
-      if (group.goal && !prior) details.append(row(taskGoalText(group.goal)));
-      if (group.nativeObservation && !prior) details.append(row(label('nativeTurnObserved')));
+      if (group.goal && !prior && !taskSnapshot.goalControl) details.append(row(taskGoalText(group.goal)));
+      if (group.nativeObservation && !prior && !taskSnapshot.goalControl) details.append(row(label('nativeTurnObserved')));
       details.append(summary, list);
     }
   }
@@ -1280,6 +1385,7 @@ function createPanel(prefix = '') {
     const report = !closed ? taskSnapshot?.report : undefined;
     renderOverall(report, taskSnapshot?.execution, prior);
     renderTaskExecution(report, prior);
+    renderTaskGoal(prior);
     if (report) elements.overallNote.textContent = label('taskPlanNote');
     elements.components.hidden = elements.updated.hidden = true;
     getNode('taskEvidence').hidden = !report?.groups.length;
@@ -1314,7 +1420,18 @@ function createPanel(prefix = '') {
         !number(data.revision) || data.revision < Math.max(1, latestRevision) || !number(data.candidateRevision) || !data.candidateRevision ||
         (data.operation !== undefined && !['pending', 'ok', 'failed', 'unknown'].includes(data.operation)) ||
         (data.report !== undefined && (!validOverallReport(data.report) || data.report.revision !== data.revision)) ||
-        (data.execution !== undefined && !validTaskExecution(data.execution, data.report))) throw new Error('invalidResponse');
+        (data.execution !== undefined && !validTaskExecution(data.execution, data.report)) ||
+        (data.goalControl !== undefined && (!data.report || !validTaskGoal(data.goalControl)))) throw new Error('invalidResponse');
+    taskGoalRevision ??= data.bindingRevision;
+    if (taskGoalRevision !== data.bindingRevision || (taskGoalOrigin && data.goalControl && !equalJson(taskGoalOrigin, data.goalControl.scope))) {
+      taskGoalStale = true;
+    }
+    if (!taskGoalStale && data.goalControl) taskGoalOrigin ??= data.goalControl.scope;
+    if (taskGoalRequest?.phase === 'sent' && data.goalControl && !taskGoalStale &&
+        (data.goalControl.goalStatus !== taskGoalRequest.goalStatus ||
+          (taskGoalRequest.action === 'stop' && taskGoalRequest.threadState === 'active' && data.goalControl.threadState === 'idle'))) {
+      taskGoalRequest = taskGoalFeedback = undefined;
+    }
     taskBindingRevision = data.bindingRevision;
     latestRevision = data.revision;
     taskSnapshot = data;
@@ -1340,6 +1457,10 @@ function createPanel(prefix = '') {
           !equalJson(initial.scope, original)) return rejectTaskProgress('taskReadRejected');
       openingLanguage = displayLanguage;
       if (openingLanguage && !languageChoice) appLanguage = language = openingLanguage;
+      if (initial.state === 'ready' && number(initial.bindingRevision) && initial.bindingRevision > 0) {
+        taskGoalRevision = initial.bindingRevision;
+        if (initial.goalControl && validTaskGoal(initial.goalControl)) taskGoalOrigin = initial.goalControl.scope;
+      }
       if (initial.state !== 'ready') applyTaskProgress(initial);
     } catch (error) {
       if (error.message === 'readFailed') taskReadStatus = 'taskReadUnavailable';

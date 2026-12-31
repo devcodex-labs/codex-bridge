@@ -11,6 +11,7 @@ import { portFree, run } from './platform/common.mjs';
 import { prepareRuntime, runtimeSpec, verifyRuntime } from './runtime.mjs';
 import { readState, runPattern, stateDirectory } from './state.mjs';
 import { configure, ensureState, inspectInstance, preflightRestart, recentEvents, serviceInput, startManaged, statusReady, stopManaged, supervise } from './supervisor.mjs';
+import { verifiedShutdownReasons } from '../native-controller.mjs';
 import { randomUUID } from 'node:crypto';
 import { bridgeVersion } from '../deployment.mjs';
 
@@ -50,7 +51,23 @@ const statusOutput = async (instance, status, deployment, print, adapter, previo
   const { intent, record, ...output } = status;
   const autostart = await autostartState(instance, deployment, adapter).catch(() => 'unavailable');
   const runningBuildSha256 = runningBuild(instance, status);
+  const shutdown = record?.shutdown;
+  const childExit = value => value && {
+    request: ['none', 'alreadyExited', 'ipc', 'terminate'].includes(value.request) ? value.request : 'unknown',
+    outcome: ['notStarted', 'clean', 'abnormalExit', 'forcedExit', 'exitUnconfirmed'].includes(value.outcome) ? value.outcome : 'unknown',
+    code: Number.isSafeInteger(value.code) ? value.code : null,
+    signal: /^SIG[A-Z0-9]{1,20}$/.test(value.signal) ? value.signal : null,
+    ...(verifiedShutdownReasons(value.reasons) && { reasons: value.reasons })
+  };
+  const observations = (values, allowed) => Object.fromEntries(['bridge', 'runtime'].map(key =>
+    [key, allowed.includes(values?.[key]) ? values[key] : 'unknown']));
   print({ instanceId: instance.instanceId, approval: 'unavailable', ...output, ...windowsJobStatus(status), autostart, runningBuildSha256,
+    ...(shutdown && ['stopped', 'failed'].includes(record.phase) && { shutdown: {
+      core: childExit(shutdown.core), runtime: childExit(shutdown.runtime),
+      processes: observations(shutdown.processes, ['notStarted', 'gone', 'present', 'reusedPid', 'identityUnverified']),
+      ports: observations(shutdown.ports, ['notRecorded', 'released', 'unavailable', 'unverified']),
+      abnormal: shutdown.abnormal === true, unconfirmed: shutdown.unconfirmed === true
+    } }),
     ...(previousRunId !== undefined && { runChanged: runningBuildSha256 && runPattern.test(previousRunId) ? status.runId !== previousRunId : null }) });
 };
 
@@ -289,7 +306,11 @@ async function dispatch(command, instance, { deployment, adapter, io, operations
   };
   try {
     if (name === 'stop') {
-      await stopManaged(instance);
+      try { await operations.stopManaged(instance); }
+      catch (error) {
+        if (['stop-abnormal-exit', 'stop-unconfirmed'].includes(error.code)) await showStatus(await observe());
+        throw error;
+      }
       print({ state: 'stopped' });
       return 0;
     }
@@ -394,7 +415,8 @@ async function dispatch(command, instance, { deployment, adapter, io, operations
   } catch (error) {
     if (name === 'restart') {
       await showStatus(await observe());
-      const reason = { checking: 'Restart failed before stop.', stopping: 'Stop outcome unconfirmed.',
+      const reason = { checking: 'Restart failed before stop.', stopping: error.code === 'stop-abnormal-exit' ?
+        'The original Bridge exited with an abnormal shutdown.' : 'Stop outcome unconfirmed.',
         stopped: 'Restart failed after stop.', inactive: 'Startup failed for an inactive instance.' };
       io.stderr.write(reason[restartPhase] + '\n' + diagnostics +
         'Verify the instance and pending work. Resolve the cause before starting a confirmed stopped instance. Do not replay tasks.\n');

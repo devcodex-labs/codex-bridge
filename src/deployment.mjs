@@ -32,6 +32,9 @@ const ubuntuTestPageHtml = 'poc/ubuntu-test-page/card.html';
 const ubuntuTestPageFiles = [ubuntuTestPageHtml, 'poc/ubuntu-test-page/browser.mjs',
   'poc/ubuntu-test-page/docs-browser.mjs', 'poc/ubuntu-test-page/sample.mjs'];
 const ubuntuLiveTestPage = 'poc/ubuntu-test-live/mcp-page.mjs';
+const ubuntuOwnerNativeFiles = [
+  'poc/ubuntu-test-live/owner-native-tools.mjs', 'poc/ubuntu-test-live/owner-native-channel.mjs'
+];
 const files = [
   'package.json', 'package-lock.json', 'config.example.json', 'scripts/cli.mjs', 'scripts/chrome-doctor.mjs', approvalHelperFile,
   'scripts/managed-chrome.mjs', 'scripts/managed-chrome.ps1', 'scripts/managed-tabs.mjs',
@@ -301,14 +304,17 @@ async function readPackage(directory) {
 }
 
 export async function readDeployment(directory = root, { installed = false,
-  testPageMode = process.env.CODEX_BRIDGE_UBUNTU_TEST_PAGE } = {}) {
+  testPageMode = process.env.CODEX_BRIDGE_UBUNTU_TEST_PAGE,
+  ownerNative = process.env.CODEX_BRIDGE_UBUNTU_TEST_OWNER_NATIVE === '1' } = {}) {
   directory = await realpath(directory);
   if (installed) return readPackage(directory);
   const snapshot = new Map(await Promise.all(files.map(async file =>
     [file, await readSnapshotFile(directory, file).catch(() => null)])));
   // Only the explicitly selected source prototype participates in the snapshot.
-  const testFiles = ['1', 'docs'].includes(testPageMode) ? ubuntuTestPageFiles :
-    testPageMode === 'live-docs' ? [ubuntuLiveTestPage] : [];
+  const testFiles = [
+    ...(['1', 'docs'].includes(testPageMode) ? ubuntuTestPageFiles : testPageMode === 'live-docs' ? [ubuntuLiveTestPage] : []),
+    ...(ownerNative && process.platform === 'linux' ? ubuntuOwnerNativeFiles : [])
+  ];
   for (const [file, bytes] of await Promise.all(testFiles.map(async file =>
     [file, await readSnapshotFile(directory, file).catch(() => null)]))) {
     if (bytes) snapshot.set(file, bytes);
@@ -327,15 +333,16 @@ export async function readDeployment(directory = root, { installed = false,
     pageHtml: snapshot.get('src/page.html')?.toString('utf8'),
     ubuntuTestPageHtml: ubuntuTestPageFiles.every(file => snapshot.has(file)) ? snapshot.get(ubuntuTestPageHtml).toString('utf8') : undefined,
     ubuntuLiveTestPageAvailable: snapshot.has(ubuntuLiveTestPage),
+    ubuntuOwnerNativeAvailable: ubuntuOwnerNativeFiles.every(file => snapshot.has(file)),
     progressHtml: snapshot.get('src/progress.html')?.toString('utf8'),
     admissionsHtml: snapshot.get('src/thread-admissions.html')?.toString('utf8'),
     approvalHelper: git?.approvalHelper };
 }
 
-export async function requireDeployment(testPageMode) {
+export async function requireDeployment(testPageMode, ownerNative) {
   // npm installs and copied directories cannot use an enclosing repository's identity.
   const entry = await realpath(root);
-  const source = await readDeployment(entry, { testPageMode });
+  const source = await readDeployment(entry, { testPageMode, ownerNative });
   if (source.build.commit && ['clean', 'dirty'].includes(source.build.state)) {
     // Check package markers even when an installation is inside a Git checkout.
     const packaged = await Promise.all([packageManifestName, 'npm-shrinkwrap.json'].map(file =>

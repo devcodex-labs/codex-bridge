@@ -10,7 +10,7 @@ import { bridgeVersion } from './deployment.mjs';
 import { BridgeRequestError, queryMethods } from './boundary.mjs';
 import { nativeCardKind } from './elicitation.mjs';
 import { progressComponents, progressContinuationLimit, progressFacts, reportTaskNumber, reportTaskNumberPattern } from './progress.mjs';
-import { deviceIdentifier, taskRegistryActionFields, taskRegistryInput } from './task-registry.mjs';
+import { deviceIdentifier, taskScope, taskRegistryActionFields, taskRegistryInput } from './task-registry.mjs';
 import { handoffReadInput, handoffSaveInput, progressTask, taskProgressInput } from './task-handoff.mjs';
 import { planSessionMs, registerTaskPlan } from './task-plan.mjs';
 import { deviceProbeInput, deviceSelectInput, probeDevice, selectDevice } from './device-routing.mjs';
@@ -221,6 +221,62 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
       throw new BridgeRequestError('Selected Bridge device does not match this connector', 'scopeRejected');
     }
   }
+  if (bridge.taskGoalControlEnabled && deviceRouting?.deviceId && typeof taskRegistry?.withPlanBinding === 'function') {
+    mcp.registerTool('codex_task_goal_control', {
+      description: 'After explicit user authorization, pause a tracked native Goal, resume that paused Goal, or stop its automatic continuation while retaining its context. ' +
+        'Recheck the original task binding, admitted Thread, anchor Turn, device, epoch and admission. Never use a copied or stale card to authorize a write. ' +
+        'Pause and stop pause the Goal before attempting to interrupt a separately verified original Turn. Supply expectedActiveTurnId only with explicit authority to interrupt that exact Turn. An unverified successor or child may still run. ' +
+        'Carry expectedControlRevision unchanged for a request from a task card. Check goalStatus, threadState and relatedWork independently. Do not retry an unknown write or start another Turn as recovery.',
+      inputSchema: z.strictObject({ ...taskScope, action: z.enum(['pause', 'resume', 'stop']),
+        bindingRevision: z.number().int().positive(), threadId: id, turnId: id, expectedActiveTurnId: id.optional(),
+        expectedDeviceId: deviceIdentifier, expectedInstanceId: deviceIdentifier,
+        expectedEpoch: z.uuid(), expectedAdmissionGeneration: id, expectedControlRevision: z.number().int().positive().optional(), requestKey: id }),
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false }
+    }, async args => {
+      try {
+        checkDevice(args.expectedDeviceId);
+        return envelope(await bridge.controlTaskGoal(args, run => taskRegistry.withPlanBinding({ projectId: args.projectId,
+          taskKey: args.taskKey, cwd: args.cwd, revision: args.bindingRevision, threadIds: [args.threadId] }, run)));
+      } catch (cause) { return rejected(cause); }
+    });
+  }
+  if (bridge.ownerBrowserEnabled && deviceRouting?.deviceId) {
+    const marker = z.strictObject({kind:z.enum(['button','link','heading']),label:z.string().min(1).max(48)});
+    mcp.registerTool('codex_test_owner_browser_request',{
+      description:'For an explicit request to use the owner’s retained Ubuntu-Test browser, propose one task for owner approval. ' +
+        'Return the fixed owner link. Use generic public labels such as Sign in, Sign out, Account settings, Personal info, Security or Open details. ' +
+        'Never propose names, emails, entered values or account identifiers. ' +
+        'Explain what a matching label would establish and treat unmatched labels as inconclusive.',
+      inputSchema:z.strictObject({...taskScope,expectedDeviceId:deviceIdentifier,expectedEpoch:z.uuid(),requestKey:id,
+        documentUrl:z.string().max(512),nextDocumentUrl:z.string().max(512).optional(),
+        indicators:z.array(marker).max(6),clickLabel:z.string().min(1).max(48).optional()}),
+      annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:true,openWorldHint:false}
+    },async ({expectedDeviceId,...args})=>{
+      try {
+        checkDevice(expectedDeviceId);
+        if (typeof taskRegistry !== 'function') throw new BridgeRequestError('Task registry is unavailable','scopeRejected');
+        const record = await taskRegistry({action:'lookup',projectId:args.projectId,taskKey:args.taskKey,cwd:args.cwd});
+        if (record.state !== 'notFound') throw new BridgeRequestError('Task already bound or unavailable','scopeRejected');
+        return envelope(await bridge.requestOwnerBrowser(args));
+      } catch (error) { return rejected(error); }
+    });
+    mcp.registerTool('codex_test_owner_browser_thread_start',{
+      description:'Start a new Ubuntu-Test Thread for an explicitly delegated owner-browser task. ' +
+        'Register the returned Thread with this task before dispatching its Turn. A browser lease must be independently authorized; ' +
+        'this tool cannot authorize, start or access a browser.',
+      inputSchema:z.strictObject({...taskScope,expectedDeviceId:deviceIdentifier,expectedEpoch:z.uuid(),requestKey:id}),
+      annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:true,openWorldHint:false}
+    },async ({expectedDeviceId,...args})=>{
+      try {
+        checkDevice(expectedDeviceId);
+        if (typeof taskRegistry !== 'function') throw new BridgeRequestError('Task registry is unavailable','scopeRejected');
+        // Do not turn an existing or unknown binding into a new browser Thread.
+        const record = await taskRegistry({action:'lookup',projectId:args.projectId,taskKey:args.taskKey,cwd:args.cwd});
+        if (record.state !== 'notFound') throw new BridgeRequestError('Task already bound or unavailable','scopeRejected');
+        return envelope(await bridge.startOwnerBrowserThread(args));
+      } catch (error) { return rejected(error); }
+    });
+  }
   const readStatus = args => queryStatus ? queryStatus(args) : bridge.query(args);
   if (planSession && typeof taskRegistry?.withPlanBinding === 'function' && deviceRouting &&
       progressHtml?.includes('const taskPlanMode = false;')) {
@@ -306,23 +362,28 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
     }, handoff(true));
   }
   if (hasTaskProgress) {
-    const resourceUri = 'ui://codex-bridge/task-progress-v4.html';
+    const resourceUri = 'ui://codex-bridge/task-progress-v5.html';
     const text = progressHtml.replace(taskProgressMarker, 'const taskProgressMode = true;')
       .replace('const progressVersion = 16;', 'const progressVersion = 20;')
       .replace('const namedProgress = false;', 'const namedProgress = true;')
       .replace('<ul id="overallGroups"></ul>', '<details id="taskEvidence" hidden><summary id="taskEvidenceLabel"></summary><ul id="overallGroups"></ul></details>');
-    for (const [version, uri] of [[4, resourceUri], [3, 'ui://codex-bridge/task-progress-v3.html'], [2, 'ui://codex-bridge/task-progress-v2.html'],
+    for (const [version, uri] of [[5, resourceUri], [4, 'ui://codex-bridge/task-progress-v4.html'],
+      [3, 'ui://codex-bridge/task-progress-v3.html'], [2, 'ui://codex-bridge/task-progress-v2.html'],
       [1, 'ui://codex-bridge/task-progress-v1.html']]) {
       mcp.registerResource('codex-task-progress-v' + version, uri, { mimeType: appMimeType }, async () => ({
-        contents: [{ uri, mimeType: appMimeType, text }]
+        contents: [{ uri, mimeType: appMimeType, text: version === 5 ? text
+          .replace('const taskGoalActions = false;', 'const taskGoalActions = true;')
+          .replace('const progressVersion = 20;', 'const progressVersion = 21;') : text }]
       }));
     }
     const readExecution = typeof bridge.taskExecution === 'function' ? (run, signal) => bridge.taskExecution(run, signal) : undefined;
+    const readGoal = bridge.taskGoalControlEnabled && typeof taskRegistry?.withPlanBinding === 'function'
+      ? binding => bridge.taskGoalObservation(binding) : undefined;
     const readTaskProgress = async (scope, displayLanguage) => {
       const presentation = displayLanguage ? { displayLanguage } : {};
       if (scope.expectedDeviceId !== deviceRouting.deviceId) return { state: 'blocked', ...presentation };
       const { expectedDeviceId, ...plan } = scope;
-      const result = await taskHandoffs.taskProgress({ ...plan, deviceId: expectedDeviceId }, readExecution);
+      const result = await taskHandoffs.taskProgress({ ...plan, deviceId: expectedDeviceId }, readExecution, readGoal);
       const view = { ...result, scope, ...presentation };
       const fits = () => Buffer.byteLength(JSON.stringify(view)) <= progressPanelBytes;
       if (!fits() && view.execution) {
@@ -346,13 +407,14 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
           if (!fits()) view.execution.primary = summary;
         }
       }
+      if (!fits()) delete view.goalControl;
       return fits() ? view : { state: 'unavailable', scope, ...presentation };
     };
     const inputSchema = taskProgressInput;
     const annotations = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
     mcp.registerTool('codex_task_progress_card', {
       description: 'Open one overall card for the original tracked task after the user approves its plan and the host verifies its saved handoff. ' +
-        'Use the exact device, primary Thread, plan revision and digest. Keep this card across stages. Native controls stay in their original Turn or request flow. ' +
+        'Use the exact device, primary Thread, plan revision and digest. Keep this card across stages. Eligible Goal actions send a request to the conversation for independent scope and authorization checks. The card makes no control calls. ' +
         'This card shows the host’s scoped report and separately verified Turn progress. It starts no work. For the initial display, pass displayLanguage only when the conversation language is known. ' +
         'User language selection takes priority. Use text if the host cannot render the card. ' + cardLanguage,
       inputSchema: inputSchema.extend(cardPresentation), annotations, _meta: { ui: { resourceUri } }
