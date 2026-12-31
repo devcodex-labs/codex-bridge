@@ -151,7 +151,7 @@ function forTurn(row, binding, turnId) {
   return row.requirements.approvedStages ? taskPlanReport(row, binding) : reportProjection(row);
 }
 
-function taskPlanReport(row, binding) {
+function taskPlanReport(row, binding, observeRun) {
   const approved = row.requirements.approvedStages;
   const registered = new Set([binding.threadId, ...binding.relatedThreadIds]);
   if (!approved) {
@@ -181,6 +181,7 @@ function taskPlanReport(row, binding) {
         state = 'done';
       } else if (run.status === 'active') state = 'active';
       else if (['blocked', 'failed'].includes(run.status)) state = 'blocked';
+      if (state !== 'done' && state !== 'pending') observeRun?.(stage, run);
       if (!sessions.has(run.threadId)) sessions.set(run.threadId, sessions.size + 1);
       groups.push({ role: run.role, scope: stage.name, session: sessions.get(run.threadId),
         kinds: state === 'done' ? ['received', 'verified', 'accepted'] : ['received'] });
@@ -208,9 +209,9 @@ function reportRecords(row) {
   return { ...(finalReport && { finalReport }), ...(finalReportHistory.length > 0 && { finalReportHistory }) };
 }
 
-function forTaskPlan(row, binding, args) {
+function forTaskPlan(row, binding, args, observeRun) {
   if (row.requirements.revision !== args.planRevision || row.requirements.digest !== args.planDigest) return { state: 'planChanged' };
-  const report = taskPlanReport(row, binding);
+  const report = taskPlanReport(row, binding, observeRun);
   const prior = reportRecords(row).finalReport;
   const finalReport = prior ? { id: prior.id, state: prior.state } :
     report.status === 'completed' ? { id: reportIdentity(row), state: 'eligible' } : undefined;
@@ -359,7 +360,7 @@ export function createTaskHandoffs({ dataRoot, deviceId, isCurrentDirectory, san
     return { state: 'ok', items, truncated: false };
   }
 
-  async function access(schema, input) {
+  async function access(schema, input, readExecution) {
     let release, publishing = false;
     try {
       const parsed = schema.safeParse(input);
@@ -381,7 +382,36 @@ export function createTaskHandoffs({ dataRoot, deviceId, isCurrentDirectory, san
         if (!binding || binding.status === 'archived' || binding.threadId !== args.threadId || !authorized(binding)) return blocked;
         const row = rows.find(candidate => sameTask(candidate, binding));
         if (!row || row.bindingRevision !== binding.revision) return { state: 'waitingForReport' };
-        return forTaskPlan(row, binding, args);
+        if (!readExecution) return forTaskPlan(row, binding, args);
+        const runs = [];
+        let incomplete = false;
+        const plan = forTaskPlan(row, binding, args, (stage, run) => {
+          const associated = (run.threadId === binding.threadId && run.turnId === binding.lastTurnId) ||
+            row.hostReport.evidence.some(e => e.threadId === run.threadId && e.turnId === run.turnId);
+          if (!associated || runs.length === 4) incomplete = true;
+          else runs.push({ ...run, stageId: stage.id, cwd: binding.cwd });
+        });
+        if (plan.state !== 'ready' || plan.report?.status === 'completed') return plan;
+        const groups = [];
+        let timer;
+        try {
+          // No cursor or credentials leave this read. Reconcile the storage
+          // snapshot again after the bounded, parallel native reads.
+          const receipts = await Promise.race([
+            Promise.allSettled(runs.map(run => readExecution(run))),
+            new Promise(resolve => { timer = setTimeout(resolve, 5500); })
+          ]);
+          if (!receipts) incomplete = true;
+          for (const [i, result] of (receipts ?? []).entries()) {
+            if (result.status === 'fulfilled' && result.value) groups.push({ stageId: runs[i].stageId, ...result.value });
+            else incomplete = true;
+          }
+        } finally { clearTimeout(timer); }
+        if (runs.length) {
+          const current = await access(taskProgress, input);
+          if (!isDeepStrictEqual(current, plan)) return current;
+        }
+        return { ...plan, execution: { groups, incomplete: incomplete || !groups.length } };
       }
       if (!authorized(args)) return blocked;
       if (schema === discover) return summaries(args, rows, bindings);
@@ -484,5 +514,6 @@ export function createTaskHandoffs({ dataRoot, deviceId, isCurrentDirectory, san
     }
   }
   return { discover: args => access(discover, args), read: args => access(read, args), save: args => access(save, args),
-    progress: async args => (await access(progress, args)).overall, taskProgress: args => access(taskProgress, args) };
+    progress: async args => (await access(progress, args)).overall,
+    taskProgress: (args, readExecution) => access(taskProgress, args, readExecution) };
 }

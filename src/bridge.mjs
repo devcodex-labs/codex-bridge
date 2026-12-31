@@ -1841,6 +1841,37 @@ export class Bridge {
           (arm && !args.recover && r.state === 'eligible'))) t.report = undefined;
     }
   }
+  // A task card may only pass stored, verified stage scope to this internal
+  // display read. It never supplies a report request or exposes a cursor.
+  async taskExecution({ deviceId, epoch, admissionGeneration, cwd, threadId, turnId }) {
+    const admission = this.#threads.get(threadId);
+    const current = () => deviceId === this.deviceId && epoch === this.epoch && admission &&
+      this.#threads.get(threadId) === admission && admission.generation === admissionGeneration &&
+      this.events.generation(threadId) === admissionGeneration && admission.cwd === cwd &&
+      !admission.isolation && !admission.uncertain && !admission.releasing && !admission.releaseUnknown &&
+      !this.#accountScopeChanged && !this.#accountRouting && this.boundary.isCurrentDirectory(cwd);
+    if (!current()) return;
+    const scope = { epoch, threadId, turnId, expectedAdmissionGeneration: admissionGeneration };
+    const until = performance.now() + 4500;
+    let position, view;
+    for (let page = 0; page < 6 && performance.now() < until; page++) {
+      view = await this.progress({ ...scope, ...position });
+      if (!current()) return;
+      if (!view.notices?.includes('eventMore')) break;
+      if (!view.cursor || !view.continuation || view.cursor === position?.cursor) return;
+      position = { cursor: view.cursor, continuation: view.continuation };
+    }
+    if (view?.state !== 'ready' || view.terminalUnconfirmed || view.notices?.some(code =>
+      ['eventMore', 'threadFault', 'conflictingStatus'].includes(code))) return;
+    const running = view.status === 'inProgress' && view.activeTurnVerified && this.#activeTurn(threadId, admission, turnId);
+    if (!running && !reportTerminals.has(view.status)) return;
+    const stale = view.planStale || view.planPartial || view.planTruncated || view.reportedStepsOverLimit;
+    const steps = !stale && (view.plan ?? view.reportedSteps);
+    return { status: running && (view.waiting || view.waitingResponding || view.pendingApprovals > 0) ? 'waiting' : view.status,
+      ...(steps && { source: view.plan ? 'native' : 'executor',
+        steps: steps.map(({ step, status, blocked }) => ({ step, status, ...(blocked && { blocked: true }) })) }),
+      ...(stale && { stepsUnverified: true }) };
+  }
   async progress(args, link, reportRequest) {
     fields(args, ['epoch', 'threadId', 'turnId', 'cursor', 'continuation', 'expectedAdmissionGeneration']);
     const scope = { epoch: identifier(args.epoch), threadId: identifier(args.threadId), turnId: identifier(args.turnId) };

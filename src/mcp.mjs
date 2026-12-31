@@ -306,18 +306,21 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
     }, handoff(true));
   }
   if (hasTaskProgress) {
-    const resourceUri = 'ui://codex-bridge/task-progress-v1.html';
+    const resourceUri = 'ui://codex-bridge/task-progress-v2.html';
     const text = progressHtml.replace(taskProgressMarker, 'const taskProgressMode = true;')
       .replace('const progressVersion = 16;', 'const progressVersion = 18;')
       .replace('const namedProgress = false;', 'const namedProgress = true;')
       .replace('<ul id="overallGroups"></ul>', '<details id="taskEvidence" hidden><summary id="taskEvidenceLabel"></summary><ul id="overallGroups"></ul></details>');
-    mcp.registerResource('codex-task-progress-v1', resourceUri, { mimeType: appMimeType }, async () => ({
-      contents: [{ uri: resourceUri, mimeType: appMimeType, text }]
-    }));
+    for (const [version, uri] of [[2, resourceUri], [1, 'ui://codex-bridge/task-progress-v1.html']]) {
+      mcp.registerResource('codex-task-progress-v' + version, uri, { mimeType: appMimeType }, async () => ({
+        contents: [{ uri, mimeType: appMimeType, text }]
+      }));
+    }
+    const readExecution = typeof bridge.taskExecution === 'function' ? run => bridge.taskExecution(run) : undefined;
     const readTaskProgress = async scope => {
       if (scope.expectedDeviceId !== deviceRouting.deviceId) return { state: 'blocked' };
       const { expectedDeviceId, ...plan } = scope;
-      const result = await taskHandoffs.taskProgress({ ...plan, deviceId: expectedDeviceId });
+      const result = await taskHandoffs.taskProgress({ ...plan, deviceId: expectedDeviceId }, readExecution);
       return { ...result, scope };
     };
     const inputSchema = taskProgressInput;
@@ -325,7 +328,7 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
     mcp.registerTool('codex_task_progress_card', {
       description: 'Open one overall card for the original tracked task after the user approves its plan and the host verifies its saved handoff. ' +
         'Use the exact device, primary Thread, plan revision and digest. Keep this card across stages. Native controls stay in their original Turn or request flow. ' +
-        'This card displays the host’s scoped report and starts no work. For the initial display, pass displayLanguage only when the conversation language is known. ' +
+        'This card shows the host’s scoped report and separately verified Turn progress. It starts no work. For the initial display, pass displayLanguage only when the conversation language is known. ' +
         'User language selection takes priority. Use text if the host cannot render the card. ' + cardLanguage,
       inputSchema: inputSchema.extend(cardPresentation), annotations, _meta: { ui: { resourceUri } }
     }, async ({ displayLanguage, ...scope }) => {
@@ -334,7 +337,7 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
     });
     mcp.registerTool('codex_task_progress_read', {
       description: 'Read the original task card plan on the same device and primary Thread without opening a card or starting work. ' +
-        'Use the original plan revision and digest. Treat the overall report as host evidence. Resolve a changed plan or unknown operation in the original conversation.',
+        'Use the original plan revision and digest. Treat the overall report as host evidence and execution steps as separate observations. Resolve a changed plan or unknown operation in the original conversation.',
       inputSchema, annotations, _meta: { ui: { visibility: ['model', 'app'] } }
     }, async scope => envelope(await readTaskProgress(scope)));
   }

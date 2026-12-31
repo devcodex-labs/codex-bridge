@@ -14149,15 +14149,15 @@ test('F06+ one task view refreshes the same plan across stages, offline recovery
   await server.connect(right);
   await client.connect(left);
   t.after(async () => { await client.close(); await server.close(); });
-  const { contents: [{ text: resourceHtml }] } = await client.readResource({ uri: 'ui://codex-bridge/task-progress-v1.html' });
+  const { contents: [{ text: resourceHtml }] } = await client.readResource({ uri: 'ui://codex-bridge/task-progress-v2.html' });
   const host = await approvalHost(t, 'https://fixture.invalid', { resourceHtml });
-  const scope = { expectedDeviceId: deviceId, projectId: 'fixture', taskKey: 'plan', threadId: '00000000-0000-4000-8000-000000000001',
+  const scope = { expectedDeviceId: deviceId, projectId: 'fixture', taskKey: 'plan', threadId: '019b0000-0000-7000-a000-000000000001',
     planRevision: 1, planDigest: 'b'.repeat(64) };
   const names = ['Implement', 'Review independently', 'Verify'];
   const snapshot = (revision, completed, status, extra = {}) => ({ state: 'ready', scope,
     revision, bindingRevision: revision, candidateRevision: revision,
     report: { revision, goal: 'Deliver a reviewed change', status, needsReconciliation: false,
-      steps: names.map((name, i) => ({ name, status: i < completed ? 'done' : 'pending' })), todo: [], groups: [] }, ...extra });
+      steps: names.map((name, i) => ({ id: 's' + i, name, status: i < completed ? 'done' : 'pending' })), todo: [], groups: [] }, ...extra });
   host.receive({ id: host.sent[0].message.id, result: { ...uiInit, hostCapabilities: chatCapabilities, hostContext: { locale: 'zh-CN' } } });
   await uiTick();
   host.receive({ method: 'ui/notifications/tool-input', params: { arguments: { ...scope, displayLanguage: 'en' } } });
@@ -14186,11 +14186,16 @@ test('F06+ one task view refreshes the same plan across stages, offline recovery
   await host.click('refresh');
   assert.equal(host.sent.length, count);
   const middle = snapshot(2, 1, 'pending');
+  middle.report.steps[1].status = 'active';
+  middle.execution = { incomplete: false, groups: [{ stageId: 's1', status: 'inProgress', source: 'executor',
+    steps: [{ step: 'First check', status: 'completed' }, { step: 'Current check', status: 'inProgress' }] }] };
   middle.report.todo = ['Check the original native result'];
   middle.report.suggestions = ['Optional cleanup'];
   deliver(middle);
   await uiTick();
   assert.match(n('overallCount').textContent, /1 \/ 3/);
+  assert.match(n('taskExecutionGroups').textContent, /1\/2 complete.*Current check/);
+  assert.match(n('taskExecutionGroups').textContent, /1 in progress/);
   assert.doesNotMatch(n('overallState').textContent, /Completed/);
   assert.match(n('overallTodo').textContent, /Check the original native result.*Suggestion · Optional cleanup/);
   host.selectLanguage('zh-CN');
@@ -14204,15 +14209,18 @@ test('F06+ one task view refreshes the same plan across stages, offline recovery
   host.setVisibility('hidden');
   assert.equal(host.timerCount(30000), 0);
   host.setOnline(false);
-  assert.equal(n('overall').hidden, true);
+  assert.equal(n('overall').hidden, false);
+  assert.match(n('status').textContent, /上次核实的快照/);
+  assert.doesNotMatch(n('taskExecutionGroups').textContent, /1 步进行中/);
   host.advanceTime(86_400_000);
   host.setOnline(true);
   assert.equal(host.sent.length, count + 1);
   host.setVisibility('visible');
-  assert.equal(n('overall').hidden, true);
+  assert.equal(n('overall').hidden, false);
   deliver(snapshot(77, 3, 'completed'));
   await uiTick();
-  assert.equal(n('overall').hidden, true);
+  assert.equal(n('overall').hidden, false);
+  assert.match(n('overallCount').textContent, /1 \/ 3/);
   const pending = snapshot(3, 2, 'pending', { operation: 'unknown' });
   pending.report.needsReconciliation = true;
   deliver(pending);
@@ -14222,7 +14230,7 @@ test('F06+ one task view refreshes the same plan across stages, offline recovery
   const lost = host.click('refresh');
   host.expireTimer(25000);
   await lost;
-  assert.equal(n('overall').hidden, true);
+  assert.equal(n('overall').hidden, false);
   assert.match(n('status').textContent, /核对超时/);
   const completed = host.click('refresh');
   deliver(snapshot(4, 3, 'completed', { finalReport: { state: 'reserved' } }));
@@ -14249,7 +14257,7 @@ test('F06+ one task view refreshes the same plan across stages, offline recovery
   }
   host.setFocus(false);
   host.setFocus(true);
-  assert.equal(n('overall').hidden, true);
+  assert.equal(n('overall').hidden, false);
   deliver(snapshot(10, 2, 'pending'));
   await uiTick();
   assert.match(n('overallCount').textContent, /2 \/ 3/);
@@ -14274,6 +14282,29 @@ test('F06+ one task view refreshes the same plan across stages, offline recovery
     assert.equal(mounted.nodes.get('refresh').disabled, true);
     assert.equal(mounted.timerCount(30000), 0);
     assert.match(mounted.nodes.get('waitHint').textContent, /plan/);
+  }
+  for (const [openingScope, echoed, valid] of [
+    [{ ...scope, threadId: randomUUID() }, {}, true],
+    [{ ...scope, threadId: '019b0000-0000-9000-a000-000000000001' }, {}, false],
+    [{ ...scope, threadId: '019b0000-0000-7000-1000-000000000001' }, {}, false],
+    [{ ...scope, threadId: scope.threadId + '\n' }, {}, false],
+    [scope, { threadId: randomUUID() }, false],
+    [scope, { expectedDeviceId: 'c'.repeat(64) }, false]
+  ]) {
+    const mounted = await approvalHost(t, 'https://fixture.invalid', { resourceHtml });
+    mounted.receive({ id: mounted.sent[0].message.id, result: uiInit });
+    await uiTick();
+    mounted.receive({ method: 'ui/notifications/tool-input', params: { arguments: openingScope } });
+    const report = { ...snapshot(5, 3, 'completed'), scope: { ...openingScope, ...echoed } };
+    mounted.receive({ method: 'ui/notifications/tool-result', params: { structuredContent: report } });
+    await uiTick();
+    const requests = mounted.sent.filter(({ message }) => message.method === 'tools/call');
+    assert.equal(requests.length, Number(valid));
+    if (valid) {
+      mounted.receive({ id: requests[0].message.id, result: { structuredContent: report } });
+      await uiTick();
+    }
+    assert.equal(mounted.nodes.get('overall').hidden, !valid);
   }
   const transient = await approvalHost(t, 'https://fixture.invalid', { resourceHtml });
   transient.receive({ id: transient.sent[0].message.id, result: uiInit });

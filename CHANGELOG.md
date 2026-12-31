@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 1.3.1
+
+- Open overall task progress cards for native UUID v7 Thread IDs. The card shows execution steps for verified Turns separately from stage acceptance and keeps the last verified snapshot visible during a refresh.
+- Ubuntu-Test's fixed browser takeover entry received a separate gateway update with a manual fallback when automatic entry is unavailable. The gateway is deployed independently of the npm package.
+
 ## 1.3.0
 
 - Add an opt-in, read-only Linux browser takeover status tool. It returns the fixed HTTPS entry and session status for a verified device and Bridge instance that have a matching local gateway. The owner opens the link and authenticates if prompted. Bridge does not start or control the browser.

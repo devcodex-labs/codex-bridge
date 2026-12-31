@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { ChildProcess, execFile } from 'node:child_process';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { createTaskRegistry } from '../src/task-registry.mjs';
 import { createTaskHandoffs, handoffBasis } from '../src/task-handoff.mjs';
 import { localConfirmation, productionBrowserApproval } from '../src/index.mjs';
@@ -1080,6 +1080,121 @@ async function fixture(t, { sandbox, approvalPolicy, approvalsReviewer, networkA
 
 const progressPosition = ({ cursor, continuation }) => ({ cursor, continuation });
 
+async function trackedProgressFixture(t) {
+  const deviceId = 'b'.repeat(64), epoch = randomUUID();
+  const nativeProtocol = { ...protocol, events: [...protocol.events, 'turn/plan/updated'],
+    notification: method => method === 'turn/plan/updated' || protocol.notification(method) };
+  const { bridge, connection, call, start, a, b } = await fixture(t, { deviceId, epoch, nativeProtocol });
+  connection.makeId = () => {
+    const hex = Date.now().toString(16).padStart(12, '0') + '7' + randomBytes(10).toString('hex');
+    return hex.slice(0, 8) + '-' + hex.slice(8, 12) + '-' + hex.slice(12, 16) + '-a' +
+      hex.slice(17, 20) + '-' + hex.slice(20, 32);
+  };
+  const threads = await Promise.all([start(a), start(a), start(b)]);
+  const turns = await Promise.all(threads.map(threadId => call('turn/start', { threadId, input: turnInput })));
+  const dataRoot = await realpath(await mkdtemp(join(process.platform === 'win32' ? b : homedir(), 'bridge-card-state-')));
+  t.after(() => rm(dataRoot, { recursive: true, force: true }));
+  const options = { dataRoot, deviceId, ...bridge.boundary, sanitize: bridge.sanitize };
+  const registry = createTaskRegistry(options), store = createTaskHandoffs(options);
+  const task = { projectId: 'fixture', taskKey: 'parallel', cwd: a, threadId: threads[0] };
+  const approvedStages = [
+    { id: 'build', name: 'Build candidate', role: 'author', dependsOn: [], acceptance: 'Check evidence' },
+    { id: 'review', name: 'Review independently', role: 'reviewer', threadId: threads[1], dependsOn: [], acceptance: 'Review evidence' },
+    { id: 'verify', name: 'Verify candidate', role: 'verifier', dependsOn: ['build', 'review'], acceptance: 'Run checks' }
+  ];
+  const hash = c => c.repeat(64);
+  const plan = { ...task, deviceId, expectedRevision: 0, bindingRevision: 1,
+    requirements: { revision: 1, digest: hash('d'), goal: 'Deliver reviewed work', limits: 'Fixture only', stop: 'After checks', approvedStages },
+    candidate: { revision: 1, commit: 'a'.repeat(40), tree: 'b'.repeat(40), diffDigest: hash('a'), untrackedDigest: hash('c') } };
+  assert.equal((await registry({ ...task, action: 'bind', expectedEpoch: epoch, relatedThreadIds: threads.slice(1, 2) },
+    scope => bridge.assertTaskRegistryAdmission(scope))).state, 'bound');
+  const basis = handoffBasis(plan);
+  const runs = turns.map(({ card: { scope } }, i) => ({ stageId: approvedStages[i].id, role: approvedStages[i].role,
+    basis, deviceId, epoch, admissionGeneration: scope.expectedAdmissionGeneration, threadId: threads[i], turnId: scope.turnId,
+    acceptanceReceipt: hash(String(i + 1)), status: 'active' }));
+  plan.hostReport = { basis, status: 'pending', steps: [], todo: [], stageRuns: runs.slice(0, 2),
+    evidence: runs.slice(0, 2).map(({ role, threadId, turnId }) =>
+      ({ basis, role, scope: 'Original native scope', threadId, turnId, kind: 'received', referenceDigest: hash('4') })) };
+  assert.equal((await store.save(plan)).state, 'saved');
+  const scope = { projectId: task.projectId, taskKey: task.taskKey, threadId: task.threadId, expectedDeviceId: deviceId,
+    planRevision: plan.requirements.revision, planDigest: plan.requirements.digest };
+  const progressHtml = await readFile(new URL('../src/progress.html', import.meta.url), 'utf8');
+  const server = buildMcp(bridge, undefined, undefined, progressHtml, registry, { deviceId }, undefined, store);
+  const client = new Client({ name: 'task-progress-fixture', version: '1' });
+  const [left, right] = InMemoryTransport.createLinkedPair();
+  await server.connect(right);
+  await client.connect(left);
+  t.after(async () => { await client.close(); await server.close(); });
+  const event = (i, method, params) => connection.emit('notification',
+    { method, params: { threadId: threads[i], turnId: runs[i].turnId, ...params } });
+  const report = (i, text) => event(i, 'item/completed', { item: { id: randomUUID(), type: 'agentMessage', phase: 'commentary', text } });
+  const fileRoot = join(dataRoot, 'task-registry');
+  const persisted = async () => Promise.all(['bindings.json', 'handoffs.json'].map(name => readFile(join(fileRoot, name), 'utf8')));
+  const nextTurn = threadId => call('turn/start', { threadId, input: turnInput });
+  return { bridge, connection, a, b, runs, plan, scope, client, store, event, report, persisted, nextTurn };
+}
+
+test('overall task progress projects scoped parallel Turns without changing stage receipts', async t => {
+  const f = await trackedProgressFixture(t);
+  const read = async () => (await f.client.callTool({ name: 'codex_task_progress_read', arguments: f.scope })).structuredContent;
+  const before = await f.persisted();
+  const nativeCalls = f.connection.history.length;
+  f.report(0, 'CB_STEPS_V1\n[>] P01 Prepare\n[ ] P02 Apply\n[ ] P03 Verify');
+  f.event(1, 'turn/plan/updated', { plan: [{ step: 'Inspect', status: 'inProgress' }] });
+  f.report(1, 'CB_STEPS_V1\n[x] Ignore fallback');
+  const first = await read();
+  assert.equal(first.state, 'ready');
+  assert.equal(first.report.revision, 1);
+  assert.deepEqual(first.report.steps.map(s => s.status), ['active', 'active', 'pending']);
+  assert.deepEqual(first.execution.groups.map(g => [g.stageId, g.source, g.steps[0].step]),
+    [['build', 'executor', 'P01 Prepare'], ['review', 'native', 'Inspect']]);
+  const text = JSON.stringify(first.execution);
+  for (const run of f.runs) for (const field of ['threadId', 'turnId', 'acceptanceReceipt', 'admissionGeneration']) {
+    assert.ok(!text.includes(run[field]));
+  }
+  f.report(0, 'CB_STEPS_V1\n[x] P01 Prepare\n[>] P02 Apply\n[>] P03 Verify');
+  for (let i = 0; i < 60; i++) f.event(0, 'item/started', { item: { id: randomUUID(), type: 'commandExecution', command: 'fixture' } });
+  const second = await read();
+  assert.deepEqual(second.report, first.report);
+  assert.deepEqual(second.execution.groups[0].steps.map(s => s.status), ['completed', 'inProgress', 'inProgress']);
+  f.connection.complete(f.runs[0].threadId, f.runs[0].turnId, 'interrupted');
+  const interrupted = await read();
+  assert.equal(interrupted.execution.groups[0].status, 'interrupted');
+  assert.deepEqual(interrupted.report, first.report);
+  assert.deepEqual(await f.persisted(), before);
+  assert.ok(f.connection.history.slice(nativeCalls).every(r => ['thread/turns/list', 'thread/items/list', 'thread/read'].includes(r.method)));
+  assert.equal(f.connection.sent.length, 0);
+  for (const tampering of [{ cwd: f.b }, { deviceId: 'c'.repeat(64) }, { epoch: randomUUID() },
+    { admissionGeneration: randomUUID() }, { turnId: f.runs[1].turnId }]) {
+    assert.equal(await f.bridge.taskExecution({ ...f.runs[0], cwd: f.a, ...tampering }), undefined);
+  }
+  // A concurrent handoff change invalidates the evidence just collected.
+  const started = Promise.withResolvers(), proceed = Promise.withResolvers();
+  const { expectedDeviceId: deviceId, ...scope } = f.scope;
+  const readStarted = f.store.taskProgress({ ...scope, deviceId },
+    async () => { started.resolve(); await proceed.promise; return { status: 'inProgress' }; });
+  await started.promise;
+  assert.equal((await f.store.save({ ...f.plan, expectedRevision: 1,
+    hostReport: { ...f.plan.hostReport, todo: ['Check updated evidence'] } })).state, 'saved');
+  proceed.resolve();
+  const fresh = await readStarted;
+  assert.equal(fresh.revision, 2);
+  assert.equal(fresh.execution, undefined);
+
+  const { card } = await f.nextTurn(f.runs[0].threadId);
+  f.event(0, 'turn/plan/updated', { turnId: card.scope.turnId, plan: [{ step: 'Resume from receipt', status: 'inProgress' }] });
+  const stillOriginal = await read();
+  assert.equal(stillOriginal.execution.groups[0].status, 'interrupted');
+  const resume = { ...f.runs[0], turnId: card.scope.turnId, acceptanceReceipt: '9'.repeat(64) };
+  assert.equal((await f.store.save({ ...f.plan, expectedRevision: 2, hostReport: { ...f.plan.hostReport,
+    evidence: [{ ...f.plan.hostReport.evidence[0], turnId: resume.turnId }, f.plan.hostReport.evidence[1]],
+    stageRuns: [resume, f.runs[1]] } })).state, 'saved');
+  const resumed = await read();
+  assert.equal(resumed.execution.groups[0].status, 'inProgress');
+  assert.deepEqual(resumed.execution.groups[0].steps, [{ step: 'Resume from receipt', status: 'inProgress' }]);
+  assert.deepEqual(resumed.report.steps, first.report.steps);
+});
+
 test('AP-02 carries one real SDK elicitation across the bounded HTTP session before three native fixture stages', async t => {
   const accepted = { action: 'accept', content: { decision: 'Approve the exact plan' } };
   for (const mode of ['advance', 'decline', 'cancel', 'forged', 'unsupported', 'binding', 'scope', 'expiry',
@@ -1996,7 +2111,7 @@ test('full MCP discovery retains tools and advertises the current progress and a
     ['approval-v4', 'approval-v5', 'approval-v6', 'approval-v7', 'approval-v8', 'progress', 'progress-v2', 'progress-v3', 'progress-v4',
       'progress-v5', 'progress-v6', 'progress-v7', 'progress-v8', 'progress-v9', 'progress-v10', 'progress-v11', 'progress-v12',
       'progress-v13', 'progress-v14', 'progress-v15', 'progress-v16', 'progress-v17', 'progress-v18', 'progress-v19',
-      'thread-admissions', 'thread-admissions-v2', 'thread-admissions-v3', 'thread-admissions-v4', 'task-progress-v1']
+      'thread-admissions', 'thread-admissions-v2', 'thread-admissions-v3', 'thread-admissions-v4', 'task-progress-v1', 'task-progress-v2']
       .map(name => 'ui://codex-bridge/' + name + '.html').sort());
   const appOnly = tools.filter(tool => tool._meta?.ui?.visibility?.join() === 'app');
   assert.deepEqual(appOnly.map(tool => tool.name).sort(), [
