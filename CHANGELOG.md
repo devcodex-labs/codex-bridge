@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 1.3.3
+
+- Put local execution, progress tracking and recovery guidance beside the Turn input. For authorized automatic edits, diagnose the failure, make the smallest authorized repair and retest the failure and affected paths. Existing role limits and approval requirements still apply.
+- Clarify when the host can continue unfinished work under the original authorization. It must have an execution opportunity and recheck the task and scope. Progress reads, result notices and reconciliation of unknown writes remain read-only.
+- Preserve the read-only result hint when an eligible progress card opens on a completed Turn and the only gap is verified eviction of older events. Existing automatic send checks still apply.
+- Preserve Chinese corner quotes (`「」`) in executor step names on live and historical progress cards.
+
 ## 1.3.2
 
 - Include skill descriptions by default when Bridge starts a supported Codex App Server. This overrides the native omission setting for that process. Descriptions use model context, so Codex can shorten them to fit its budget. Set `includeSkillDescriptions` to `false` to inherit the native setting. Remove the field before rolling back to a Bridge build that predates it.
