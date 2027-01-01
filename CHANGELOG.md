@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 1.3.2
+
+- Include skill descriptions by default when Bridge starts a supported Codex App Server. This overrides the native omission setting for that process. Descriptions use model context, so Codex can shorten them to fit its budget. Set `includeSkillDescriptions` to `false` to inherit the native setting. Remove the field before rolling back to a Bridge build that predates it.
+- Let the host report a verified result in the same reply when a short Turn finishes during a single automatic progress-card opening. The host uses the original scoped, bounded read-only checks, and the card keeps its manual result action.
+- Advertise the exact Thread lifecycle parameters and give a clear rejection when a remote caller supplies `sandbox`. Keep read-only work instructions in the Turn and verify that the local sandbox satisfies any requirement for operating-system-enforced read-only access.
+
 ## 1.3.1
 
 - Open overall task progress cards for native UUID v7 Thread IDs. The card shows execution steps for verified Turns separately from stage acceptance and keeps the last verified snapshot visible during a refresh.

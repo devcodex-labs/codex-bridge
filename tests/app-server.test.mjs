@@ -2,7 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { EventEmitter, once } from 'node:events';
-import { NativeConnection, JsonlReader, parseNative, idKey, messageKind, filteredEnvironment } from '../src/app-server.mjs';
+import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { NativeConnection, JsonlReader, parseNative, idKey, messageKind, filteredEnvironment,
+  shouldIncludeSkillDescriptions, spawnAppServer } from '../src/app-server.mjs';
 import { Bridge } from '../src/bridge.mjs';
 
 const childScript = String.raw`
@@ -45,6 +49,59 @@ function fixture(t, options) {
   t.after(async () => { connection.close(); await connection.childClosed; });
   return connection;
 }
+
+test('skill descriptions only probe later stable versions when requested', { skip: process.platform === 'win32' }, async t => {
+  const cwd = await realpath(await mkdtemp(join(tmpdir(), 'bridge-skill-descriptions-')));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const executable = join(cwd, 'codex');
+  await writeFile(executable, `#!/usr/bin/env node\n${String.raw`
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+fs.appendFileSync('argv.log', JSON.stringify(args) + '\n');
+if (args[0] === 'features' && args[1] === 'list') {
+  const listing = fs.readFileSync('features', 'utf8');
+  if (listing === 'hang') setInterval(() => {}, 1000);
+  else if (listing === 'fail') process.exitCode = 7;
+  else process.stdout.write(listing);
+} else {
+  ${childScript}
+}
+`}`, { mode: 0o700 });
+  const decide = (version, includeSkillDescriptions) => shouldIncludeSkillDescriptions({
+    version, includeSkillDescriptions, executable, cwd, env: filteredEnvironment()
+  });
+  const invocations = async () => (await readFile(join(cwd, 'argv.log'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+  for (const [version, preference, expected] of [
+    ['codex-cli 0.176.0', undefined, true], ['codex-cli 0.180.9', true, true],
+    ['codex-cli 0.180.0', false, false], ['codex-cli 0.175.9', true, false],
+    ['codex-cli 0.180.0-alpha.1', true, false], ['codex-cli 0.181.0-rc.1', true, false],
+    ['unknown', true, false], ['codex-cli 0.181.0', false, false]
+  ]) assert.equal(await decide(version, preference), expected, version);
+  await assert.rejects(invocations(), { code: 'ENOENT' });
+
+  const row = 'omit_skill_descriptions  stable  true\n';
+  const scenarios = [
+    [row, true], [row.replace('true', 'false'), true], ['other_feature  stable  true\n', false],
+    [row.replace('stable', 'removed'), false], [row + row, false], ['fail', false], ['hang', false]
+  ];
+  let includeSkillDescriptions;
+  for (const [listing, expected] of scenarios) {
+    await writeFile(join(cwd, 'features'), listing);
+    const result = await decide('codex-cli 0.181.0', true);
+    assert.equal(result, expected, listing);
+    if (listing === row) includeSkillDescriptions = result;
+  }
+  for (const preference of [includeSkillDescriptions, includeSkillDescriptions, false]) {
+    const connection = await spawnAppServer({ executable, cwd, includeSkillDescriptions: preference });
+    try { await connection.initialize(); } finally { connection.close(); await connection.childClosed; }
+  }
+  assert.deepEqual(await invocations(), [
+    ...scenarios.map(() => ['features', 'list']),
+    ['--disable', 'omit_skill_descriptions', 'app-server'],
+    ['--disable', 'omit_skill_descriptions', 'app-server'],
+    ['app-server']
+  ]);
+});
 
 function ownedChild() {
   const child = new EventEmitter();

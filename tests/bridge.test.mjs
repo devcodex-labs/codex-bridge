@@ -2127,6 +2127,44 @@ async function progressSdk(t, bridge, approvalHtml, registry, handoffs, grouped 
   };
 }
 
+test('thread lifecycle discovery is narrow and older clients keep safe boundary errors', async t => {
+  const { bridge, connection, a } = await fixture(t, { sandbox: 'danger-full-access' });
+  const { client } = await progressSdk(t, bridge);
+  const { tools } = await client.listTools();
+  const advertised = tools.find(tool => tool.name === 'codex_thread_lifecycle');
+  const schema = advertised.inputSchema.properties.params;
+  assert.equal(schema.type, 'object');
+  assert.equal(schema.additionalProperties, false);
+  assert.deepEqual(Object.keys(schema.properties).sort(), ['cwd', 'ephemeral', 'threadId']);
+  assert.equal(schema.properties.cwd.type, 'string');
+  assert.equal(schema.properties.threadId.type, 'string');
+  assert.equal(schema.properties.ephemeral.type, 'boolean');
+  assert.equal(schema.properties.ephemeral.const, false);
+  assert.ok(advertised.inputSchema.required.includes('params'));
+  assert.match(advertised.description, /Only ephemeral:false may be added.*thread\/resume and thread\/unsubscribe, pass only threadId/);
+  assert.match(advertised.description, /Keep any read-only work scope in the Turn instructions.*cannot be passed here.*stop if OS-enforced read-only is required/);
+  const lifecycle = (requestKey, method, params) => client.callTool({ name: 'codex_thread_lifecycle', arguments: {
+    method, expectedEpoch: bridge.epoch, requestKey, params
+  } });
+  const reply = await lifecycle('reject-sandbox', 'thread/start', {
+    cwd: a, sandbox: 'read-only', 'synthetic-untrusted-field': 'synthetic-untrusted-value'
+  });
+  const facts = reply.structuredContent;
+  assert.equal(facts.state, 'error');
+  assert.equal(facts.error.code, 'requestRejected');
+  assert.match(facts.error.message, /local Bridge policy controls sandbox.*Only cwd and optional ephemeral: false.*stop unless the effective local sandbox meets the requested permissions/);
+  assert.doesNotMatch(JSON.stringify(reply), /read-only|synthetic-untrusted/);
+  for (const [key, method, invalid, message] of [
+    ['reject-extra', 'thread/start', { cwd: a, threadId: 'unexpected' }, 'Unsupported parameter'],
+    ['reject-ephemeral', 'thread/start', { cwd: a, ephemeral: true }, 'Persistent threads only'],
+    ['reject-resume-cwd', 'thread/resume', { threadId: 'saved', cwd: a }, 'Unsupported parameter'],
+    ['reject-special', 'thread/start', { ...JSON.parse('{"__proto__":null}'), cwd: a }, 'Unsupported parameter']
+  ]) assert.equal((await lifecycle(key, method, invalid)).structuredContent.error.message, message);
+  assert.deepEqual(connection.history, []);
+  assert.equal((await lifecycle('start-with-cwd', 'thread/start', { cwd: a, ephemeral: false })).structuredContent.state, 'ok');
+  assert.equal(connection.history[0].p.sandbox, 'danger-full-access');
+});
+
 test('collaboration rules are a scoped local SDK read with the full initialization text and no native requests', async t => {
   const deviceId = 'a'.repeat(64);
   const { bridge, connection } = await fixture(t, { deviceId });
@@ -2205,9 +2243,9 @@ test('collaboration rules are a scoped local SDK read with the full initializati
   assert.equal(instructions.match(/Before ending each reply,/g)?.length, 1);
   assert.equal(reply.structuredContent.result.rules.match(/Before ending each reply,/g)?.length, 1);
   assert.equal(instructions.split('\n\n').length, 41);
-  assert.equal(Buffer.byteLength(instructions, 'utf8'), 82223);
-  assert.equal(digest, '63a32c0471fcf472b68ba78267ca0590655c6b747111c5c20cf5bd4cc50c1a24');
-  const expected = { epoch: before.epoch, state: 'ok', result: { revision: '68', digest, rules: instructions } };
+  assert.equal(Buffer.byteLength(instructions, 'utf8'), 83464);
+  assert.equal(digest, 'fed73bceffa5796e395511fd11c71f0cafe66a419ee828c81c1155f7527a9b74');
+  const expected = { epoch: before.epoch, state: 'ok', result: { revision: '69', digest, rules: instructions } };
   assert.deepEqual(reply.structuredContent, expected);
   assert.deepEqual(JSON.parse(reply.content[0].text), expected);
   assert.deepEqual((await query({ ...scope, params: {} })).structuredContent, expected);
@@ -2273,7 +2311,8 @@ test('collaboration rules reject nonempty JSON params over MCP HTTP even when Zo
   const { tools } = await rpc('tools/list', {});
   const schema = name => tools.find(tool => tool.name === name).inputSchema;
   assert.equal(schema('codex_runtime_query').properties.params.type, 'object');
-  assert.deepEqual(schema('codex_runtime_query').properties.params, schema('codex_thread_lifecycle').properties.params);
+  assert.notEqual(schema('codex_runtime_query').properties.params.additionalProperties, false);
+  assert.equal(schema('codex_thread_lifecycle').properties.params.additionalProperties, false);
   assert.deepEqual(schema('codex_runtime_query').required, ['method']);
   const query = args => rpc('tools/call', { name: 'codex_runtime_query', arguments: args });
   const status = { method: 'bridge/status' };
@@ -2402,7 +2441,7 @@ test('full MCP discovery retains tools and advertises the current progress and a
   assert.match(dispatch, /Each executor input requires local tools and forbids unauthorized redispatch\..*Multi-step input: include update_plan and CB_STEPS_V1 fallback\./);
   assert.match(dispatch, /Every verified turn\/start success is async\. Do not wait\./);
   assert.match(dispatch, /Check acceptance, activity and pending requests\./);
-  assert.match(dispatch, /End after one eligible card\. Request autoReport if allowed\. Show report results in final text\./);
+  assert.match(dispatch, /End after one eligible card unless its result has terminalAtOpen: true\. Request autoReport if allowed\. Show report results in final text\./);
   assert.match(dispatch, /every executor in its input, including each simple, single-step or parallel assignment.*already on the target machine.*permitted local tools directly.*Unless explicitly authorized.*dispatch through Bridge, start another Thread or delegate to agents.*If local execution is unavailable, report it and stop/);
   assert.equal(createHash('sha256').update(JSON.stringify(startTool.inputSchema)).digest('hex'),
     '4f695b15fd2b4d5238a132a596932b370732aa52fde96140749cf2cc903090c7');
@@ -2509,6 +2548,89 @@ async function reportFixture(t, task, api = protocol, createPageSession, beforeO
   const check = async () => (await sdk.read({ ...scope, reportCheck: report })).structuredContent.reportCheck;
   return { ...f, sdk, scope, arm, finish, open, check, startTurn, binding, handoffs, initial };
 }
+
+test('a single automatic card opened after its Turn ended enables bounded read-only result delivery', async t => {
+  for (const status of ['completed', 'failed', 'interrupted']) await t.test(status, async t => {
+    const deviceId = 'a'.repeat(64);
+    const { bridge, connection, a, start, call } = await fixture(t, { deviceId });
+    connection.makeId = randomUUID;
+    const threadId = await start(a);
+    const { card: { scope } } = await call('turn/start', { threadId, input: turnInput });
+    const { turnId, epoch } = scope;
+    const task = { projectId: 'fixture', taskKey: 'short-task', bindingRevision: 1 };
+    const binding = { ...task, revision: 1, deviceId, cwd: a, threadId, lastTurnId: turnId, status: 'active' };
+    const registry = async () => ({ state: 'found', binding });
+    const handoffs = { read: async () => ({ state: 'notFound' }), discover() {}, save() {}, progress() {} };
+    const sdk = await progressSdk(t, bridge, undefined, registry, handoffs, true);
+    const args = { ...scope, task };
+    assert.equal((await sdk.read(args)).structuredContent.activeTurnVerified, true);
+    const item = { id: 'final', type: 'agentMessage', phase: 'final_answer', text: 'Synthetic final result' };
+    connection.threads.get(threadId).turns = [{ id: turnId, status, items: [item] }];
+    connection.complete(threadId, turnId, status);
+
+    const autoArgs = { ...args, autoReport: { version: 1 } };
+    const opening = await sdk.open(autoArgs);
+    const facts = opening.structuredContent;
+    assert.deepEqual(JSON.parse(opening.content[0].text), facts);
+    assert.equal(facts.terminalAtOpen, true);
+    assert.deepEqual(facts.scope, { epoch, threadId, turnId });
+    assert.deepEqual(facts.task, task);
+    assert.equal(facts.status, status);
+    assert.equal(facts.resultRequest, 'available');
+    assert.equal(facts.autoReportRequested, undefined);
+    assert.equal(facts.report, undefined);
+    assert.equal(facts.reportClaimed, undefined);
+    assert.equal(opening._meta?.['codexBridge/reportOffer'], undefined);
+    assert.doesNotMatch(JSON.stringify(opening), /Synthetic final result/);
+
+    const followUp = await sdk.read({ ...args, verifyTaskBinding: true, ...progressPosition(facts) });
+    assert.equal(followUp.structuredContent.status, status);
+    assert.equal(followUp.structuredContent.terminalAtOpen, undefined);
+    assert.equal(followUp.structuredContent.resultRequest, 'available');
+    const result = await sdk.query({ method: 'thread/items/list', expectedEpoch: epoch, expectedDeviceId: deviceId,
+      params: { threadId, turnId, limit: 8 } });
+    assert.equal(result.structuredContent.result.data[0].item.text, item.text);
+    assert.deepEqual(connection.sent, []);
+
+    if (status !== 'completed') return;
+    const historical = (await sdk.open(args)).structuredContent;
+    assert.equal(historical.terminalAtOpen, undefined);
+    assert.equal(historical.resultRequest, 'available');
+    const diagnostic = (await sdk.open({ ...autoArgs, diagnostics: true })).structuredContent;
+    assert.equal(diagnostic.terminalAtOpen, undefined);
+    assert.equal(diagnostic.autoReportRequested, true);
+    assert.equal((await sdk.open({ ...autoArgs, expectedAdmissionGeneration: 'different' })).isError, true);
+    binding.revision++;
+    const stale = (await sdk.open(autoArgs)).structuredContent;
+    assert.equal(stale.terminalAtOpen, undefined);
+    assert.equal(stale.resultRequest, 'unavailable');
+    binding.revision--;
+    const pending = t.mock.method(bridge.pending, 'hasOutstanding', () => true);
+    assert.equal((await sdk.open(autoArgs)).structuredContent.terminalAtOpen, undefined);
+    pending.mock.restore();
+
+    const other = await start(a);
+    const { card: peer } = await call('turn/start', { threadId: other, input: turnInput });
+    const grouped = (await sdk.open({ ...autoArgs, additionalTurns: [{ ...peer.scope, autoReport: { version: 1 } }] })).structuredContent;
+    assert.equal(grouped.terminalAtOpen, undefined);
+    assert.equal(grouped.autoReportRequested, true);
+    assert.equal(grouped.additionalTurns[0].activeTurnVerified, true);
+    assert.equal(grouped.additionalTurns[0].report.version, 1);
+  });
+});
+
+test('an armed or consumed terminal result keeps its original send and reconciliation paths', async t => {
+  const f = await reportFixture(t);
+  const claim = await f.finish(await f.sdk.report(f.arm));
+  const before = (await f.open()).structuredContent;
+  assert.equal(before.resultRequest, 'available');
+  assert.equal(before.terminalAtOpen, undefined);
+  assert.equal((await f.sdk.report(claim)).structuredContent.state, 'granted');
+  const after = (await f.open()).structuredContent;
+  assert.equal(after.resultRequest, 'occupied');
+  assert.equal(after.reportClaimed, true);
+  assert.equal(after.terminalAtOpen, undefined);
+});
 
 test('report progress exposes the active Turn pending observation without granting report permission', async t => {
   const f = await reportFixture(t);

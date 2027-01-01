@@ -3,6 +3,7 @@
   "port": 8765,
   "allowedRoots": ["C:/path/to/your/workspace"],
   "threadReleaseThreshold": 32,
+  "includeSkillDescriptions": true,
   "sandbox": "danger-full-access",
   "approvalPolicy": "on-request",
   "approvalsReviewer": "auto_review",

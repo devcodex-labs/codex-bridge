@@ -179,7 +179,7 @@ async function main() {
       }
       throw error;
     });
-  const { filteredEnvironment, idKey, spawnAppServer } = appServer;
+  const { filteredEnvironment, idKey, shouldIncludeSkillDescriptions, spawnAppServer } = appServer;
   const { createBoundary } = boundaryModule;
   const { Bridge, createSanitizer } = bridgeModule;
   const { NativeIdentityError, resolveCodexExecutable, verifyNativeExecutable } = native;
@@ -199,12 +199,17 @@ async function main() {
   process.on('SIGINT', cancelStartup);
   process.on('SIGTERM', cancelStartup);
   process.on('message', earlyMessage);
-  let checked;
+  let checked, includeSkillDescriptions;
   try {
     if (!process.connected) return;
     checked = await checkNativeConfiguration(snapshot, { ...native, ...schema, createBoundary, filteredEnvironment,
       ownerBrowser:ownerNativeMode },
       abortStartup.signal, input.nativeProxy ?? {});
+    includeSkillDescriptions = await shouldIncludeSkillDescriptions({
+      includeSkillDescriptions: config.includeSkillDescriptions, version: checked.pinned.version,
+      executable: checked.executable, cwd: checked.boundary.roots[0],
+      env: { ...filteredEnvironment(), ...checked.proxy.environment }, signal: abortStartup.signal
+    });
     if (abortStartup.signal.aborted) return;
   } catch (error) {
     if (abortStartup.signal.aborted) return;
@@ -244,7 +249,7 @@ async function main() {
       return spawnAppServer({
         executable, cwd: boundary.roots[0], experimentalApi: protocol.supportsCollaborationMode || protocol.supportsStartupWorkspaceRouting ||
           protocol.supportsOwnerBrowser,
-        openaiFormElicitation: protocol.supportsOpenaiFormElicitation, nativeProxy, signal
+        openaiFormElicitation: protocol.supportsOpenaiFormElicitation, nativeProxy, includeSkillDescriptions, signal
       });
     },
     verifyIdentity: signal => verifyNativeExecutable(executable, pinned, { signal }),

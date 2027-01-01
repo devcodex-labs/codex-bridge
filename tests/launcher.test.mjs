@@ -449,6 +449,21 @@ test('configuration suggests high for hight without rewriting or enumerating eff
   assert.equal((await loadInstanceConfig(instance)).defaultReasoningEffort, 'future-effort');
 });
 
+test('skill description preference is an optional local boolean', async t => {
+  const root = await fixture(t);
+  const instance = await selectInstance('local.json', root, root);
+  await writeFile(instance.configPath, '{}', { mode: 0o600 });
+  assert.equal(Object.hasOwn(await loadInstanceConfig(instance), 'includeSkillDescriptions'), false);
+  for (const includeSkillDescriptions of [true, false]) {
+    await writeFile(instance.configPath, JSON.stringify({ includeSkillDescriptions }));
+    assert.equal((await loadInstanceConfig(instance)).includeSkillDescriptions, includeSkillDescriptions);
+  }
+  for (const includeSkillDescriptions of ['true', 1, null, [], {}]) {
+    await writeFile(instance.configPath, JSON.stringify({ includeSkillDescriptions }));
+    await assert.rejects(loadInstanceConfig(instance), /includeSkillDescriptions.*boolean/);
+  }
+});
+
 const credentialId = 'tunnel_' + 'a'.repeat(32);
 const keyPrompt = 'Runtime Key: ';
 

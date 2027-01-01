@@ -32,6 +32,7 @@ test('Windows example opts into full access with explicit project and artifact p
     port: 8765,
     allowedRoots: ['C:/path/to/your/workspace'],
     threadReleaseThreshold: 32,
+    includeSkillDescriptions: true,
     sandbox: 'danger-full-access',
     approvalPolicy: 'on-request',
     approvalsReviewer: 'auto_review',
@@ -41,6 +42,7 @@ test('Windows example opts into full access with explicit project and artifact p
   });
   const { config } = await loadStartupConfig(fileURLToPath(exampleURL));
   assert.equal(config.sandbox, 'danger-full-access');
+  assert.equal(config.includeSkillDescriptions, true);
   assert.equal(config.codexExecutable, undefined);
 });
 

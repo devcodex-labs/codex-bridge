@@ -183,6 +183,8 @@ codex-bridge start
 - **需要写文件时**，可将 `sandbox` 改为 `workspace-write`。只读环境中，生成缓存或构建产物的测试也可能失败。
 - **需要访问内网时**，先核对具体工具和目标服务。只读沙箱下的原生命令不能联网，项目写入模式默认也不联网。仅在授权后为写入模式配置 `workspaceWrite.networkAccess`。浏览器工具有自己的访问条件。
 
+当前源码中，省略 `includeSkillDescriptions` 或设为 `true` 时，Bridge 会向支持该功能的 Codex CLI 请求技能描述。Bridge 会为自己启动的 Codex App Server 进程覆盖原生用户和项目配置中的 `omit_skill_descriptions`。描述会占用模型上下文，Codex 可能按预算缩短技能清单。设为 `false` 可继承原生设置。回退到尚未支持此字段的 Bridge 构建前，请先删除该字段。
+
 处理完进行中的任务和审批后，后台实例用 `codex-bridge restart` 重启，前台实例在原终端停止后按原方式启动。配置不会自动重载。确认新配置生效后，可以先做一次项目检查。
 
 > 只读查看这个项目，列出可用的测试命令和还没提交的改动，先别运行测试。

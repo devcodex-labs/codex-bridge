@@ -908,7 +908,7 @@ function createPanel(prefix = '') {
   let closed = false, blocked = false, busy = false, readingProgress = false, groupIndex, displayTitle, groupedTitles;
   let scope, cursor, continuation;
   let binding, canMessage = false, messageScope, messageScopeChecked = false;
-  let openingScopeMatches = false, openingChatCheck = false;
+  let openingScopeMatches = false, openingChatCheck = false, terminalAtOpen = false;
   let recoveryScopeChecked = false, checkpointExpired = false;
   let interruptArmed = false, supplementOpen = false, actionStatus, lastIntent;
   let queryStatus, lastQuery;
@@ -1890,7 +1890,7 @@ function createPanel(prefix = '') {
       else if (finishScheduled || finishReading) stageStatus = 'reportFinishing';
       else if (notice?.lease) stageStatus = 'reportWaiting';
       else if (notice) stageStatus = 'reportWorking';
-      else if (supported && (actions.includes('viewResult') || canReport)) stageStatus = 'reportManual';
+      else if (supported && (actions.includes('viewResult') || canReport) && !(terminalAtOpen && view.verifiedTerminal)) stageStatus = 'reportManual';
     }
     const resultFeedback = historyAtResult ? (lastQuery === 'inspectHistory' ? queryStatus : 'queryUnverified') :
       scopedQueries && ((lastQuery === 'viewResult' && queryStatus) ||
@@ -2998,6 +2998,8 @@ function createPanel(prefix = '') {
         (!input || (scopeKeys.every(key => input[key] === scope[key]) &&
           Object.keys(binding ?? {}).every(key => input[key] === undefined || input[key] === binding[key]) &&
           (input.task === undefined || equalJson(input.task, task))));
+      terminalAtOpen = !groupIndex && openingScopeMatches && data.terminalAtOpen === true &&
+        data.state === 'ready' && terminal.has(data.status) && !data.terminalUnconfirmed;
       if (messageScope && openingScopeMatches && data.state === 'ready' && uuid(data.report?.ref) &&
           equalJson(data.report, { version: 1, ref: data.report.ref }) && validReportTaskNumber(data.reportTaskNumber)) {
         openingReportTaskNumber = data.reportTaskNumber;

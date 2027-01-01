@@ -200,7 +200,7 @@ function assertAsyncDispatch(description, progressEnabled = false) {
   assert.match(description, /every executor in its input, including each simple, single-step or parallel assignment.*already on the target machine.*permitted local tools directly.*Unless explicitly authorized.*dispatch through Bridge, start another Thread or delegate to agents.*If local execution is unavailable, report it and stop/);
   if (progressEnabled) {
     assert.match(description, /Check acceptance, activity and pending requests\./);
-    assert.match(description, /End after one eligible card\. Request autoReport if allowed\. Show report results in final text\. Open the eligible card by default; no separate user card request\./);
+    assert.match(description, /End after one eligible card unless its result has terminalAtOpen: true\. Request autoReport if allowed\. Show report results in final text\. Open the eligible card by default; no separate user card request\./);
   } else {
     assert.doesNotMatch(description, /codex_progress_card|Request autoReport/);
   }
@@ -867,7 +867,7 @@ test('MCP progress resource opens and refreshes only through read-only tools', a
   assertAsyncDispatch(call.description, true);
   assert.match(card.description, /explicit historical viewing.*tracked task autoReport and its reportCheck/);
   assert.match(card.description, /both device and admission checks.*Keep it fixed on refresh/);
-  assert.match(card.description, /Check acceptance, activity and pending requests\. End after one eligible card\. Request autoReport if allowed\./);
+  assert.match(card.description, /Check acceptance, activity and pending requests\. End after one eligible card unless its result has terminalAtOpen: true\. Request autoReport if allowed\./);
   assert.match(card.description, /Open the eligible card by default; no separate user card request\./);
   assert.match(receive.description, /Pass nextCursor unchanged as cursor on the same Connector, epoch, Thread and admission.*Read RPC receipts separately with codex_rpc_receipt/);
   assert.match(receive.description, /Never construct cursors or mix event cursors, progress cursor\/continuation pairs and native history positions/);
@@ -902,7 +902,8 @@ test('MCP progress resource opens and refreshes only through read-only tools', a
   }
   for (const guidance of [client.getInstructions(), ...tools.map(tool => tool.description)]) assertNoSyncWait(guidance);
   for (const guidance of [client.getInstructions(), call.description, card.description]) {
-    assert.match(guidance, /brief user-visible text.*verified acceptance\/state.*read-only fallback.*progress card call last\. Cover each Turn at most once\. Once the card call finishes, end the reply immediately\. Do not poll, ask another question or report a separate result in that reply/);
+    assert.match(guidance, /brief user-visible text.*verified acceptance\/state.*read-only fallback.*progress card call last\. Cover each Turn at most once\..*For every other opening, end the reply immediately without polling, asking another question or reporting a separate result/);
+    assert.match(guidance, /For terminalAtOpen: true, use the existing bounded read-only terminal result flow in the same reply.*Verify disclosure authority, current task binding when applicable, and independently check pending requests and bounded native history.*Withhold the result on a pending request, mismatch, successor, unknown outcome or conflicting evidence.*no report offer or send permission/);
     assert.match(guidance, /host controls inline placement\. Verify rendering\. Do not force placement/);
     assert.doesNotMatch(guidance, /as the final content of that reply|rendering, placement or reuse/);
     assert.match(guidance, /Reuse a working card for the exact Turn.*copyable text request.*Check only the progress of this Turn.*Do not continue/);
@@ -1576,6 +1577,21 @@ test('manual terminal refresh leaves the original offer for an independent autom
   assert.equal(noticeCalls(host).length, 1);
   assert.equal(noticeCalls(host)[0].params.arguments.cursor, 'automatic');
   assert.equal(messagesSent(host).length, 0);
+});
+
+test('only a verified terminal-at-open card omits the manual hint while retaining the result entry', async t => {
+  for (const terminalAtOpen of [true, undefined]) {
+    const result = { status: 'completed', resultRequest: 'available' };
+    const initial = noticeFacts({ ...result, ...(terminalAtOpen && { terminalAtOpen }) });
+    const host = await mountProgress(t, initial, chatCapabilities, false, undefined, true, 0, true);
+    const calls = host.sent.length;
+    await respondToCard(host, noticeFacts(result));
+    assert.equal(host.nodes.get('viewResult').hidden, false);
+    assert.equal(noticeText(host), terminalAtOpen ? '' : '仅手动请求');
+    assert.equal(host.timerCount(regularProgressInterval), 0);
+    assert.deepEqual([...noticeCalls(host), ...manualCalls(host), ...messagesSent(host)], []);
+    assert.equal(host.sent.length, calls);
+  }
 });
 
 test('progress keeps the original offer until an unread suffix drains across multiple reads', async t => {

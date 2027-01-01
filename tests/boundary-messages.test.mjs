@@ -30,6 +30,23 @@ async function fixture(t, opts = {}) {
 }
 const prompt = [{ type: 'text', text: 'test' }];
 
+test('thread start rejects a remote sandbox with a fixed local-policy explanation', async t => {
+  const { boundary, a } = await fixture(t, { sandbox: 'danger-full-access' });
+  const start = params => boundary.prepare('call', 'thread/start', params);
+  const rejected = {
+    code: 'requestRejected',
+    message: 'Unsupported parameter for thread/start. The local Bridge policy controls sandbox. Only cwd and optional ephemeral: false are accepted. Check bridge/status and stop unless the effective local sandbox meets the requested permissions.'
+  };
+  await assert.rejects(start({ cwd: a, sandbox: 'read-only' }), rejected);
+  await assert.rejects(start({ cwd: a, sandbox: { private: 'synthetic-private-value' }, 'untrusted-field': 'synthetic-private-key' }), rejected);
+  await assert.rejects(start({ cwd: a, unrelated: true }), { message: 'Unsupported parameter' });
+  await assert.rejects(boundary.prepare('call', 'thread/resume', { threadId: 'a', sandbox: 'read-only' }),
+    { message: 'Unsupported parameter' });
+  const valid = await start({ cwd: a, ephemeral: false });
+  assert.equal(valid.sandbox, 'danger-full-access');
+  assert.equal(valid.ephemeral, false);
+});
+
 test('task model and effort use the stable Turn fields without relaxing pinned policy', async t => {
   const nativeFields = capabilities();
   nativeFields.get('turn/start').add('model').add('effort');

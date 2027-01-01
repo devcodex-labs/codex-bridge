@@ -206,6 +206,9 @@ export async function createBoundary({ allowedRoots, nativeFields, sandbox = 're
   async function prepare(kind, method, params = {}, resolveThread, { readOnlyTurn = false } = {}) {
     const fields = kind === 'query' ? queryFields : kind === 'call' ? callFields : null;
     if (!fields || !Object.hasOwn(fields, method) || !nativeFields.has(method)) fail('Method not allowed');
+    if (method === 'thread/start' && object(params) && Object.hasOwn(params, 'sandbox')) {
+      fail('Unsupported parameter for thread/start. The local Bridge policy controls sandbox. Only cwd and optional ephemeral: false are accepted. Check bridge/status and stop unless the effective local sandbox meets the requested permissions.');
+    }
     only(params, fields[method]);
     const p = { ...params };
     if (Object.hasOwn(p, 'cursor')) text(p.cursor, 4096);

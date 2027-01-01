@@ -28,6 +28,16 @@ const preserveQueryParams = raw =>
   raw && Object.hasOwn(raw, '__proto__')
     ? { marker: strippedRecord, raw } : raw;
 const queryParams = z.preprocess(preserveQueryParams, params);
+// Narrow discovery while passing the original keys to the method-specific boundary.
+const lifecycleParams = z.unknown().refine(value => value !== null && typeof value === 'object' && !Array.isArray(value),
+  'Expected thread lifecycle parameters').meta({
+  type: 'object', additionalProperties: false,
+  properties: {
+    cwd: { type: 'string', description: 'Absolute local path required for thread/start.' },
+    ephemeral: { type: 'boolean', const: false, description: 'Optional for thread/start.' },
+    threadId: { type: 'string', description: 'Required for thread/resume and thread/unsubscribe.' }
+  }
+});
 const approvalScope = { epoch: id, threadId: id, requestHandle: id };
 const questionScope = { ...approvalScope, turnId: id };
 const progressScope = { epoch: id, threadId: id, turnId: id };
@@ -139,11 +149,12 @@ const tools = [
   ['codex_thread_lifecycle', 'call', false,
     'Start a Thread at the authorized absolute cwd, resume its saved Thread, or release its idle admission. Thread lifecycle alone starts no Turn. ' +
     'For tracked work, verify its exact binding on this Connector. Start only for a genuinely new task with verified absence. Existing, blocked or unknown bindings never fall through to thread/start. ' +
-    'Use thread/start params {"cwd":"/workspace/project"}. Only ephemeral:false may be added. Resume and release take params.threadId. ' +
+    'Use thread/start params {"cwd":"/workspace/project"}. Only ephemeral:false may be added. For thread/resume and thread/unsubscribe, pass only threadId. ' +
+    'Keep any read-only work scope in the Turn instructions. Sandbox is local policy and cannot be passed here. Check bridge/status and stop if OS-enforced read-only is required and the effective local sandbox is unverified or is not read-only. ' +
     'Omit expectedAdmissionGeneration for thread/start and thread/resume. Use it for an existing admission on release. ' +
     'Use thread/unsubscribe with threadId only when the person explicitly asks to release the idle Thread for all Chats on this Bridge connection. ' +
     'Release preserves files, task bindings and native history. Successful start and resume receipts can include the configured read-only artifactDirectory. ' + writeGuidance,
-    z.strictObject({ method: z.enum(['thread/start', 'thread/resume', 'thread/unsubscribe']), ...writeScope, params })],
+    z.strictObject({ method: z.enum(['thread/start', 'thread/resume', 'thread/unsubscribe']), ...writeScope, params: lifecycleParams })],
   ['codex_turn_control', 'call', false,
     'Steer or interrupt the original active Turn after verifying its scope and the user’s explicit authorization. Steer takes params.threadId, expectedTurnId and input. ' +
     'Interrupt takes params.threadId and turnId. Use the verified expectedAdmissionGeneration. ' + inputGuidance +
@@ -678,7 +689,7 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
       ...(offer && { report: { version: offer.version, ref: offer.ref }, reportTaskNumber: reportTaskNumber(offer.ref) }),
       ...(info.reportCheck && { reportCheck: info.reportCheck }),
       ...(info.claimed === true && { reportClaimed: true }) };
-    return { facts, offer };
+    return { facts, offer, terminalAtOpen: autoReport && !offer && info.terminalAtOpen === true };
   }
 
   async function openProgressPanel({ title, ...scope }, verifyTask = false) {
@@ -693,8 +704,11 @@ export function buildMcp(bridge, queryStatus, approvalHtml, progressHtml, taskRe
 
   function progressOpening(panels, diagnostics, displayLanguage) {
     const [primary, ...additional] = panels;
+    const terminalAtOpen = !additional.length && !diagnostics && primary.terminalAtOpen;
     const facts = { ...primary.facts, ...(additional.length && { additionalTurns: additional.map(panel => panel.facts) }),
+      ...(terminalAtOpen && { terminalAtOpen: true }),
       ...(displayLanguage && { displayLanguage }) };
+    if (terminalAtOpen) delete facts.autoReportRequested;
     const offers = panels.map(panel => panel.offer ?? null);
     const hasOffer = offers.some(Boolean);
     // Keep the original metadata for one and two panels. The v18 list is positional

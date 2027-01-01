@@ -2,7 +2,7 @@ import { constants } from 'node:fs';
 import { lstat, open, realpath } from 'node:fs/promises';
 import path from 'node:path';
 
-const configFields = new Set(['host', 'port', 'allowedRoots', 'codexExecutable', 'sandbox', 'approvalPolicy', 'approvalsReviewer', 'workspaceWrite', 'defaultModel', 'defaultReasoningEffort', 'tempArtifactsDir', 'nativeAppServerProxy', 'threadReleaseThreshold']);
+const configFields = new Set(['host', 'port', 'allowedRoots', 'codexExecutable', 'sandbox', 'approvalPolicy', 'approvalsReviewer', 'workspaceWrite', 'defaultModel', 'defaultReasoningEffort', 'tempArtifactsDir', 'nativeAppServerProxy', 'threadReleaseThreshold', 'includeSkillDescriptions']);
 
 export async function readConfig(file, optional) {
   let config, resolved, handle;
@@ -38,7 +38,7 @@ export async function readConfig(file, optional) {
   if (unknownField !== undefined) throw new Error(`Invalid local Bridge configuration field: ${JSON.stringify(unknownField)}`);
   const { host = '127.0.0.1', port = 8765, allowedRoots, codexExecutable, sandbox = 'read-only',
     approvalPolicy, approvalsReviewer, workspaceWrite, defaultModel, defaultReasoningEffort = 'high', tempArtifactsDir,
-    nativeAppServerProxy, threadReleaseThreshold = 32 } = config;
+    nativeAppServerProxy, threadReleaseThreshold = 32, includeSkillDescriptions } = config;
   if (!Number.isSafeInteger(threadReleaseThreshold) || threadReleaseThreshold < 1) {
     throw new Error('Invalid threadReleaseThreshold; expected a positive safe integer');
   }
@@ -86,6 +86,9 @@ export async function readConfig(file, optional) {
   if (nativeAppServerProxy !== undefined && typeof nativeAppServerProxy !== 'boolean') {
     throw new Error('Invalid local nativeAppServerProxy; expected a boolean');
   }
+  if (includeSkillDescriptions !== undefined && typeof includeSkillDescriptions !== 'boolean') {
+    throw new Error('Invalid local includeSkillDescriptions; expected a boolean');
+  }
   let artifactsDirectory;
   if (tempArtifactsDir !== undefined) {
     try {
@@ -97,5 +100,6 @@ export async function readConfig(file, optional) {
   }
   return { resolved, port, allowedRoots, codexExecutable, sandbox, approvalPolicy, approvalsReviewer, threadReleaseThreshold,
     networkAccess: workspaceWrite?.networkAccess ?? false, defaultModel, defaultReasoningEffort, tempArtifactsDir: artifactsDirectory,
-    ...(nativeAppServerProxy !== undefined && { nativeAppServerProxy }) };
+    ...(nativeAppServerProxy !== undefined && { nativeAppServerProxy }),
+    ...(includeSkillDescriptions !== undefined && { includeSkillDescriptions }) };
 }

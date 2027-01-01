@@ -1,9 +1,10 @@
 import { bridgeVersion } from './deployment.mjs';
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import { nativeExit, nativeFault } from './diagnostics.mjs';
 
 const own = Object.hasOwn;
@@ -374,15 +375,40 @@ const envNames = new Set('path pathext home userprofile appdata localappdata sys
 export function filteredEnvironment(source = process.env) {
   return Object.fromEntries(Object.entries(source).filter(([key, value]) => envNames.has(key.toLowerCase()) && typeof value === 'string'));
 }
+
+const exec = promisify(execFile);
+const omitSkillDescriptions = 'omit_skill_descriptions';
+
+// Use the pinned CLI version. Only later stable releases need a startup probe.
+export async function shouldIncludeSkillDescriptions({ includeSkillDescriptions, version, executable, cwd, env, signal }) {
+  if (includeSkillDescriptions === false) return false;
+  const match = /^codex(?:-cli)? (0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.exec(version);
+  if (!match) return false;
+  const numbers = match.slice(1).map(Number);
+  if (!numbers.every(Number.isSafeInteger)) return false;
+  const [major, minor] = numbers;
+  if (major === 0 && minor <= 180) return minor >= 176;
+
+  const listing = await exec(executable, ['features', 'list'], { cwd, env, signal, windowsHide: true,
+    timeout: 3000, killSignal: 'SIGKILL', maxBuffer: 64 * 1024, encoding: 'utf8' }).catch(() => null);
+  signal?.throwIfAborted();
+  if (!listing) return false;
+  const rows = listing.stdout.split(/\r?\n/).map(line => line.trim().split(/\s+/))
+    .filter(([name]) => name === omitSkillDescriptions);
+  return rows.length === 1 && rows[0].length === 3 && rows[0][1] === 'stable' &&
+    ['true', 'false'].includes(rows[0][2]);
+}
+
 // This function takes trusted local configuration, never remote executable or shell arguments.
-export async function spawnAppServer({ executable, cwd, experimentalApi, openaiFormElicitation, nativeProxy, signal }) {
+export async function spawnAppServer({ executable, cwd, experimentalApi, openaiFormElicitation, nativeProxy, includeSkillDescriptions, signal }) {
   signal?.throwIfAborted();
   if (!path.isAbsolute(executable) || !path.isAbsolute(cwd)) throw new Error('Absolute local executable and cwd required');
   const file = await realpath(executable), directory = await realpath(cwd);
   if (!(await stat(file)).isFile() || !(await stat(directory)).isDirectory()) throw new Error('Invalid local executable or cwd');
   if (process.platform === 'win32' && path.extname(file).toLowerCase() !== '.exe') throw new Error('Use the verified native Codex executable, not a shell shim');
   signal?.throwIfAborted();
-  const child = spawn(file, ['app-server'], {
+  const args = includeSkillDescriptions === true ? ['--disable', omitSkillDescriptions, 'app-server'] : ['app-server'];
+  const child = spawn(file, args, {
     cwd: directory, env: { ...filteredEnvironment(), ...nativeProxy }, shell: false,
     windowsHide: true, stdio: ['pipe', 'pipe', 'pipe']
   });

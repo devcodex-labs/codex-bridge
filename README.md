@@ -181,6 +181,8 @@ Replace the example with your project’s absolute path, such as `D:/Work/demo` 
 - **For edits**, set `sandbox` to `workspace-write` when authorized. Even tests that create a cache or build output may fail under read-only access.
 - **For internal services**, check the tool and target first. Native commands have no network access in the read-only sandbox. Workspace writes also default to no network access. Enable `workspaceWrite.networkAccess` only for authorized work in write mode. Browser tools have separate access requirements.
 
+In the current source, omit `includeSkillDescriptions` or set it to `true` to request skill descriptions from supported Codex CLI versions. Bridge overrides the native `omit_skill_descriptions` setting from user and project configuration for its Codex App Server process. Descriptions use model context, and Codex may shorten the skill list to fit its budget. Set `includeSkillDescriptions` to `false` to inherit the native setting. Remove this field before rolling back to a Bridge build that predates it.
+
 Resolve active tasks and approvals first. Restart a managed instance with `codex-bridge restart`. For a foreground instance, stop it in the original terminal and start it the same way. Configuration does not reload automatically. Check the working directory and effective permissions again. Then try a project-specific request.
 
 > List the available test commands and uncommitted changes in this project. Leave the files unchanged and skip running tests for now.
