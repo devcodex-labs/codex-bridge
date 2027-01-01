@@ -2,7 +2,7 @@ import { createServer } from 'node:http';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { nativeWriteBufferBytes } from './app-server.mjs';
 import {
-  automaticReport, browserScope, cardLanguage, cardMessageScope, collaborationInstructions, executorInput, interruption, modelCatalog, modelChoice, modelDispatch,
+  automaticReport, browserScope, cardLanguage, cardMessageScope, collaborationInstructions, continuationDispatch, executorInput, interruption, modelCatalog, modelChoice, modelDispatch,
   nativePending, planReview, progressActions, progressDisplay, progressDisplayLead, progressFollowUp, readOnlyDelivery, reportCheckGuidance, reportLookupMethod, resumeDelivery, rulesMethod, stepEvidence,
   taskRouting, textHandoff, timingReport, toolIntentDetail, toolIntentLead, toolIntro, toolRules, turnAcceptance, turnDispatch, turnDisplay, turnTiming, writeConfirmation
 } from './collaboration-rules.mjs';
@@ -180,18 +180,14 @@ const tools = [
 
 function turnStartTool(progressHtml, taskRegistry) {
   return ['codex_turn_start', 'call', false,
-    [toolIntentLead, toolRules, turnDispatch, textHandoff,
+    [toolIntentLead, toolRules, turnDispatch, executorInput, textHandoff,
       'Compare the actual handoff input with the confirmed source before dispatch. Pause on missing, clipped or conflicting text.',
-      'Each executor input requires local tools and forbids unauthorized redispatch.',
-      'Multi-step input: include update_plan and CB_STEPS_V1 fallback.', ...(progressHtml ? [progressDisplayLead] : []),
-      executorInput, toolIntentDetail, resumeDelivery, ...(progressHtml ? [progressDisplay.slice(progressDisplayLead.length + 1)] : []),
+      ...(progressHtml ? [progressDisplayLead] : []), toolIntentDetail, continuationDispatch, resumeDelivery,
+      ...(progressHtml ? [progressDisplay.slice(progressDisplayLead.length + 1)] : []),
       'Start one authorized Turn in an admitted Thread. A ready bridge/status confirms a read. Check host access even for a read-only command. Keep the local sandbox and approvals intact. ' +
       'Verify actual output, exit code and terminal state on that Turn. Use its expectedAdmissionGeneration. Omit method. ' +
-      'Use turn/start params {"threadId":"T","input":[{"type":"text","text":"Check the project"}]}. ' + inputGuidance +
-      'Use confirmed sources. Include the role, requirements, required methods, scope, candidate, exclusions, acceptance counterexample and stop as applicable. ' +
-      'Before multi-step dispatch verify both instructions in the actual input. Use native update_plan at start, on changes and at the end. If unavailable, send a complete separate commentary checklist each time with CB_STEPS_V1 alone on line one. Prefix stages with [x] (done), [>] (active) or [ ] (pending), one space and a short name. Use no fences or prose. ' +
-      'Avoid redundant confirmation. A single step by itself requires neither Plan mode nor project registration. ' +
-      'Select the device as host. ' +
+      'Shape only. Replace the placeholders in turn/start params {"threadId":"T","input":[{"type":"text","text":"<executor instructions, role, scope and stop>"},{"type":"text","text":"<verbatim task and requirements>"}]}. ' + inputGuidance +
+      'Use confirmed sources. Include required methods, candidate, exclusions and acceptance counterexample as applicable. Avoid redundant confirmation. A single step by itself requires neither Plan mode nor project registration. ' +
       browserScope + ' Browser MCP tools run inside native Codex when available. For temporary files, use the user’s destination or the configured artifactDirectory under existing permissions. ' +
       'Set model and effort in turn/start params or omit them to inherit Thread settings. ' + modelChoice + ' ' + modelCatalog + ' ' + modelDispatch + ' ' +
       'When the authorized workflow calls for Plan and collaborationMode/list is available, set turn/start collaborationMode to {mode: "plan", settings: {model, reasoning_effort}}. ' +
@@ -199,7 +195,7 @@ function turnStartTool(progressHtml, taskRegistry) {
       'Handle actionable native questions and approvals first. If scope or authority changes, stop and reconcile any outstanding effect in the original scope.',
       turnDisplay, writeGuidance, ...(taskRegistry ? [taskRouting] : [])].join(' '),
     z.strictObject({ ...writeScope, params: z.strictObject({ threadId: id,
-      input: z.array(z.strictObject({ type: z.literal('text'), text: z.string().min(1) })).min(1).max(32),
+      input: z.array(z.strictObject({ type: z.literal('text'), text: z.string().min(1) })).min(1).max(32).describe(executorInput),
       model: z.string().nullable().optional(), effort: z.string().nullable().optional(),
       collaborationMode: z.strictObject({ mode: z.enum(['plan', 'default']), settings: z.strictObject({
         model: z.string().optional(), reasoning_effort: z.string().nullable().optional(), developer_instructions: z.null().optional()

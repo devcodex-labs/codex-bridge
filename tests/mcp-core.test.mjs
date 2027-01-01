@@ -138,6 +138,8 @@ function assertCollaborationGuidance(instructions) {
   assert.match(instructions, /stale handoff cannot establish absence.*does not enforce project contract versions or body matching/);
   assert.match(instructions, /minimal runnable client and verification evidence.*needed service and start\/stop instructions.*Errors alone cannot prove zero sends/);
   assert.match(instructions, /new host execution opportunity.*Card refresh cannot prove automatic continuation/);
+  assert.match(instructions, /If the approved plan cannot express a needed action, explain the required revision and stop the affected dispatch/);
+  assert.match(instructions, /independent review findings with their evidence and route authorized repairs to the designated writer.*check the actual diff.*Reverify affected paths and review findings and reuse only demonstrably unaffected evidence.*origin of a change is unclear/);
   assert.match(instructions, /requirements or code change, pause affected work, reject stale results and recheck\./);
   assert.match(instructions, /Send each Thread the same versioned text, its role, scope, candidate, exclusions and acceptance counterexample\./);
   assert.match(instructions, /Threads do not automatically share context.*full authorized requirements/);
@@ -192,12 +194,57 @@ function assertRuleReadGuidance(description) {
   assert.match(description, /Reuse verified context for reads and single steps\./);
 }
 
+function assertExecutorInput(guidance) {
+  assert.match(guidance, /Include the whole block below, the role, scope and stop in a text item separate from verbatim requirements\. Before dispatch, verify both items in the actual Turn input/);
+  const blocks = [...guidance.matchAll(/Executor instructions: "([^"]+)"/g)];
+  assert.equal(blocks.length, 1);
+  assert.equal(guidance.split('You are already on the target machine.').length, 2);
+  const block = blocks[0][1];
+  assert.match(block, /^You are already on the target machine\. Use permitted local tools directly\. Unless explicitly authorized, do not dispatch through Bridge, start another Thread or delegate to agents\. If local execution is unavailable, report it and stop\./);
+  assert.match(block, /Connector names route the host only\. Never call that Connector from here/);
+  assert.match(block, /For multi-step work use native update_plan at start, on changes and at end\. If unavailable, send standalone commentary with CB_STEPS_V1 alone first, then one \[x\], \[>\] or \[ \] line per named stage/);
+  assert.match(block, /Honor role limits, fixed gates and native approvals\. For authorized automatic edits to ordinary work, diagnose failures, check effects, minimally fix and retest the failure and affected paths before continuing\. Reconcile unknown writes read-only without replay/);
+  return block;
+}
+
+function assertExecutorDetails(guidance) {
+  assert.match(guidance, /Apply the block for every assignment, including simple, single-step, read-only or parallel work\. A recovery excerpt or a generic request to track progress is incomplete\. State the role, scope and stopping point/);
+  assert.match(guidance, /For multi-step work, use native update_plan at the start, on changes and at the end\. If unavailable, send the complete checklist in a separate commentary message at each update\. Begin with CB_STEPS_V1 alone on line one\. Use one line per stage with \[x\] \(done\), \[>\] \(active\) or \[ \] \(pending\), one space and a short stage name\. Use no blank lines, fences or prose/);
+  assert.match(guidance, /Single-step work needs a checklist only if requested.*In that fallback only, one stage may use \[!\] Stage name \| Safe reason.*at most 80 UTF-16 units/);
+  assert.match(guidance, /While using a checklist, immediately update it in full on stage changes before starting the next operation\. Give a final truthful checklist before the final reply when finishing or stopping early/);
+  assert.match(guidance, /Give pending native requests priority and leave their decisions to the user\. Honor pauses, stops, cancellations and budget limits/);
+  assert.match(guidance, /Keep read-only work, consultation, independent review and fixed command gates under their own role and acceptance constraints\. When the user requests automatic execution and authorizes changes to ordinary work, diagnose failures and check for effects already incurred\. Distinguish implementation, test and environment faults, external blockers and missing evidence\. Make the smallest repair within your role and authorization\. Retest the original failure and affected paths, then continue the approved work after those checks pass/);
+  assert.match(guidance, /Preserve failure and retest evidence\. Repeat an attempt only with new evidence or a check that can distinguish causes\. Preserve acceptance criteria and reconcile unknown writes read-only without replay/);
+  assert.match(guidance, /pause only the blocked work and steps that depend on it\. Explain the impact and ask only for the decision or information needed\. For an external blocker with no user decision, state the recovery condition\. Continue independently authorized work in the agreed order/);
+}
+
+function assertTurnInputDiscovery(tool, initializationBlock) {
+  const field = tool.inputSchema.properties.params.properties.input;
+  assert.equal(assertExecutorInput(field.description), initializationBlock);
+  assert.ok(tool.description.includes(field.description));
+  const example = /Shape only\. Replace the placeholders in turn\/start params (\{[^\n]+?\})\./.exec(tool.description)?.[1];
+  assert.ok(example);
+  assert.deepEqual(JSON.parse(example), { threadId: 'T', input: [
+    { type: 'text', text: '<executor instructions, role, scope and stop>' },
+    { type: 'text', text: '<verbatim task and requirements>' }
+  ] });
+  assert.doesNotMatch(tool.description, /"text":"Check the project"/);
+}
+
+function assertAuthorizedContinuation(guidance) {
+  assert.match(guidance, /Use a live, capable host opportunity to continue already authorized work on the original task without asking again.*original host still handling an executable request or an explicit continuation in the original conversation/);
+  assert.match(guidance, /status-only question, refresh, manual or automatic result report, ACK, card reload or terminal-at-open result stays read-only and never starts work or writes a handoff/);
+  assert.match(guidance, /Before dispatch, verify current authority and stop, the original Connector, device, epoch and applicable Thread, admission and task binding, the effective plan and candidate, role and prerequisite acceptance, native activity and pending requests, and prior receipts and side effects/);
+  assert.match(guidance, /Reuse work already running\. Start only on a verified idle, eligible Thread\. Defer a new Turn while a Goal may still advance that work, a native request is pending or the original scope or write outcome remains uncertain\. Honor pauses and cancellations\. Require new explicit authorization to resume cancelled work or expand scope/);
+  assert.match(guidance, /Reconcile unknown writes read-only using their original receipts.*failed or interrupted Turn is not a reason to replay it.*only a distinct remaining action whose scope and effects have been verified and whose execution is covered by the original authorization.*new requestKey only for a genuinely new action.*duplicates using their original keys and receipts/);
+}
+
 function assertAsyncDispatch(description, progressEnabled = false) {
   assertRuleReadGuidance(description);
+  const block = assertExecutorInput(description);
+  assertAuthorizedContinuation(description);
   assert.match(description, /Every verified turn\/start success is async\. Do not wait\./);
-  assert.match(description, /For a text handoff, pass the complete relevant original verbatim in the existing Turn input\. Identify it as a text handoff\. Compare the actual handoff input with the confirmed source before dispatch\. Pause on missing, clipped or conflicting text\..*Multi-step input/);
-  assert.match(description, /Each executor input requires local tools and forbids unauthorized redispatch\..*Multi-step input: include update_plan and CB_STEPS_V1 fallback\./);
-  assert.match(description, /every executor in its input, including each simple, single-step or parallel assignment.*already on the target machine.*permitted local tools directly.*Unless explicitly authorized.*dispatch through Bridge, start another Thread or delegate to agents.*If local execution is unavailable, report it and stop/);
+  assert.match(description, /For a text handoff, pass the complete relevant original verbatim in the existing Turn input\. Identify it as a text handoff\. Compare the actual handoff input with the confirmed source before dispatch\. Pause on missing, clipped or conflicting text\./);
   if (progressEnabled) {
     assert.match(description, /Check acceptance, activity and pending requests\./);
     assert.match(description, /End after one eligible card unless its result has terminalAtOpen: true\. Request autoReport if allowed\. Show report results in final text\. Open the eligible card by default; no separate user card request\./);
@@ -205,6 +252,7 @@ function assertAsyncDispatch(description, progressEnabled = false) {
     assert.doesNotMatch(description, /codex_progress_card|Request autoReport/);
   }
   assert.match(description, /Avoid redundant confirmation.*neither Plan mode nor project registration/);
+  return block;
 }
 
 test('collaboration guidance keeps the intent baseline across all eight SDK integration combinations', async () => {
@@ -219,11 +267,17 @@ test('collaboration guidance keeps the intent baseline across all eight SDK inte
           await server.connect(right);
           await client.connect(left);
           assertCollaborationGuidance(client.getInstructions());
+          const initializationBlock = assertExecutorInput(client.getInstructions());
+          assertExecutorDetails(client.getInstructions());
+          assertAuthorizedContinuation(client.getInstructions());
+          assert.match(client.getInstructions(), /Distinguish a Turn ending, its work passing acceptance, the next Turn being accepted and the whole task being complete\. Claim that a dispatch started the next Turn only from its verified native acceptance receipt/);
+          assert.match(client.getInstructions(), /use the existing waiting reason where supported.*host execution opportunity, a specific user decision, an external recovery condition or reconciliation of an unknown outcome.*what ended and what has yet to start.*plain-language way to continue in the original conversation/);
           const { tools } = await client.listTools();
           assert.equal(tools.length, 8 + Number(!!taskRegistry) + 3 * Number(!!deviceRouting) + 3 * Number(!!progressHtml));
           const call = tools.find(tool => tool.name === 'codex_turn_start');
           const query = tools.find(tool => tool.name === 'codex_runtime_query');
-          assertAsyncDispatch(call.description, !!progressHtml);
+          assert.equal(assertAsyncDispatch(call.description, !!progressHtml), initializationBlock);
+          assertTurnInputDiscovery(call, initializationBlock);
           assertRuleReadGuidance(query.description);
           for (const tool of [query, call]) {
             assertConflictImpact(tool.description);
@@ -386,8 +440,10 @@ test('official MCP HTTP discovery, auth, scoped tools and reconnect', async t =>
   assert.deepEqual(tools.map(x => x.name).sort(), ['codex_runtime_query', 'codex_thread_query', 'codex_thread_lifecycle', 'codex_turn_start',
     'codex_turn_control', 'codex_rpc_receipt', 'codex_thread_events', 'codex_respond'].sort());
   const description = name => tools.find(tool => tool.name === name).description;
-  assertAsyncDispatch(description('codex_turn_start'));
-  assert.match(description('codex_turn_start'), /Before multi-step dispatch verify both instructions in the actual input.*Use native update_plan at start, on changes and at the end.*If unavailable.*separate commentary.*CB_STEPS_V1 alone on line one.*\[x\] \(done\), \[>\] \(active\) or \[ \] \(pending\).*no fences or prose/);
+  const initializationBlock = assertExecutorInput(advisory);
+  assert.equal(assertAsyncDispatch(description('codex_turn_start')), initializationBlock);
+  assertTurnInputDiscovery(tools.find(tool => tool.name === 'codex_turn_start'), initializationBlock);
+  assertExecutorDetails(advisory);
   assertTurnDisplay(advisory);
   for (const text of [advisory, ...tools.map(tool => tool.description)]) assertNoSyncWait(text);
   {
@@ -409,7 +465,7 @@ test('official MCP HTTP discovery, auth, scoped tools and reconnect', async t =>
   {
     const text = advisory;
     assert.match(text, /host selects the device.*supported native model and effort parameters.*routing instructions out of the executor task/);
-    assert.match(text, /role, scope and stopping point.*already on the target machine.*permitted local tools directly.*Unless explicitly authorized.*dispatch through Bridge, start another Thread or delegate to agents/);
+    assert.match(text, /role, scope and stop in a text item separate from verbatim requirements.*already on the target machine.*permitted local tools directly.*Unless explicitly authorized.*dispatch through Bridge, start another Thread or delegate to agents/);
     assert.match(text, /Independent readers never delegate.*authorized multi-Thread coordination by the host.*actual input, execution location, model, mode, tool actions and authority/);
     assert.match(text, /Before ending each reply, including first, follow-up and result replies, check pending actions, decisions and blockers needing user input\./);
     assert.match(text, /Apply the reply check\. A concrete step awaiting only confirmation, acceptance of a recommendation or a request to continue qualifies even when presented as advice/);
@@ -829,7 +885,7 @@ test('MCP progress resource opens and refreshes only through read-only tools', a
   const call = tools.find(tool => tool.name === 'codex_turn_start');
   const lifecycle = tools.find(tool => tool.name === 'codex_thread_lifecycle');
   assert.ok(lifecycle.description.includes('thread/start params {"cwd":"/workspace/project"}'));
-  assert.ok(call.description.includes('turn/start params {"threadId":"T","input":[{"type":"text","text":"Check the project"}]}'));
+  assertTurnInputDiscovery(call, assertExecutorInput(client.getInstructions()));
   assert.match(lifecycle.description, /Omit expectedAdmissionGeneration for thread\/start and thread\/resume.*expectedEpoch.*expectedDeviceId.*requestKey/);
   assert.match(lifecycle.description, /ephemeral.*false/);
   assert.match(call.description, /text_elements.*model and effort.*reasoning_effort.*developer_instructions/);
@@ -845,8 +901,8 @@ test('MCP progress resource opens and refreshes only through read-only tools', a
   }
   {
     const guidance = client.getInstructions();
-    assert.match(guidance, /initial turn\/start input.*update_plan at the start, on changes and at the end/);
-    assert.match(guidance, /When stage status changes, immediately update the full checklist before starting the next operation/);
+    assert.match(guidance, /Before dispatch, verify both items in the actual Turn input.*update_plan at start, on changes and at end/);
+    assert.match(guidance, /While using a checklist, immediately update it in full on stage changes before starting the next operation/);
     assert.match(guidance, /Give a final truthful checklist before the final reply when finishing or stopping early, including at a blocker, if sending is possible/);
     assert.match(guidance, /Plain prose does not replace an update\. Repeat unchanged lists only for the initial or final check/);
     assert.match(guidance, /send the complete checklist in a separate commentary message at each update\. Begin with CB_STEPS_V1 alone on line one.*\[x\].*\[>\].*\[ \]/);
