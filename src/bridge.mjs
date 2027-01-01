@@ -1911,9 +1911,12 @@ export class Bridge {
       // A remount may suppress duplicate result requests. It gains no ref, lease or send authority.
       return { claimed: true };
     }
+    const priorWindowLoss = view.status === 'completed' && !view.nativeError && !view.nativeErrorDetails &&
+      view.result?.truncated === false && view.notices.length === 1 && view.notices[0] === 'gap' &&
+      view.reportPrefixVerified === true && prefix === 'evicted' && this.events.hasOnlyWindowLoss(threadId, turnId);
     if (args.autoReport && r.state === 'eligible' && !r.registration && this.#reportTerminal(t, r) &&
         view.status === r.terminal && view.resultRequest === 'available' && view.cursor && view.continuation &&
-        !view.waitingResponding && !view.notices.length) {
+        !view.waitingResponding && (!view.notices.length || priorWindowLoss)) {
       // The accepted Turn ended before the ordinary opening could issue an offer.
       return { terminalAtOpen: true };
     }

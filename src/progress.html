@@ -1066,7 +1066,7 @@ function createPanel(prefix = '') {
   function executorSteps(list, exact = false) {
     if (!Array.isArray(list) || !list.length || list.length > stepLimit) return;
     // Match the executor checklist parser in progress.mjs, including on historical reads.
-    const stepNamePattern = /^(?!.*\p{Default_Ignorable_Code_Point})[\p{L}\p{N}][\p{L}\p{M}\p{N} ._(),，。；、“”（）\/&+·'’-]*$/u;
+    const stepNamePattern = /^(?!.*\p{Default_Ignorable_Code_Point})[\p{L}\p{N}][\p{L}\p{M}\p{N} ._(),，。；、“”「」（）\/&+·'’-]*$/u;
     const blockerReasonPattern = /^[\p{L}\p{N}][\p{L}\p{N} ._(),，。；、“”（）-]*$/u;
     const safeText = (text, limit, pattern) => typeof text === 'string' && text.length <= limit &&
       !text.endsWith(' ') && pattern.test(text);

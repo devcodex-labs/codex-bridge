@@ -9439,7 +9439,8 @@ test('progress reports reject mixed, clipped and non-commentary content as a who
       header, header + '[x]  Extra', text + '\r', text + '\u202e', text + '\t', text + '\0', text + '<img>',
       text + '\n[ ] [REDACTED]', text + '\n[ ] I/O <script>', text + '\n[ ] I/O | Other',
       text + '\n[x] Check [x] Extra', text + '\n[x] Review\u2028Another line',
-      text + '\n[ ] I/O \u034f', text + '\n[ ] I/O \\ next',
+      text + '\n[ ] I/O \u034f', text + '\n[ ] I/O \\ next', text + '\n[ ] 「松林书店」',
+      text + '\n[ ] 核验「松林书店」<img>',
       header + '[ ] ' + 'a'.repeat(181), text + '\n[ ] Next'.repeat(16)]
       .map(text => ({ change: { text } }))
   ]) assert.equal((await project(invalid)).reportedSteps, undefined);
@@ -9477,9 +9478,46 @@ test('P2 executor blocker accepts one safe bounded reason and preserves old chec
   ]);
   for (const invalid of [blocker + '\n' + blocker, '[!] Scope', '[!] Scope | ', '[!] Scope |  Extra',
     '[!] Scope | Reason ', '[!] Scope | Reason | Other', '[!] Scope | [REDACTED]', '[!] Scope | <img>',
-    '[!] Scope | Bad\u202e', '[!] Scope | Bad\t', '[!] Scope | Bad\r', '[!] Scope | Bad; next', '[!] Scope | ' + '证'.repeat(81),
+    '[!] Scope | Bad\u202e', '[!] Scope | Bad\t', '[!] Scope | Bad\r', '[!] Scope | Bad; next',
+    '[!] Scope | 需要「确认」', '[!] Scope | ' + '证'.repeat(81),
     '[!] ' + '证'.repeat(181) + ' | Reason', '[>] Scope | Reason']) assert.equal(snapshot(invalid), undefined);
   assert.deepEqual(snapshot(blocker + '\n[ ] Later'.repeat(16)), { reportedStepsOverLimit: true });
+});
+
+test('registered progress card preserves corner quotes in running and terminal executor steps', async t => {
+  const html = await readFile(new URL('../src/progress.html', import.meta.url), 'utf8');
+  const server = buildMcp({}, undefined, undefined, html);
+  const client = new Client({ name: 'corner-quote-progress', version: '1' });
+  const [left, right] = InMemoryTransport.createLinkedPair();
+  await server.connect(right);
+  await client.connect(left);
+  t.after(async () => { await client.close(); await server.close(); });
+  const { tools } = await client.listTools();
+  const uri = tools.find(tool => tool.name === 'codex_progress_card')._meta.ui.resourceUri;
+  const { contents: [{ text: resourceHtml }] } = await client.readResource({ uri });
+  const mount = async reportedSteps => {
+    const host = await approvalHost(t, 'https://fixture.invalid', { resourceHtml });
+    await respondToCard(host, { ...uiInit, hostCapabilities: chatCapabilities });
+    const running = progressResult({ pendingApprovals: 0, reportedSteps, stepSequence: 1 });
+    host.receive(progressNotification(running));
+    await respondToCard(host, running);
+    return host;
+  };
+  const names = ['读取已核对的订单和汇总', '生成抬头为「松林书店」的对账单', '核验对账单内容和文件改动范围'];
+  const reportedSteps = names.map((step, i) => ({ step, status: i === 0 ? 'inProgress' : 'pending' }));
+  const host = await mount(reportedSteps);
+  const rows = () => host.nodes.get('plan').children;
+  const titles = () => rows().map(row => row.children[1].textContent);
+  assert.deepEqual(titles(), names);
+  await refreshProgressCard(host, { pendingApprovals: 0, status: 'completed', stepSequence: 2,
+    reportedSteps: names.map(step => ({ step, status: 'completed' })) });
+  assert.deepEqual(titles(), names);
+  assert.deepEqual(rows().map(row => row.getAttribute('data-step')), ['completed', 'completed', 'completed']);
+  for (const unsafe of ['「松林书店」', '核验「松林书店」<img>']) {
+    const rejected = await mount([reportedSteps[0], { step: unsafe, status: 'pending' }, reportedSteps[2]]);
+    assert.equal(rejected.nodes.get('planSection').hidden, true);
+    assert.equal(rejected.nodes.get('plan').children.length, 0);
+  }
 });
 
 test('progress steps follow signed snapshots through idle ticks, parallel work, gaps and replacement', async t => {

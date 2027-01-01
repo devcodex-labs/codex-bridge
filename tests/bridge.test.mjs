@@ -2625,6 +2625,78 @@ test('a single automatic card opened after its Turn ended enables bounded read-o
   });
 });
 
+test('terminal-at-open accepts verified prior-turn eviction with a readable result', async t => {
+  for (const mode of ['prior eviction', 'explicit gap', 'native truncation', 'evicted clipping',
+    'history unavailable', 'unread suffix', 'conflicting duration', 'failed']) await t.test(mode, async t => {
+    const f = await reportFixture(t);
+    const { bridge, connection, sdk, scope: previous } = f;
+    const { threadId } = previous;
+    rollReportWindow(f);
+    connection.complete(threadId, previous.turnId);
+    const { card: { scope } } = await f.call('turn/start', { threadId, input: turnInput });
+    const { turnId } = scope;
+    const start = bridge.events.lastSequence(threadId);
+    assert.equal((await sdk.read(scope)).structuredContent.activeTurnVerified, true);
+    const emit = (method, params) => connection.emit('notification', { method, params: { ...scope, ...params } });
+    if (mode === 'explicit gap') bridge.events.append({ method: 'bridge/eventGap', params: scope }, { gap: true });
+    if (mode === 'native truncation') emit('item/completed', {
+      item: { id: 'truncated', type: 'agentMessage', phase: 'commentary', text: 'Partial item', truncated: true }
+    });
+    if (mode === 'evicted clipping') {
+      reportCommandBurst({ connection, scope }, 1, 29_700);
+      rollReportWindow({ connection, scope });
+    }
+    if (mode === 'unread suffix') reportCommandBurst({ connection, scope }, 50, 32);
+    const item = { id: 'final', type: 'agentMessage', phase: 'final_answer', text: 'Verified sample result' };
+    const terminal = { id: turnId, status: mode === 'failed' ? 'failed' : 'completed', durationMs: 7010 };
+    const thread = connection.threads.get(threadId);
+    thread.status = { type: 'idle' };
+    thread.turns = [{ ...terminal, items: mode === 'history unavailable' ? [] : [item] }];
+    if (mode !== 'history unavailable') emit('item/completed', { item });
+    emit('turn/completed', { turn: terminal });
+    if (mode === 'conflicting duration') emit('turn/completed', { turn: { ...terminal, durationMs: 7020 } });
+    if (mode === 'history unavailable') {
+      const request = connection.request.bind(connection);
+      t.mock.method(connection, 'request', (method, ...args) => method === 'thread/items/list'
+        ? { promise: Promise.resolve({ error: { code: -32602, message: 'Synthetic native history unavailable' } }) }
+        : request(method, ...args));
+    }
+    const opening = await sdk.open({ ...scope, autoReport: { version: 1 } });
+    const facts = opening.structuredContent;
+    assert.equal(facts.report, undefined);
+    assert.equal(opening._meta?.['codexBridge/reportOffer'], undefined);
+    if (mode === 'prior eviction') {
+      const { first, last } = bridge.events.windowPosition(threadId);
+      assert.equal(last - first + 1, 256);
+      assert.ok(first > 1 && first < start && start < last);
+      assert.deepEqual(facts.notices, ['gap']);
+      assert.equal(facts.status, 'completed');
+      assert.equal(facts.durationMs, 7010);
+      assert.equal(facts.nativeError, false);
+      assert.equal(facts.reportPrefixVerified, true);
+      assert.equal(facts.terminalAtOpen, true);
+      assert.equal(facts.autoReportRequested, undefined);
+      assert.equal(facts.resultRequest, 'available');
+      const { structuredContent: paired } = await sdk.read({ ...scope, ...progressPosition(facts) });
+      assert.deepEqual(paired.notices, []);
+      assert.equal(paired.terminalAtOpen, undefined);
+      assert.equal(paired.resultRequest, 'available');
+      const history = await sdk.query({ method: 'thread/items/list', expectedEpoch: scope.epoch,
+        expectedDeviceId: scope.expectedDeviceId, params: { threadId, turnId, limit: 8 } });
+      assert.equal(history.structuredContent.result.data[0].item.text, item.text);
+    } else {
+      assert.equal(facts.terminalAtOpen, undefined);
+      assert.equal(facts.autoReportRequested, true);
+      if (mode === 'evicted clipping') {
+        assert.deepEqual(facts.notices, ['gap']);
+        assert.equal(facts.reportPrefixVerified, true);
+        assert.equal(facts.resultRequest, 'available');
+      }
+    }
+    assert.deepEqual(connection.sent, []);
+  });
+});
+
 test('an armed or consumed terminal result keeps its original send and reconciliation paths', async t => {
   const f = await reportFixture(t);
   const claim = await f.finish(await f.sdk.report(f.arm));
@@ -5088,7 +5160,7 @@ test('progress SDK carries only whole sanitized executor snapshots until any nat
   const send = (item, method = 'item/completed', turnId = scope.turnId) =>
     connection.emit('notification', { method, params: { threadId, turnId, item } });
   const report = text => ({ type: 'agentMessage', phase: 'commentary', id: 'note', text });
-  const text = 'CB_STEPS_V1\n[x] 核对范围\n[>] Run tests\n[ ] Review\n';
+  const text = 'CB_STEPS_V1\n[>] 读取已核对的订单和汇总\n[ ] 生成抬头为「松林书店」的对账单\n[ ] 核验对账单内容和文件改动范围';
   const item = report(text);
   send(item, 'item/started');
   send(item, 'item/completed', 'other');
@@ -5102,8 +5174,8 @@ test('progress SDK carries only whole sanitized executor snapshots until any nat
   assert.equal(page.messages.at(-2).message.params.item.text, 'CB_STEPS_V1\n[>] [REDACTED]');
   const first = (await open(scope)).structuredContent;
   assert.equal(first.plan, undefined);
-  assert.deepEqual(first.reportedSteps, [{ step: '核对范围', status: 'completed' },
-    { step: 'Run tests', status: 'inProgress' }, { step: 'Review', status: 'pending' }]);
+  assert.deepEqual(first.reportedSteps, [{ step: '读取已核对的订单和汇总', status: 'inProgress' },
+    { step: '生成抬头为「松林书店」的对账单', status: 'pending' }, { step: '核验对账单内容和文件改动范围', status: 'pending' }]);
   const next = async prior => (await read({ ...scope, ...progressPosition(prior) })).structuredContent;
   const same = await next(first);
   assert.deepEqual(same.reportedSteps, first.reportedSteps);

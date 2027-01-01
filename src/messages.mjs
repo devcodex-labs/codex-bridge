@@ -343,9 +343,13 @@ export class ThreadEvents {
     this.#delete(id);
   }
   // A recorded gap still disqualifies display recovery after its marker is evicted.
-  hasOnlyWindowLoss(id) {
+  hasOnlyWindowLoss(id, retainedTurnId) {
     const t = this.#threads.get(id);
-    return !!t?.admitted && t.lost && !t.gapAt && !t.unknownPrefix;
+    if (!t?.admitted || !t.lost || t.gapAt || t.unknownPrefix) return false;
+    if (retainedTurnId === undefined) return true;
+    // Require this Turn's start to remain in the window and its events to be unclipped.
+    const w = t.reportWindow;
+    return w?.turnId === retainedTurnId && !w.displayClipped && w.startSequence >= t.entries[0]?.entry.sequence;
   }
   verifiedWindowLoss(id, turnId, firstRetainedSequence) {
     if (!this.hasOnlyWindowLoss(id) || this.reportPrefix(id, turnId) !== 'evicted') return false;
